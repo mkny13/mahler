@@ -1,6 +1,6 @@
 # Escaped-bug evidence inventory, batch 1
 
-**Incomplete:** This is a metadata inventory for [#1809](https://github.com/mkny13/mahler/issues/1809), not a completed evidence review. The run was supplied only the admitted context for #1812 and prohibited fetching raw issue comments. Source issue bodies and comments have not been inspected. In every row below, the stated **Escape cause**, **Check that now catches it**, body/comment evidence, linked fix, and mechanical-check evidence are **unknown**. A title-derived class is a lead for the synthesis, not a verified cause or coverage claim. No gate-improvement issues were filed.
+**Incomplete:** This is a metadata and candidate-fix inventory for [#1809](https://github.com/mkny13/mahler/issues/1809), not a completed evidence review. The run was supplied only the admitted context for #1812 and prohibited fetching raw issue comments. Source issue bodies and comments have not been inspected. In every row below, the stated **Escape cause**, **Check that now catches it**, body/comment evidence, confirmed linked fix, and mechanical-check evidence are **unknown**. A title-derived class is a lead for the synthesis, not a verified cause or coverage claim. No gate-improvement issues were filed.
 
 The review bounds are `2026-10-29T20:11:03.506194Z < closedAt <= 2026-11-20T17:32:42Z`. The search uses the current `type:bug` label and closed state, excludes pull requests, paginates, then applies the exact timestamp bounds locally. No additional scope filter was applied; the supplied project configuration does not establish a scope label.
 
@@ -78,6 +78,38 @@ The class descriptions below are provisional interpretations of issue titles onl
 | [#1610](https://github.com/mkny13/mahler/issues/1610) | 2026-11-19T15:12:15Z | Unrelated flaky CI retry regression |
 | [#1612](https://github.com/mkny13/mahler/issues/1612) | 2026-11-20T16:53:35Z | Duplicate post-merge bug and needs-you recovery |
 | [#1617](https://github.com/mkny13/mahler/issues/1617) | 2026-11-20T17:32:42Z | Verify-green watchdog budget |
+
+## Local history leads
+
+These are **candidate** fixes, matched by title or issue number in the local first-parent commit history, not confirmed links from the source issues. The listed test files changed in the corresponding commits; their presence alone does not establish a check for the escape. Other tests may also be relevant. No candidate was established for #1484, #1502, or #1582. For #1583, #1607 is a title-described follow-up, not necessarily its original fix.
+
+| Source | Candidate PR | Changed test files |
+|---|---|---|
+| #1472 | [#1474](https://github.com/mkny13/mahler/pull/1474) | `tests/test_post_merge.py` |
+| #1477 | [#1480](https://github.com/mkny13/mahler/pull/1480) | `tests/test_dependency_vetting.py`, `tests/test_review.py`, `tests/test_ship.py` |
+| #1481 | [#1482](https://github.com/mkny13/mahler/pull/1482) | `tests/test_gh.py`, `tests/test_ship.py` |
+| #1483 | [#1489](https://github.com/mkny13/mahler/pull/1489) | `tests/test_cli_status.py`, `tests/test_console_boundary.py`, `tests/test_console_state.py`, `tests/test_post_merge.py` |
+| #1485 | [#1490](https://github.com/mkny13/mahler/pull/1490) | `tests/test_cline_auth.py`, `tests/test_verify_fallback.py` |
+| #1486 | [#1495](https://github.com/mkny13/mahler/pull/1495) | `tests/test_cli_ship.py`, `tests/test_ship.py` |
+| #1498 | [#1505](https://github.com/mkny13/mahler/pull/1505) | `tests/test_cli_status.py`, `tests/test_console_state.py`, `tests/test_post_merge.py`, `tests/test_serve.py` |
+| #1500 | [#1503](https://github.com/mkny13/mahler/pull/1503) | `tests/test_born_ready.py`, `tests/test_ship.py`, `tests/test_sync.py`, `tests/test_sync_pin.py`, `tests/test_sync_uat.py` |
+| #1506 | [#1511](https://github.com/mkny13/mahler/pull/1511) | `tests/test_copilot_auth.py` |
+| #1507 | [#1508](https://github.com/mkny13/mahler/pull/1508) | `tests/test_cline_free.py`, `tests/test_console.py`, `tests/test_escalation.py`, `tests/test_finalize.py`, `tests/test_platform_audit.py`, `tests/test_platforms.py` |
+| #1512 | [#1513](https://github.com/mkny13/mahler/pull/1513) | `tests/test_copilot_auth.py` |
+| #1516 | [#1517](https://github.com/mkny13/mahler/pull/1517) | `tests/test_ship.py` |
+| #1523 | [#1524](https://github.com/mkny13/mahler/pull/1524) | `tests/test_launch_health.py`, `tests/test_runner.py`, `tests/test_tick_capacity.py` |
+| #1560 | [#1568](https://github.com/mkny13/mahler/pull/1568) | `tests/test_ship.py` |
+| #1561 | [#1569](https://github.com/mkny13/mahler/pull/1569) | `tests/test_console_state.py`, `tests/test_ship.py`, `tests/test_waits.py` |
+| #1570 | [#1573](https://github.com/mkny13/mahler/pull/1573) | `tests/test_ship.py`, `tests/test_waits.py` |
+| #1581 | [#1587](https://github.com/mkny13/mahler/pull/1587) | `tests/test_dependency_vetting.py` |
+| #1583 | [#1607](https://github.com/mkny13/mahler/pull/1607) (follow-up) | `tests/test_janitor.py`, `tests/test_runner.py`, `tests/test_watchdog.py` |
+| #1589 | [#1590](https://github.com/mkny13/mahler/pull/1590) | `tests/test_tick_capacity.py` |
+| #1593 | [#1595](https://github.com/mkny13/mahler/pull/1595) | `tests/test_ci_blockers.py` |
+| #1594 | [#1596](https://github.com/mkny13/mahler/pull/1596) | `tests/test_gh.py`, `tests/test_post_merge.py` |
+| #1597 | [#1607](https://github.com/mkny13/mahler/pull/1607) | `tests/test_janitor.py`, `tests/test_runner.py`, `tests/test_watchdog.py` |
+| #1610 | [#1614](https://github.com/mkny13/mahler/pull/1614) | `tests/test_finalize.py`, `tests/test_gh.py`, `tests/test_ship.py` |
+| #1612 | [#1616](https://github.com/mkny13/mahler/pull/1616) | `tests/test_post_merge.py` |
+| #1617 | [#1620](https://github.com/mkny13/mahler/pull/1620) | `tests/test_finalize.py`, `tests/test_verify_fallback.py`, `tests/test_verify_timeout.py`, `tests/test_watchdog.py` |
 
 ## Remaining evidence
 
