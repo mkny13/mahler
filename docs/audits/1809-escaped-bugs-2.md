@@ -1,0 +1,48 @@
+# Escaped-bug evidence inventory, batch 2 — incomplete
+
+Audit: mkny13/mahler#1809. Inventory task: mkny13/mahler#1810.
+
+## Evidence status
+
+The admitted task specifies **27 expected issues**, with the exact bounds
+`2026-11-20T17:32:42Z < closedAt <= 2026-11-21T17:01:28Z`.
+This is an expected count supplied by the task, not an independently reproduced
+result. **Zero source issues have been inventoried.** No conclusion about escape
+classes, coverage, or absence of gaps can be drawn from this document.
+
+The run prompt supplies no qualifying issue numbers, source bodies, attributed
+comments, closing relationships, or pagination results. It explicitly restricts
+the build to admitted issue context and prohibits fetching raw issue comments.
+No admitted source-evidence artifact was found in the workspace. Git history
+cannot establish GitHub labels, closedAt timestamps, or comment contents.
+
+The inventory and its acceptance checks remain pending. No GitHub enumeration,
+comment fetch, or link-resolution check was performed. No gate-improvement issues
+were filed. No production code or tests were changed.
+
+## Conductor handoff
+
+Resume with an admitted evidence bundle containing:
+
+1. All pages of the repository's closed-issue enumeration, including pagination
+   metadata and the exact query/variables used. Exclude pull requests, require
+   the `type:bug` label, and apply the strict lower/inclusive upper UTC bounds
+   above to `closedAt`. Include the project's applicable scope label, or an
+   explicit statement that none applies. Do not substitute merge or update times.
+2. The resulting issue numbers, canonical URLs and closedAt timestamps, plus each
+   issue's body and admitted, attributed comments. Preserve whether an analysis
+   section is absent versus unavailable for inspection.
+3. Linked fixing issues/PRs and changed test or CI evidence, including immutable
+   revisions and concrete check paths. Guidance alone is not mechanical coverage.
+4. A second execution of the same paginated query and resolution results for
+   every GitHub link cited by the completed inventory.
+
+For each qualifying issue, record body/comment/fix evidence, stated `Escape
+cause`, stated `Check that now catches it`, provisional failure class, and
+mechanical-check evidence. Use `unknown` for absent or unsupported analysis;
+do not turn unknowns into claims that a class is covered or uncovered.
+
+Before completion, compare the document's unique issue numbers and timestamps
+against both query results and require exactly 27 matching entries. Record the
+actual executed query and verification results here. Cross-batch synthesis,
+proposal filing, and gate implementation remain outside this batch.
