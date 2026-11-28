@@ -20,6 +20,16 @@ The inventory and its acceptance checks remain pending. No GitHub enumeration,
 comment fetch, or link-resolution check was performed. No gate-improvement issues
 were filed. No production code or tests were changed.
 
+## Verification checkpoint
+
+The inventory check found zero source issue URLs, not the required 27. The
+recorded query, reproduced result set and link checks are still unavailable.
+`python3 -m unittest discover -s tests` initially failed four unrelated
+synthetic bare-repository tests because the inherited Git configuration set
+`safe.bareRepository=explicit`. The suite passed (4,085 tests, two skipped)
+when the test process alone set `safe.bareRepository=all`; no Git configuration
+file was changed. This does not verify the missing inventory.
+
 ## Conductor handoff
 
 Resume with an admitted evidence bundle containing:
