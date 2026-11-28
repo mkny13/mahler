@@ -123,3 +123,9 @@ with exact set equality. All 53 distinct cited GitHub URLs returned HTTP 200 to
 unauthenticated HEAD requests. Link resolution verifies existence only; it does
 not verify the uninspected body/comment analysis or candidate-fix relationships.
 The evidence limitations above remain outstanding.
+
+Run 15819 repeated the query/table comparison (28 exact unique tuples) and all
+53 GitHub URL HEAD checks successfully. `python3 -m unittest discover -s tests`
+passed: 4,085 tests in 399.321 seconds, with two existing skips. No tests or
+implementation were changed. This verification checkpoint follows the requested
+resume procedure; it does not complete the outstanding source-evidence review.
