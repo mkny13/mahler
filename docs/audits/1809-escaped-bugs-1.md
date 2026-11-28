@@ -114,3 +114,12 @@ These are **candidate** fixes, matched by title or issue number in the local fir
 ## Remaining evidence
 
 The conductor must arrange admitted source evidence before synthesis can establish each issue's stated analysis, relevant fix and concrete check. Until then, neither a missing analysis nor a title-derived class is evidence that a gate exists or that one is missing. This inventory does not make the requested coverage assessment.
+
+## Resumed verification (2026-11-28)
+
+Re-executed the Python selection query above and compared its `(number, URL,
+closedAt)` tuples against the qualifying-issues table: exactly 28 unique results,
+with exact set equality. All 53 distinct cited GitHub URLs returned HTTP 200 to
+unauthenticated HEAD requests. Link resolution verifies existence only; it does
+not verify the uninspected body/comment analysis or candidate-fix relationships.
+The evidence limitations above remain outstanding.
