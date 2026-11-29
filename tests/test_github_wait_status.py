@@ -200,3 +200,37 @@ class WaitStatusTests(unittest.TestCase):
         self.now += timedelta(minutes=1)
         status.reconcile(self.ctx, 'p')
         self.assertIn('resolved', self.body())
+
+    def test_tick_orders_publication_after_flush_before_labels(self):
+        from mahler import scheduler
+        from unittest.mock import patch
+        self.ctx.cfg = {}
+        self.ctx.lines = []
+        self.ctx.capacity = Mock()
+        events = []
+        self.ctx.capacity.flush.side_effect = lambda: events.append('flush')
+        def run(ctx, name, action, **kwargs):
+            if name.startswith('github_wait_status:') or name.startswith('mirror_labels:'):
+                action()
+            else:
+                events.append(name)
+        with patch.object(scheduler.config, 'enabled_projects', return_value=[{'name': 'p'}]), \
+             patch.object(scheduler, '_project_ok', return_value=True), \
+             patch.object(scheduler, 'run_pass', side_effect=run), \
+             patch.object(scheduler, 'record_holds', side_effect=lambda ctx: events.append('holds')), \
+             patch.object(status, 'reconcile', side_effect=lambda ctx, p: events.append('publish')), \
+             patch.object(scheduler, 'mirror_labels', side_effect=lambda ctx, p: events.append('labels')):
+            scheduler.tick(self.ctx)
+        self.assertLess(events.index('holds'), events.index('publish'))
+        self.assertLess(events.index('ship'), events.index('flush'))
+        self.assertLess(events.index('flush'), events.index('publish'))
+        self.assertLess(events.index('publish'), events.index('labels'))
+
+    def test_short_following_episode_does_not_resolve_old_comment_again(self):
+        self.publish()
+        self.kind = 'global_slots'
+        self.tick(15)
+        self.gh.comment_edit.assert_called_once()
+        self.kind = None
+        self.tick(15)
+        self.gh.comment_edit.assert_called_once()

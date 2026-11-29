@@ -124,10 +124,11 @@ def _project(ctx, project):
             wait = current.get(n)
             reason = wait[0] if wait else None
             if record.get('reason') and record['reason'] != reason:
-                if record.get('body'):
+                if record.get('published'):
                     record.setdefault('resolved_at', iso(now))
                     _publish(ctx, project, n, record, PREFIX + 'Mahler wait resolved at '
                              + _utc(record['resolved_at']) + '.')
+                record.pop('published', None)
                 record.pop('reason', None)
                 record.pop('since', None)
                 record.pop('resolved_at', None)
@@ -141,6 +142,7 @@ def _project(ctx, project):
                               ' Expected capacity recovery: ') + _utc(when) + '.' if when else ''
                     _publish(ctx, project, n, record, PREFIX + wait[1] + suffix
                              + ' Mahler checks again automatically.')
+                    record['published'] = True
             elif not record.get('reason'):
                 # Keep the comment identity for reuse, but no active episode.
                 if not record.get('body'):
