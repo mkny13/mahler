@@ -192,12 +192,18 @@ class StatusCliTests(unittest.TestCase):
                 self.led.set_kv("ci:proj#1:123", json.dumps({"state": "green", "sha": "new"}))
                 self.led.set_kv("review:proj#1", json.dumps({"verdict": "fail", "sha": "old", "pr": 123}))
                 self.led.set_kv("reviewfix-status:proj#1", json.dumps({"state": "running"}))
-            for retry_at, expected in (
-                    (iso(retry), f"retry around {retry.astimezone():%b %d %H:%M %Z}"),
-                    (None, "retry time unknown; will re-check")):
-                with self.subTest(role=role, retry_at=retry_at):
+            for retry_at, recovery_at, expected in (
+                    (iso(retry), iso(retry + timedelta(hours=1)),
+                     f"retry around {retry.astimezone():%b %d %H:%M %Z}"),
+                    (None, None, "retry time unknown; will re-check"),
+                    (None, iso(retry), f"next {role} back around {retry.astimezone():%b %d %H:%M %Z}"),
+                    (None, "invalid", "retry time unknown; will re-check"),
+                    (None, iso(self.led.now() - timedelta(minutes=1)),
+                     f"next {role} recovery estimate elapsed; will re-check")):
+                with self.subTest(role=role, retry_at=retry_at, recovery_at=recovery_at):
                     self.led.set_kv(f"{key}:proj#1", json.dumps({
-                        "state": "capacity_wait", "retry_at": retry_at}))
+                        "state": "capacity_wait", "retry_at": retry_at,
+                        "recovery_at": recovery_at}))
                     buf = io.StringIO()
                     with patch("sys.stdout", buf):
                         cli.cmd_status(SimpleNamespace(json=False, project=None), self.cfg, self.led)

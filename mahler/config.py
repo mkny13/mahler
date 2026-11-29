@@ -182,6 +182,7 @@ DEFAULTS = {
         "review_context": ("Personal project: a single user owns and controls all devices "
                            "and upgrades them together."),
         "review_green_rounds": 2,      # inclusive convergence threshold per PR
+        "review_stall_hours": 2,       # sustained project stall before soft-quota fallback/ping
         "capacity_wait_max_hours": 24,  # unknown recovery backstop for review/fix capacity
         "wait_escalate_hours": 72,     # conductor-side wait -> needs-you backstop (D52)
         "verify_timeout_minutes": 60,  # CI pending longer than this -> needs-you (mahler#18)
@@ -878,6 +879,7 @@ def load(path=None):
         with open(path, "rb") as fh:
             user = tomllib.load(fh)
     cfg = resolve_platforms(_merge(DEFAULTS, user))
+    validate_review_stall_hours(cfg)
     validate_accounts(cfg)
     validate_post_merge(cfg)
     validate_github_app(cfg)
@@ -889,6 +891,16 @@ def load(path=None):
     for name, project in cfg["projects"].items():
         project["maintenance"] = maintenance_policy(cfg, name)
     return cfg
+
+
+def validate_review_stall_hours(cfg):
+    """Validate the per-project review/fix capacity-stall threshold."""
+    for scope, value in [("defaults", cfg.get("defaults", {}).get("review_stall_hours"))] + [
+            (f"project {name!r}", project_policy(cfg, name).get("review_stall_hours"))
+            for name in cfg.get("projects", {})]:
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or value <= 0):
+            raise ValueError(f"{scope}: review_stall_hours must be finite and strictly positive")
 
 
 ATLAS_PHASES = ("idea", "prototype", "onboarded", "building", "steady")

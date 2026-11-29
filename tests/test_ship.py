@@ -17,7 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from mahler import cli, config, finalize, gh as gh_module, platforms, router, runner, scheduler, ship, sync, waits
+from mahler import cli, config, finalize, gh as gh_module, platforms, review_stall, router, runner, scheduler, ship, sync, tick, waits
 from mahler.ledger import CONDUCTOR, Ledger, iso, parse
 
 NOW = datetime(2026, 9, 12, 12, 0, tzinfo=timezone.utc)
@@ -186,6 +186,171 @@ class ShipTests(unittest.TestCase):
                 mock.patch.object(self.ctx, "ping") as ping:
             ship.ship(self.ctx, [{"name": "x"}])
         return ping
+
+    def queue_behind_verifying_item(self, ctx=None):
+        ctx = ctx or self.ctx
+        ctx.holds = []
+        with mock.patch.object(platforms, "available", return_value=True):
+            tick.schedule(ctx, list(config.enabled_projects(ctx.cfg)))
+        scheduler.record_holds(ctx)
+        ctx.capacity.flush()
+
+    def prepare_review_stall(self, route, *, soft=False, auth=False):
+        now = [NOW]
+        self.led.now = lambda: now[0]
+        self.cfg["projects"]["x"].update(enabled=True, max_parallel=1, hot_hold=False)
+        self.cfg["routing"]["review"] = [route]
+        self.led.upsert_item("x", 5, state="verifying", pr=88, labels='["size:m"]')
+        self.led.upsert_item("x", 6, state="ready")
+        self.led.set_kv("ci:x#5:88", json.dumps({"state": "green", "sha": self.gh.head_sha}))
+        reset = iso(NOW + timedelta(hours=6))
+        if soft:
+            for window in ("5h", "weekly"):
+                self.led.record_usage(route, window, 86, reset)
+        if auth:
+            self.led.record_usage(route, "hold", 100, reset)
+            self.led.set_kv(f"hold_reason:{route}", "auth")
+        self.queue_behind_verifying_item()
+        ship._capacity_wait(self.ctx, "x", self.item(), "review-wait:x#5",
+                            self.gh.head_sha, "fixture review capacity wait", "review",
+                            ([route], NOW + timedelta(hours=6), NOW + timedelta(hours=6)))
+        review_stall.refresh(self.ctx, "x")
+        return now
+
+    def prepare_fix_stall(self, trigger):
+        now = self.prepare_review_stall("agy-claude", soft=True)
+        self.cfg["routing"]["build"] = ["agy-claude"]
+        if trigger == "review":
+            self.led.set_kv("ci:x#5:88", json.dumps({
+                "state": "green", "sha": self.gh.head_sha}))
+            self.led.set_kv("review:x#5", json.dumps({
+                "sha": self.gh.head_sha, "verdict": "fail", "pr": 88}))
+            cycle = f"reviewfix:x#5:88:{self.gh.head_sha}"
+        else:
+            self.led.set_kv("ci:x#5:88", json.dumps({
+                "state": "red", "sha": self.gh.head_sha}))
+            cycle = f"red:x#5:88:{self.gh.head_sha}"
+        self.led.set_kv("review-wait:x#5", None)
+        ship._capacity_wait(self.ctx, "x", self.item(), "reviewfix-status:x#5",
+                            cycle, "fixture fix capacity wait", "fix",
+                            (["agy-claude"], NOW + timedelta(hours=6),
+                             NOW + timedelta(hours=6)))
+        review_stall.refresh(self.ctx, "x")
+        now[0] += timedelta(hours=2)
+        for window in ("5h", "weekly"):
+            self.led.record_usage("agy-claude", window, 86,
+                                  iso(now[0] + timedelta(hours=6)))
+        self.queue_behind_verifying_item()
+        review_stall.refresh(self.ctx, "x")
+        return now
+
+    def test_project_stall_soft_fallback_runs_only_after_continuous_threshold(self):
+        now = self.prepare_review_stall("agy-claude", soft=True)
+        with mock.patch.object(self.ctx, "ping") as ping, \
+                mock.patch.object(ship, "start", return_value=True) as start:
+            now[0] += timedelta(hours=1)
+            for window in ("5h", "weekly"):
+                self.led.record_usage("agy-claude", window, 86,
+                                      iso(now[0] + timedelta(hours=6)))
+            self.queue_behind_verifying_item()
+            review_stall.refresh(self.ctx, "x")
+            ship._start_review_run(self.ctx, "x", self.item(), 88,
+                                   self.gh.pr_view(88), self.gh.head_sha)
+            start.assert_not_called()
+            ping.assert_not_called()
+
+            now[0] += timedelta(hours=1)
+            for window in ("5h", "weekly"):
+                self.led.record_usage("agy-claude", window, 86,
+                                      iso(now[0] + timedelta(hours=6)))
+            self.queue_behind_verifying_item()
+            review_stall.refresh(self.ctx, "x")
+            ship._start_review_run(self.ctx, "x", self.item(), 88,
+                                   self.gh.pr_view(88), self.gh.head_sha)
+        start.assert_called_once()
+        self.assertEqual(start.call_args.args[4], "agy-claude")
+        ping.assert_not_called()
+        events = self.led.q("SELECT detail FROM events WHERE kind='review_stall_escalation'")
+        self.assertEqual(len(events), 1)
+        event = json.loads(events[0]["detail"])
+        self.assertEqual((event["role"], event["platform"], event["reason"].startswith(
+            "project review/fix stall exceeded")), ("review", "agy-claude", True))
+
+    def test_project_stall_notifies_once_after_supported_auth_diagnostic(self):
+        now = self.prepare_review_stall("kilo", auth=True)
+        now[0] += timedelta(hours=2)
+        self.queue_behind_verifying_item()
+        review_stall.refresh(self.ctx, "x")
+        ping = mock.Mock()
+        self.ctx.ping = ping
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh):
+            ship._start_review_run(self.ctx, "x", self.item(), 88,
+                                   self.gh.pr_view(88), self.gh.head_sha)
+        ping.assert_called_once()
+        body = ping.call_args.args[1]
+        for expected in ("PR #88", "review", "#6", "kilo", "kilo auth",
+                         "Capacity recovery estimate"):
+            self.assertIn(expected, body)
+        self.assertIn("Project stalled", ping.call_args.args[0])
+
+        restarted = scheduler.Ctx(self.cfg, self.led)
+        restarted.ping = ping
+        self.queue_behind_verifying_item(restarted)
+        with mock.patch.object(restarted, "gh", return_value=self.gh):
+            ship._start_review_run(restarted, "x", self.item(), 88,
+                                   self.gh.pr_view(88), self.gh.head_sha)
+        ping.assert_called_once()
+
+    def test_project_stall_ping_failure_is_reported_and_retried(self):
+        now = self.prepare_review_stall("kilo", auth=True)
+        now[0] += timedelta(hours=2)
+        self.queue_behind_verifying_item()
+        review_stall.refresh(self.ctx, "x")
+        broken = mock.Mock(side_effect=RuntimeError("notification offline"))
+        self.ctx.ping = broken
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh):
+            ship._start_review_run(self.ctx, "x", self.item(), 88,
+                                   self.gh.pr_view(88), self.gh.head_sha)
+        broken.assert_called_once()
+        self.assertFalse(review_stall.episode(self.ctx, "x")["pinged"])
+        self.assertTrue(any("project-stall notification failed" in line
+                            for line in self.ctx.lines))
+        recovered = mock.Mock()
+        self.ctx.ping = recovered
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh):
+            ship._start_review_run(self.ctx, "x", self.item(), 88,
+                                   self.gh.pr_view(88), self.gh.head_sha)
+        recovered.assert_called_once()
+
+    def test_project_stall_soft_fallback_covers_review_triggered_fix(self):
+        self.prepare_fix_stall("review")
+        self.ctx.ping = mock.Mock()
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                mock.patch.object(ship, "start", return_value=True) as start:
+            ship._review_triggered_fix(
+                self.ctx, "x", self.item(), 88, self.gh.pr_view(88),
+                "src/example.py: blocking finding")
+        start.assert_called_once()
+        self.assertEqual((start.call_args.args[3], start.call_args.args[4]),
+                         ("fix", "agy-claude"))
+        event = self.led.q(
+            "SELECT detail FROM events WHERE kind='review_stall_escalation'")
+        self.assertEqual(len(event), 1)
+        self.assertEqual(json.loads(event[0]["detail"])["role"], "fix")
+
+    def test_project_stall_soft_fallback_covers_red_ci_fix(self):
+        self.prepare_fix_stall("ci")
+        self.ctx.ping = mock.Mock()
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                mock.patch.object(ship, "start", return_value=True) as start:
+            ship._red_ci(self.ctx, "x", self.item(), 88, self.gh.pr_view(88))
+        start.assert_called_once()
+        self.assertEqual((start.call_args.args[3], start.call_args.args[4]),
+                         ("fix", "agy-claude"))
+        event = self.led.q(
+            "SELECT detail FROM events WHERE kind='review_stall_escalation'")
+        self.assertEqual(len(event), 1)
+        self.assertEqual(json.loads(event[0]["detail"])["role"], "fix")
 
     def test_ci_blocker_holds_without_timeout_then_resumes(self):
         self.led.upsert_item("x", 5, pr=88)

@@ -42,6 +42,8 @@ routing_mode = "list"
 review_green_rounds = 2
 # Operating context for independent reviews; inherited by every project.
 review_context = "Personal project: a single user owns and controls all devices and upgrades them together."
+# Sustained review/fix capacity wait blocking all project build slots before escalation or ping.
+review_stall_hours = 2
 # Desktop gate (D40): GUI-driving commands run only when the mini's keyboard/mouse have
 # been idle this many minutes. Positive number; per-project override allowed.
 gui_idle_minutes = 15
@@ -117,6 +119,7 @@ dependency_prs_daily_cap = 3 # successful adoptions per local calendar day
 # Override for shared apps, or set review_context = "" to clear inherited assumptions.
 # review_context = "Multiple users upgrade their devices independently."
 # review_green_rounds = 3        # optional per-project override
+# review_stall_hours = 4         # project-specific stall threshold; finite and > 0
 # github_app_installation_id = 98765  # explicit App opt-in/override for any account
 # github_provider = "work"       # explicit GitHub provider selection (defaults to personal/default App)
 # require_scoped_identity = true # fail closed if no approved scoped provider is available (D47 / #1145)

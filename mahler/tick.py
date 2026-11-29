@@ -10,7 +10,7 @@ import re
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
-from . import capacity, ci_blockers, cline_free, config, model_availability, launch_health, platforms, presence, prompt, router, runner, waits
+from . import capacity, ci_blockers, cline_free, config, model_availability, launch_health, platforms, presence, prompt, review_stall, router, runner, waits
 from .gh import GHError, dependency_target
 from .ledger import CONDUCTOR, iso, parse, row_get
 from .usage import compute_burst
@@ -542,7 +542,7 @@ def _init_schedule_state(ctx, projects):
     # a finished build keeps its project's build slot until it merges (D19)
     in_flight = {}
     for p in projects:
-        verifying = led.items(p["name"], ["verifying"])
+        verifying = review_stall.verifying_items(led, p["name"])
         in_flight[p["name"]] = len(verifying)
         # ...and from verifying items too: a merged-but-unverified change
         # still holds its area against a race with a moving base (D19).

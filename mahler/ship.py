@@ -11,7 +11,7 @@ import json
 import re
 from datetime import timedelta
 
-from . import redact, waits, dependency_vetting, capacity, ci_blockers, config, failures, no_change, platforms, review, router, runner, screenshot_delivery, screenshots
+from . import redact, waits, dependency_vetting, capacity, ci_blockers, config, failures, no_change, platforms, review, review_stall, router, runner, screenshot_delivery, screenshots
 from .finalize import CAPACITY_STOPS, retry_or_fail
 from . import gh as gh_module
 from .gh import GHError, checks_state, failing_checks, needs_human_of, non_required_failures, pr_body, pr_summary_of
@@ -913,6 +913,10 @@ def _ship_project(ctx, project):
         # One conductor serializes merge requests; next tick rechecks base freshness.
         if ctx.merge_requested:
             break
+    try:
+        review_stall.refresh(ctx, project)
+    except Exception as e:                      # noqa: BLE001 — diagnostics never stop shipping
+        ctx.say(f"{project}: review-stall tracking failed — {e}")
 
 
 def _ship_lease(ctx, project, item):
@@ -2054,41 +2058,66 @@ def _start_review_run(ctx, project, item, pr, view, sha):
         cfg, led, pol, "review", pin, busy, size=size, min_tier=tier,
         burst_lines=ctx.burst_lines, exclude=exclude)
     full = len(active) >= cfg["concurrency"]["total"]
+    previous = _kv_json(led, f"reviewdone:{project}#{n}:{pr}:{sha}").get("reviewer")
+    platform, reasons, stall_escalation = None, [], None
+    due = _stall_due(ctx, project, item, "review")
+    if due and not full:
+        platform, reasons = router.pick_for_project(
+            cfg, led, pol, "review", pin, busy, size=size, min_tier=tier,
+            scorecard_rows=getattr(ctx, "scorecard_rows", None), burst_lines=ctx.burst_lines,
+            exclude=exclude | ({previous} if previous else set()))
+        if not platform and previous:
+            platform, reasons = router.pick_for_project(
+                cfg, led, pol, "review", pin, busy, size=size, min_tier=tier,
+                scorecard_rows=getattr(ctx, "scorecard_rows", None),
+                burst_lines=ctx.burst_lines, exclude=exclude)
+        if not platform:
+            platform, reasons, stall_escalation = _stall_soft_candidate(
+                ctx, project, item, "review", pin, busy, size, tier,
+                exclude | ({previous} if previous else set()))
+            if not platform and previous:
+                platform, reasons, stall_escalation = _stall_soft_candidate(
+                    ctx, project, item, "review", pin, busy, size, tier, exclude)
     if pin_wait and pin and not router.preferred_for_project(
             cfg, led, pol, "review", "claude", busy=busy, size=size,
             burst_lines=ctx.burst_lines, exclude=exclude):
-        deadline = parse(pin_wait["at"]) + REVIEW_PIN_WAIT
-        recovery = min(capacity[1], deadline) if capacity[1] else deadline
-        retry = min(capacity[2], deadline) if capacity[2] else None
-        # Missing/unknown Claude is still a bounded preference, not an owner gate.
-        _capacity_wait(ctx, project, item, wait_key, sha, pin_wait["reason"],
-                       "review", (["claude"], recovery, retry))
-        return
-    if full or not capacity[0] or capacity[2]:
+        if platform:
+            pass
+        else:
+            deadline = parse(pin_wait["at"]) + REVIEW_PIN_WAIT
+            recovery = min(capacity[1], deadline) if capacity[1] else deadline
+            retry = min(capacity[2], deadline) if capacity[2] else None
+            _capacity_wait(ctx, project, item, wait_key, sha, pin_wait["reason"],
+                           "review", (["claude"], recovery, retry))
+            _stall_ping(ctx, project, item, "review", reasons)
+            return
+    if not platform and (full or not capacity[0] or capacity[2]):
         _capacity_wait(ctx, project, item, wait_key, sha,
                        "every run slot is busy" if full else "no eligible platform for review",
                        "review", (capacity[0], None, None) if full else capacity, tier)
         if not full:
             _review_wait_followup(ctx, project, item, wait_key, ping_key, pol, pin, busy,
                                   size, tier, exclude, sha, pr)
+        _stall_ping(ctx, project, item, "review", reasons)
         return
     # Prefer another reviewer for a metadata-only fix, but never turn that
     # preference into a capacity wait or weaken builder/slot independence.
-    previous = _kv_json(led, f"reviewdone:{project}#{n}:{pr}:{sha}").get("reviewer")
-    platform, reasons = router.pick_for_project(
-        cfg, led, pol, "review", pin, busy, size=size, min_tier=tier,
-        scorecard_rows=getattr(ctx, "scorecard_rows", None), burst_lines=ctx.burst_lines,
-        exclude=exclude | ({previous} if previous else set()))
-    if not platform and previous:
+    if not platform:
         platform, reasons = router.pick_for_project(
             cfg, led, pol, "review", pin, busy, size=size, min_tier=tier,
-            scorecard_rows=getattr(ctx, "scorecard_rows", None),
-            burst_lines=ctx.burst_lines, exclude=exclude)
+            scorecard_rows=getattr(ctx, "scorecard_rows", None), burst_lines=ctx.burst_lines,
+            exclude=exclude | ({previous} if previous else set()))
+        if not platform and previous:
+            platform, reasons = router.pick_for_project(
+                cfg, led, pol, "review", pin, busy, size=size, min_tier=tier,
+                scorecard_rows=getattr(ctx, "scorecard_rows", None),
+                burst_lines=ctx.burst_lines, exclude=exclude)
     if not platform:
         detail = "; ".join(reasons) or "no eligible platform for review"
         _capacity_wait(ctx, project, item, wait_key, sha, detail, "review", capacity, tier)
         _review_wait_followup(ctx, project, item, wait_key, ping_key, pol, pin, busy,
                               size, tier, exclude, sha, pr, reasons)
+        _stall_ping(ctx, project, item, "review", reasons)
         return
     conductor = led.lease(project, n)
     handoff_from = ((CONDUCTOR, conductor["epoch"])
@@ -2108,9 +2137,14 @@ def _start_review_run(ctx, project, item, pr, view, sha):
                     "reviewer": platform,
                 }))
                 led.set_kv(evidence_key, "1")
+        if stall_escalation:
+            _stall_escalation_event(ctx, project, item, "review", platform,
+                                    *stall_escalation)
         led.set_kv(pin_key, "")
         led.set_kv(wait_key, "")
         led.set_kv(ping_key, "")
+    elif stall_escalation:
+        _stall_ping(ctx, project, item, "review", reasons)
 
 
 def _review_wait_followup(ctx, project, item, wait_key, ping_key, pol, pin, busy,
@@ -2132,6 +2166,8 @@ def _review_wait_followup(ctx, project, item, wait_key, ping_key, pol, pin, busy
         stale = []
     if wait.get("stale") != stale:
         led.set_kv(wait_key, json.dumps({**wait, "stale": stale}))
+    if review_stall.current(ctx, project):
+        return
     if (led.get_kv(ping_key)
             or led.now() - parse(wait["at"]) < REVIEW_STALL_PING):
         return
@@ -2164,10 +2200,13 @@ def _capacity_wait(ctx, project, item, status_key, cycle, reason, role,
     eligible, recovery, retry = capacity
     state = "capacity_wait" if eligible else "missing_tier"
     hours = ctx.policy(project).get("capacity_wait_max_hours", 24)
+    pr = row_get(item, "pr")
+    ci = _kv_json(led, f"ci:{project}#{n}:{pr}") if pr else {}
     if eligible and recovery is None and led.now() - parse(at) >= timedelta(hours=hours):
         state = "capacity_wait_expired"
     led.set_kv(status_key, json.dumps({
         "state": state, "sha": cycle, "at": at, "reason": reason,
+        "role": role, "pr": pr, "head": ci.get("sha"),
         "tier": required_tier, "retry_at": iso(retry) if retry else None,
         "recovery_at": iso(recovery) if recovery else None,
     }))
@@ -2181,6 +2220,98 @@ def _capacity_wait(ctx, project, item, status_key, cycle, reason, role,
            f"{role.capitalize()} capacity wait exceeded {hours} hours with no known recovery "
            f"for PR #{item['pr']}: {reason}")
     waits.hold(led, project, n, "capacity", why, resume="verifying", wake={"role": role})
+
+
+def _stall_due(ctx, project, item, role):
+    evidence = review_stall.current(ctx, project)
+    saved = review_stall.episode(ctx, project)
+    if (not evidence or not saved or evidence["number"] != item["number"]
+            or evidence["role"] != role):
+        return None
+    try:
+        elapsed = ctx.led.now() - parse(saved["since"])
+    except (TypeError, ValueError):
+        return None
+    if elapsed < timedelta(hours=ctx.policy(project).get("review_stall_hours", 2)):
+        return None
+    return evidence, saved, elapsed
+
+
+def _stall_soft_candidate(ctx, project, item, role, pin, busy, size, min_tier,
+                          exclude=()):
+    due = _stall_due(ctx, project, item, role)
+    if not due or ctx.dry_run:
+        return None, [], None
+    evidence, saved, elapsed = due
+    platform, reasons = router.pick_for_project(
+        ctx.cfg, ctx.led, ctx.policy(project), role, pin, busy, size=size,
+        min_tier=min_tier, exclude=exclude, burst_lines=ctx.burst_lines,
+        scorecard_rows=getattr(ctx, "scorecard_rows", None), item=item,
+        allow_soft_quota=True)
+    return ((platform, reasons, (evidence, saved, elapsed)) if platform
+            else (None, reasons, None))
+
+
+def _stall_escalation_event(ctx, project, item, role, platform, evidence, saved, elapsed):
+    ctx.led.event("review_stall_escalation", project, item["number"], json.dumps({
+        "role": role, "pr": evidence["pr"], "head": evidence["head"],
+        "platform": platform,
+        "episode_since": saved["since"],
+        "reason": "project review/fix stall exceeded "
+        f"{ctx.policy(project).get('review_stall_hours', 2)} hours",
+        "elapsed_seconds": int(elapsed.total_seconds()),
+        "blocked_build_numbers": evidence["build_numbers"],
+    }))
+
+
+def _stall_unblock(reasons, recovery_at, now):
+    for reason in reasons:
+        match = re.search(r"login expired: run `([^`]+)`", reason)
+        if match:
+            return f"run `{match.group(1)}` to restore that supported login"
+    recovery = router._ts(recovery_at)
+    if recovery and recovery > now:
+        return ("wait for the earliest known capacity recovery around "
+                f"{recovery.astimezone():%b %d %H:%M %Z}")
+    return "no known recovery or supported no-cost login action"
+
+
+def _stall_ping(ctx, project, item, role, reasons=None):
+    due = _stall_due(ctx, project, item, role)
+    if not due or ctx.dry_run:
+        return
+    evidence, saved, elapsed = due
+    if saved.get("pinged"):
+        return
+    if reasons is None:
+        try:
+            _, reasons = router.pick_for_project(
+                ctx.cfg, ctx.led, ctx.policy(project), role, busy=busy_platforms(
+                    ctx.cfg, ctx.led.active_runs()), burst_lines=ctx.burst_lines)
+        except Exception as exc:                  # noqa: BLE001 — diagnostics are advisory
+            ctx.say(f"{project}#{item['number']}: stall diagnostics failed — {exc}")
+            reasons = []
+    blockers = "; ".join(reasons) or evidence.get("reason") or "no eligible route"
+    queue = ", ".join(f"#{number}" for number in evidence["build_numbers"])
+    unblock = _stall_unblock(reasons, evidence.get("recovery_at"), ctx.led.now())
+    message = (f"{project} #{item['number']} is waiting for {role} on PR "
+               f"#{evidence['pr']} ({evidence['head'][:8]}). Build items blocked by "
+               f"the in-flight gate: {queue}. Platform blockers: {blockers}. "
+               f"Cheapest actionable unblock: {unblock}.")
+    if evidence.get("recovery_at"):
+        message += f" Capacity recovery estimate: {evidence['recovery_at']}."
+    else:
+        message += " No capacity recovery estimate is known."
+    minutes = int(elapsed.total_seconds() // 60)
+    try:
+        ctx.ping(f"Project stalled — {project} #{item['number']}",
+                 f"No build slot has opened for {minutes} minutes. {message}",
+                 project, item["number"], priority="high", tags="warning,hourglass")
+    except Exception as exc:                    # noqa: BLE001 — other projects still proceed
+        ctx.say(f"{project}#{item['number']}: project-stall notification failed — {exc}")
+        return
+    saved["pinged"] = True
+    ctx.led.set_kv(review_stall.EPISODE_KEY + project, json.dumps(saved))
 
 
 def _observe_wait(ctx, project, item, role, required_tier):
@@ -2652,22 +2783,34 @@ def _review_triggered_fix(ctx, project, item, pr, view, findings, *, base_confli
 
     active = led.active_runs()
     effective_min_tier = max(cur_tier, router.risk_min_tier(row_get(item, "title", "")))
-    if len(active) >= cfg["concurrency"]["total"]:
-        ctx.say(f"{project}#{n}: PR #{pr} — review failed, but every run slot is busy; "
-                "the fix waits for the next tick")
-        _fix_wait(ctx, project, item, key, "every run slot is busy",
-                  required_tier=effective_min_tier)
-        return
     busy = busy_platforms(cfg, active)
     real_size = size
     if size == "l":
         size = "m"
     if effective_min_tier >= 2 and size == "s":
         size = "m"
+    if len(active) >= cfg["concurrency"]["total"]:
+        ctx.say(f"{project}#{n}: PR #{pr} — review failed, but every run slot is busy; "
+                "the fix waits for the next tick")
+        due = _stall_due(ctx, project, item, "fix")
+        reasons = []
+        if due:
+            _, reasons = router.pick_for_project(
+                cfg, led, pol, "fix", item["pin"], busy, size=size,
+                min_tier=effective_min_tier, burst_lines=ctx.burst_lines, item=item)
+            _, soft_reasons, _ = _stall_soft_candidate(
+                ctx, project, item, "fix", item["pin"], busy, size,
+                effective_min_tier)
+            reasons = soft_reasons or reasons
+        _fix_wait(ctx, project, item, key, "every run slot is busy",
+                  required_tier=effective_min_tier)
+        _stall_ping(ctx, project, item, "fix", reasons)
+        return
     capacity = router.capacity_recovery(
         cfg, led, pol, "fix", item["pin"], busy, size=size,
         min_tier=effective_min_tier, burst_lines=ctx.burst_lines)
     source = _resume_source(ctx, project, item, head, key, busy, size, effective_min_tier)
+    stall_escalation = None
     platform = source["platform"] if source else router.explore_for_project(
         cfg, led, pol, item, "fix", busy, size=real_size,
         scorecard_rows=getattr(ctx, "scorecard_rows", None), burst_lines=ctx.burst_lines, min_tier=effective_min_tier)
@@ -2678,18 +2821,23 @@ def _review_triggered_fix(ctx, project, item, pr, view, findings, *, base_confli
         ctx.say(f"{project}#{n}: trying {platform} (fix exploration)")
     elif source is None:
         if not capacity[0] or capacity[2]:
-            _fix_wait(ctx, project, item, key, "no eligible route with capacity",
-                      required_tier=effective_min_tier, capacity=capacity)
-            return
+            if not _stall_due(ctx, project, item, "fix"):
+                _fix_wait(ctx, project, item, key, "no eligible route with capacity",
+                          required_tier=effective_min_tier, capacity=capacity)
+                return
         platform, reasons = router.pick_for_project(
             cfg, led, pol, "fix", item["pin"], busy, size=size,
             scorecard_rows=getattr(ctx, "scorecard_rows", None), burst_lines=ctx.burst_lines, min_tier=effective_min_tier,
             item=item)
+        if not platform and _stall_due(ctx, project, item, "fix"):
+            platform, reasons, stall_escalation = _stall_soft_candidate(
+                ctx, project, item, "fix", item["pin"], busy, size, effective_min_tier)
     if not platform:
         ctx.say(f"{project}#{n}: PR #{pr} — review failed, no platform for a fix run — "
                 f"{'; '.join(reasons)}")
         _fix_wait(ctx, project, item, key, "; ".join(reasons) or "no eligible route",
                   required_tier=effective_min_tier, capacity=capacity)
+        _stall_ping(ctx, project, item, "fix", reasons)
         return
     led.upsert_item(project, n, branch=head)
     conductor = led.lease(project, n)
@@ -2773,6 +2921,11 @@ def _review_triggered_fix(ctx, project, item, pr, view, findings, *, base_confli
                         "reviewed_sha": reviewed_sha,
                         "pr": pr,
                     })
+        if stall_escalation:
+            _stall_escalation_event(ctx, project, item, "fix", platform,
+                                    *stall_escalation)
+    elif stall_escalation:
+        _stall_ping(ctx, project, item, "fix", reasons)
 
 
 def _stale_red_behind_base(ctx, project, item, pr, view, required):
@@ -3077,25 +3230,36 @@ def _red_ci(ctx, project, item, pr, view):
 
     active = led.active_runs()
     effective_min_tier = max(cur_tier, router.risk_min_tier(row_get(item, "title", "")))
-    if len(active) >= cfg["concurrency"]["total"]:
-        ctx.say(f"{project}#{n}: PR #{pr} — CI red, but every run slot is busy; "
-                "the fix waits for the next tick")
-        _fix_wait(ctx, project, item, key, "every run slot is busy",
-                  required_tier=effective_min_tier)
-        return
     busy = busy_platforms(cfg, active)
-    # For fix runs, treat size:l as size:m so a CI fix never needs Opus by size alone (DESIGN D21)
     real_size = size
     if size == "l":
         size = "m"
     if effective_min_tier >= 2 and size == "s":
         size = "m"
+    if len(active) >= cfg["concurrency"]["total"]:
+        ctx.say(f"{project}#{n}: PR #{pr} — CI red, but every run slot is busy; "
+                "the fix waits for the next tick")
+        reasons = []
+        if _stall_due(ctx, project, item, "fix"):
+            _, reasons = router.pick_for_project(
+                cfg, led, pol, "fix", item["pin"], busy, size=size,
+                min_tier=effective_min_tier, burst_lines=ctx.burst_lines, item=item)
+            _, soft_reasons, _ = _stall_soft_candidate(
+                ctx, project, item, "fix", item["pin"], busy, size,
+                effective_min_tier)
+            reasons = soft_reasons or reasons
+        _fix_wait(ctx, project, item, key, "every run slot is busy",
+                  required_tier=effective_min_tier)
+        _stall_ping(ctx, project, item, "fix", reasons)
+        return
+    # For fix runs, treat size:l as size:m so a CI fix never needs Opus by size alone (DESIGN D21)
     # D26: route within the project's declared accounts: fallback order,
     # equal round-robin, or an explicit cross-account priority.
     capacity = router.capacity_recovery(
         cfg, led, pol, "fix", item["pin"], busy, size=size,
         min_tier=effective_min_tier, burst_lines=ctx.burst_lines)
     source = _resume_source(ctx, project, item, head, key, busy, size, effective_min_tier)
+    stall_escalation = None
     platform = source["platform"] if source else router.explore_for_project(
         cfg, led, pol, item, "fix", busy, size=real_size,
         scorecard_rows=getattr(ctx, "scorecard_rows", None), burst_lines=ctx.burst_lines, min_tier=effective_min_tier)
@@ -3106,18 +3270,23 @@ def _red_ci(ctx, project, item, pr, view):
         ctx.say(f"{project}#{n}: trying {platform} (fix exploration)")
     elif source is None:
         if not capacity[0] or capacity[2]:
-            _fix_wait(ctx, project, item, key, "no eligible route with capacity",
-                      required_tier=effective_min_tier, capacity=capacity)
-            return
+            if not _stall_due(ctx, project, item, "fix"):
+                _fix_wait(ctx, project, item, key, "no eligible route with capacity",
+                          required_tier=effective_min_tier, capacity=capacity)
+                return
         platform, reasons = router.pick_for_project(
             cfg, led, pol, "fix", item["pin"], busy, size=size,
             scorecard_rows=getattr(ctx, "scorecard_rows", None), burst_lines=ctx.burst_lines, min_tier=effective_min_tier,
             item=item)
+        if not platform and _stall_due(ctx, project, item, "fix"):
+            platform, reasons, stall_escalation = _stall_soft_candidate(
+                ctx, project, item, "fix", item["pin"], busy, size, effective_min_tier)
     if not platform:
         ctx.say(f"{project}#{n}: PR #{pr} — CI red, no platform for a fix run — "
                 f"{'; '.join(reasons)}")
         _fix_wait(ctx, project, item, key, "; ".join(reasons) or "no eligible route",
                   required_tier=effective_min_tier, capacity=capacity)
+        _stall_ping(ctx, project, item, "fix", reasons)
         return
     led.upsert_item(project, n, branch=head)
     conductor = led.lease(project, n)
@@ -3141,6 +3310,11 @@ def _red_ci(ctx, project, item, pr, view):
                 "before": _kv_json(led, f"{key}:before"),
                 "after": {k: led.item(project, n)[k] for k in ("attempts", "esc_tier", "esc_fails")}}))
         _record_fix_charge(led, project, n, key, _kv_json(led, f"{key}:before"))
+        if stall_escalation:
+            _stall_escalation_event(ctx, project, item, "fix", platform,
+                                    *stall_escalation)
+    elif stall_escalation:
+        _stall_ping(ctx, project, item, "fix", reasons)
 
 
 def repo_wide_red(ctx, project, view):

@@ -1867,6 +1867,19 @@ weekly window stood at 81%, over the 70% soft line, so Claude sat idle until the
 - The burst needs a fresh usage sample with a known reset time. Unknown usage still counts as
   over the line (D8).
 - `[burst]` in the config holds the lead times and lines, and `enabled = false` turns it off.
+- **Review/fix project-stall exception (mahler#1815).** A project may set
+  `review_stall_hours` (default 2; finite and strictly positive) to define how long a
+  current review/fix `capacity_wait` must continuously occupy all `max_parallel` verifying
+  slots while the scheduler has a ready build held by its in-flight gate. After that interval,
+  the conductor tries ordinary review/fix routing first, then may admit a fresh, measured
+  quota state at or above its soft line but strictly below its effective hard line. Only that
+  narrow fallback may spend reserved soft quota to restore a stalled project; the ordinary
+  route order and D33 measured ranking still apply. Account, route, pin, approval, role,
+  tier/size, peak/presence, busy-slot, project/model/auth hold, stale/unknown-usage,
+  no-credit, hard-limit, and D11 reviewer-independence gates remain enforced. Runtime hard
+  stops remain in force. If no launch succeeds, one actionable notification is sent per
+  continuous project-stall episode. This is not a general quota escalation or a change to
+  build, sort, or plan routing.
 
 ### D24 — One canonical lease table for a project shared across machines
 
@@ -2260,6 +2273,10 @@ Decided 2026-09-23 (your call). Amends D8's fixed build order, D21's "planning w
 - **Good enough** means at least 8 attempts at that role and size, and the lower end of an 80% Wilson interval on first-attempt success at or above the bar: build/fix 70%, sort 80%, plan 75%. Among good-enough variants, the router takes the lowest cost per success that has headroom. Unproven and below-bar variants stay eligible as fallbacks, in that order.
 - **Exploration.** A share of eligible items (`explore_share`: 15% for build, fix and sort; 5% for plan) goes to the cheapest unproven candidate for that role and size, until it has 8 attempts. Items that match the risk keywords (`router.risk_min_tier`) never explore. A failed exploration attempt doesn't count against the item's attempt or escalation budget.
 - **Headroom and escalation still rule.** D8's quota lines, D22's peak window, D23's burst and D8 rule 4's tier escalation are unchanged. Measurement only orders the candidates that pass them.
+- D23's review/fix project-stall exception is the only measured-quota admission above a
+  soft line: it is thresholded by `review_stall_hours`, admits only fresh quota below the
+  effective hard line, and retains this decision's free-first route order and measured
+  ranking. It does not change ordinary candidate selection.
 - **Measured routing is opt-in per project** (`routing_mode = "measured"`). The default stays today's list order, but free-first precedence makes measured mode safe to enable for personal projects before every candidate has data.
 - **The scorecard** shows every variant by role and size: attempts, first-attempt success, tokens, cost per attempt, cost per success, minutes, and whether it's dominated (costlier and less successful than another proven variant). It lives in the console and the weekly digest.
 - **Review attribution and precision (mahler#767):** A builder's adverse evidence from a failed review or subsequent fix is disregarded only when the review verdict is explicitly adjudicated as `false`. Durable linkage via `review_fix_trigger` ensures only fixes caused solely by that false verdict are excused; unlinked, CI, or base-conflict fixes remain adverse. Operational counters and run rows are never mutated. Precision over failed review verdicts (`justified / (justified + false)`) is reported separately in `scorecard --review-precision` and does not alter review routing or gates.

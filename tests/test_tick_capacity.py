@@ -5,7 +5,7 @@ import unittest
 from datetime import timedelta
 from unittest import mock
 
-from mahler import capacity, config, platforms, runner, scheduler, ship, tick
+from mahler import capacity, config, platforms, review_stall, runner, scheduler, ship, tick
 from mahler.ledger import Ledger, iso
 from tests.test_schedule import NOW, item, mk_cfg, proj, seed
 
@@ -361,3 +361,82 @@ class CapacityObservationTests(unittest.TestCase):
             scheduler.tick(ctx)
         flush.assert_called_once()
         self.assertIn("ship: pass failed — x", ctx.lines)
+
+
+class ReviewStallPredicateTests(unittest.TestCase):
+    def setUp(self):
+        self.now = [NOW]
+        self.led = Ledger(":memory:", clock=lambda: self.now[0])
+        self.addCleanup(self.led.close)
+        self.ctx = scheduler.Ctx(mk_cfg({"a": proj(max_parallel=1)}), self.led)
+
+    def prepare(self):
+        self.led.upsert_item("a", 1, state="verifying", pr=88)
+        self.led.upsert_item("a", 2, state="ready")
+        self.led.set_kv("ci:a#1:88", json.dumps({"state": "green", "sha": "head"}))
+        self.led.set_kv("review-wait:a#1", json.dumps({
+            "state": "capacity_wait", "role": "review", "pr": 88, "head": "head"}))
+        self.ctx.holds = [{"kind": "slot", "project": "a", "verifying": [1]}]
+        scheduler.record_holds(self.ctx)
+        capacity.of(self.ctx).observe("a", 2, "build", blockers=["in_flight"])
+        self.ctx.capacity.flush()
+
+    def test_requires_current_wait_full_verifying_occupancy_and_scheduler_queue_hold(self):
+        self.prepare()
+        self.assertEqual(review_stall.current(self.ctx, "a")["build_numbers"], [2])
+
+        self.led.set_kv("ci:a#1:88", json.dumps({"state": "green", "sha": "new-head"}))
+        self.assertIsNone(review_stall.current(self.ctx, "a"))
+        self.led.set_kv("ci:a#1:88", json.dumps({"state": "green", "sha": "head"}))
+
+        self.led.create_run(project="a", number=1, role="review", platform="agy-gemini",
+                            epoch=1, status="running")
+        self.assertIsNone(review_stall.current(self.ctx, "a"))
+        self.led.update_run(self.led.active_runs()[0]["id"], status="ended")
+
+        self.ctx.cfg["projects"]["a"]["max_parallel"] = 2
+        self.assertIsNone(review_stall.current(self.ctx, "a"))
+        self.ctx.cfg["projects"]["a"]["max_parallel"] = 1
+        self.led.set_state("a", 2, "done", "queue drained")
+        self.ctx.holds = [{"kind": "slot", "project": "a", "verifying": [1]}]
+        scheduler.record_holds(self.ctx)
+        self.assertIsNone(review_stall.current(self.ctx, "a"))
+        self.ctx.holds = []
+        scheduler.record_holds(self.ctx)
+        self.assertIsNone(review_stall.current(self.ctx, "a"))
+
+    def test_current_scheduler_observation_starts_episode_before_history_flush(self):
+        self.led.upsert_item("a", 1, state="verifying", pr=88)
+        self.led.upsert_item("a", 2, state="ready")
+        self.led.set_kv("ci:a#1:88", json.dumps({"state": "green", "sha": "head"}))
+        self.led.set_kv("review-wait:a#1", json.dumps({
+            "state": "capacity_wait", "role": "review", "pr": 88, "head": "head"}))
+        self.ctx.holds = [{"kind": "slot", "project": "a", "verifying": [1]}]
+        scheduler.record_holds(self.ctx)
+        capacity.of(self.ctx).observe("a", 2, "build", blockers=["in_flight"])
+        self.assertEqual(review_stall.current(self.ctx, "a")["build_numbers"], [2])
+        self.assertEqual(review_stall.refresh(self.ctx, "a")["since"], iso(self.now[0]))
+
+    def test_episode_clock_persists_across_head_change_and_resets_when_stall_ends(self):
+        self.prepare()
+        first = review_stall.refresh(self.ctx, "a")
+        self.now[0] += timedelta(minutes=45)
+        self.led.set_kv("ci:a#1:88", json.dumps({"state": "green", "sha": "head-2"}))
+        self.led.set_kv("review-wait:a#1", json.dumps({
+            "state": "capacity_wait", "role": "review", "pr": 88, "head": "head-2"}))
+        self.ctx.holds = [{"kind": "slot", "project": "a", "verifying": [1]}]
+        scheduler.record_holds(self.ctx)
+        capacity.of(self.ctx).observe("a", 2, "build", blockers=["in_flight"])
+        self.ctx.capacity.flush()
+        second = review_stall.refresh(self.ctx, "a")
+        self.assertEqual(second["since"], first["since"])
+        self.ctx.holds = []
+        scheduler.record_holds(self.ctx)
+        self.assertIsNone(review_stall.refresh(self.ctx, "a"))
+        self.assertIsNone(self.led.get_kv(review_stall.EPISODE_KEY + "a"))
+
+    def test_dry_run_does_not_create_episode_state(self):
+        self.prepare()
+        self.ctx.dry_run = True
+        self.assertIsNone(review_stall.refresh(self.ctx, "a"))
+        self.assertIsNone(self.led.get_kv(review_stall.EPISODE_KEY + "a"))
