@@ -9,7 +9,7 @@ Gustav Mahler was a conductor. This tool conducts: it decides who plays which pa
 
 ---
 
-The decision headings retain their historical IDs through D52. Allocated numbers
+The decision headings retain their historical IDs through D52 and continue below. Allocated numbers
 D32, D37, D38, D42, D48 and D49 have no checked-in decision heading; this record
 does not invent decisions to fill those gaps. Machine observations retain their
 original dates and are not current configuration attestations.
@@ -3283,3 +3283,15 @@ and gave up onto the owner. Those now use a separate `waiting` state (label
   or `ready`. On retry/escalation after a failed attempt for the same role on platform P,
   P is excluded from the next attempt's candidates if another route can serve it,
   falling back to P only when nothing else can.
+
+### D54 — Project-chat decision IDs (mahler#1819)
+
+Project chats never reserve decision IDs. The builder implementing the change
+allocates the next free ID at rebase or implementation time using the project's
+atomic allocator. A chat without access to it leaves an unnumbered placeholder
+or instruction for the builder, rather than guessing or claiming a number.
+
+We reject generic merge-time renumbering: decision headings can have
+repository-specific meaning and syntax, and prose links or cross-file references
+may not be safely found and rewritten. See the
+[project-chat workflow](docs/by-hand.md#working-with-mahler-from-a-project-chat).

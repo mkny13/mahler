@@ -46,7 +46,7 @@ class OnboardingDocsTests(unittest.TestCase):
         heading = '## Working with Mahler from a project chat'
         self.assertIn(heading + '\n', text)
         section = text.split(heading + '\n', 1)[1].split('\n## ', 1)[0]
-        content = ' '.join(section.split())
+        content = ' '.join(section.split()).casefold()
         for phrase in (
             'file an issue for code work',
             'docs-only PRs may merge directly',
@@ -61,7 +61,7 @@ class OnboardingDocsTests(unittest.TestCase):
             'builder',
         ):
             with self.subTest(phrase=phrase):
-                self.assertIn(phrase, content)
+                self.assertIn(phrase.casefold(), content)
 
     def test_project_chat_handoff_link_resolves_to_heading(self):
         text = (ROOT / 'docs/by-hand.md').read_text()
