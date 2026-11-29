@@ -10,6 +10,7 @@ import sys
 import traceback
 import unittest
 import warnings
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -47,6 +48,22 @@ def main(argv=None):
             # Finalize cycles before checking the hook's records and restoring it.
             del suite
             gc.collect()
+
+            if os.path.normpath(args.start_directory) == "tests":
+                with mock.patch.dict(
+                    os.environ,
+                    {"GIT_CONFIG_PARAMETERS": "'safe.bareRepository=explicit'"},
+                ):
+                    regression_suite = unittest.TestLoader().loadTestsFromName(
+                        "tests.test_purge_calendar_profile_history.PurgeHistoryTest"
+                    )
+                    regression_result = unittest.TextTestRunner(
+                        verbosity=1
+                    ).run(regression_suite)
+                    del regression_suite
+                    gc.collect()
+            else:
+                regression_result = None
     finally:
         sys.unraisablehook = previous_hook
 
@@ -54,7 +71,13 @@ def main(argv=None):
         print(report, file=sys.stderr)
     if unraisables:
         print(f"FAILED: {len(unraisables)} unraisable exception(s)", file=sys.stderr)
-    return 0 if result.wasSuccessful() and not unraisables else 1
+    return (
+        0
+        if result.wasSuccessful()
+        and (regression_result is None or regression_result.wasSuccessful())
+        and not unraisables
+        else 1
+    )
 
 
 if __name__ == "__main__":
