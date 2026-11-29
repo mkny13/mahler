@@ -85,7 +85,7 @@ class FinalizeTests(unittest.TestCase):
         until = router._ts(self.led.usage("kilo")[router.HOLD]["resets_at"])
         self.assertGreater(until, NOW + timedelta(days=30))
         self.assertEqual(ping.call_count, 1)
-        self.assertIn("kilo auth", ping.call_args.args[1])
+        self.assertIn("kilo auth login", ping.call_args.args[1])
         self.assertEqual(ping.call_args.kwargs.get("priority"), "high")
         # a second dead run while held does not ping again
         _, ping = self.run_once(number=6)
@@ -96,7 +96,7 @@ class FinalizeTests(unittest.TestCase):
         pconf = self.cfg["platforms"]["kilo"]
         state, detail = router.usage_state(self.led, "kilo", pconf)
         self.assertEqual(state, "blocked")
-        self.assertIn("kilo auth", detail)
+        self.assertIn("kilo auth login", detail)
         self.assertEqual(router.diagnose(self.cfg, self.led, config.project_policy(self.cfg, "x"),
                                          "build")["kilo"][-1], "hold")
 

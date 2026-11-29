@@ -288,7 +288,7 @@ class ShipTests(unittest.TestCase):
                                    self.gh.pr_view(88), self.gh.head_sha)
         ping.assert_called_once()
         body = ping.call_args.args[1]
-        for expected in ("PR #88", "review", "#6", "kilo", "kilo auth",
+        for expected in ("PR #88", "review", "#6", "kilo", "kilo auth login",
                          "Capacity recovery estimate"):
             self.assertIn(expected, body)
         self.assertIn("Project stalled", ping.call_args.args[0])
