@@ -322,6 +322,33 @@ class ShipTests(unittest.TestCase):
                                    self.gh.pr_view(88), self.gh.head_sha)
         recovered.assert_called_once()
 
+    def test_project_stall_retries_failed_notification_transport(self):
+        now = self.prepare_review_stall("kilo", auth=True)
+        self.cfg["ntfy"]["topic"] = "test-topic"
+        now[0] += timedelta(hours=2)
+        self.queue_behind_verifying_item()
+        review_stall.refresh(self.ctx, "x")
+
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                mock.patch("urllib.request.urlopen", side_effect=OSError("offline")) as post:
+            ship._start_review_run(self.ctx, "x", self.item(), 88,
+                                   self.gh.pr_view(88), self.gh.head_sha)
+        post.assert_called_once()
+        self.assertFalse(review_stall.episode(self.ctx, "x")["pinged"])
+        self.assertTrue(any("project-stall notification failed" in line
+                            for line in self.ctx.lines))
+
+        restarted = scheduler.Ctx(self.cfg, self.led)
+        self.queue_behind_verifying_item(restarted)
+        with mock.patch.object(restarted, "gh", return_value=self.gh), \
+                mock.patch("urllib.request.urlopen") as post:
+            ship._start_review_run(restarted, "x", self.item(), 88,
+                                   self.gh.pr_view(88), self.gh.head_sha)
+            self.assertTrue(review_stall.episode(restarted, "x")["pinged"])
+            ship._start_review_run(restarted, "x", self.item(), 88,
+                                   self.gh.pr_view(88), self.gh.head_sha)
+        post.assert_called_once()
+
     def test_project_stall_soft_fallback_covers_review_triggered_fix(self):
         self.prepare_fix_stall("review")
         self.ctx.ping = mock.Mock()

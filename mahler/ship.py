@@ -2304,11 +2304,15 @@ def _stall_ping(ctx, project, item, role, reasons=None):
         message += " No capacity recovery estimate is known."
     minutes = int(elapsed.total_seconds() // 60)
     try:
-        ctx.ping(f"Project stalled — {project} #{item['number']}",
-                 f"No build slot has opened for {minutes} minutes. {message}",
-                 project, item["number"], priority="high", tags="warning,hourglass")
+        sent = ctx.ping(f"Project stalled — {project} #{item['number']}",
+                        f"No build slot has opened for {minutes} minutes. {message}",
+                        project, item["number"], priority="high", tags="warning,hourglass")
     except Exception as exc:                    # noqa: BLE001 — other projects still proceed
         ctx.say(f"{project}#{item['number']}: project-stall notification failed — {exc}")
+        return
+    if not sent:
+        ctx.say(f"{project}#{item['number']}: project-stall notification failed — "
+                "delivery unavailable")
         return
     saved["pinged"] = True
     ctx.led.set_kv(review_stall.EPISODE_KEY + project, json.dumps(saved))

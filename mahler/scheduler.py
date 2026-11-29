@@ -85,12 +85,12 @@ class Ctx:
     def ping(self, title, message="", project=None, number=None, priority="default",
              tags="", console=False):
         if self.dry_run:
-            return
+            return False
         click = self._console_url(project, number) if (console and project) else \
             (self.url(project, number) if project else None)
-        notify.send(self.cfg, title, message,
-                    click=click,
-                    priority=priority, tags=tags)
+        return notify.send(self.cfg, title, message,
+                           click=click,
+                           priority=priority, tags=tags)
 
 
 def take_lock():
