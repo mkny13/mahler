@@ -15,13 +15,25 @@ PROHIBITED = ".calendar-chrome3/"
 SECRET = "synthetic-cookie-value-never-print"
 
 
+def _no_git_config_overrides(env):
+    return {
+        key: value
+        for key, value in env.items()
+        if not (
+            key in {"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"}
+            or key.startswith("GIT_CONFIG_KEY_")
+            or key.startswith("GIT_CONFIG_VALUE_")
+        )
+    }
+
+
 class PurgeHistoryTest(unittest.TestCase):
     def setUp(self):
         self._temp = tempfile.TemporaryDirectory()
         self.root = Path(self._temp.name)
         self.fake_bin = self.root / "bin"
         self.fake_bin.mkdir()
-        self.env = os.environ.copy()
+        self.env = _no_git_config_overrides(os.environ.copy())
         self.env.update(
             {
                 "XDG_CONFIG_HOME": str(self.root / "xdg"),
@@ -40,7 +52,7 @@ class PurgeHistoryTest(unittest.TestCase):
         result = subprocess.run(
             [str(a) for a in args],
             cwd=cwd,
-            env=env or self.env,
+            env=_no_git_config_overrides(env or self.env),
             text=True,
             capture_output=True,
         )
