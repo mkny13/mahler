@@ -14,7 +14,7 @@ import time
 import urllib.request
 from datetime import datetime, timedelta
 
-from . import scorecard
+from . import platforms, scorecard
 
 TTL_MINUTES = 30
 LIST_KEY = "cline:free_models"
@@ -23,6 +23,7 @@ GOOD_KEY = "cline:free_last_good_model"
 REJECTED_KEY = "cline:free_rejected"
 VALIDATED_KEY = "cline:free_validated"
 UNUSABLE_KEY = "cline:free_unusable_until"
+BROKEN_KEY = "cline:broken_install"   # last probe round hit a broken CLI install (mahler#1837)
 UNUSABLE_MINUTES = 10      # after a probe round finds nothing, don't probe again for this long
 PROBE_BUDGET_SECONDS = 100  # total probe time per choose(); the tick watchdog is 300s (mahler#1529)
 
@@ -90,6 +91,12 @@ def unusable_until(led):
     return until if until > led.now() else None
 
 
+def broken_install(led):
+    """Whether the last failed probe round found the Cline CLI install broken
+    rather than no free model working."""
+    return bool(unusable_until(led) and led.get_kv(BROKEN_KEY))
+
+
 def candidates(led, pconf):
     """Free models not rejected, from the cached list. With no list ever read,
     the last known good model, then the configured default."""
@@ -131,6 +138,7 @@ def choose(cfg, led, role="build", size="s", name="cline-free", refresh_list=Fal
         return (order[r["status"]], cps if cps is not None else math.inf, 0)
     validated = _json(led, VALIDATED_KEY, {})
     started = time.monotonic()
+    broken = False
     for model in sorted(pool, key=lambda m: (key(m), pool.index(m))):
         # The published list can stay unchanged while a model starts billing.
         # Validate immediately before every launch; this timestamp is evidence,
@@ -138,6 +146,9 @@ def choose(cfg, led, role="build", size="s", name="cline-free", refresh_list=Fal
         if time.monotonic() - started >= PROBE_BUDGET_SECONDS:
             break
         verdict = probe(pconf, model) if probe else None
+        if verdict == platforms.CLINE_BROKEN_INSTALL:
+            broken = True                  # every model would fail the same way
+            break
         if verdict is False:
             reject(led, model)
         if verdict is not True:
@@ -146,9 +157,11 @@ def choose(cfg, led, role="build", size="s", name="cline-free", refresh_list=Fal
         led.set_kv(VALIDATED_KEY, json.dumps(validated))
         led.set_kv(GOOD_KEY, model)
         led.set_kv(UNUSABLE_KEY, None)
+        led.set_kv(BROKEN_KEY, None)
         return model
     if probe:
         led.set_kv(UNUSABLE_KEY, (led.now() + timedelta(minutes=UNUSABLE_MINUTES)).isoformat())
+        led.set_kv(BROKEN_KEY, led.now().isoformat() if broken else None)
     return None
 
 

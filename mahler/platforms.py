@@ -253,6 +253,7 @@ def probe_cline(pconf=None, env=None):
     if not exe:
         return None
     argv = [exe, "--json", "--auto-approve", "false", "-t", "30"]
+    argv += _cline_provider_args(pconf)
     if (pconf or {}).get("model"):
         argv += ["-m", pconf["model"]]
     with tempfile.TemporaryDirectory() as d:
@@ -316,22 +317,41 @@ def _billed(node):
     return False
 
 
+# The `cline` wrapper is present but its real binary is gone (a broken npm
+# install). Every model fails the same way, so it is reported as its own cause
+# rather than as "no free model passed" (mahler#1837).
+CLINE_BROKEN_INSTALL = "broken-install"
+CLINE_BROKEN_INSTALL_WORDS = ("could not find the cline cli binary",)
+
+
+def _cline_provider_args(pconf):
+    """`-P <provider>` when configured, as the run argv passes it. Without it
+    Cline uses its saved default provider, which may not serve the model
+    (mahler#1837)."""
+    provider = (pconf or {}).get("provider")
+    return ["-P", provider] if provider else []
+
+
 def probe_cline_model(pconf, model, env=None):
     """Run one tiny prompt on `model` to see it works without billing
     (mahler#1507). -> True (ran, no charge seen), False (billed or insufficient
-    balance), None (couldn't tell)."""
+    balance), CLINE_BROKEN_INSTALL (the CLI itself is broken), None (couldn't
+    tell)."""
     exe = cline_exe()
     if not exe:
         return None
+    argv = [exe, "--json", "--auto-approve", "false", "-t", "60"]
+    argv += _cline_provider_args(pconf)
     with tempfile.TemporaryDirectory() as d:
         try:
-            r = subprocess.run([exe, "--json", "--auto-approve", "false", "-t", "60",
-                                "-m", model, "--cwd", d, "Reply with the single word OK."],
+            r = subprocess.run(argv + ["-m", model, "--cwd", d, "Reply with the single word OK."],
                                capture_output=True, text=True, timeout=90, env=env,
                                stdin=subprocess.DEVNULL)
         except (subprocess.SubprocessError, OSError):
             return None
     out = (r.stdout or "") + (r.stderr or "")
+    if any(word in out.lower() for word in CLINE_BROKEN_INSTALL_WORDS):
+        return CLINE_BROKEN_INSTALL
     if is_credit_exhausted(out):
         return False
     events = []
@@ -465,8 +485,7 @@ def cline_argv(pconf, prompt, worktree, role, timeout_minutes=60):
     # before wiring one.
     argv = [cline_exe(), "--cwd", worktree, "--json", "--auto-approve", "true",
             "-t", str(int(timeout_minutes) * 60)]
-    if pconf.get("provider"):
-        argv += ["-P", pconf["provider"]]
+    argv += _cline_provider_args(pconf)
     if pconf.get("model"):
         argv += ["-m", pconf["model"]]
     return argv + effort_args(pconf, role) + [prompt]
@@ -629,8 +648,7 @@ def cline_resume_argv(pconf, prompt, worktree, role, timeout_minutes=60, session
     #   `cline --cwd <wt> --json --auto-approve true -t <secs> [-m <model>] <prompt> < <resume_file>`
     argv = [cline_exe(), "--cwd", worktree, "--json", "--auto-approve", "true",
             "-t", str(int(timeout_minutes) * 60)]
-    if pconf.get("provider"):
-        argv += ["-P", pconf["provider"]]
+    argv += _cline_provider_args(pconf)
     if pconf.get("model"):
         argv += ["-m", pconf["model"]]
     return argv + effort_args(pconf, role) + [prompt]
