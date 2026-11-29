@@ -40,6 +40,12 @@ supplied context or workspace; raw comments were not fetched. This checkpoint
 does not satisfy inventory acceptance and requires the conductor evidence
 handoff below before the batch can be completed.
 
+Run 15841 found the same evidence gap: the unique canonical source issue URL
+count was 0, not 27. The unit suite initially failed four unrelated bare-repository
+tests under `safe.bareRepository=explicit`; with a process-only
+`safe.bareRepository=all` override it passed (4,097 tests, two skipped). This
+does not verify the inventory, query, source evidence, or links.
+
 ## Conductor handoff
 
 Resume with an admitted evidence bundle containing:
