@@ -16,7 +16,7 @@ import sys
 import signal
 import time
 
-from . import atlas, backup, capacity, config, digest, failures, janitor, notify, platform_audit, practices_audit
+from . import atlas, backup, capacity, config, digest, failures, janitor, notify, platform_audit, practices_audit, review_stall
 from .console import outbox
 from .gh import project_client, GHError
 from .ledger import iso
@@ -200,6 +200,14 @@ def tick(ctx):
         run_pass(ctx, "practices_audit.queue", lambda: practices_audit.queue(ctx, projects))
         run_pass(ctx, "schedule", lambda: schedule(ctx, projects))
     record_holds(ctx)
+    # The durable timer represents a continuous scheduler stall.  Shipping also
+    # refreshes it after creating a new capacity wait, but paused ticks skip
+    # shipping and must still clear an episode once their non-slot hold is
+    # recorded.  Doing this at the scheduler boundary also covers project pauses
+    # and any other tick where the in-flight conjunction disappears.
+    for p in projects:
+        run_pass(ctx, f"review_stall.refresh:{p['name']}",
+                 lambda name=p["name"]: review_stall.refresh(ctx, name))
     if not ctx.led.paused():
         run_pass(ctx, "ship", lambda: ship(ctx, projects))
         run_pass(ctx, "post_merge.advance", lambda: post_merge.advance(ctx, projects))

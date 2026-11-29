@@ -435,6 +435,42 @@ class ReviewStallPredicateTests(unittest.TestCase):
         self.assertIsNone(review_stall.refresh(self.ctx, "a"))
         self.assertIsNone(self.led.get_kv(review_stall.EPISODE_KEY + "a"))
 
+    def test_paused_tick_resets_episode_before_resume_restarts_clock(self):
+        self.prepare()
+        self.assertEqual(review_stall.refresh(self.ctx, "a")["since"], iso(NOW))
+
+        def run_pass(ctx, name, action, **_kwargs):
+            if name == "schedule" or name == "ship" or name.startswith("review_stall.refresh:"):
+                return action()
+            return None
+
+        self.led.set_kv("paused", "1")
+        self.now[0] += timedelta(hours=3)
+        paused_ctx = scheduler.Ctx(self.ctx.cfg, self.led)
+        with mock.patch.object(scheduler, "_project_ok", return_value=True), \
+                mock.patch.object(scheduler, "run_pass", side_effect=run_pass):
+            scheduler.tick(paused_ctx)
+        self.assertEqual(json.loads(self.led.get_kv("schedule_holds"))["holds"],
+                         [{"kind": "paused"}])
+        self.assertIsNone(self.led.get_kv(review_stall.EPISODE_KEY + "a"))
+
+        self.led.set_kv("paused", "0")
+        resumed_ctx = scheduler.Ctx(self.ctx.cfg, self.led)
+
+        def schedule_resumed(ctx, _projects):
+            ctx.hold("slot", project="a", verifying=[1])
+            capacity.of(ctx).observe("a", 2, "build", blockers=["in_flight"])
+
+        with mock.patch.object(scheduler, "_project_ok", return_value=True), \
+                mock.patch.object(scheduler, "run_pass", side_effect=run_pass), \
+                mock.patch.object(scheduler, "schedule", side_effect=schedule_resumed), \
+                mock.patch.object(scheduler, "ship",
+                                  side_effect=lambda ctx, _projects:
+                                  review_stall.refresh(ctx, "a")):
+            scheduler.tick(resumed_ctx)
+        self.assertEqual(review_stall.episode(resumed_ctx, "a")["since"],
+                         iso(self.now[0]))
+
     def test_dry_run_does_not_create_episode_state(self):
         self.prepare()
         self.ctx.dry_run = True
