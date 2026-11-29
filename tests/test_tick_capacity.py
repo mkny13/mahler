@@ -409,10 +409,13 @@ class ReviewStallPredicateTests(unittest.TestCase):
         self.prepare()
         self.led.set_kv("ci:a#1:88", json.dumps({"state": "none", "sha": "head"}))
 
-        current = review_stall.current(self.ctx, "a")
-
-        self.assertEqual(current["role"], "review")
-        self.assertEqual(current["build_numbers"], [2])
+        for verdict in (None, "pending", "unknown", "required"):
+            with self.subTest(verdict=verdict), \
+                    mock.patch.object(review_stall.review, "effective_for_item",
+                                      return_value=verdict):
+                current = review_stall.current(self.ctx, "a")
+                self.assertEqual(current["role"], "review")
+                self.assertEqual(current["build_numbers"], [2])
 
     def test_current_scheduler_observation_starts_episode_before_history_flush(self):
         self.led.upsert_item("a", 1, state="verifying", pr=88)

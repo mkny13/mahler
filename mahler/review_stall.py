@@ -80,9 +80,10 @@ def current(ctx, project):
         if not head:
             continue
         verdict = review.effective_for_item(led, project, number, pr=pr, sha=head)
-        if ci.get("state") == "red" or (ci.get("state") == "green" and verdict == "fail"):
+        ci_reviewable = ci.get("state") in ("green", "none")
+        if ci.get("state") == "red" or (ci_reviewable and verdict == "fail"):
             role, prefix = "fix", "reviewfix-status"
-        elif ci.get("state") == "green" and verdict in (None, "pending", "unknown", "required"):
+        elif ci_reviewable and verdict in (None, "pending", "unknown", "required"):
             role, prefix = "review", "review-wait"
         else:
             continue
