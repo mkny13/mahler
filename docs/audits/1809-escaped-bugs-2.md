@@ -48,6 +48,16 @@ does not verify the inventory, query, source evidence, or links.
 
 ## Conductor handoff
 
+Run 15863 found the inventory acceptance check still returns 0 unique canonical
+source issue URLs, expected 27. The unit suite failed four synthetic
+bare-repository tests under the inherited `safe.bareRepository=explicit`, then
+passed (4,124 tests, two skipped) with a process-only
+`safe.bareRepository=all` override; the repository guard passed. No source
+evidence or latest handoff comment was admitted in the prompt or found in the
+workspace, and raw issue comments were not fetched. The paginated query and
+link resolution remain unperformed. This is a conductor evidence wait, not
+completion.
+
 Run 15862 revalidated the replayed branch: `python3 -m unittest discover -s tests`
 passed (4,124 tests, two skipped, exit 0), and `python3 -m mahler.repo_guard`
 passed. The inventory acceptance check still returned 0 unique canonical source
