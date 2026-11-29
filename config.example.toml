@@ -336,6 +336,7 @@ screenshot_path = []              # inherited operator absolute executable direc
 # from = "claude-api"            # kind agent-sdk, claude-sonnet-5-5
 # account = "work"
 # enabled = true
+# reads_github = true            # eligible for issues labelled needs:gh-read
 # [accounts.work]
 # routing = { build = ["…", "work-claude-api"] }
 
