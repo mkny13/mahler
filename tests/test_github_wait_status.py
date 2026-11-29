@@ -121,10 +121,16 @@ class WaitStatusTests(unittest.TestCase):
         for _ in range(8):
             self.tick(15)
         rec = json.loads(self.led.get_kv('github-wait-status:p'))
+        cid = rec['items']['1']['comment_id']
+        body = self.body()
         rec['items']['1'].pop('comment_id')
         self.led.set_kv('github-wait-status:p', json.dumps(rec))
         self.tick(15)
         self.gh.comment_create.assert_called_once()
+        self.gh.comment_edit.assert_not_called()
+        recovered = json.loads(self.led.get_kv('github-wait-status:p'))
+        self.assertEqual(recovered['items']['1']['comment_id'], cid)
+        self.assertEqual(self.body(), body)
         self.comments.clear()
         self.tick(15)
         self.assertEqual(self.gh.comment_create.call_count, 2)

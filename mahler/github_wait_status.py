@@ -91,7 +91,7 @@ def _publish(ctx, project, n, record, body):
         cid = gh.comment_create(int(n), body)
     else:
         cid = found
-        if record.get('comment_id') != cid or record.get('body') != body:
+        if record.get('body') != body:
             try:
                 gh.comment_edit(cid, body)
             except Exception as exc:
