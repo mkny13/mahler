@@ -134,6 +134,59 @@ class ValidationTests(Base):
         self.assertIsNone(got)
         self.assertEqual(len(calls), 1)
 
+    def probe_argv(self, pconf, stdout='{"type":"run_result"}', code=0):
+        from mahler import platforms
+        result = mock.Mock(stdout=stdout, stderr="", returncode=code)
+        with mock.patch.object(platforms, "cline_exe", return_value="/bin/cline"), \
+                mock.patch("subprocess.run", return_value=result) as run:
+            verdict = platforms.probe_cline_model(pconf, "a/free")
+        return run.call_args.args[0], verdict
+
+    def test_model_probe_uses_the_configured_provider(self):
+        pconf = dict(self.cfg["platforms"]["cline-free"], provider="cline")   # as live config pins it
+        argv, verdict = self.probe_argv(pconf)
+        self.assertIs(verdict, True)
+        self.assertEqual(argv[argv.index("-P") + 1], "cline")
+        self.assertEqual(argv[argv.index("-m") + 1], "a/free")
+        argv, _ = self.probe_argv({k: v for k, v in pconf.items() if k != "provider"})
+        self.assertNotIn("-P", argv)
+
+    def test_login_probe_uses_the_configured_provider(self):
+        from mahler import platforms
+        result = mock.Mock(stdout='{"type":"run_result"}', stderr="", returncode=0)
+        with mock.patch.object(platforms, "cline_exe", return_value="/bin/cline"), \
+                mock.patch("subprocess.run", return_value=result) as run:
+            platforms.probe_cline({"provider": "cline", "model": "a/free"})
+            with_provider = run.call_args.args[0]
+            platforms.probe_cline({"model": "a/free"})
+            without = run.call_args.args[0]
+        self.assertEqual(with_provider[with_provider.index("-P") + 1], "cline")
+        self.assertNotIn("-P", without)
+
+    def test_broken_install_is_reported_apart_from_no_free_model(self):
+        from mahler import platforms
+        pconf = self.cfg["platforms"]["cline-free"]
+        _, verdict = self.probe_argv(pconf, "Error: Could not find the Cline CLI binary.", 1)
+        self.assertEqual(verdict, platforms.CLINE_BROKEN_INSTALL)
+        calls = []
+
+        def probe(p, model):
+            calls.append(model)
+            return platforms.CLINE_BROKEN_INSTALL
+        free = opener_for([{"id": "a/free"}, {"id": "b/free"}])
+        self.assertIsNone(self.choose(free, probe=probe))
+        self.assertEqual(calls, ["a/free"])           # one broken probe settles the round
+        self.assertEqual(cline_free.candidates(self.led, pconf), ["a/free", "b/free"])
+        self.assertTrue(cline_free.broken_install(self.led))
+        state, detail = router.usage_state(self.led, "cline-free", pconf)
+        self.assertEqual(state, "hard")
+        self.assertIn("install is broken", detail)
+        self.clock[0] += timedelta(minutes=cline_free.UNUSABLE_MINUTES + 1)
+        self.assertIsNone(self.choose(free, probe=lambda p, m: None))
+        self.assertFalse(cline_free.broken_install(self.led))
+        self.assertIn("no free model passed",
+                      router.usage_state(self.led, "cline-free", pconf)[1])
+
     def test_probe_detects_billing_in_json_cost(self):
         from mahler import platforms
         self.assertTrue(platforms._billed([{"usage": {"totalCost": 0.002}}]))
