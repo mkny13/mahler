@@ -4833,18 +4833,51 @@ class ShipTests(unittest.TestCase):
     def test_labelled_pr_rolls_back_handoff_before_label_removal(self):
         self.gh.prs = [dict(self._open(88, 0), labels=["mahler:ship"], body="Fixes #5")]
         original_event = self.led.event
+        adopted_events = []
         def event(kind, *args, **kwargs):
             if kind == "ship_label_adopted":
+                adopted_events.append((args, kwargs))
                 raise RuntimeError("ledger failure")
             return original_event(kind, *args, **kwargs)
         with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
                 mock.patch.object(self.gh, "remove_label", create=True) as remove, \
                 mock.patch.object(self.led, "event", side_effect=event):
             ship._unowned_prs(self.ctx, "x")
-            remove.assert_not_called()
-            self.assertIsNone(self.item()["pr"])
-            self.assertEqual(self.item()["state"], "verifying")
-            self.assertIsNone(self.led.get_kv("ship-label-adopted:x#88"))
+        self.assertEqual(len(adopted_events), 1)
+        self.assertEqual(adopted_events[0][0][:2], ("x", 5))
+        remove.assert_not_called()
+        self.assertIsNone(self.item()["pr"])
+        self.assertEqual(self.item()["state"], "verifying")
+        self.assertIsNone(self.led.get_kv("ship-label-adopted:x#88"))
+
+    def test_labelled_pr_removes_label_after_adoption_event_and_key(self):
+        self.gh.prs = [dict(self._open(88, 0), labels=["mahler:ship"], body="Fixes #5")]
+        adopted_key = "ship-label-adopted:x#88"
+        observations = []
+        original_event = self.led.event
+
+        def event(kind, *args, **kwargs):
+            if kind == "ship_label_adopted":
+                observations.append(("event", self.led.get_kv(adopted_key),
+                                     self.item()["pr"]))
+            return original_event(kind, *args, **kwargs)
+
+        def remove_label(number, label):
+            observations.append(("remove", self.led.get_kv(adopted_key),
+                                 self.item()["pr"], number, label))
+
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                mock.patch.object(self.gh, "remove_label", create=True,
+                                  side_effect=remove_label) as remove, \
+                mock.patch.object(self.led, "event", side_effect=event):
+            ship._unowned_prs(self.ctx, "x")
+
+        remove.assert_called_once_with(88, "mahler:ship")
+        self.assertEqual(self.led.get_kv(adopted_key), "5")
+        self.assertEqual([observation[0] for observation in observations],
+                         ["event", "remove"])
+        self.assertEqual(observations[0][1], "5")
+        self.assertEqual(observations[1][1:], ("5", 88, 88, "mahler:ship"))
 
     def test_labelled_pr_body_edit_failure_retries_without_recreating_issue(self):
         self.gh.prs = [dict(self._open(88, 0), labels=["mahler:ship"], body="",
@@ -8015,4 +8048,3 @@ class TestShip(unittest.TestCase):
                 ship._open_pr(self.ctx, "x", self.item(), self.gh, self.cfg["projects"]["x"])
         self.assertTrue(any("couldn't post fix-push comment on PR #88" in line for line in self.ctx.lines))
         self.assertEqual(self.item()["pr"], 88)
-
