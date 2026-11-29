@@ -762,11 +762,22 @@ def cmd_ship(a, cfg, led):
         wt = runner.find_worktree_for_branch(pol["path"], branch)
     except (runner.GitError, OSError, subprocess.SubprocessError) as e:
         print(f"mahler ship: couldn't record worktree for cleanup — {e}")
-    led.set_kv(f"ship_worktree:{project}#{n}", wt)
-    led.set_kv(f"ship_worktree_branch:{project}#{n}", branch if wt else None)
+    _record_ship_handoff(led, project, n, pr, branch, title, a.holder,
+                         summary=a.summary, worktree=wt, lease=cur)
+    what = f"PR #{pr}" if pr else f"branch {branch} (the conductor opens the PR)"
+    print(f"{project}#{n}: {what} handed to the conductor — it watches CI and merges on green.")
+    return 0
+
+
+def _record_ship_handoff(led, project, n, pr, branch, title, holder, *,
+                         summary=None, worktree=None, lease=None):
+    """Record a validated session handoff; callers handle validation and fencing."""
+    item = led.item(project, n)
+    led.set_kv(f"ship_worktree:{project}#{n}", worktree)
+    led.set_kv(f"ship_worktree_branch:{project}#{n}", branch if worktree else None)
     fields = {"branch": branch, "pr": pr, "title": title or f"{project} #{n}"}
-    if a.summary:
-        fields["summary"] = a.summary
+    if summary:
+        fields["summary"] = summary
     if item and item["state"] in ("failed", "needs_you", "parked"):
         # An explicit, validated retry gets the same counters as /mahler go.
         # Keep review rounds, follow-ups and diagnostic delivery history intact.
@@ -779,17 +790,14 @@ def cmd_ship(a, cfg, led):
         led.set_kv(f"attempt_cycle:{project}#{n}", cycle)
         led.event("attempt_cycle", project, n,
                   {"cycle": cycle, "reason": "manual ship", "previous_state": item["state"],
-                   "previous_attempts": item["attempts"], "holder": a.holder})
+                   "previous_attempts": item["attempts"], "holder": holder})
     if pr or (item and item["state"] in ("failed", "needs_you", "parked")):
         from .ship import reset_review_cycle
         reset_review_cycle(led, project, n)
     led.upsert_item(project, n, **fields)
-    led.set_state(project, n, "verifying", f"handed to the conductor by {a.holder}")
-    if cur:
-        led.release(project, n, holder=holder, to_state=None)
-    what = f"PR #{pr}" if pr else f"branch {branch} (the conductor opens the PR)"
-    print(f"{project}#{n}: {what} handed to the conductor — it watches CI and merges on green.")
-    return 0
+    led.set_state(project, n, "verifying", f"handed to the conductor by {holder}")
+    if lease:
+        led.release(project, n, holder=lease["holder"], epoch=lease["epoch"], to_state=None)
 
 
 def cmd_release(a, cfg, led):

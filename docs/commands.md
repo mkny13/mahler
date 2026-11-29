@@ -4,6 +4,16 @@ Mahler automates the codebase directly from GitHub issues. This reference docume
 
 > **Looking for local CLI commands?** Run `mahler --help` (or `mahler <command> --help`) from your terminal. See [README.md](../README.md#operate-mahler) for common CLI workflows like `mahler status`, `mahler usage`, `mahler pause`, and `mahler serve`.
 
+## Handing a PR over from a project chat
+
+Open a non-draft PR and apply the `mahler:ship` label (installed by
+`mahler labels`). Include `Fixes #N` in the PR body to ship work for an
+existing issue. Without it, Mahler creates a tracking issue linked to the PR
+and adds the closing reference. On the next unowned-PR scan (at most every
+15 minutes), the conductor adopts the PR, removes the label after recording
+the handoff, and runs its normal CI and review gates. Unlabelled PRs are not
+adopted; an old unowned PR still gets the usual one-time ping.
+
 ## Commands
 
 Drop these commands as a comment on an issue or PR to instruct the conductor. They take effect on the next tick.
