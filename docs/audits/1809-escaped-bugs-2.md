@@ -48,6 +48,18 @@ does not verify the inventory, query, source evidence, or links.
 
 ## Conductor handoff
 
+Run 15875 found the same evidence gap: 0 of 27 source issue URLs and no
+admitted source bundle or attributed handoff in the supplied context. The
+paginated query, source comments and link checks remain unperformed. The initial
+unit suite failed four synthetic bare-repository tests under
+`safe.bareRepository=explicit` and
+`test_evidence_only_review_failure_gets_fresh_review_on_unchanged_head` in
+`tests/test_ship.py` (expected `verifying`, got `waiting`); 4,128 tests ran,
+two skipped. With a process-only `safe.bareRepository=all` override, the five
+purge-history tests passed, while the ship test still failed in its module run.
+The repository guard passed. No production code or tests changed; these failures
+and the missing inventory remain outstanding.
+
 Run 15867 revalidated the replayed branch: `python3 -m unittest discover -s tests`
 passed (4,124 tests, two skipped, exit 0), and `python3 -m mahler.repo_guard`
 passed. The inventory acceptance check failed with 0 unique canonical source
