@@ -204,6 +204,10 @@ def tick(ctx):
         run_pass(ctx, "ship", lambda: ship(ctx, projects))
         run_pass(ctx, "post_merge.advance", lambda: post_merge.advance(ctx, projects))
     capacity.of(ctx).flush()
+    from . import github_wait_status
+    for p in projects:
+        run_pass(ctx, f"github_wait_status:{p['name']}",
+                 lambda: github_wait_status.reconcile(ctx, p["name"]))
     for p in projects:
         run_pass(ctx, f"mirror_labels:{p['name']}", lambda: mirror_labels(ctx, p["name"]))
     if not ctx.dry_run:
