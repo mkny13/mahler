@@ -48,6 +48,19 @@ does not verify the inventory, query, source evidence, or links.
 
 ## Conductor handoff
 
+Run 15902 revalidated the replayed branch: the inventory acceptance check
+returned 0 unique canonical source issue URLs, expected 27 (exit 1).
+`python3 -m unittest discover -s tests` finished with 4,131 tests, two skipped,
+and one failure (exit 1):
+`test_ship.ShipTests.test_evidence_only_review_failure_gets_fresh_review_on_unchanged_head`
+expected `verifying` but received `waiting` at `tests/test_ship.py:4287`.
+`python3 -m mahler.repo_guard` passed. No production code or tests changed.
+The supplied context contains no admitted source evidence or attributed latest
+handoff; raw comments were not fetched. Query reproduction and link resolution
+remain unperformed. Resume with the admitted evidence bundle below; this is a
+conductor evidence wait, not inventory completion. Randomized, strict and SDK
+packaging checks were not run in this incomplete checkpoint.
+
 Run 15875 found the same evidence gap: 0 of 27 source issue URLs and no
 admitted source bundle or attributed handoff in the supplied context. The
 paginated query, source comments and link checks remain unperformed. The initial
