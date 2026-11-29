@@ -1533,7 +1533,7 @@ def _hold_auth_platform(ctx, run, log):
     runs `mahler unhold`. One ping, only when the hold is new."""
     led, platform = ctx.led, run["platform"]
     fresh = led.get_kv(f"hold_reason:{platform}") != "auth"
-    command = {"copilot": "copilot login", "kilo": "kilo auth"}.get(log.get("kind"), "cline auth")
+    command = {"copilot": "copilot login", "kilo": "kilo auth login"}.get(log.get("kind"), "cline auth")
     until = led.now() + timedelta(days=AUTH_HOLD_DAYS)
     led.record_usage(platform, router.HOLD, 100.0, resets_at=iso(until))
     led.set_kv(f"hold_reason:{platform}", "auth")
