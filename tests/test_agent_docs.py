@@ -162,6 +162,26 @@ class AgentDocsContractTests(unittest.TestCase):
         for category in OWNER_CATEGORIES:
             self.assertIn(category.replace("-", " "), text.lower())
 
+    def test_decision_id_policy_is_recorded(self):
+        design = (REPO_ROOT / "DESIGN.md").read_text(encoding="utf-8")
+        match = re.search(
+            r"^### D\d+ — Project-chat decision IDs.*?(?=^### |\Z)",
+            design,
+            re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(match, "Missing numbered project-chat decision ID policy")
+        policy = " ".join(match.group().split())
+        for phrase in (
+            "chats never reserve decision IDs",
+            "builder",
+            "next free ID",
+            "rebase or implementation time",
+            "merge-time renumbering",
+            "cross-file references",
+            "repository-specific",
+        ):
+            self.assertIn(phrase, policy)
+
 
 if __name__ == "__main__":
     unittest.main()
