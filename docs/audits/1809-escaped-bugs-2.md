@@ -30,6 +30,16 @@ synthetic bare-repository tests because the inherited Git configuration set
 when the test process alone set `safe.bareRepository=all`; no Git configuration
 file was changed. This does not verify the missing inventory.
 
+Run 15830 rechecked the replayed branch: `python3 -m unittest discover -s tests`
+passed (4,085 tests, two skipped, exit 0) without a command-level Git configuration
+override, and `python3 -m mahler.repo_guard` passed. A direct count of unique
+canonical source issue URLs in this document still returned **0, expected 27**
+(exit 1). Query reproduction and GitHub link resolution remain unperformed.
+No admitted handoff comment or source-evidence bundle was available in the
+supplied context or workspace; raw comments were not fetched. This checkpoint
+does not satisfy inventory acceptance and requires the conductor evidence
+handoff below before the batch can be completed.
+
 ## Conductor handoff
 
 Resume with an admitted evidence bundle containing:
