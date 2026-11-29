@@ -38,6 +38,69 @@ class ReviewTierTests(unittest.TestCase):
                         self.assertIn('tier', diag['agy-gemini'])
 
 
+class ReviewSoftFallbackTests(unittest.TestCase):
+    def test_soft_quota_is_admitted_only_when_explicitly_requested(self):
+        now = datetime(2026, 9, 12, 12, tzinfo=timezone.utc)
+        cfg = copy.deepcopy(config.DEFAULTS)
+        cfg['routing']['review'] = ['agy-claude']
+        pol = config.project_policy(cfg, 'x')
+        led = Ledger(':memory:', clock=lambda: now)
+        self.addCleanup(led.close)
+        for window in ('5h', 'weekly'):
+            led.record_usage('agy-claude', window, 86, iso(now + timedelta(days=3)))
+        with mock.patch.object(platforms, 'available', return_value=True):
+            ordinary, _ = router.pick_for_project(cfg, led, pol, 'review')
+            escalated, _ = router.pick_for_project(
+                cfg, led, pol, 'review', allow_soft_quota=True)
+        self.assertIsNone(ordinary)
+        self.assertEqual(escalated, 'agy-claude')
+
+    def test_soft_fallback_never_admits_hard_stale_or_held_usage(self):
+        now = datetime(2026, 9, 12, 12, tzinfo=timezone.utc)
+        cfg = copy.deepcopy(config.DEFAULTS)
+        cfg['routing']['review'] = ['agy-claude']
+        pol = config.project_policy(cfg, 'x')
+        led = Ledger(':memory:', clock=lambda: now)
+        self.addCleanup(led.close)
+        with mock.patch.object(platforms, 'available', return_value=True):
+            for state in ('hard', 'stale', 'blocked'):
+                with self.subTest(state=state), mock.patch(
+                        'mahler.router.usage_state', return_value=(state, 'fixture')):
+                    chosen, _ = router.pick_for_project(
+                        cfg, led, pol, 'review', allow_soft_quota=True)
+                    self.assertIsNone(chosen)
+
+    def test_soft_fallback_keeps_busy_tier_project_model_and_fix_size_gates(self):
+        now = datetime(2026, 9, 12, 12, tzinfo=timezone.utc)
+        cfg = copy.deepcopy(config.DEFAULTS)
+        cfg['routing']['fix'] = ['agy-claude']
+        cfg['platforms']['agy-claude']['min_size'] = 'm'
+        pol = config.project_policy(cfg, 'x')
+        led = Ledger(':memory:', clock=lambda: now)
+        self.addCleanup(led.close)
+        for window in ('5h', 'weekly'):
+            led.record_usage('agy-claude', window, 86, iso(now + timedelta(days=3)))
+        with mock.patch.object(platforms, 'available', return_value=True):
+            for kwargs in (
+                    {'busy': {'agy-claude'}},
+                    {'min_tier': 3},
+                    {'size': 's'}):
+                with self.subTest(kwargs=kwargs):
+                    options = {'size': 'm', **kwargs}
+                    chosen, _ = router.pick_for_project(
+                        cfg, led, pol, 'fix', allow_soft_quota=True, **options)
+                    self.assertIsNone(chosen)
+            with mock.patch('mahler.router.project_hold',
+                            return_value=now + timedelta(hours=1)):
+                chosen, _ = router.pick_for_project(
+                    cfg, led, pol, 'fix', size='m', allow_soft_quota=True)
+                self.assertIsNone(chosen)
+            with mock.patch('mahler.model_availability.blocked', return_value=True):
+                chosen, _ = router.pick_for_project(
+                    cfg, led, pol, 'fix', size='m', allow_soft_quota=True)
+                self.assertIsNone(chosen)
+
+
 class StaleCandidatesTests(unittest.TestCase):
     def test_stale_candidates_skip_fresh_and_excluded_slots(self):
         now = datetime(2026, 9, 12, 12, tzinfo=timezone.utc)

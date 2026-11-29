@@ -2166,7 +2166,16 @@ def capacity_wait_text(led, project, item, now):
     elif retry:
         timing = "retry due; will re-check"
     else:
-        timing = "retry time unknown; will re-check"
+        try:
+            recovery = parse(wait.get("recovery_at"))
+        except (AttributeError, TypeError, ValueError):
+            recovery = None
+        if recovery and recovery > now:
+            timing = f"next {role} back around {recovery.astimezone():%b %d %H:%M %Z}"
+        elif recovery:
+            timing = f"next {role} recovery estimate elapsed; will re-check"
+        else:
+            timing = "retry time unknown; will re-check"
     return f"{role} waiting for capacity; {timing}"
 
 

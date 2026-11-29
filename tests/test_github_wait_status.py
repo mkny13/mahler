@@ -95,7 +95,10 @@ class WaitStatusTests(unittest.TestCase):
         self.assertIn('04:00:00 UTC', self.body())
         self.led.set_kv(key, json.dumps({'state': 'capacity_wait', 'recovery_at': iso(self.now + timedelta(hours=4))}))
         self.tick(15)
+        self.assertIn('Waiting for review capacity', self.body())
+        self.assertIn('Expected capacity recovery: 2026-11-01 06:00:00 UTC', self.body())
         self.assertIn('06:00:00 UTC', self.body())
+        self.tick(15)
         self.gh.comment_create.assert_called_once()
         self.gh.comment_edit.assert_called_once()
 

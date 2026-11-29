@@ -725,7 +725,7 @@ def pick_reason(cfg, rows, role, size, name):
 def pick(cfg, led, role, pin=None, busy=(), size=None, burst_lines=None,
          account=DEFAULT_ACCOUNT, min_tier=0, accounts=None, candidate_order=None,
          exclude=(), explore=False, scorecard_rows=None, routing_mode=None,
-         project=None, exclude_reason=None):
+         project=None, exclude_reason=None, allow_soft_quota=False):
     """First platform in routing order with headroom. -> (name|None, reasons).
 
     During an active burst (burst_lines from burst_status), build routing puts
@@ -836,6 +836,17 @@ def pick(cfg, led, role, pin=None, busy=(), size=None, burst_lines=None,
         state, detail = usage_state(led, name, pconf, burst_lines=claude_lines, role=role)
         if state == "ok":
             return name, reasons
+        if state == "soft" and allow_soft_quota:
+            usage = led.usage(name)
+            held = _ts(usage.get(HOLD, {}).get("resets_at"))
+            quota_state, _ = _quota_usage_state(led, name, pconf, claude_lines)
+            if (quota_state == "soft" and not (held and held > led.now())
+                    and not model_availability.blocked(led, name, pconf, role)
+                    and not project_hold(led, project, name)
+                    and not (cline_free.managed(pconf)
+                             and (not cline_free.candidates(led, pconf)
+                                  or cline_free.unusable_until(led)))):
+                return name, reasons
         reasons.append(f"{name}: {state} ({detail})")
     return None, reasons
 
@@ -961,7 +972,7 @@ def last_failed_platform(led, project, item, role):
 
 def _pick_for_project(cfg, led, pol, role, pin=None, busy=(), size=None,
                       burst_lines=None, min_tier=0, exclude=(), scorecard_rows=None,
-                      exclude_reason=None):
+                      exclude_reason=None, allow_soft_quota=False):
     role = route_role(role)
     accts = accounts_of(pol)
     mode = account_mode_of(pol)
@@ -976,22 +987,26 @@ def _pick_for_project(cfg, led, pol, role, pin=None, busy=(), size=None,
         return pick(cfg, led, role, pin, busy, size=size, burst_lines=burst_lines,
                     min_tier=min_tier, accounts=accts, candidate_order=order,
                     exclude=exclude, scorecard_rows=scorecard_rows, routing_mode="measured",
-                    project=pol.get("name"), exclude_reason=exclude_reason)
+                    project=pol.get("name"), exclude_reason=exclude_reason,
+                    allow_soft_quota=allow_soft_quota)
     if mode == "equal":
         return pick(cfg, led, role, pin, busy, size=size, burst_lines=burst_lines,
                     min_tier=min_tier, accounts=accts, exclude=exclude, routing_mode="list",
-                    project=pol.get("name"), exclude_reason=exclude_reason)
+                    project=pol.get("name"), exclude_reason=exclude_reason,
+                    allow_soft_quota=allow_soft_quota)
     if mode == "priority":
         order = candidates_for_priority(
             cfg, role, accts, pol.get("routing") or {}, pin, burst_lines)
         return pick(cfg, led, role, pin, busy, size=size, burst_lines=burst_lines,
                     min_tier=min_tier, accounts=accts, candidate_order=order, exclude=exclude,
-                    routing_mode="list", project=pol.get("name"), exclude_reason=exclude_reason)
+                    routing_mode="list", project=pol.get("name"), exclude_reason=exclude_reason,
+                    allow_soft_quota=allow_soft_quota)
     reasons = []
     for account in accts:
         platform, why = pick(cfg, led, role, pin, busy, size=size, burst_lines=burst_lines,
                              account=account, min_tier=min_tier, exclude=exclude, routing_mode="list",
-                             project=pol.get("name"), exclude_reason=exclude_reason)
+                             project=pol.get("name"), exclude_reason=exclude_reason,
+                             allow_soft_quota=allow_soft_quota)
         reasons += why
         if platform:
             return platform, reasons
@@ -1000,7 +1015,7 @@ def _pick_for_project(cfg, led, pol, role, pin=None, busy=(), size=None,
 
 def pick_for_project(cfg, led, pol, role, pin=None, busy=(), size=None,
                       burst_lines=None, min_tier=0, exclude=(), scorecard_rows=None,
-                      *, item=None, exclude_reason=None):
+                      *, item=None, exclude_reason=None, allow_soft_quota=False):
     """Route within a project's declared accounts (DESIGN D26).
 
     Default ("order"): tries each account in turn, spending the first with
@@ -1021,13 +1036,15 @@ def pick_for_project(cfg, led, pol, role, pin=None, busy=(), size=None,
             cfg, led, pol, role, pin=pin, busy=busy, size=size,
             burst_lines=burst_lines, min_tier=min_tier,
             exclude=set(exclude) | {failed_p}, scorecard_rows=scorecard_rows,
-            exclude_reason="previous attempt failed on this platform")
+            exclude_reason="previous attempt failed on this platform",
+            allow_soft_quota=allow_soft_quota)
         if platform:
             return platform, reasons
     return _pick_for_project(
         cfg, led, pol, role, pin=pin, busy=busy, size=size,
         burst_lines=burst_lines, min_tier=min_tier, exclude=exclude,
-        scorecard_rows=scorecard_rows, exclude_reason=exclude_reason)
+        scorecard_rows=scorecard_rows, exclude_reason=exclude_reason,
+        allow_soft_quota=allow_soft_quota)
 
 
 def preferred_for_project(cfg, led, pol, role, preferred, pin=None, busy=(),

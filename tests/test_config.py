@@ -290,6 +290,27 @@ class SmokePolicyTests(unittest.TestCase):
         self.assertEqual(config.project_policy(cfg, "app")["capacity_wait_max_hours"], 48)
         self.assertEqual(config.project_policy(cfg, "unconfigured")["capacity_wait_max_hours"], 24)
 
+    def test_review_stall_hours_default_override_and_validation(self):
+        cfg = self.load({"defaults": {"capacity_wait_max_hours": 36},
+                         "projects": {"app": {"review_stall_hours": 0.5,
+                                              "capacity_wait_max_hours": 48}}})
+        self.assertEqual(config.project_policy(cfg, "app")["review_stall_hours"], 0.5)
+        self.assertEqual(config.project_policy(cfg, "unconfigured")["review_stall_hours"], 2)
+        self.assertEqual(config.project_policy(cfg, "app")["capacity_wait_max_hours"], 48)
+        self.assertEqual(config.project_policy(cfg, "unconfigured")["capacity_wait_max_hours"], 36)
+        for value in (0, -1, True, "2"):
+            for user in ({"defaults": {"review_stall_hours": value}},
+                         {"projects": {"app": {"review_stall_hours": value}}}):
+                with self.subTest(user=user), self.assertRaisesRegex(ValueError, "review_stall_hours"):
+                    self.load(user)
+        for value in (float("inf"), float("nan")):
+            for cfg in ({"defaults": {"review_stall_hours": value}, "projects": {}},
+                        {"defaults": config.DEFAULTS["defaults"],
+                         "projects": {"app": {"review_stall_hours": value}}}):
+                with self.subTest(value=value), self.assertRaisesRegex(
+                        ValueError, "review_stall_hours"):
+                    config.validate_review_stall_hours(cfg)
+
     def test_capacity_gap_seconds_default_and_override(self):
         cfg = self.load({})
         self.assertEqual(cfg["capacity"]["gap_seconds"], 900)

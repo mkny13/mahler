@@ -885,14 +885,19 @@ class IdleReasonTests(unittest.TestCase):
                 ("fix", "red", "pass", "reviewfix-status")):
             led.set_kv("ci:mahler#39:112", json.dumps({"state": ci}))
             led.set_kv("review:mahler#39", json.dumps({"verdict": verdict, "pr": 112}))
-            for retry_at, expected in (
-                    (iso(retry), f"retry around {retry.astimezone():%b %d %H:%M %Z}"),
-                    (None, "retry time unknown; will re-check"),
-                    ("invalid", "retry time unknown; will re-check"),
-                    (iso(led.now() - timedelta(minutes=1)), "retry due; will re-check")):
-                with self.subTest(role=role, ci=ci, retry_at=retry_at):
+            for retry_at, recovery_at, expected in (
+                    (iso(retry), None, f"retry around {retry.astimezone():%b %d %H:%M %Z}"),
+                    (None, None, "retry time unknown; will re-check"),
+                    ("invalid", None, "retry time unknown; will re-check"),
+                    (iso(led.now() - timedelta(minutes=1)), None, "retry due; will re-check"),
+                    (None, iso(retry), f"next {role} back around {retry.astimezone():%b %d %H:%M %Z}"),
+                    (None, "invalid", "retry time unknown; will re-check"),
+                    (None, iso(led.now() - timedelta(minutes=1)),
+                     f"next {role} recovery estimate elapsed; will re-check")):
+                with self.subTest(role=role, ci=ci, retry_at=retry_at, recovery_at=recovery_at):
                     led.set_kv(f"{key}:mahler#39", json.dumps({
-                        "state": "capacity_wait", "retry_at": retry_at}))
+                        "state": "capacity_wait", "retry_at": retry_at,
+                        "recovery_at": recovery_at}))
                     reason = self.idle(cfg, led)["reasons"][0]
                     self.assertIn(f"{role} waiting for capacity; {expected}", reason["text"])
                     self.assertIsNone(reason["countdown"])
