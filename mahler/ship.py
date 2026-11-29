@@ -9,6 +9,7 @@ Never merge once the item's lease has gone to a session (D6).
 import hashlib
 import json
 import re
+import subprocess
 from datetime import timedelta
 
 from . import redact, waits, dependency_vetting, capacity, ci_blockers, config, failures, no_change, platforms, review, review_stall, router, runner, screenshot_delivery, screenshots
@@ -583,6 +584,81 @@ def _close_superseded_bot_prs(ctx, project):
             ctx.say(f"{project}: closing bot PR #{bot} failed — {exc}")
 
 
+def _fixes_issue(body):
+    body = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
+    fenced = None
+    for line in body.splitlines():
+        fence = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+        if fence:
+            token = fence.group(1)
+            if fenced is None:
+                fenced = token
+            elif token[0] == fenced[0] and len(token) >= len(fenced):
+                fenced = None
+            continue
+        if fenced or line.lstrip().startswith(">") or line.startswith(("    ", "\t")):
+            continue
+        line = re.sub(r"(`+).*?\1", "", line)
+        match = re.search(r"(?i)\bfixes[ \t]+#([1-9]\d*)\b", line)
+        if match:
+            return int(match.group(1))
+    return None
+
+
+def _adopt_labelled_pr(ctx, project, gh, pr):
+    """Adopt a labelled chat PR, retrying GitHub operations after interruptions."""
+    from .cli import _record_ship_handoff
+
+    led = ctx.led
+    number = pr["number"]
+    adopted_key = f"ship-label-adopted:{project}#{number}"
+    if not led.get_kv(adopted_key):
+        body = pr.get("body") or ""
+        linked_issue = _fixes_issue(body)
+        issue_key = f"ship-label-issue:{project}#{number}"
+        issue = led.get_kv(issue_key)
+        if not issue and linked_issue:
+            issue = linked_issue
+        if not issue:
+            marker = f"<!-- mahler:ship-pr:{number} -->"
+            url = gh.issue_by_marker(marker)
+            if not url:
+                pol = ctx.policy(project)
+                labels = ["type:chore", "size:m", "p2"]
+                if pol.get("scope") == "label":
+                    labels.append(pol["scope_label"])
+                pr_url = pr.get("url") or f"https://github.com/{pol['repo']}/pull/{number}"
+                url = gh.create_issue(f"Ship PR #{number}: {pr.get('title', '')}"[:240],
+                                      f"{marker}\n\nTrack and ship {pr_url}.\n", labels)
+            issue = str(int(url.rstrip("/").rsplit("/", 1)[-1]))
+        issue = int(issue)
+        led.set_kv(issue_key, str(issue))
+        if linked_issue != issue:
+            gh.pr_edit_body(number, f"Fixes #{issue}\n\n{body}")
+        branch = pr.get("headRefName")
+        if not branch:
+            raise ValueError(f"PR #{number} has no head branch")
+        try:
+            worktree = runner.find_worktree_for_branch(ctx.policy(project)["path"], branch)
+        except (runner.GitError, OSError, subprocess.SubprocessError) as exc:
+            ctx.say(f"{project}: couldn't record worktree for cleanup — {exc}")
+            worktree = None
+        with led._tx():
+            item = led.item(project, issue)
+            lease = led.lease(project, issue)
+            if item and item["state"] == "done":
+                raise ValueError(f"{project}#{issue} is already done")
+            if lease and lease["kind"] != "interactive":
+                raise ValueError(f"{project}#{issue} is held by {lease['holder']}")
+            _record_ship_handoff(led, project, issue, number, branch,
+                                 (item["title"] if item else None) or pr.get("title"),
+                                 "labelled PR", worktree=worktree, lease=lease)
+            led.set_kv(adopted_key, str(issue))
+            led.event("ship_label_adopted", project, issue, {"pr": number})
+        ctx.say(f"{project}: adopted labelled PR #{number} for issue #{issue}")
+    gh.remove_label(number, "mahler:ship")
+
+
 def _unowned_prs(ctx, project):
     """Ping once for each open PR no live item tracks (mahler#407).
     On a later scan, close orphans tracked by done/shipped items (mahler#1516).
@@ -610,11 +686,20 @@ def _unowned_prs(ctx, project):
     # still recording the PR is no rebuild window, so the marker doesn't shield it.
     for pr in gh.open_prs():
         n = pr["number"]
-        if (n in tracked or pr.get("isDraft")
+        if (pr.get("isDraft")
                 or (pr.get("headRefName") or "").startswith(_BOT_BRANCHES)
-                or led.now() - parse(pr["createdAt"]) < timedelta(hours=hours)
-                or (n not in done and led.get_kv(f"unowned-rebuild:{project}#{n}"))
                 or led.get_kv(f"unowned-closed:{project}#{n}")):
+            continue
+        if "mahler:ship" in gh_module.label_names(pr):
+            if n not in tracked or led.get_kv(f"ship-label-adopted:{project}#{n}"):
+                try:
+                    _adopt_labelled_pr(ctx, project, gh, pr)
+                except Exception as exc:  # isolate each PR and retry on the next scan
+                    ctx.say(f"{project}: adopting labelled PR #{n} failed — {exc}")
+            continue
+        if (n in tracked
+                or led.now() - parse(pr["createdAt"]) < timedelta(hours=hours)
+                or (n not in done and led.get_kv(f"unowned-rebuild:{project}#{n}"))):
             continue
         if led.get_kv(f"unowned:{project}#{n}"):
             item = done.get(n)

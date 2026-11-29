@@ -28,6 +28,7 @@ LABEL_COLORS = {
     "mahler:inbox": "ededed", "mahler:ready": "0e8a16", "mahler:working": "1d76db",
     "mahler:verifying": "00b8d9", "mahler:needs-you": "d93f0b", "mahler:waiting": "fbca04", "mahler:parked": "c5def5",
     "mahler:shipped": "0e8a16", "mahler:failed": "b60205", "mahler:parent": "5319e7",
+    "mahler:ship": "1d76db",
     "type:bug": "d73a4a", "type:feature": "a2eeef", "type:chore": "fef2c0",
     "type:goal": "7057ff", "type:uat": "fbca04", "type:anomaly": "e99695",
     "size:s": "c2e0c6", "size:m": "bfd4f2", "size:l": "f9d0c4",
@@ -609,6 +610,9 @@ class GH:
     def add_label(self, number, label):
         self._gh("issue", "edit", str(number), "-R", self.repo, "--add-label", label)
 
+    def remove_label(self, number, label):
+        self._gh("issue", "edit", str(number), "-R", self.repo, "--remove-label", label)
+
     def request_dependency_rebase(self, number, bot):
         """Ask the owning bot to regenerate its branch using this project's login."""
         if bot == "dependabot":
@@ -666,11 +670,18 @@ class GH:
         args = ["issue", "create", "-R", self.repo, "--title", title, "--body-file", "-"]
         for l in labels:
             args += ["--label", l]
+        def invalidate_markers():
+            self._recent_issues = None
+            for marker in re.findall(r"<!-- mahler:[^>]+-->", body):
+                self._markers.pop(marker, None)
         try:
             url = self._gh(*args, input=body).strip()
         except GHRateLimit:
+            invalidate_markers()
             raise
         except GHError as exc:
+            # A failed response can follow a successful server-side creation.
+            invalidate_markers()
             # A freshly onboarded repo has none of Mahler's labels (mahler#1531).
             if not (labels and re.search(r"label.*not found|not found.*label|could not add label",
                                          str(exc), re.I)):
@@ -1097,7 +1108,7 @@ class GH:
         """Open PRs, for the unowned-PR check (mahler#407)."""
         return json.loads(self._gh("pr", "list", "-R", self.repo, "--state", "open",
                                    "--limit", str(limit), "--json",
-                                   "number,title,headRefName,createdAt,isDraft,author"))
+                                   "number,title,body,url,labels,headRefName,createdAt,isDraft,author"))
 
     def dependency_pr_view(self, number):
         """Bot identity, complete update description, files and exact merge gates."""
