@@ -48,6 +48,17 @@ does not verify the inventory, query, source evidence, or links.
 
 ## Conductor handoff
 
+Run 15928 found 0 of the required 27 source issue URLs. No admitted source
+evidence or latest handoff was supplied; the query, source comments and link
+resolution remain unavailable. The unit suite ran 4,132 tests with two skips
+and five failures: four synthetic bare-repository tests under
+`safe.bareRepository=explicit`, and the previously recorded ship test
+expecting `verifying` but receiving `waiting`. The five purge-history tests
+passed with a process-only `safe.bareRepository=all` override; the isolated
+ship test still failed. The repository guard passed. No production code or
+tests changed. Resume with the admitted evidence bundle below, not another
+unchanged retry; the inventory and its acceptance checks remain incomplete.
+
 Run 15902 revalidated the replayed branch: the inventory acceptance check
 returned 0 unique canonical source issue URLs, expected 27 (exit 1).
 `python3 -m unittest discover -s tests` finished with 4,131 tests, two skipped,
