@@ -1737,7 +1737,7 @@ def _maybe_start_design(ctx, project, item, pr, view, sha, info):
     platform, reasons = router.pick_for_project(
         cfg, led, pol, "design", pin=None, busy=busy,
         size=size, burst_lines=ctx.burst_lines, min_tier=0, exclude=(),
-        scorecard_rows=getattr(ctx, "scorecard_rows", None)
+        scorecard_rows=getattr(ctx, "scorecard_rows", None), item=item
     )
     if not platform:
         detail = "; ".join(reasons) or "no eligible platform for design"
@@ -2150,12 +2150,12 @@ def _start_review_run(ctx, project, item, pr, view, sha):
         platform, reasons = router.pick_for_project(
             cfg, led, pol, "review", pin, busy, size=size, min_tier=tier,
             scorecard_rows=getattr(ctx, "scorecard_rows", None), burst_lines=ctx.burst_lines,
-            exclude=exclude | ({previous} if previous else set()))
+            exclude=exclude | ({previous} if previous else set()), item=item)
         if not platform and previous:
             platform, reasons = router.pick_for_project(
                 cfg, led, pol, "review", pin, busy, size=size, min_tier=tier,
                 scorecard_rows=getattr(ctx, "scorecard_rows", None),
-                burst_lines=ctx.burst_lines, exclude=exclude)
+                burst_lines=ctx.burst_lines, exclude=exclude, item=item)
         if not platform:
             platform, reasons, stall_escalation = _stall_soft_candidate(
                 ctx, project, item, "review", pin, busy, size, tier,
@@ -2191,12 +2191,12 @@ def _start_review_run(ctx, project, item, pr, view, sha):
         platform, reasons = router.pick_for_project(
             cfg, led, pol, "review", pin, busy, size=size, min_tier=tier,
             scorecard_rows=getattr(ctx, "scorecard_rows", None), burst_lines=ctx.burst_lines,
-            exclude=exclude | ({previous} if previous else set()))
+            exclude=exclude | ({previous} if previous else set()), item=item)
         if not platform and previous:
             platform, reasons = router.pick_for_project(
                 cfg, led, pol, "review", pin, busy, size=size, min_tier=tier,
                 scorecard_rows=getattr(ctx, "scorecard_rows", None),
-                burst_lines=ctx.burst_lines, exclude=exclude)
+                burst_lines=ctx.burst_lines, exclude=exclude, item=item)
     if not platform:
         detail = "; ".join(reasons) or "no eligible platform for review"
         _capacity_wait(ctx, project, item, wait_key, sha, detail, "review", capacity, tier)
@@ -2260,7 +2260,7 @@ def _review_wait_followup(ctx, project, item, wait_key, ping_key, pol, pin, busy
         try:
             _, reasons = router.pick_for_project(
                 cfg, led, pol, "review", pin, busy, size=size, min_tier=tier,
-                burst_lines=ctx.burst_lines, exclude=exclude)
+                burst_lines=ctx.burst_lines, exclude=exclude, item=item)
         except Exception:                       # noqa: BLE001
             reasons = []
     groups = "; ".join(f"{kind}: {', '.join(names)}"
@@ -2372,7 +2372,8 @@ def _stall_ping(ctx, project, item, role, reasons=None):
         try:
             _, reasons = router.pick_for_project(
                 ctx.cfg, ctx.led, ctx.policy(project), role, busy=busy_platforms(
-                    ctx.cfg, ctx.led.active_runs()), burst_lines=ctx.burst_lines)
+                    ctx.cfg, ctx.led.active_runs()), burst_lines=ctx.burst_lines,
+                item=item)
         except Exception as exc:                  # noqa: BLE001 — diagnostics are advisory
             ctx.say(f"{project}#{item['number']}: stall diagnostics failed — {exc}")
             reasons = []
