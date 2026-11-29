@@ -631,6 +631,9 @@ class PlatformVariantTests(unittest.TestCase):
             "agy-gemini/gemini-4-neon-medium/default",
             "agy-gemini/gemini-4-neon-high/default",
             "agy-gemini/gemini-pro-orchestrator-neon/default",
+            "agy-gemini/gemini-4-carbon-medium/default",
+            "agy-gemini/gemini-4-carbon-high/default",
+            "agy-gemini/gemini-pro-orchestrator/default",
             "agy-argon/gemini-4-argon-medium/default",
             "agy-argon/gemini-4-argon-high/default",
             "codex-low/gpt-5.6-luna/default", "codex-low/gpt-6-luna/low",
@@ -733,7 +736,9 @@ class BuiltInVariantCandidatesTests(unittest.TestCase):
         self.assertEqual(platforms["agy-gemini"]["variants"], [
             "gemini-3.8-flash-high", "gemini-4-hydrogen-medium",
             "gemini-4-hydrogen-high", "gemini-4-neon-medium",
-            "gemini-4-neon-high", "gemini-pro-orchestrator-neon"])
+            "gemini-4-neon-high", "gemini-pro-orchestrator-neon",
+            "gemini-4-carbon-medium", "gemini-4-carbon-high",
+            "gemini-pro-orchestrator"])
         self.assertEqual(platforms["agy-claude"]["variants"], [
             "claude-opus-5-5-medium", "claude-sonnet-5-5-medium"])
         self.assertEqual(platforms["agy-argon"]["variants"], [
@@ -752,10 +757,11 @@ class BuiltInVariantCandidatesTests(unittest.TestCase):
 class AntigravityCatalogTests(unittest.TestCase):
     """mahler#1706: agy slots name exact `agy models` IDs (agy 1.5.15)."""
 
-    # `agy models`, 2026-11-23, minus models no slot uses.
+    # `agy models`, 2026-11-29, minus models no slot uses.
     CATALOG = {
         "gemini-3.8-flash-high", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high",
         "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-pro-orchestrator-neon",
+        "gemini-4-carbon-medium", "gemini-4-carbon-high", "gemini-pro-orchestrator",
         "gemini-4-argon-medium", "gemini-4-argon-high",
         "claude-opus-5-5-medium", "claude-sonnet-5-5-medium",
     }
@@ -784,7 +790,9 @@ class AntigravityCatalogTests(unittest.TestCase):
         self.assertEqual(plats["agy-gemini/gemini-4-hydrogen-medium/default"]["tier"],
                          plats["agy-gemini"]["tier"])
         for model in ("gemini-4-neon-medium", "gemini-4-neon-high",
-                      "gemini-pro-orchestrator-neon"):
+                      "gemini-pro-orchestrator-neon",
+                      "gemini-4-carbon-medium", "gemini-4-carbon-high",
+                      "gemini-pro-orchestrator"):
             self.assertEqual(plats[f"agy-gemini/{model}/default"]["tier"], 3)
 
     def test_argon_slot_shares_gemini_models_pool_and_quota_group(self):
@@ -805,8 +813,12 @@ class AntigravityCatalogTests(unittest.TestCase):
         self.assertEqual(prices["gemini-4-neon-high"],
                          {"in": 3.00, "cached_in": 0.15, "out": 15.00})
         self.assertEqual(prices["gemini-4-argon-medium"], {"in": 4.00, "out": 20.00})
+        for model in ("gemini-4-carbon-medium", "gemini-4-carbon-high"):
+            self.assertEqual(prices[model],
+                             {"in": 4.00, "cached_in": 0.20, "out": 20.00})
         self.assertNotIn("gemini-4-hydrogen-medium", prices)
         self.assertNotIn("gemini-pro-orchestrator-neon", prices)
+        self.assertNotIn("gemini-pro-orchestrator", prices)
 
 
 class CopilotCandidatesTests(unittest.TestCase):
