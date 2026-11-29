@@ -16,7 +16,7 @@ from math import ceil
 from zoneinfo import ZoneInfo
 
 from .config import DEFAULT_ACCOUNT, account_of, account_mode_of, accounts_of, expand_route
-from .ledger import parse
+from .ledger import parse, row_get
 from . import cline_free, model_availability
 
 WINDOWS = ("5h", "weekly")   # default window set; a platform can override via pconf["windows"]
@@ -35,6 +35,10 @@ COST_CLASS_RANK = {"free": 0, "paid": 1}
 def route_role(role):
     """The design execution role uses the higher-tier planning route."""
     return "plan" if role == "design" else role
+
+
+def _needs_github_read(item):
+    return bool(item and "needs:gh-read" in json.loads(row_get(item, "labels", "[]") or "[]"))
 
 
 GH_WRITE_ROLES = ("sort", "plan")
@@ -727,7 +731,7 @@ def pick_reason(cfg, rows, role, size, name):
 def pick(cfg, led, role, pin=None, busy=(), size=None, burst_lines=None,
          account=DEFAULT_ACCOUNT, min_tier=0, accounts=None, candidate_order=None,
          exclude=(), explore=False, scorecard_rows=None, routing_mode=None,
-         project=None, exclude_reason=None, allow_soft_quota=False):
+         project=None, exclude_reason=None, allow_soft_quota=False, item=None):
     """First platform in routing order with headroom. -> (name|None, reasons).
 
     During an active burst (burst_lines from burst_status), build routing puts
@@ -750,6 +754,9 @@ def pick(cfg, led, role, pin=None, busy=(), size=None, burst_lines=None,
 
     `project`, when given, also applies that project's own platform holds
     (`project_hold`), pins included.
+
+    An item labelled `needs:gh-read` is eligible only on platforms declaring
+    `reads_github = true`; pins do not bypass this gate.
     """
     role = route_role(role)
     reasons = []
@@ -785,11 +792,15 @@ def pick(cfg, led, role, pin=None, busy=(), size=None, burst_lines=None,
         from . import api_credits
         cand = api_credits.promote(cfg, led, cand)
     excluded_slots = {platform_slot(cfg, name) for name in exclude}
+    needs_github_read = _needs_github_read(item)
     for name in cand:
         if name in busy or platform_slot(cfg, name) in excluded_slots:
             reasons.append(f"{name}: busy" if name in busy else f"{name}: excluded ({exclude_reason or 'same platform as the builder'})")
             continue
         pconf = cfg["platforms"][name]
+        if needs_github_read and not pconf.get("reads_github"):
+            reasons.append(f"{name}: item requires needs:gh-read but platform does not declare reads_github")
+            continue
         if not pconf.get("enabled"):
             reasons.append(f"{name}: {pconf.get('disabled_reason') or 'disabled'}")
             continue
@@ -974,7 +985,7 @@ def last_failed_platform(led, project, item, role):
 
 def _pick_for_project(cfg, led, pol, role, pin=None, busy=(), size=None,
                       burst_lines=None, min_tier=0, exclude=(), scorecard_rows=None,
-                      exclude_reason=None, allow_soft_quota=False):
+                      exclude_reason=None, allow_soft_quota=False, item=None):
     role = route_role(role)
     accts = accounts_of(pol)
     mode = account_mode_of(pol)
@@ -990,25 +1001,25 @@ def _pick_for_project(cfg, led, pol, role, pin=None, busy=(), size=None,
                     min_tier=min_tier, accounts=accts, candidate_order=order,
                     exclude=exclude, scorecard_rows=scorecard_rows, routing_mode="measured",
                     project=pol.get("name"), exclude_reason=exclude_reason,
-                    allow_soft_quota=allow_soft_quota)
+                    allow_soft_quota=allow_soft_quota, item=item)
     if mode == "equal":
         return pick(cfg, led, role, pin, busy, size=size, burst_lines=burst_lines,
                     min_tier=min_tier, accounts=accts, exclude=exclude, routing_mode="list",
                     project=pol.get("name"), exclude_reason=exclude_reason,
-                    allow_soft_quota=allow_soft_quota)
+                    allow_soft_quota=allow_soft_quota, item=item)
     if mode == "priority":
         order = candidates_for_priority(
             cfg, role, accts, pol.get("routing") or {}, pin, burst_lines)
         return pick(cfg, led, role, pin, busy, size=size, burst_lines=burst_lines,
                     min_tier=min_tier, accounts=accts, candidate_order=order, exclude=exclude,
                     routing_mode="list", project=pol.get("name"), exclude_reason=exclude_reason,
-                    allow_soft_quota=allow_soft_quota)
+                    allow_soft_quota=allow_soft_quota, item=item)
     reasons = []
     for account in accts:
         platform, why = pick(cfg, led, role, pin, busy, size=size, burst_lines=burst_lines,
                              account=account, min_tier=min_tier, exclude=exclude, routing_mode="list",
                              project=pol.get("name"), exclude_reason=exclude_reason,
-                             allow_soft_quota=allow_soft_quota)
+                             allow_soft_quota=allow_soft_quota, item=item)
         reasons += why
         if platform:
             return platform, reasons
@@ -1027,7 +1038,8 @@ def pick_for_project(cfg, led, pol, role, pin=None, busy=(), size=None,
 
     When ``item`` is provided and the previous attempt for the same role failed
     on platform P, P is excluded if another route can serve it, falling back to P
-    only when nothing else can (mahler#1548).
+    only when nothing else can (mahler#1548). Items labelled `needs:gh-read`
+    are restricted to platforms declaring `reads_github = true`.
     """
     from .ledger import row_get
     proj = (pol.get("name") if pol else None) or row_get(item, "project")
@@ -1039,14 +1051,14 @@ def pick_for_project(cfg, led, pol, role, pin=None, busy=(), size=None,
             burst_lines=burst_lines, min_tier=min_tier,
             exclude=set(exclude) | {failed_p}, scorecard_rows=scorecard_rows,
             exclude_reason="previous attempt failed on this platform",
-            allow_soft_quota=allow_soft_quota)
+            allow_soft_quota=allow_soft_quota, item=item)
         if platform:
             return platform, reasons
     return _pick_for_project(
         cfg, led, pol, role, pin=pin, busy=busy, size=size,
         burst_lines=burst_lines, min_tier=min_tier, exclude=exclude,
         scorecard_rows=scorecard_rows, exclude_reason=exclude_reason,
-        allow_soft_quota=allow_soft_quota)
+        allow_soft_quota=allow_soft_quota, item=item)
 
 
 def preferred_for_project(cfg, led, pol, role, preferred, pin=None, busy=(),
@@ -1211,7 +1223,8 @@ def explore_for_project(cfg, led, pol, item, role, busy=(), size=None,
     from . import platforms, run_usage, scorecard
     from .ledger import row_get
 
-    if (not pol.get("explore", DEFAULT_ACCOUNT in accounts_of(pol))
+    if (_needs_github_read(item)
+            or not pol.get("explore", DEFAULT_ACCOUNT in accounts_of(pol))
             or row_get(item, "pin") or risk_min_tier(row_get(item, "title"))):
         return None
     share = scorecard.policy(cfg)["explore_share"].get(role, 0)

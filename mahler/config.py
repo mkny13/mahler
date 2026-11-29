@@ -479,6 +479,7 @@ DEFAULTS["platforms"]["jetstream"] = {
 DEFAULTS["platforms"]["claude-api"] = {
     "enabled": False, "kind": "agent-sdk",
     "model": "claude-sonnet-5-5", "plan": "Team plan API credits",
+    "reads_github": True,
     "api_credits": True, "metered": True, "windows": ["cycle"],
     "soft": {"cycle": 100}, "hard": {"cycle": 100},
     "max_size": "m", "tier": 3, "cost_class": "paid",

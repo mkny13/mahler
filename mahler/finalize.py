@@ -904,6 +904,17 @@ def _ended_preempted(e):
     return True
 
 
+def _yield_was_delivered(e):
+    return bool(row_get(e.run, "yield_at")) or e.reason == "preempted"
+
+
+def _matches_unsolicited_yield(e):
+    if e.verb != "YIELDED" or _yield_was_delivered(e):
+        return False
+    e.reason = "unsolicited_yield"
+    return True
+
+
 def _ended_out_of_reach(e):
     """Quota or a lost lease: the item goes back in the queue for whichever
     platform can afford it next (D9)."""
@@ -948,7 +959,8 @@ ENDINGS = (
     (_asks_github_write_access, _ended_write_access_ask),
     (lambda e: e.verb == "NEEDS-YOU", _needs_you),
     (lambda e: e.verb == "DONE" and e.reason in (None, "quota"), _ended_done),
-    (lambda e: e.verb == "YIELDED", _ended_preempted),
+    (lambda e: e.verb == "YIELDED" and _yield_was_delivered(e), _ended_preempted),
+    (_matches_unsolicited_yield, _retry),
     (lambda e: e.verb == "WAITING", _ended_waiting),
     (lambda e: e.reason == "parked", _ended_parked),
     (lambda e: e.reason == "preempted", _ended_preempted),
@@ -1346,7 +1358,7 @@ def finalize(ctx, run):
                                          or (not run["pid"] and not run["worktree"])) else None)
     outcome = ("setup failed" if setup_failed
                else verb or (f"exit {code}" if code else "no status line"))
-    if verb in ("BLOCKED", "WAITING") and rest and not setup_failed:
+    if verb in ("BLOCKED", "WAITING", "YIELDED") and rest and not setup_failed:
         outcome = f"{verb} {rest}"
     if cline_model_billed:
         if not ctx.dry_run:

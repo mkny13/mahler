@@ -161,7 +161,7 @@ def _wake_capacity(ctx, project, item, record):
         route = dict(pin=item["pin"], size=size, min_tier=tier)
     platform, _ = router.pick_for_project(
         cfg, led, pol, role, busy=busy, burst_lines=ctx.burst_lines,
-        scorecard_rows=getattr(ctx, "scorecard_rows", None), **route)
+        scorecard_rows=getattr(ctx, "scorecard_rows", None), item=item, **route)
     if not platform:
         return False, f"no platform for {role} yet"
     for prefix in ("review-wait", "review-pinged", "reviewfix-status", "design-wait"):

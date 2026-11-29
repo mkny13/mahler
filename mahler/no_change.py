@@ -333,7 +333,8 @@ def advance(ctx, project, item):
         return True
     platform, _ = router.pick_for_project(
         ctx.cfg, led, pol, "review", pin, busy, size=size, exclude=exclude, min_tier=min_tier,
-        scorecard_rows=getattr(ctx, "scorecard_rows", None), burst_lines=ctx.burst_lines)
+        scorecard_rows=getattr(ctx, "scorecard_rows", None), burst_lines=ctx.burst_lines,
+        item=item)
     if platform:
         gh = ctx.gh(project)
         record["github_facts"] = "\n".join(
