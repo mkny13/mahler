@@ -165,10 +165,18 @@ DEFAULTS = {
         "gemini-4-neon-high": {"in": 3.00, "cached_in": 0.15, "out": 15.00},
         # https://9to5google.com/2026/11/18/gemini-4-neon-announcement/
         # (Argon list price $4 in / $20 out after the promo ends 2026-11-30).
+        # The 2026-11-29 in-app notice says Argon remains in the Gemini entitlement.
         "gemini-4-argon-medium": {"in": 4.00, "out": 20.00},
         "gemini-4-argon-high": {"in": 4.00, "out": 20.00},
-        # Gemini 4 Hydrogen and the Orchestrator have no published list
-        # price yet: unknown, not invented (DESIGN D33, mahler#559).
+        # https://ai.google.dev/gemini-api/docs/pricing; Google blog,
+        # "Gemini 4 Carbon is now available" (2026-11-10). Intro $2 input /
+        # $0.10 cached / $10 output through 2026-11-30; standard list price
+        # $4 input / $0.20 cached / $20 output per 1M tokens from 2026-12-01.
+        "gemini-4-carbon-medium": {"in": 4.00, "cached_in": 0.20, "out": 20.00},
+        "gemini-4-carbon-high": {"in": 4.00, "cached_in": 0.20, "out": 20.00},
+        # Gemini 4 Hydrogen, gemini-pro-orchestrator-neon, and
+        # gemini-pro-orchestrator have no published list price yet: unknown,
+        # not invented (DESIGN D33, mahler#559).
     },
     "defaults": {
         "enabled": False,
@@ -341,14 +349,18 @@ DEFAULTS = {
             "soft": {"5h": 85, "weekly": 85},
             "hard": {"5h": 90, "weekly": 90},
             "stale_minutes": 5,
-            # Incumbent first. Hydrogen is Google's Flash successor; Neon and
-            # the Orchestrator (Neon planner, Hydrogen executor in one run)
-            # are the stronger, costlier escalation candidates (D33).
+            # Incumbent first. Hydrogen is Google's Flash successor; Neon,
+            # Carbon, and their Orchestrators are stronger, costlier
+            # escalation candidates (D33).
             "variants": ["gemini-3.8-flash-high", "gemini-4-hydrogen-medium",
                          "gemini-4-hydrogen-high", "gemini-4-neon-medium",
-                         "gemini-4-neon-high", "gemini-pro-orchestrator-neon"],
+                         "gemini-4-neon-high", "gemini-pro-orchestrator-neon",
+                         "gemini-4-carbon-medium", "gemini-4-carbon-high",
+                         "gemini-pro-orchestrator"],
             "variant_tiers": {"gemini-4-neon-medium": 3, "gemini-4-neon-high": 3,
-                              "gemini-pro-orchestrator-neon": 3},
+                              "gemini-pro-orchestrator-neon": 3,
+                              "gemini-4-carbon-medium": 3, "gemini-4-carbon-high": 3,
+                              "gemini-pro-orchestrator": 3},
         },
         # agy 1.5.18 folded Argon into Gemini Models. Keep the slot for
         # existing configs, sharing Gemini quota and its concurrent run limit.
