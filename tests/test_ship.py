@@ -4734,6 +4734,77 @@ class ShipTests(unittest.TestCase):
     def unowned_pings(self, ping):
         return [c for c in ping.call_args_list if c[0][0].startswith("PR nobody is shipping")]
 
+    def test_labelled_pr_adopts_existing_issue_and_retries_label_removal(self):
+        self.led.upsert_item("x", 5, state="failed", attempts=4, setup_fails=2,
+                             esc_tier=2, esc_fails=1)
+        self.led.claim("x", 5, "interactive:chat", "interactive", 30)
+        self.gh.prs = [dict(self._open(88, 0), labels=[{"name": "mahler:ship"}],
+                            body="Fixes #5", url="https://github.com/x/y/pull/88")]
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                mock.patch.object(self.gh, "remove_label", create=True,
+                                  side_effect=[gh_module.GHError("down"), None]) as remove:
+            ship._unowned_prs(self.ctx, "x")
+            item = self.item()
+            self.assertEqual((item["state"], item["pr"], item["branch"], item["title"],
+                              item["summary"]), ("verifying", 88, "review-gate",
+                                                 "Wired the exporter", "wired the exporter"))
+            self.assertEqual([item[k] for k in ("attempts", "setup_fails", "esc_tier", "esc_fails")],
+                             [0, 0, 0, 0])
+            self.assertIsNone(self.led.lease("x", 5))
+            self.led.set_kv("unowned-scan:x", None)
+            ship._unowned_prs(self.ctx, "x")
+            self.assertEqual(remove.call_count, 2)
+            self.assertEqual(len(self.led.q("SELECT * FROM events WHERE kind='attempt_cycle'")), 1)
+
+    def test_labelled_pr_creates_one_scoped_tracking_issue_after_uncertain_create(self):
+        self.cfg["projects"]["x"].update(scope="label", scope_label="scope:x")
+        self.gh.prs = [dict(self._open(88, 0), labels=["mahler:ship"],
+                            body="Related to #5", url="https://github.com/x/y/pull/88")]
+        stored = {}
+        def find(marker):
+            return stored.get(marker)
+        def create(title, body, labels):
+            self.assertIn("https://github.com/x/y/pull/88", body)
+            self.assertEqual(labels, ["type:chore", "size:m", "p2", "scope:x"])
+            marker = next(line for line in body.splitlines() if line.startswith("<!-- mahler:"))
+            stored[marker] = "https://github.com/x/y/issues/42"
+            raise gh_module.GHError("response lost")
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                mock.patch.object(self.gh, "issue_by_marker", create=True, side_effect=find), \
+                mock.patch.object(self.gh, "create_issue", create=True, side_effect=create) as created, \
+                mock.patch.object(self.gh, "pr_edit_body", create=True) as edit, \
+                mock.patch.object(self.gh, "remove_label", create=True) as remove:
+            ship._unowned_prs(self.ctx, "x")
+            self.assertIsNone(self.item(42))
+            remove.assert_not_called()
+            self.led.set_kv("unowned-scan:x", None)
+            ship._unowned_prs(self.ctx, "x")
+            self.led.set_kv("unowned-scan:x", None)
+            ship._unowned_prs(self.ctx, "x")
+            self.assertEqual(created.call_count, 1)
+            self.assertEqual((self.item(42)["state"], self.item(42)["pr"]), ("verifying", 88))
+            edit.assert_called_once_with(88, "Fixes #42\n\nRelated to #5")
+
+    def test_labelled_pr_failures_are_isolated_and_ineligible_prs_ignored(self):
+        self.gh.prs = [dict(self._open(88, 0), labels=["mahler:ship"], body="Fixes #5"),
+                       dict(self._open(89, 0), labels=["mahler:ship"], body="Fixes #6"),
+                       dict(self._open(90, 0, draft=True), labels=["mahler:ship"], body="Fixes #7"),
+                       dict(self._open(91, 0, branch="renovate/a"), labels=["mahler:ship"],
+                            body="Fixes #8")]
+        self.led.claim("x", 5, "run:other", "run", 30)
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                mock.patch.object(self.gh, "remove_label", create=True) as remove:
+            ship._unowned_prs(self.ctx, "x")
+        self.assertIsNone(self.item()["pr"])
+        self.assertEqual((self.item(6)["state"], self.item(6)["pr"]), ("verifying", 89))
+        self.assertIsNone(self.item(7))
+        self.assertIsNone(self.item(8))
+        remove.assert_called_once_with(89, "mahler:ship")
+
+    def test_ship_label_is_installed_but_not_a_state_label(self):
+        self.assertIn("mahler:ship", gh_module.LABEL_COLORS)
+        self.assertNotIn("mahler:ship", gh_module.LABEL_STATES)
+
     def test_old_untracked_pr_pings_once(self):
         self.led.upsert_item("x", 5, state="done", pr=88)
         self.gh.prs = [self._open(88, 5), self._open(395, 3)]
