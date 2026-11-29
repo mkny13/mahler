@@ -48,6 +48,14 @@ does not verify the inventory, query, source evidence, or links.
 
 ## Conductor handoff
 
+Run 15851 revalidated the replayed branch: the unit suite passed (4,112 tests,
+two skipped, exit 0), and `python3 -m mahler.repo_guard` passed. The inventory
+acceptance check still found **0 unique canonical source issue URLs, expected
+27**. No admitted handoff comment or source bundle was supplied; raw comments
+were not fetched. Query reproduction and link resolution remain unperformed.
+This run yields for the conductor evidence handoff, not an owner decision;
+passing repository tests does not establish inventory completion.
+
 Resume with an admitted evidence bundle containing:
 
 1. All pages of the repository's closed-issue enumeration, including pagination
