@@ -3,6 +3,24 @@
 For interactive sessions. Autonomous runs follow [the repository instructions](../CLAUDE.md)
 and leave shipping to the conductor (DESIGN D18).
 
+## Working with Mahler from a project chat
+
+For a chat with GitHub access but no local Mahler CLI:
+
+- File an issue for code work instead of opening a code PR; Mahler takes it from
+  the backlog. Docs-only PRs may merge directly.
+- If a code PR already exists, make it non-draft and apply `mahler:ship` to hand
+  it to the conductor. Include `Fixes #N` in the PR body when the issue is known;
+  otherwise Mahler creates a tracking issue. See the [handoff details](commands.md#handing-a-pr-over-from-a-project-chat).
+- Read Mahler's single marked wait-status comment on the issue when present
+  (identified by `<!-- mahler:wait-status -->` in the comment source). Mahler
+  updates it as the wait changes or resolves. It appears only for eligible long
+  waits, so its absence does not mean work is running or there is no wait.
+- Chats never reserve decision IDs or other shared IDs. If the chat cannot call
+  the project's atomic ID allocator, leave an unnumbered placeholder or instruction
+  for the builder; do not guess or claim a number. The builder allocates the next
+  free ID at rebase or implementation time.
+
 ## Working on an issue by hand (interactive sessions)
 
 If you're a chat session, not a Mahler run, take part in the lease protocol (DESIGN D6).
