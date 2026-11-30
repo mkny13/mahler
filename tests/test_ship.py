@@ -22,6 +22,16 @@ from mahler.ledger import CONDUCTOR, Ledger, iso, parse
 
 NOW = datetime(2026, 9, 12, 12, 0, tzinfo=timezone.utc)
 
+
+def setUpModule():
+    from mahler import cline_free
+    for patcher in (
+            mock.patch.object(cline_free, "fetch_free_models", return_value=None),
+            mock.patch("mahler.platforms.probe_cline_model", return_value=None)):
+        patcher.start()
+        unittest.addModuleCleanup(patcher.stop)
+
+
 ISSUE_BODY = ("## Problem\n\nmake it so\n\n## Needs a human to check\n"
               "- the new ping arrives\n- nothing else\n")
 
@@ -4292,6 +4302,28 @@ class ShipTests(unittest.TestCase):
                 mock.patch.object(ship, "_start_review_run") as review_start:
             ship._review_gate(self.ctx, "x", self.item(), 88, self.gh.pr_view(88))
         review_start.assert_called_once()
+
+    def test_review_start_never_spawns_cline_probe(self):
+        self.cfg["routing"]["review"] = ["cline-free"]
+        self.led.upsert_item("x", 5, state="verifying", pr=88,
+                             labels=json.dumps(["size:m"]))
+        original_run = subprocess.run
+
+        def reject_cline(argv, *args, **kwargs):
+            if os.path.basename(argv[0]) == "cline":
+                raise AssertionError("ship review-start spawned cline")
+            return original_run(argv, *args, **kwargs)
+
+        with mock.patch.object(platforms, "cline_exe", return_value="cline"), \
+                mock.patch("subprocess.run", side_effect=reject_cline) as run, \
+                mock.patch.object(router, "pick_for_project",
+                                  return_value=("cline-free", [])):
+            probe = platforms.probe_cline_model
+            ship._start_review_run(self.ctx, "x", self.item(), 88,
+                                   {"headRefName": self.item()["branch"]}, self.gh.head_sha)
+        probe.assert_any_call(self.cfg["platforms"]["cline-free"],
+                              "cline-free/solar-mini4")
+        run.assert_not_called()
 
     def _park_legacy(self, n, reason, pr=88):
         self.led.upsert_item("x", n, pr=pr, state="verifying", labels=json.dumps(["size:m"]))
