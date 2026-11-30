@@ -48,6 +48,12 @@ does not verify the inventory, query, source evidence, or links.
 
 ## Conductor handoff
 
+Run 16007: the unit suite passed (4,142 tests, two skipped), but the inventory
+acceptance count still failed: 0 unique source issue URLs, expected 27. The
+prompt did not supply the admitted source-evidence bundle or latest handoff.
+Query reproduction, source analysis, and link resolution remain outstanding;
+resume with the evidence listed below. No gate-improvement issues were filed.
+
 Run 15967 found 0 of 27 required source issue URLs (inventory count check
 exit 1). The supplied context still lacks the source-evidence bundle and
 attributed latest handoff; raw comments were not fetched. The paginated query
