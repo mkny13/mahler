@@ -1752,10 +1752,11 @@ class RunTests(unittest.TestCase):
         self.assertEqual(item["attempts"], 0)
         self.assertNotIn("conductor ships it", self.last_event())
 
-    def test_yielded_returns_to_ready_without_counting_failure(self):
-        for reason in (None, "preempted", "parked", "quota", "lost-lease", "timeout"):
+    def test_delivered_yield_returns_to_ready_without_counting_failure(self):
+        for reason in ("preempted", "parked", "quota", "lost-lease", "timeout"):
             with self.subTest(reason=reason):
                 self.run["stop_reason"] = reason
+                self.run["yield_at"] = None if reason == "preempted" else iso(NOW)
                 self.led.upsert_item("x", 5, state="working", attempts=1,
                                      esc_fails=1, esc_tier=2)
                 with open(self.log, "w") as fh:
@@ -1768,15 +1769,48 @@ class RunTests(unittest.TestCase):
                                  (1, 1, 2))
                 run = self.led.q("SELECT outcome, status FROM runs WHERE id=?",
                                  (self.run_id,))[0]
-                self.assertEqual((run["outcome"], run["status"]), ("YIELDED", "ended"))
+                self.assertEqual((run["outcome"], run["status"]),
+                                 ("YIELDED handed over", "ended"))
                 self.assertIsNone(self.led.lease("x", 5))
                 self.assertIn("mahler/snapshot/5-run7", ping.call_args.args[1])
                 self.assertEqual(ping.call_args.kwargs["priority"], "low")
 
+    def test_unsolicited_yield_counts_attempts_and_keeps_blocker(self):
+        self.run["stop_reason"] = None
+        self.led.upsert_item("x", 5, state="working", attempts=0)
+        blocker = "Awaiting conductor-supplied admitted source evidence"
+        self.assertNotIn("unsolicited_yield", finalize.NO_ATTEMPT)
+        for attempt in range(3):
+            with self.subTest(attempt=attempt + 1):
+                Path(self.log).write_text(f"STATUS: YIELDED {blocker}\n")
+                with mock.patch.object(failures, "report"), \
+                        mock.patch.object(self.ctx, "ping"):
+                    self.finalize()
+                item = self.led.item("x", 5)
+                self.assertEqual(item["attempts"], attempt + 1)
+                self.assertEqual(item["state"], "failed" if attempt == 2 else "ready")
+                run = self.led.q("SELECT outcome, stop_reason, status FROM runs "
+                                 "WHERE id=?", (self.run_id,))[0]
+                self.assertEqual(run["outcome"], f"YIELDED {blocker}")
+                self.assertEqual(run["stop_reason"], "unsolicited_yield")
+                self.assertEqual(run["status"], "ended")
+                self.assertIn(blocker, self.last_event())
+                if attempt < 2:
+                    next_run_id = self.led.create_run(
+                        project="x", number=5, role="build", platform="cline-free",
+                        epoch=self.led.item("x", 5)["epoch"], status="running")
+                    lease, _ = self.led.claim(
+                        "x", 5, f"run:{next_run_id}", "auto", 30,
+                        platform="cline-free", run_id=next_run_id)
+                    self.assertIsNotNone(lease)
+                    self.run = {**self.run, "id": next_run_id, "epoch": lease["epoch"],
+                                "stop_reason": None}
+
     def test_yielded_hands_to_live_interactive_session(self):
-        for reason in (None, "preempted", "parked", "quota", "lost-lease", "timeout"):
+        for reason in ("preempted", "parked", "quota", "lost-lease", "timeout"):
             with self.subTest(reason=reason):
                 self.run["stop_reason"] = reason
+                self.run["yield_at"] = iso(NOW)
                 self.led.upsert_item("x", 5, state="working", attempts=1, esc_fails=1)
                 self.led.claim("x", 5, "interactive:you", "interactive", 30)
                 with open(self.log, "w") as fh:
@@ -2841,6 +2875,7 @@ class FinalizeConductorPushTests(unittest.TestCase):
 
     def test_locally_committed_yielded_run_snapshotted_for_conductor_push(self):
         Path(self.log_path).write_text("STATUS: YIELDED checkpoint\n")
+        self.run["yield_at"] = iso(NOW)
         saved = {"ref": "mahler/snapshot/5-run1", "sha": "abc123456", "ahead": 1, "stat": "1 file"}
         with mock.patch.object(runner, "snapshot", return_value=saved) as mock_snap, \
                 mock.patch.object(runner, "remove_worktree"):

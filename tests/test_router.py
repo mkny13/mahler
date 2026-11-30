@@ -157,6 +157,56 @@ class GhWritesTests(unittest.TestCase):
             self.assertEqual(chosen, 'copilot')
 
 
+class GithubReadRoutingTests(unittest.TestCase):
+    def setUp(self):
+        self.now = datetime(2026, 11, 13, 12, tzinfo=timezone.utc)
+        self.cfg = copy.deepcopy(config.DEFAULTS)
+        self.cfg['routing']['build'] = ['copilot', 'agy-gemini']
+        self.cfg['platforms']['agy-gemini']['reads_github'] = True
+        self.pol = config.project_policy(self.cfg, 'x')
+        self.led = Ledger(':memory:', clock=lambda: self.now)
+        self.addCleanup(self.led.close)
+        self.led.record_usage('copilot', 'monthly', 10, iso(self.now + timedelta(days=3)))
+        for window in ('5h', 'weekly'):
+            self.led.record_usage('agy-gemini', window, 10, iso(self.now + timedelta(days=3)))
+
+    def test_needs_github_read_filters_candidates_and_keeps_unlabelled_route(self):
+        item = self.led.upsert_item('x', 1, state='ready', labels='[]')
+        with mock.patch.object(platforms, 'available', return_value=True), \
+                mock.patch.object(router, 'usage_state', return_value=('ok', 'fixture')):
+            ordinary, _ = router.pick_for_project(
+                self.cfg, self.led, self.pol, 'build', size='s', item=item)
+            self.assertEqual(ordinary, 'copilot')
+
+            item = self.led.upsert_item(
+                'x', 2, state='ready', labels='["needs:gh-read"]')
+            selected, _ = router.pick_for_project(
+                self.cfg, self.led, self.pol, 'build', size='s', item=item)
+        self.assertEqual(selected, 'agy-gemini')
+
+    def test_needs_github_read_respects_pin_and_holds_when_no_reader_is_eligible(self):
+        pinned = self.led.upsert_item(
+            'x', 1, state='ready', pin='copilot', labels='["needs:gh-read"]')
+        pinned_reader = self.led.upsert_item(
+            'x', 3, state='ready', pin='agy-gemini', labels='["needs:gh-read"]')
+        only_non_reader = self.led.upsert_item(
+            'x', 2, state='ready', labels='["needs:gh-read"]')
+        self.cfg['routing']['build'] = ['copilot']
+        with mock.patch.object(platforms, 'available', return_value=True), \
+                mock.patch.object(router, 'usage_state', return_value=('ok', 'fixture')):
+            selected, _ = router.pick_for_project(
+                self.cfg, self.led, self.pol, 'build',
+                pin=pinned_reader['pin'], size='s', item=pinned_reader)
+            self.assertEqual(selected, 'agy-gemini')
+            for item in (pinned, only_non_reader):
+                with self.subTest(number=item['number']):
+                    selected, reasons = router.pick_for_project(
+                        self.cfg, self.led, self.pol, 'build',
+                        pin=item['pin'], size='s', item=item)
+                    self.assertIsNone(selected)
+                    self.assertTrue(any('needs:gh-read' in reason for reason in reasons))
+
+
 class FailedSortRoutingTests(unittest.TestCase):
     def test_failed_sort_routes_to_alternative_or_falls_back(self):
         now = datetime(2026, 11, 13, 12, tzinfo=timezone.utc)
