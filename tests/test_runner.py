@@ -141,6 +141,32 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(sh(self.repo, "git", "show", f"{saved['sha']}:{rel}"),
                          path.read_text().strip())
 
+    def test_snapshot_restores_suppressed_lesson_after_agent_commit(self):
+        rel = self._load_snapshot_lesson()
+        manifest = Path(self.runs) / "5" / "lessons-suppressed"
+        manifest.write_text(".agents/skills/lesson-a\n")
+        base_blob = sh(self.repo, "git", "rev-parse", f"origin/main:{rel}")
+        for clear_skip in (False, True):
+            with self.subTest(clear_skip=clear_skip):
+                wt = os.path.join(self.tmp.name, f"wt-{clear_skip}")
+                sh(self.repo, "git", "worktree", "add", "-q", "--detach", wt, "origin/main")
+                lessons.load(self.repo, wt, "origin/main", "p")
+                if clear_skip:
+                    sh(wt, "git", "update-index", "--no-skip-worktree", rel)
+                write(os.path.join(wt, "a.txt"), "agent work\n")
+                sh(wt, "git", "add", "-A")
+                sh(wt, "git", "commit", "-a", "-qm", "agent work")
+                files = sh(wt, "git", "ls-tree", "-r", "--name-only", "HEAD").splitlines()
+                self.assertEqual(rel in files, not clear_skip)
+                index = Path(sh(wt, "git", "rev-parse", "--absolute-git-dir")) / "index"
+                before = index.read_bytes()
+                saved = runner.snapshot(self.repo, wt, 5, 12, "main")
+                for repo, ref in ((wt, saved["sha"]), (self.remote, saved["ref"])):
+                    self.assertEqual(sh(repo, "git", "rev-parse", f"{ref}:{rel}"), base_blob)
+                    self.assertEqual(sh(repo, "git", "show", f"{ref}:a.txt"), "agent work")
+                self.assertEqual(index.read_bytes(), before)
+                self.assertFalse((Path(wt) / rel).exists())
+
     def test_unpushed_commits_are_saved(self):
         write(os.path.join(self.repo, "b.txt"), "b\n")
         sh(self.repo, "git", "add", ".")
@@ -1485,10 +1511,10 @@ class LessonLaunchTests(PrepareAccountEnvTests):
         sh(self.repo, "git", "commit", "-qm", "lesson")
         sh(self.repo, "git", "push", "-q", "origin", "main")
 
-    def _prep(self):
+    def _prep(self, run_id=5, project="acme"):
         item = {"number": 5, "title": "t", "branch": None}
         with mock.patch.object(config, "RUNS_DIR", os.path.join(self.tmp.name, "runs")):
-            return item, runner.prepare(self.ctx, "acme", item, "build", "claude-work", 5)
+            return item, runner.prepare(self.ctx, project, item, "build", "claude-work", run_id)
 
     def test_prepare_exposes_safe_lessons_and_prompt_catalog(self):
         self._seed()
@@ -1509,6 +1535,35 @@ class LessonLaunchTests(PrepareAccountEnvTests):
         self.assertEqual(prep["lessons"]["safe"], [])
         self.assertFalse(os.path.exists(
             os.path.join(prep["worktree"], ".agents/skills/lesson-a")))
+        self.assertEqual((Path(prep["run_dir"]) / "lessons-suppressed").read_text(),
+                         ".agents/skills/lesson-a\n")
+
+    def test_invalid_lesson_alerts_are_durable_and_scoped_to_finding(self):
+        self.ctx.led = Ledger(":memory:")
+        self.addCleanup(self.ctx.led.close)
+        self.ctx.ping = mock.Mock()
+        self.ctx.say = mock.Mock()
+        finding = {"name": "lesson-a", "rule": "schema", "evidence": "invalid metadata"}
+        result = {"safe": [], "suppressed": [], "diagnostics": ["unavailable"],
+                  "rejected": [finding, {"name": "lesson-new", "rule": "branch-local",
+                                        "evidence": "not in base"}]}
+        with mock.patch.object(lessons, "load", return_value=result):
+            self._prep()
+            self._prep(6)
+            self.assertEqual(self.ctx.ping.call_count, 1)
+            self.assertEqual(self.ctx.say.call_count, 2)
+            alert = self.ctx.ping.call_args
+            self.assertIn("lesson-a", str(alert))
+            self.assertIn("schema", str(alert))
+            self.assertIn("invalid metadata", str(alert))
+            self.assertEqual(alert.kwargs["project"], "acme")
+            for run_id, key, value in ((7, "evidence", "changed"),
+                                       (8, "rule", "symlink"),
+                                       (9, "name", "lesson-b")):
+                finding[key] = value
+                self._prep(run_id)
+            self._prep(10, project="other")
+        self.assertEqual(self.ctx.ping.call_count, 5)
 
 
 class ParentVerifyPromptTests(unittest.TestCase):

@@ -184,6 +184,7 @@ class LoadTests(RepoFixture):
         self.assertEqual([l["name"] for l in res["safe"]], ["lesson-a"])
         self.assertTrue(os.path.exists(os.path.join(wt, ".agents/skills/lesson-a/SKILL.md")))
         self.assertEqual(res["rejected"], [])
+        self.assertEqual(res["suppressed"], [])
 
     def test_incident_log_warning_is_diagnostic_and_lesson_stays_safe(self):
         logged = GOOD + "\nWe fixed #123, #234, and #345 after the failure.\n"
@@ -215,6 +216,9 @@ class LoadTests(RepoFixture):
             self.assertFalse(os.path.exists(os.path.join(wt, ".agents/skills", n)), n)
         self.assertNotIn("abcdefghij12345", repr(res))
         self.assertNotIn("garbage", repr(res))
+        self.assertEqual(set(res["suppressed"]), {
+            f".agents/skills/{n}" for n in
+            ("lesson-bad", "lesson-mal", "lesson-rm", "lesson-inj", "lesson-trav")})
         # removal is never staged or visible as a deletion
         self.assertEqual(sh(wt, "git", "status", "--porcelain"), "")
 
@@ -228,6 +232,8 @@ class LoadTests(RepoFixture):
         self.assertEqual({r["name"] for r in res["rejected"]}, {"lesson-a", "lesson-new"})
         self.assertFalse(os.path.exists(os.path.join(wt, ".agents/skills/lesson-new")))
         self.assertFalse(os.path.exists(os.path.join(wt, ".agents/skills/lesson-a")))
+        self.assertEqual(set(res["suppressed"]), {
+            ".agents/skills/lesson-a", ".agents/skills/lesson-new"})
 
     def test_symlink_in_worktree_not_followed(self):
         repo = self.make_repo(self.root, {"lesson-a": GOOD})
@@ -253,6 +259,18 @@ class LoadTests(RepoFixture):
         self.assertEqual(res["safe"], [])
         self.assertFalse(os.path.lexists(root))
         self.assertTrue(any(r["rule"] == "symlink" for r in res["rejected"]))
+        self.assertEqual(res["suppressed"], [".agents/skills"])
+
+    def test_symlinked_agents_root_records_removed_path(self):
+        repo = self.make_repo(self.root, {"lesson-a": GOOD})
+        wt = self.worktree(self.root, repo)
+        root = os.path.join(wt, ".agents")
+        shutil.rmtree(root)
+        os.symlink(os.path.join(repo, ".agents"), root)
+        res = lessons.load(repo, wt, "origin/main", "p")
+        self.assertEqual(res["suppressed"], [".agents"])
+        self.assertFalse(os.path.lexists(root))
+        self.assertTrue(os.path.exists(os.path.join(repo, ".agents/skills/lesson-a/SKILL.md")))
 
     def test_duplicate_names_resolve_to_single_directory(self):
         repo = self.make_repo(self.root, {"lesson-a": GOOD,
@@ -270,6 +288,28 @@ class LoadTests(RepoFixture):
         self.assertEqual(res["safe"], [])
         self.assertFalse(os.path.exists(os.path.join(wt, ".agents/skills/lesson-a")))
         self.assertTrue(res["diagnostics"])
+        self.assertEqual(res["suppressed"], [".agents/skills/lesson-a"])
+
+    def test_restore_suppressed_restores_only_temp_index_from_base(self):
+        repo = self.make_repo(self.root, {"lesson-a": "invalid frontmatter\n"})
+        wt = self.worktree(self.root, repo)
+        lessons.load(repo, wt, "origin/main", "p")
+        rel = ".agents/skills/lesson-a/SKILL.md"
+        sh(wt, "git", "update-index", "--no-skip-worktree", rel)
+        sh(wt, "git", "commit", "-qam", "agent deleted lesson")
+        index = os.path.join(self.root, "snapshot.index")
+        env = dict(os.environ, GIT_INDEX_FILE=index)
+        subprocess.run(["git", "-C", wt, "read-tree", "HEAD"], env=env, check=True)
+        before = sh(wt, "git", "ls-files", "--stage")
+        lessons.restore_suppressed(
+            wt, "origin/main", [".agents/skills/lesson-a", ".agents/skills/lesson-new"],
+            env=env)
+        restored = subprocess.run(
+            ["git", "-C", wt, "show", f":{rel}"], env=env,
+            capture_output=True, check=True).stdout
+        self.assertEqual(restored, b"invalid frontmatter\n")
+        self.assertEqual(sh(wt, "git", "ls-files", "--stage"), before)
+        self.assertFalse(os.path.exists(os.path.join(wt, rel)))
 
     def test_projects_do_not_mix(self):
         a = self.make_repo(os.path.join(self.root), {"lesson-a": GOOD})
