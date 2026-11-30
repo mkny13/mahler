@@ -2228,7 +2228,7 @@ def _start_review_run(ctx, project, item, pr, view, sha):
         led.set_kv(pin_key, "")
         led.set_kv(wait_key, "")
         led.set_kv(ping_key, "")
-    elif stall_escalation:
+    else:
         _stall_ping(ctx, project, item, "review", reasons)
 
 
@@ -3013,7 +3013,7 @@ def _review_triggered_fix(ctx, project, item, pr, view, findings, *, base_confli
         if stall_escalation:
             _stall_escalation_event(ctx, project, item, "fix", platform,
                                     *stall_escalation)
-    elif stall_escalation:
+    else:
         _stall_ping(ctx, project, item, "fix", reasons)
 
 
@@ -3402,7 +3402,7 @@ def _red_ci(ctx, project, item, pr, view):
         if stall_escalation:
             _stall_escalation_event(ctx, project, item, "fix", platform,
                                     *stall_escalation)
-    elif stall_escalation:
+    else:
         _stall_ping(ctx, project, item, "fix", reasons)
 
 
