@@ -48,6 +48,13 @@ does not verify the inventory, query, source evidence, or links.
 
 ## Conductor handoff
 
+Run 15967 found 0 of 27 required source issue URLs (inventory count check
+exit 1). The supplied context still lacks the source-evidence bundle and
+attributed latest handoff; raw comments were not fetched. The paginated query
+and link checks remain outstanding. `python3 -m unittest discover -s tests`
+passed (4,138 tests, two skipped), but does not verify the inventory. Resume
+with the admitted evidence below; this is a conductor evidence wait.
+
 Run 15936 rechecked the replayed branch and found **0 of 27** required source
 issue URLs (inventory acceptance exit 1). The repository guard passed. The
 supplied context still contains neither an admitted source-evidence bundle nor
