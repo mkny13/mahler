@@ -1608,10 +1608,12 @@ def _verification_in_progress(log):
     """Use the agent's final words, not earlier tool output or the issue prompt."""
     text = ((log or {}).get("final") or (log or {}).get("last_text") or "")[-2000:]
     return bool(re.search(
-        r"(?:wait(?:ing)?|rerunning|running|executing)[^.!?\n]{0,180}"
+        r"(?:wait(?:ing)?|re-?runn?(?:ing)?|running|executing)[^.!?\n]{0,180}"
         r"(?:verif\w*|tests?|runners?|background tasks?)"
         r"|(?:tests?|verif\w*|runners?)[^.!?\n]{0,100}"
-        r"(?:still running|in the background|are (?:running|executing))",
+        r"(?:still (?:running|active)|in the background|(?:are|is) (?:still )?(?:running|executing|active))"
+        r"|(?:remaining|rest of the) work is[^.!?\n]{0,40}verif\w*"
+        r"|inspect(?:ing)? the (?:test |verif\w+ )?failures?",
         text, re.IGNORECASE))
 
 
