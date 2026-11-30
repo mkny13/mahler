@@ -389,6 +389,49 @@ class ShipTests(unittest.TestCase):
         self.assertEqual(len(event), 1)
         self.assertEqual(json.loads(event[0]["detail"])["role"], "fix")
 
+    def ordinary_route_failed_launch(self, call):
+        """Ordinary routing finds a platform (no soft-quota escalation) and start() fails."""
+        self.ctx.ping = mock.Mock()
+        self.fresh_usage()
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                mock.patch.object(ship, "start", return_value=False) as start:
+            call()
+        start.assert_called_once()
+        return [c for c in self.ctx.ping.call_args_list
+                if "Project stalled" in c.args[0]]
+
+    def test_failed_ordinary_launch_pings_stall_for_review(self):
+        now = self.prepare_review_stall("agy-claude", soft=True)
+        now[0] += timedelta(hours=2)
+        for window in ("5h", "weekly"):
+            self.led.record_usage("agy-claude", window, 86,
+                                  iso(now[0] + timedelta(hours=6)))
+        self.queue_behind_verifying_item()
+        review_stall.refresh(self.ctx, "x")
+        ping = self.ordinary_route_failed_launch(lambda: ship._start_review_run(
+            self.ctx, "x", self.item(), 88, self.gh.pr_view(88), self.gh.head_sha))
+        self.assertEqual(len(ping), 1)
+
+    def test_failed_ordinary_launch_pings_stall_for_review_fix(self):
+        self.prepare_fix_stall("review")
+        ping = self.ordinary_route_failed_launch(lambda: ship._review_triggered_fix(
+            self.ctx, "x", self.item(), 88, self.gh.pr_view(88),
+            "src/example.py: blocking finding"))
+        self.assertEqual(len(ping), 1)
+
+    def test_failed_ordinary_launch_pings_stall_for_red_ci(self):
+        self.prepare_fix_stall("ci")
+        ping = self.ordinary_route_failed_launch(lambda: ship._red_ci(
+            self.ctx, "x", self.item(), 88, self.gh.pr_view(88)))
+        self.assertEqual(len(ping), 1)
+
+    def test_failed_launch_without_due_stall_sends_no_ping(self):
+        now = self.prepare_review_stall("agy-claude", soft=True)
+        now[0] += timedelta(minutes=5)           # below the stall threshold
+        ping = self.ordinary_route_failed_launch(lambda: ship._start_review_run(
+            self.ctx, "x", self.item(), 88, self.gh.pr_view(88), self.gh.head_sha))
+        self.assertEqual(ping, [])
+
     def test_ci_blocker_holds_without_timeout_then_resumes(self):
         self.led.upsert_item("x", 5, pr=88)
         self.led.upsert_item("x", 289, state="ready")
