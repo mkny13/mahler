@@ -48,6 +48,21 @@ does not verify the inventory, query, source evidence, or links.
 
 ## Conductor handoff
 
+Run 15936 rechecked the replayed branch and found **0 of 27** required source
+issue URLs (inventory acceptance exit 1). The repository guard passed. The
+supplied context still contains neither an admitted source-evidence bundle nor
+an attributed latest handoff; the workspace search found no such artifact.
+Raw issue comments were not fetched. Query reproduction and link resolution
+remain unperformed. Resume with the admitted evidence bundle listed below;
+an unchanged retry cannot establish inventory completion.
+`python3 -m unittest discover -s tests` completed with 4,133 tests, two skips,
+and one failure (exit 1):
+`test_ship.ShipTests.test_evidence_only_review_failure_gets_fresh_review_on_unchanged_head`
+expected `verifying` but received `waiting` at `tests/test_ship.py:4287`, matching
+the previously recorded failure. No production code or tests were changed.
+Randomized, strict and SDK packaging checks were not run in this incomplete
+checkpoint. The inventory acceptance failure is independent of the unit failure.
+
 Run 15928 found 0 of the required 27 source issue URLs. No admitted source
 evidence or latest handoff was supplied; the query, source comments and link
 resolution remain unavailable. The unit suite ran 4,132 tests with two skips
