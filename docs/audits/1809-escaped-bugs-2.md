@@ -200,3 +200,7 @@ Before completion, compare the document's unique issue numbers and timestamps
 against both query results and require exactly 27 matching entries. Record the
 actual executed query and verification results here. Cross-batch synthesis,
 proposal filing, and gate implementation remain outside this batch.
+
+Run 15994 rechecked: unit suite passed (4,139 tests, two skipped); unique source
+issue URL count 0 of 27. Still no admitted evidence bundle; raw comments not
+fetched. Conductor evidence wait, unchanged.
