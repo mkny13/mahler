@@ -189,6 +189,28 @@ class VerifyFallbackTests(unittest.TestCase):
         self.assertEqual(self.led.item("x", 5)["state"], "waiting")
         self.assertEqual(self.led.item("x", 5)["attempts"], 2)
 
+    def test_verification_in_progress_catches_all_agent_patterns(self):
+        """mahler#1832: 15797/15802/15850/15854/15857 last words must not burn an attempt."""
+        for words in (
+                "Re-armed the watch; the random and strict runners are still running.",
+                "The randomized runner is still active. The remaining work is verification "
+                "and the local completion checkpoint.",
+                "I'll rerun the verification suite to confirm.",
+                "I'll inspect the failure in the test run and fix it.",
+        ):
+            with self.subTest(words=words):
+                self.led.upsert_item("x", 5, state="working", attempts=2)
+                with open(self.log, "w") as fh:
+                    fh.write(json.dumps({"event": "result", "result": {
+                        "status": "SUCCESS", "response": words}}) + "\n")
+                with open(self.run["status_path"], "w") as fh:
+                    fh.write("1")
+                self.cfg["projects"]["x"]["verify"] = ""
+                self.finalize(commits=0, saved_ahead=2)
+                item = self.led.item("x", 5)
+                self.assertEqual(item["state"], "waiting")
+                self.assertEqual(item["attempts"], 2)
+
     def test_waiting_without_saved_work_still_costs_attempt(self):
         self._waiting_log()
         self.finalize(commits=0)
