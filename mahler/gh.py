@@ -33,6 +33,7 @@ LABEL_COLORS = {
     "type:goal": "7057ff", "type:uat": "fbca04", "type:anomaly": "e99695",
     "size:s": "c2e0c6", "size:m": "bfd4f2", "size:l": "f9d0c4",
     "p1": "b60205", "p2": "fbca04", "p3": "c5def5",
+    "needs:gh-read": "1f6feb",
 }
 PIN_COLOR = "d4c5f9"        # platform:* labels, created on the fly (mahler#20)
 AREA_COLOR = "0052cc"       # area:* labels, created on the fly (mahler#197)
