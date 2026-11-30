@@ -276,20 +276,22 @@ def _suppress_roots(wt):
         os.remove(p)
         if os.path.lexists(p):
             raise RuntimeError("could not remove symlinked skills root")
-        return True
-    return False
+        return rel
+    return None
 
 
 def load(repo, wt, ref, project):
     """Prepare lessons for a launch in worktree `wt`. Never raises.
 
     -> {"safe": [{name, description, path, hash}], "rejected":
-    [{name, rule, evidence}], "diagnostics": [str]}. Rejected content is
-    never returned, only redacted evidence."""
-    res = {"safe": [], "rejected": [], "diagnostics": []}
+    [{name, rule, evidence}], "diagnostics": [str], "suppressed": [repo-relative path]}.
+    Rejected content is never returned, only redacted evidence."""
+    res = {"safe": [], "rejected": [], "diagnostics": [], "suppressed": []}
     try:
         base = {n: (scan(n, f, project), digest(f)) for n, f in read_base(repo, ref).items()}
-        if _suppress_roots(wt):
+        suppressed_root = _suppress_roots(wt)
+        if suppressed_root:
+            res["suppressed"].append(suppressed_root)
             res["rejected"].append({"name": SKILLS_DIR, "rule": "symlink",
                                     "evidence": "skills root is a symlink; removed"})
         present = read_worktree(wt)
@@ -315,6 +317,7 @@ def load(repo, wt, ref, project):
         if verdict:
             res["rejected"].append({"name": name, "rule": verdict[0],
                                     "evidence": verdict[1]})
+            res["suppressed"].append(f"{SKILLS_DIR}/{name}")
             try:
                 _suppress(wt, name)
             except Exception as e:
@@ -342,10 +345,26 @@ def _remove_all(wt, res):
     res["safe"] = []
     try:
         for name in read_worktree(wt):
+            path = f"{SKILLS_DIR}/{name}"
+            if path not in res["suppressed"]:
+                res["suppressed"].append(path)
             _suppress(wt, name)
     except Exception as e:
         res["diagnostics"].append("could not remove lessons: " + redact.redact(str(e))[:120])
         res["fatal"] = True
+
+
+def restore_suppressed(wt, base, paths, env):
+    """Restore suppressed base paths into the caller's index, never the worktree."""
+    for path in paths:
+        present = subprocess.run(
+            ["git", "-C", wt, "ls-tree", "-z", base, "--", path],
+            env=env, capture_output=True, check=True, timeout=120)
+        if present.stdout:
+            subprocess.run(
+                ["git", "-C", wt, "restore", "--staged", "--ignore-skip-worktree-bits",
+                 f"--source={base}", "--", path],
+                env=env, capture_output=True, check=True, timeout=120)
 
 
 def catalog(kind, lessons):

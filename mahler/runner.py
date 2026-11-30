@@ -5,6 +5,7 @@ pushed ref without touching anyone's working tree, and the next run — on any
 platform — starts from there.
 """
 
+import hashlib
 import os
 import json
 import re
@@ -318,8 +319,25 @@ def prepare(ctx, project, item, role, platform, run_id):
     # D44: lessons are scanned against the base ref; whatever the worktree
     # holds that isn't byte-identical to a scan-passed base lesson is removed.
     lessons = lessons_mod.load(repo, wt, f"origin/{base}", project)
+    with open(os.path.join(run_dir, "lessons-suppressed"), "w", encoding="utf-8") as fh:
+        for path in lessons["suppressed"]:
+            fh.write(path + "\n")
     for line in lessons["diagnostics"]:
         getattr(ctx, "say", print)(f"{project}#{item['number']}: {line}")
+    ping = getattr(ctx, "ping", None)
+    if ping:
+        for finding in lessons["rejected"]:
+            if finding["rule"] == "branch-local":
+                continue
+            identity = json.dumps([project, finding["name"], finding["rule"], finding["evidence"]])
+            key = "lesson-invalid:" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
+            if not ctx.led.get_kv(key):
+                sent = ping(
+                    f"Invalid lesson - {project}: {finding['name']}",
+                    f"Unavailable [{finding['rule']}]: {finding['evidence']}",
+                    project=project, number=item["number"], tags="warning")
+                if sent is not False:
+                    ctx.led.set_kv(key, "1")
     if lessons.get("fatal"):
         raise GitError("lesson suppression failed; refusing to launch")
     return {"run_dir": run_dir, "worktree": wt, "branch": branch,
@@ -1076,6 +1094,13 @@ def snapshot(repo, wt, run_id, number, base, env=None):
             git(wt, "update-index", "--skip-worktree", "-z", "--stdin",
                 input="\0".join(skipped) + "\0", env=env)
         git(wt, "add", "-A", env=env)
+        try:
+            with open(os.path.join(config.RUNS_DIR, str(run_id), "lessons-suppressed"),
+                      encoding="utf-8") as fh:
+                suppressed = fh.read().splitlines()
+        except FileNotFoundError:
+            suppressed = []
+        lessons_mod.restore_suppressed(wt, f"origin/{base}", suppressed, env=env)
         tree = git(wt, "write-tree", env=env)
         sha = head
         if tree != git(wt, "rev-parse", "HEAD^{tree}"):
