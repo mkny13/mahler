@@ -48,6 +48,18 @@ does not verify the inventory, query, source evidence, or links.
 
 ## Conductor handoff
 
+Run 16010: the inventory acceptance count failed again: **0 unique source issue
+URLs, expected 27**. Neither source evidence nor an attributed latest handoff
+was supplied in the admitted context; the workspace artifact search found no
+evidence bundle. Raw comments were not fetched. Query reproduction, all source
+analyses, and link resolution remain outstanding. The repository guard passed.
+`python3 -m unittest discover -s tests` passed (4,142 tests, two skipped,
+exit 0). Randomized, strict, and SDK packaging checks were not run for this
+incomplete evidence checkpoint.
+Resume with the admitted evidence bundle below; passing repository tests alone
+cannot establish inventory completion. No production code or tests changed,
+and no gate-improvement issues were filed.
+
 Run 16007: the unit suite passed (4,142 tests, two skipped), but the inventory
 acceptance count still failed: 0 unique source issue URLs, expected 27. The
 prompt did not supply the admitted source-evidence bundle or latest handoff.
