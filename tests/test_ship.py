@@ -2190,7 +2190,8 @@ class ShipTests(unittest.TestCase):
             start.assert_not_called()
             self.gh.rollup = [{"name": "checks", "conclusion":
                                "SUCCESS" if "## Existing tests changed (and why)" in events[0]
-                               else "FAILURE"}]
+                               else "FAILURE",
+                               "detailsUrl": "https://github.com/x/y/actions/runs/124/job/457"}]
             with mock.patch.object(ship, "_review_gate") as gate:
                 self.ship()
             gate.assert_called_once()
@@ -2200,6 +2201,37 @@ class ShipTests(unittest.TestCase):
             ship._push_empty_commit_for_rerun(real_gh, str(repo), "mahler/5-x", old_sha)
         self.assertEqual(git("ls-remote", "origin", "refs/heads/mahler/5-x").split()[0],
                          new_sha)
+
+    def test_pr_body_fresh_run_must_appear_before_review(self):
+        self.led.upsert_item("x", 5, pr=88)
+        self.gh.head_sha = "new-sha"
+        self.led.set_kv("pr-body-rerun:x#5:88", json.dumps({
+            "sha": "new-sha", "previous_sha": "old-sha",
+            "runs": [{"id": 123, "attempt": 1}], "checks": ["checks"],
+            "since": iso(NOW)}))
+        with mock.patch.object(ship, "_review_gate") as gate:
+            for rollup in (
+                    [],
+                    [{"name": "other", "conclusion": "SUCCESS",
+                      "detailsUrl": "https://github.com/x/y/actions/runs/125/job/1"}],
+                    [{"name": "checks", "conclusion": "SUCCESS",
+                      "detailsUrl": "https://github.com/x/y/actions/runs/123/job/456"}]):
+                with self.subTest(rollup=rollup):
+                    self.gh.rollup = rollup
+                    self.ship()
+                    gate.assert_not_called()
+                    self.assertIsNotNone(self.led.get_kv("pr-body-rerun:x#5:88"))
+            self.led.clock = lambda: NOW + timedelta(minutes=6)
+            self.gh.rollup = []
+            self.ship()
+            gate.assert_not_called()
+            self.assertIsNotNone(self.led.get_kv("pr-body-rerun:x#5:88"))
+            self.gh.rollup = [{
+                "name": "checks", "conclusion": "SUCCESS",
+                "detailsUrl": "https://github.com/x/y/actions/runs/124/job/457"}]
+            self.ship()
+            gate.assert_called_once()
+            self.assertIsNone(self.led.get_kv("pr-body-rerun:x#5:88"))
 
     def test_pr_body_fresh_failure_is_not_mistaken_for_stale_red(self):
         self.led.upsert_item("x", 5, pr=88)

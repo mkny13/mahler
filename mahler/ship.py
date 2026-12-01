@@ -1387,30 +1387,23 @@ def _body_rerun_pending(ctx, project, item, pr, view, required):
         if sha not in (record["sha"], record["previous_sha"]):
             ctx.led.set_kv(key, None)
             return False
-        try:
-            expired = ctx.led.now() - parse(record["since"]) > timedelta(
-                minutes=RERUN_ATTEMPT_GRACE_MINUTES)
-        except (KeyError, TypeError, ValueError):
-            ctx.led.set_kv(key, None)
-            return False
         if sha == record["sha"]:
             state = checks_state(view.get("statusCheckRollup"), required=required or None)
-            if state == "pending":
-                return False
-            if state != "red":
-                ctx.led.set_kv(key, None)
-                return False
-            urls = gh_module.failing_check_urls(
-                view.get("statusCheckRollup"), required=required or None)
             old_runs = {row["id"] for row in record["runs"]}
-            matches = [gh_module._RUN_URL.search(url or "") for url in urls.values()]
-            if not matches or any(not match or int(match.group(1)) not in old_runs
-                                  for match in matches):
+            fresh_checks = {}
+            for check in view.get("statusCheckRollup") or []:
+                match = gh_module._RUN_URL.search(
+                    check.get("detailsUrl") or check.get("targetUrl") or "")
+                name = check.get("name") or check.get("context")
+                if name and match and int(match.group(1)) not in old_runs:
+                    fresh_checks[name] = int(match.group(1))
+            expected = record.get("checks")
+            # Records written by older conductors lack check names.
+            appeared = (set(expected).issubset(fresh_checks) if expected
+                        else len(set(fresh_checks.values())) >= len(old_runs))
+            if appeared and state != "pending":
                 ctx.led.set_kv(key, None)
                 return False
-        if expired:
-            ctx.led.set_kv(key, None)
-            return False
         _ci_pending(ctx, project, item, pr, view,
                     reason="waiting for fresh CI after PR-body update")
         return True
@@ -1496,7 +1489,9 @@ def _rerun_pr_body_failure(ctx, project, item, pr, view, required, *, failure=No
         ctx.led.set_kv(key, None)
         raise
     _refund_body_only_ci_attempt(ctx.led, project, item["number"], pr, old_sha)
-    record = {"sha": new_sha, "previous_sha": old_sha, "runs": runs,
+    checks = list(gh_module.failing_check_urls(
+        view.get("statusCheckRollup"), required=required or None))
+    record = {"sha": new_sha, "previous_sha": old_sha, "runs": runs, "checks": checks,
               "since": iso(ctx.led.now())}
     ctx.led.set_kv(key, json.dumps(record))
     ctx.led.set_kv(done_key, "1")
