@@ -695,6 +695,72 @@ def _route_inputs(it, role):
     return routing_role, pin, effective_min_tier, effective_size
 
 
+_HOST_PROBLEM_LIMIT = 2
+
+
+def _end_launch_failure(ctx, project, n, item, run_id, lease, prep, pol, outcome, event_detail):
+    """Shared cleanup for a launch that never got a pid: release the lease,
+    clean up the worktree, end the run, record the failure, and count it
+    toward launch_health."""
+    led = ctx.led
+    if prep is not None:
+        branch = prep.get("branch")
+        own_branch = (branch if branch and branch.endswith(f"-r{run_id}") else None)
+        try:
+            runner.remove_worktree(pol["path"], prep.get("worktree"), own_branch,
+                                   runner.worktree_root(pol))
+        except Exception as cleanup_error:    # noqa: BLE001 — preserve launch error
+            ctx.say(f"{project}#{n}: launch cleanup failed — {cleanup_error}")
+    led.release(project, n, holder=f"run:{run_id}")
+    led.update_run(run_id, status="ended", outcome=outcome[:300],
+                   ended_at=iso(led.now()))
+    led.event("launch_failed", project, n, event_detail[:500])
+    ctx.say(f"{project}#{n}: launch failed — {event_detail}")
+    launch_health.failed(ctx, project, n, run_id, Exception(event_detail))
+    _item_launch_backoff(ctx, project, n, item, Exception(event_detail))
+
+
+def _report_host_problem(ctx, project, n, operation, path):
+    """Track consecutive host-problem launch failures (same operation stalling
+    on the same path). On the second consecutive tick, send one high-priority
+    ping naming the operation and path and suggesting a macOS permission
+    dialog. Cleared on the next successful launch."""
+    led = ctx.led
+    key = f"host_problem:{project}#{n}"
+    alert_key = f"host_problem_alerted:{project}#{n}"
+    sig = f"{operation}:{path}"
+    now = led.now()
+    try:
+        rec = json.loads(led.get_kv(key) or "{}")
+    except ValueError:
+        rec = {}
+    if rec.get("sig") == sig:
+        rec["count"] = rec.get("count", 1) + 1
+    else:
+        rec = {"sig": sig, "count": 1, "first_at": iso(now)}
+    rec["last_at"] = iso(now)
+    led.set_kv(key, json.dumps(rec))
+
+    if rec["count"] >= _HOST_PROBLEM_LIMIT and not ctx.dry_run:
+        if not led.get_kv(alert_key):
+            led.set_kv(alert_key, iso(now))
+            ctx.ping(
+                f"Launch stalled on {project}#{n} — host problem",
+                (f"The same filesystem operation stalled on {_HOST_PROBLEM_LIMIT} "
+                 f"consecutive ticks: {operation} on {path}. "
+                 "Check the Mac mini screen for a macOS permission dialog "
+                 "(e.g. removable-volume access). No platform is being held "
+                 "for this; launches resume once the stall clears."),
+                project=project, number=n, priority="high", tags="warning")
+
+
+def _clear_host_problem(ctx, project, n):
+    """A launch succeeded: drop any host-problem tracking for this item."""
+    led = ctx.led
+    led.set_kv(f"host_problem:{project}#{n}", "")
+    led.set_kv(f"host_problem_alerted:{project}#{n}", "")
+
+
 def _diagnose(ctx, p, role, it, st):
     """Read-only per-platform eligibility, or None if the diagnosis itself failed."""
     routing_role, pin, min_tier, size = _route_inputs(it, role)
@@ -928,6 +994,7 @@ def _item_launch_backoff(ctx, project, n, item, error):
 
 def start(ctx, project, item, role, platform, handoff_from=None, size=None, context=None,
           fix_reason="ci", explore=False, resume_from=None, resume_cycle=None):
+    from .scheduler import PassBudgetExceeded   # BaseException — lazy import (scheduler imports tick)
     led, pol, n = ctx.led, ctx.policy(project), item["number"]
     if not launch_health.allowed(ctx, project, n):
         return False
@@ -986,6 +1053,12 @@ def start(ctx, project, item, role, platform, handoff_from=None, size=None, cont
         meta = runner.launch(ctx, project, item, role, platform, run_id, lease["epoch"],
                              text, prep, **({"resume_from": resume_from}
                                            if resume_from is not None else {}))
+    except PassBudgetExceeded as e:          # BaseException: the pass timer fired
+        operation = getattr(e, "operation", "") or "<unknown>"
+        _end_launch_failure(ctx, project, n, item, run_id, lease, prep, pol,
+                            f"launch failed: pass budget exhausted in {operation}",
+                            f"pass budget exhausted in {operation}")
+        return False
     except Exception as e:                       # noqa: BLE001 — any launch failure
         if prep is not None:
             branch = prep.get("branch")
@@ -1016,6 +1089,7 @@ def start(ctx, project, item, role, platform, handoff_from=None, size=None, cont
                 ctx.say(f"{project}#{n}: couldn't restore the prior lease after launch failure")
         else:
             led.release(project, n, holder=f"run:{run_id}")
+        is_host_problem = isinstance(e, runner._FsTimeout)
         led.update_run(run_id, status="ended", outcome=f"launch failed: {e}"[:300],
                        ended_at=iso(led.now()))
         led.event("launch_failed", project, n, str(e)[:500])
@@ -1024,6 +1098,11 @@ def start(ctx, project, item, role, platform, handoff_from=None, size=None, cont
             pass                     # already waiting on worktree_conflict, no ping (D52)
         elif resume_from is not None and isinstance(e, runner.ResumeUnsupported):
             led.update_run(run_id, stop_reason="resume_rejected")
+        elif is_host_problem:
+            # Host problem (e.g. os.chmod stalled on an external volume):
+            # do not hold the platform via launch_health. Track consecutive
+            # stalls and ping once on the second.
+            _report_host_problem(ctx, project, n, e.operation, e.path)
         else:
             launch_health.failed(ctx, project, n, run_id, e)
             _item_launch_backoff(ctx, project, n, item, e)
@@ -1031,6 +1110,7 @@ def start(ctx, project, item, role, platform, handoff_from=None, size=None, cont
     led.update_run(run_id, epoch=lease["epoch"], **meta)
     led.event("run_start", project, n, {"run": run_id, "role": role, "platform": platform})
     launch_health.succeeded(ctx, project, run_id)
+    _clear_host_problem(ctx, project, n)
     led.set_kv(f"launch_fails:{project}#{n}", "")
     capacity.of(ctx).launched(project, n, role, run_id, platform)
     ctx.say(f"{project}#{n}: started {role} on {platform} (run {run_id})")

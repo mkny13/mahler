@@ -29,6 +29,41 @@ class GitError(RuntimeError):
     pass
 
 
+class _FsTimeout(TimeoutError):
+    """A filesystem operation exceeded its short per-operation budget."""
+
+    def __init__(self, operation, path, seconds):
+        self.operation = operation
+        self.path = path
+        self.seconds = seconds
+        super().__init__(f"{operation}: {path} stalled after {seconds}s")
+
+
+_FS_TIMEOUT_SECONDS = 10
+
+
+def _fs_call(fn, path, what, seconds=_FS_TIMEOUT_SECONDS):
+    """Run `fn(path)` with a short SIGALRM timeout so one hung path
+    (e.g. os.chmod on an unmounted or privacy-blocked external volume)
+    can't eat the whole pass budget."""
+    import signal
+    started = time.monotonic()
+    old_timer = signal.setitimer(signal.ITIMER_REAL, seconds)
+    old_handler = signal.getsignal(signal.SIGALRM)
+
+    def handler(signum, frame):
+        raise _FsTimeout(what, path, seconds)
+    signal.signal(signal.SIGALRM, handler)
+    try:
+        return fn(path)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old_handler)
+        if old_timer[0]:
+            remaining = max(.001, old_timer[0] - (time.monotonic() - started))
+            signal.setitimer(signal.ITIMER_REAL, remaining, old_timer[1])
+
+
 class WorktreeConflict(GitError):
     """A PR branch is held by a worktree we must leave alone."""
 
@@ -251,9 +286,9 @@ def prepare(ctx, project, item, role, platform, run_id):
     # default (personal) git credential helper (mahler#296).
     env = config.run_env(ctx.cfg, config.gh_account_of(pol))
     run_dir = os.path.join(config.RUNS_DIR, str(run_id))
-    config.ensure_private_dir(run_dir)
+    _fs_call(config.ensure_private_dir, run_dir, "ensure_private_dir")
     wt = os.path.join(worktree_root(pol), project, f"{item['number']}-run{run_id}")
-    config.ensure_private_dir(os.path.dirname(wt))
+    _fs_call(config.ensure_private_dir, os.path.dirname(wt), "ensure_private_dir")
 
     fetch_origin(repo, "--prune", "origin", env=env)
     push_branch = None
@@ -303,7 +338,7 @@ def prepare(ctx, project, item, role, platform, run_id):
             git(repo, "worktree", "add", "--quiet", "-B", branch, wt, start)
     # git created the worktree under the process umask; keep it user-only —
     # it can hold linked .env files and repo content (issue #75)
-    config.ensure_private_dir(wt)
+    _fs_call(config.ensure_private_dir, wt, "ensure_private_dir")
 
     for name in pol.get("link") or []:          # e.g. .env pointing at *local* services only
         src, dst = os.path.join(repo, name), os.path.join(wt, name)

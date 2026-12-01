@@ -1869,6 +1869,33 @@ class RunProcessSafetyTests(unittest.TestCase):
                     SimpleNamespace(returncode=0, stdout=expanded)]):
             self.assertEqual(runner._process_snapshot()[900007]["run_id"], "456")
 
+class FsTimeoutTests(unittest.TestCase):
+    """_fs_call must time out a hung filesystem operation so it can't eat
+    the whole pass budget (issue #1854)."""
+
+    def test_fs_call_times_out_on_hung_operation(self):
+        from mahler.runner import _fs_call, _FsTimeout
+
+        def slow(path):
+            time.sleep(30)  # far longer than the timeout
+
+        with self.assertRaises(_FsTimeout) as ctx:
+            _fs_call(slow, "/Volumes/ExtSSD160/.mahler-worktrees/x",
+                     "ensure_private_dir", seconds=0.1)
+        exc = ctx.exception
+        self.assertEqual(exc.operation, "ensure_private_dir")
+        self.assertEqual(exc.path, "/Volumes/ExtSSD160/.mahler-worktrees/x")
+        self.assertEqual(exc.seconds, 0.1)
+
+    def test_fs_call_returns_normally_when_fast(self):
+        from mahler.runner import _fs_call
+
+        def fast(path):
+            return "done"
+
+        self.assertEqual(
+            _fs_call(fast, "/some/path", "ensure_private_dir", seconds=10), "done")
+
     def test_linux_reads_nul_environment_and_start_identity(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "900007"
