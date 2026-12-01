@@ -2141,6 +2141,29 @@ class ShipTests(unittest.TestCase):
         self.assertEqual(self.item()["attempts"], 3)
         self.assertEqual(self.item()["state"], "working")
 
+    def _assert_inaccessible_failed_logs_fall_back_to_red_ci_fix(self, status):
+        self.led.upsert_item("x", 5, pr=88)
+        self.gh.rollup = [{
+            "name": "checks", "conclusion": "FAILURE",
+            "detailsUrl": "https://github.com/x/y/actions/runs/123/job/456",
+        }]
+        self.gh.failed_job_logs = mock.Mock(side_effect=gh_module.GHError(
+            f"failed to get run log: HTTP {status}"))
+        start = self.patch_start()
+
+        self.ship()
+
+        start.assert_called_once()
+        self.assertEqual(start.call_args.kwargs["fix_reason"], "ci")
+        self.assertEqual(self.item()["attempts"], 1)
+        self.assertEqual(self.item()["state"], "working")
+
+    def test_forbidden_failed_logs_fall_back_to_ordinary_red_ci_fix(self):
+        self._assert_inaccessible_failed_logs_fall_back_to_red_ci_fix(403)
+
+    def test_expired_failed_logs_fall_back_to_ordinary_red_ci_fix(self):
+        self._assert_inaccessible_failed_logs_fall_back_to_red_ci_fix(404)
+
     def test_red_ci_ping_is_not_repeated_per_sha(self):
         self.led.upsert_item("x", 5, pr=88)
         self.gh.rollup = [{"state": "FAILURE"}]

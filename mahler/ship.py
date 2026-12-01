@@ -1321,7 +1321,16 @@ def _pr_body_failure_runs(gh, view, required):
         if not match:
             return None
         run_id = int(match.group(1))
-        logs = gh.failed_job_logs(run_id)
+        try:
+            logs = gh.failed_job_logs(run_id)
+        except GHError as exc:
+            # Actions logs may be inaccessible to this project's token (403)
+            # or already expired (404).  That only prevents classifying the
+            # failure as body-only; it must not suppress the ordinary red-CI
+            # fix path.
+            if re.search(r"\bHTTP\s+(?:403|404)\b", str(exc), re.IGNORECASE):
+                return None
+            raise
         section = gh_module.pr_body_missing_section(logs)
         if not section:
             return None
