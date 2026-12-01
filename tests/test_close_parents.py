@@ -369,6 +369,27 @@ class CloseFinishedParentsTests(unittest.TestCase):
                 self.run_pass()
                 self.gh.close_issue.assert_not_called()
 
+    def test_prless_housekeeping_child_with_applied_direct_evidence_closes_parent(self):
+        self._unmerged_with_reason("completed", "## Done when\n- [ ] #11 closed\n")
+        self.gh.pr_merge_info.side_effect = lambda n: {
+            "state": "CLOSED" if n == 57 else "MERGED"
+        }
+        key = sync.evidence_key("mahler", 249, 16060)
+        self.led.set_kv(key, json.dumps({
+            "parent": 10, "verify": 249, "run": 16060, "done": True,
+            "entries": [{"met": True,
+                         "criterion": "#11: closed without confirmed merged PR evidence",
+                         "evidence": "PR #57 is closed unmerged; PR #191 and PR #198 supersede it and merged"}]}))
+        self.led.set_kv(f"parent_evidence_replay:v1:{key}", "1")
+        self.comments[10] = [{"body": "<!-- mahler:parent-evidence:10:16060 -->\n"
+                                      "met: #11 — PR #57 closed; PR #191 and #198 merged"}]
+        self.run_pass()
+        self.assertEqual(self.bodies[10], "## Done when\n- [x] #11 closed\n")
+        self.assertEqual(self.led.get_kv("parent_tick:mahler:10#11"), "1")
+        self.assertEqual(self.led.item("mahler", 10)["state"], "done")
+        self.gh.close_issue.assert_called_once_with(10)
+        self.gh.create_issue.assert_not_called()
+
     def test_verified_unmerged_child_resolves_only_with_confirmed_scoped_evidence(self):
         for case in ("accepted", "unmerged", "unmet", "other-child", "other-parent", "unreviewed", "foreign-pr"):
             with self.subTest(case=case):
