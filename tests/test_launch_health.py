@@ -302,7 +302,8 @@ class LaunchHealthTests(unittest.TestCase):
         from mahler.scheduler import PassBudgetExceeded
         self.prep.side_effect = PassBudgetExceeded(
             "ensure_private_dir:57 via config.ensure_private_dir:57")
-        self.assertFalse(self.start())
+        with self.assertRaises(PassBudgetExceeded):   # must keep unwinding
+            self.start()
         run = self.led.last_run("a", 1)
         self.assertEqual(run["status"], "ended")
         self.assertIn("pass budget exhausted", run["outcome"])

@@ -1058,7 +1058,7 @@ def start(ctx, project, item, role, platform, handoff_from=None, size=None, cont
         _end_launch_failure(ctx, project, n, item, run_id, lease, prep, pol,
                             f"launch failed: pass budget exhausted in {operation}",
                             f"pass budget exhausted in {operation}")
-        return False
+        raise                # keep unwinding so the pass really yields
     except Exception as e:                       # noqa: BLE001 — any launch failure
         if prep is not None:
             branch = prep.get("branch")
