@@ -423,7 +423,7 @@ class CloseFinishedParentsTests(unittest.TestCase):
                     self.assertIn("verified by #1640", self.comments[10][-1]["body"])
 
     def test_verified_prless_child_does_not_tick_merge_criterion(self):
-        self._unmerged_with_reason("completed", "## Done when\n- [ ] #11 merged\n")
+        self._unmerged_with_reason("completed", "## Done when\n- [ ] #11 closed\n- [ ] #11 merged\n")
         key = sync.evidence_key("mahler", 249, 16060)
         self.led.set_kv(key, json.dumps({
             "parent": 10, "verify": 249, "run": 16060, "done": True,
@@ -431,6 +431,7 @@ class CloseFinishedParentsTests(unittest.TestCase):
                          "evidence": "Closed as completed without a PR"}]}))
         self.led.set_kv(f"parent_evidence_replay:v1:{key}", "1")
         self.run_pass()
+        self.assertIn("- [x] #11 closed", self.bodies[10])
         self.assertIn("- [ ] #11 merged", self.bodies[10])
         self.gh.close_issue.assert_not_called()
 
