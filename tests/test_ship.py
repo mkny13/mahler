@@ -2114,7 +2114,7 @@ class ShipTests(unittest.TestCase):
         start.assert_not_called()
         self.assertEqual(self.gh.edited_bodies[0][0], 88)
         self.assertIn("## Existing tests changed (and why)", self.gh.view_body)
-        self.assertEqual(self.gh.rerun_jobs, [123])
+        self.assertEqual(self.gh.pushed, [("mahler/5-x", "mahler/5-x")])
         self.assertEqual(self.item()["attempts"], 0)
         self.assertEqual(self.item()["state"], "verifying")
 

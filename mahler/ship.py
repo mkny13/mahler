@@ -1424,7 +1424,7 @@ def _body_rerun_pending(ctx, project, item, pr, view, required):
 def _rerun_pr_body_failure(ctx, project, item, pr, view, required, *, failure=None):
     gh = ctx.gh(project)
     failure = failure or _pr_body_failure_runs(gh, view, required)
-    if not failure or not hasattr(gh, "actions_run") or not hasattr(gh, "rerun_failed_jobs"):
+    if not failure or not hasattr(gh, "actions_run") or not hasattr(gh, "push_branch"):
         return False
     body = view.get("body") or ""
     if any(not re.search(
@@ -1443,15 +1443,19 @@ def _rerun_pr_body_failure(ctx, project, item, pr, view, required, *, failure=No
             return False
         runs.append({"id": run_id, "attempt": int(current["run_attempt"])})
     key = _body_rerun_key(project, item["number"], pr)
-    record = {"sha": view.get("headRefOid"), "runs": runs, "since": iso(ctx.led.now())}
-    ctx.led.set_kv(key, json.dumps(record))
+    pol = ctx.policy(project)
+    branch = view.get("headRefName") or ""
     _refund_body_only_ci_attempt(ctx.led, project, item["number"], pr, view.get("headRefOid"))
+    new_sha = view.get("headRefOid")
     try:
-        for row in runs:
-            gh.rerun_failed_jobs(row["id"])
+        pushed = gh.push_branch(pol["path"], branch, branch)
+        if pushed:
+            new_sha = pushed
     except (GHError, ValueError):
         ctx.led.set_kv(key, None)
         raise
+    record = {"sha": new_sha, "runs": runs, "since": iso(ctx.led.now())}
+    ctx.led.set_kv(key, json.dumps(record))
     ctx.led.set_kv(done_key, "1")
     _ci_pending(ctx, project, item, pr, view, reason="rerunning CI after PR-body update")
     return True
