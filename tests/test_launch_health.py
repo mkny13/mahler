@@ -295,6 +295,55 @@ class LaunchHealthTests(unittest.TestCase):
         self.start()
         self.assertEqual(self.led.get_kv('launch_fails:a#1'), '')
 
+    def test_pass_budget_exceeded_from_prepare_ends_run_as_launch_failure(self):
+        """PassBudgetExceeded (a BaseException) from runner.prepare must end the
+        run as a launch failure, release the lease, clean up the worktree, and
+        count toward launch_health — never reported as a platform-level silent."""
+        from mahler.scheduler import PassBudgetExceeded
+        self.prep.side_effect = PassBudgetExceeded(
+            "ensure_private_dir:57 via config.ensure_private_dir:57")
+        with self.assertRaises(PassBudgetExceeded):   # must keep unwinding
+            self.start()
+        run = self.led.last_run("a", 1)
+        self.assertEqual(run["status"], "ended")
+        self.assertIn("pass budget exhausted", run["outcome"])
+        self.assertIsNone(self.led.lease("a", 1))          # lease released
+        self.assertIsNone(self.led.get_kv("hold_reason:claude"))  # no platform hold
+        self.assertTrue(self.led.q1(
+            "SELECT 1 FROM events WHERE kind='launch_failed'"))
+
+    def test_repeated_host_stall_sends_exactly_one_ping(self):
+        """Same filesystem stall on 2+ consecutive ticks sends exactly one
+        high-priority ping naming the operation and path, and clears on success."""
+        from mahler.runner import _FsTimeout
+        err = _FsTimeout("ensure_private_dir",
+                         "/Volumes/ExtSSD160/.mahler-worktrees/x", 10)
+        self.prep.side_effect = err
+
+        # First stall: no ping yet
+        self.assertFalse(self.start())
+        self.ctx.ping.assert_not_called()
+
+        # Second stall: exactly one high-priority ping
+        self.assertFalse(self.start())
+        self.assertEqual(self.ctx.ping.call_count, 1)
+        self.assertEqual(self.ctx.ping.call_args.kwargs['priority'], 'high')
+        self.assertIn('ensure_private_dir', self.ctx.ping.call_args.args[1])
+        self.assertIn('/Volumes/ExtSSD160', self.ctx.ping.call_args.args[1])
+        self.assertIn('macOS permission dialog', self.ctx.ping.call_args.args[1])
+
+        # Third stall: still only one ping (deduplicated)
+        self.assertFalse(self.start())
+        self.assertEqual(self.ctx.ping.call_count, 1)
+
+        # Successful launch clears the host-problem tracking
+        self.prep.side_effect = None
+        self.prep.return_value = {'worktree': self.tmp.name, 'branch': 'test',
+                                  'replayed': False, 'kept': None}
+        self.led.set_state('a', 2, 'ready', 'retry')
+        self.assertTrue(self.start('a', 2))
+        self.assertEqual(self.ctx.ping.call_count, 1)  # no new ping after recovery
+
     def test_history_bounded_and_signatures_normalized(self):
         for n in range(60):
             launch_health.failed(self.ctx, 'a', 1, n + 1,

@@ -108,6 +108,13 @@ def take_lock():
 class PassBudgetExceeded(BaseException):
     """Escape per-item Exception handlers so an exhausted pass really yields."""
 
+    def __init__(self, operation=""):
+        self.operation = operation
+        super().__init__(
+            f"pass budget exhausted in {operation}" if operation
+            else "pass budget exhausted"
+        )
+
 
 def run_pass(ctx, name, action, *, budget=300, reap=True, propagate=False):
     """Bound a main-thread conductor pass without a competing ledger thread.
@@ -132,7 +139,7 @@ def run_pass(ctx, name, action, *, budget=300, reap=True, propagate=False):
         msg = f"tick stalled: pass={name} elapsed={time.monotonic() - started:.1f}s operation={operation}"
         ctx.say(msg)
         print(msg, flush=True)
-        raise PassBudgetExceeded()
+        raise PassBudgetExceeded(operation)
     signal.signal(signal.SIGALRM, stalled)
     old_timer = signal.setitimer(signal.ITIMER_REAL, budget)
     failed = False
