@@ -1226,8 +1226,11 @@ def _watch_pr(ctx, project, item, pr):
     state = checks_state(view.get("statusCheckRollup"), required=req)
     if _body_rerun_pending(ctx, project, item, pr, view, req):
         return
+    body_failure = None
     if state == "red":
-        if _rerun_pr_body_failure(ctx, project, item, pr, view, req):
+        body_failure = _pr_body_failure_runs(gh, view, req)
+        if _rerun_pr_body_failure(
+                ctx, project, item, pr, view, req, failure=body_failure):
             return
     # Keep the console's explanation in step with the state this watcher saw.
     # The timestamp for a pending head is initialized by _ci_pending; recording
@@ -1253,7 +1256,9 @@ def _watch_pr(ctx, project, item, pr):
     if state == "red":
         # D18 (mahler#18): red CI starts a fix run from the PR branch, with the
         # failing log in its prompt. The conductor's lease goes to the run.
-        _red_ci(ctx, project, item, pr, view)
+        red_key = f"red:{project}#{n}:{pr}:{view.get('headRefOid') or ''}"
+        body_fix = bool(body_failure and not led.get_kv(f"{red_key}:body-fix"))
+        _red_ci(ctx, project, item, pr, view, allow_exhausted=body_fix)
         return
     if view.get("mergeable") == "UNKNOWN":
         wait = _kv_json(led, f"mergeability:{project}#{n}:{pr}")
@@ -1305,12 +1310,12 @@ def _apply_run_pr_body(led, project, item, pr, gh, view):
 
 
 def _pr_body_failure_runs(gh, view, required):
-    """Actions run IDs only when every relevant failure asks for a missing body section."""
+    """Actions runs only when every relevant failure asks for a missing body section."""
     failures = gh_module.failing_check_urls(
         view.get("statusCheckRollup"), required=required or None)
     if not failures or not hasattr(gh, "failed_job_logs"):
         return None
-    run_ids = []
+    runs = []
     for url in failures.values():
         match = gh_module._RUN_URL.search(url or "")
         if not match:
@@ -1318,13 +1323,11 @@ def _pr_body_failure_runs(gh, view, required):
         run_id = int(match.group(1))
         logs = gh.failed_job_logs(run_id)
         section = gh_module.pr_body_missing_section(logs)
-        if not section or not re.search(
-                rf"^#{{1,6}}\s+{re.escape(section)}\s*#*\s*$",
-                view.get("body") or "", re.IGNORECASE | re.MULTILINE):
+        if not section:
             return None
-        if run_id not in run_ids:
-            run_ids.append(run_id)
-    return run_ids
+        if not any(row["id"] == run_id for row in runs):
+            runs.append({"id": run_id, "section": section})
+    return runs
 
 
 def _refund_body_only_ci_attempt(led, project, n, pr, sha):
@@ -1409,11 +1412,17 @@ def _body_rerun_pending(ctx, project, item, pr, view, required):
     return False
 
 
-def _rerun_pr_body_failure(ctx, project, item, pr, view, required):
+def _rerun_pr_body_failure(ctx, project, item, pr, view, required, *, failure=None):
     gh = ctx.gh(project)
-    run_ids = _pr_body_failure_runs(gh, view, required)
-    if not run_ids or not hasattr(gh, "actions_run") or not hasattr(gh, "rerun_failed_jobs"):
+    failure = failure or _pr_body_failure_runs(gh, view, required)
+    if not failure or not hasattr(gh, "actions_run") or not hasattr(gh, "rerun_failed_jobs"):
         return False
+    body = view.get("body") or ""
+    if any(not re.search(
+            rf"^#{{1,6}}\s+{re.escape(row['section'])}\s*#*\s*$",
+            body, re.IGNORECASE | re.MULTILINE) for row in failure):
+        return False
+    run_ids = [row["id"] for row in failure]
     done_key = (f"pr-body-rerun-done:{project}#{item['number']}:{pr}:"
                 f"{view.get('headRefOid') or ''}")
     if ctx.led.get_kv(done_key):
@@ -3390,12 +3399,14 @@ def _ci_cancelled(ctx, project, item, pr, view, required=None):
     return True
 
 
-def _red_ci(ctx, project, item, pr, view):
+def _red_ci(ctx, project, item, pr, view, *, allow_exhausted=False):
     """Red CI on a verifying item: a fix run (D18's second run role) starts on
     the PR's head branch, its prompt carrying the failing-log tail (runner
     fetches it). Routing is the build routing (D8), and `max_attempts` caps
     build and fix runs together — each red cycle counts as an attempt — then
-    escalation as today (retry_or_fail's stuck branch).
+    escalation as today (retry_or_fail's stuck branch). A body-only failure
+    gets one provisional fix past that ceiling so the run can supply the
+    required section; the conductor refunds it when rerunning that check.
 
     This runs every tick while the PR stays red, so the counting above must
     fire once per CI cycle, not once per tick (mahler#232): the same head sha
@@ -3454,7 +3465,7 @@ def _red_ci(ctx, project, item, pr, view):
             led.event("escalated", project, n, {"tier_from": cur_tier, "tier_to": new_tier,
                       "platform": last_platform, "reason": "red CI"})
 
-        if not explore_failure and attempts >= pol["max_attempts"]:
+        if not explore_failure and attempts >= pol["max_attempts"] and not allow_exhausted:
             led.set_state(project, n, "failed",
                           f"CI still red on PR #{pr} after {attempts} attempts",
                           attempts=attempts, esc_tier=new_tier, esc_fails=new_fails)
@@ -3544,6 +3555,11 @@ def _red_ci(ctx, project, item, pr, view):
         led.set_kv(f"reviewfix-status:{project}#{n}", None)
         led.upsert_item(project, n, attempts=attempts)
         led.set_kv(f"{key}:charged", "1")
+        if allow_exhausted:
+            # One PR-body-only fix may cross the ordinary attempt ceiling so
+            # it can supply the section. A successful body update refunds its
+            # provisional charge before the conductor reruns CI.
+            led.set_kv(f"{key}:body-fix", "1")
         launched = led.last_run(project, n, roles=("fix",))
         if launched:
             failing = failing_checks(view.get("statusCheckRollup"))

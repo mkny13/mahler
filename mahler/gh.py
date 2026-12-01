@@ -1699,7 +1699,13 @@ def pr_body_missing_section(log):
         return None
     if not re.search(r"\bPR body\b", text, re.I):
         return None
-    error_lines = [line for line in text.splitlines() if "##[error]" in line.lower()]
+    error_lines = [
+        line for line in text.splitlines()
+        if "##[error]" in line.lower()
+        and not re.search(
+            r"##\[error\]\s*Process completed with exit code \d+\.?\s*$",
+            line, re.I)
+    ]
     if any(not re.search(
             r"(?:existing tests changed without an explanation|"
             r"(?:missing|must include|required).{0,100}(?:section|pr body))",

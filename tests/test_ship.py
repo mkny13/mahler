@@ -2118,6 +2118,29 @@ class ShipTests(unittest.TestCase):
         self.assertEqual(self.item()["attempts"], 0)
         self.assertEqual(self.item()["state"], "verifying")
 
+    def test_missing_pr_body_section_can_start_fix_at_attempt_limit(self):
+        self.led.upsert_item("x", 5, pr=88, attempts=2)
+        self.gh.rollup = [{
+            "name": "checks", "conclusion": "FAILURE",
+            "detailsUrl": "https://github.com/x/y/actions/runs/123/job/456",
+        }]
+        self.gh.job_logs = (
+            "##[error]Existing tests changed without an explanation naming each file.\n"
+            "Explain each changed test under 'Existing tests changed (and why)' "
+            "in the PR body, or revert the test change.\n"
+            "##[error]Process completed with exit code 1."
+        )
+        start = self.patch_start()
+
+        self.ship()
+
+        start.assert_called_once()
+        self.assertEqual(start.call_args.kwargs["fix_reason"], "ci")
+        # The provisional charge is refunded when the supplied section is
+        # merged and CI is rerun (covered by the end-to-end test above).
+        self.assertEqual(self.item()["attempts"], 3)
+        self.assertEqual(self.item()["state"], "working")
+
     def test_red_ci_ping_is_not_repeated_per_sha(self):
         self.led.upsert_item("x", 5, pr=88)
         self.gh.rollup = [{"state": "FAILURE"}]

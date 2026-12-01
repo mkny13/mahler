@@ -688,6 +688,14 @@ class TestGH(unittest.TestCase):
         self.assertIsNone(gh_module.pr_body_missing_section(
             log + "\n##[error]Unit tests failed"))
 
+    def test_pr_body_missing_section_ignores_actions_process_exit_annotation(self):
+        log = ("##[error]Existing tests changed without an explanation naming each file.\n"
+               "Explain each changed test under 'Existing tests changed (and why)' "
+               "in the PR body, or revert the test change.\n"
+               "##[error]Process completed with exit code 1.")
+        self.assertEqual(gh_module.pr_body_missing_section(log),
+                         "Existing tests changed (and why)")
+
     def test_actions_failed_logs_use_project_gh_identity(self):
         self.gh._gh.return_value = "failure output"
         self.assertEqual(self.gh.failed_job_logs(123), "failure output")
