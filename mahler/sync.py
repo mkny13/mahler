@@ -1389,8 +1389,8 @@ def close_finished_parents(ctx, projects):
             ctx.say(f"{p['name']}: close_finished_parents failed — {e}")
 
 
-def _prless_child_evidence(ctx, project, parent, child, issue):
-    """Accept explicit owner disposition or applied, merge-backed verification.
+def _prless_child_evidence(ctx, project, parent, child, issue, has_linked_pr):
+    """Accept explicit owner disposition or applied verification.
 
     Issue author association is not closure attribution. Only the closing actor
     and a nonempty owner comment establish an owner disposition.
@@ -1405,7 +1405,7 @@ def _prless_child_evidence(ctx, project, parent, child, issue):
             author = comment.get("author") or comment.get("user") or {}
             if (str(author.get("login", "")).casefold() == owner
                     or comment.get("authorAssociation") == "OWNER") and comment.get("body", "").strip():
-                return f"#{child}: closed by owner with comment"
+                return f"#{child}: closed by owner with comment", False
     for row in ctx.led.q("SELECT key, value FROM kv WHERE key LIKE ?",
                          (f"parent_evidence:{project}#%",)):
         record = json.loads(row["value"] or "{}")
@@ -1421,6 +1421,10 @@ def _prless_child_evidence(ctx, project, parent, child, issue):
                     rf"(?<![\w/])#{child}(?!\d)", entry.get("criterion", "")):
                 continue
             text = entry.get("evidence", "")
+            if not isinstance(text, str) or not text.strip():
+                continue
+            if not has_linked_pr:
+                return f"#{child}: closed without a PR, verified by #{record['verify']}", True
             prs = {int(n) for n in re.findall(
                 rf"https://github\.com/{re.escape(repo)}/pull/(\d+)\b", text)}
             # Strip URLs before parsing local shorthand so another repository's
@@ -1429,7 +1433,7 @@ def _prless_child_evidence(ctx, project, parent, child, issue):
             prs.update(int(n) for n in re.findall(r"\bPR\s+#(\d+)\b", text, re.I))
             if prs and all(pr_merged(gh.pr_merge_info(pr)) for pr in sorted(prs)):
                 return (f"#{child}: closed without a PR, verified by #{record['verify']} via merged "
-                        + ", ".join(f"PR #{pr}" for pr in sorted(prs)))
+                        + ", ".join(f"PR #{pr}" for pr in sorted(prs))), True
     return None
 
 
@@ -1476,6 +1480,7 @@ def _close_finished_parents_project(ctx, project):
             checks = _parent_checks(body)
             blockers = []
             evidence, waiting, completed = [], False, set()
+            verified_closed = set()
             verifiable = bool(children)
             if not children:
                 blockers.append("No child relationships found")
@@ -1499,8 +1504,10 @@ def _close_finished_parents_project(ctx, project):
                     view = gh.pr_merge_info(item["pr"])
                     if pr_merged(view):
                         prs = [dict(view, number=item["pr"])]
+                linked_prs = []
                 if not prs:
-                    prs = [pr for pr in gh.closing_prs(child) if pr_merged(pr)]
+                    linked_prs = gh.closing_prs(child)
+                    prs = [pr for pr in linked_prs if pr_merged(pr)]
                 if prs:
                     completed.add(child)
                     evidence.append(f"#{child}: merged " + ", ".join(
@@ -1513,15 +1520,20 @@ def _close_finished_parents_project(ctx, project):
                     accepted = None
                     if reasons.get(child) == "completed":
                         issue = next((it for it in inventory if it["number"] == child), {})
-                        accepted = _prless_child_evidence(ctx, project, n, child, issue)
+                        accepted = _prless_child_evidence(
+                            ctx, project, n, child, issue, bool((item and item["pr"]) or linked_prs))
                     if accepted:
-                        evidence.append(accepted)
+                        evidence.append(accepted[0])
+                        if accepted[1]:
+                            completed.add(child)
+                            verified_closed.add(child)
                     else:
                         blockers.append(f"#{child}: closed without confirmed merged PR evidence")
             lines = body.splitlines(keepends=True)
             ticked = set()
             for index, check, child in checks:
-                if check[1] == " " and child in completed:
+                if (check[1] == " " and child in completed
+                        and (child not in verified_closed or check[2] == f"#{child} closed")):
                     lines[index] = lines[index].replace("[ ]", "[x]", 1)
                     ticked.add(child)
             if ticked:
