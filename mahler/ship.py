@@ -1194,6 +1194,7 @@ def _watch_pr(ctx, project, item, pr):
         led.set_kv(f"pr-lookup:{project}#{n}:{pr}", None)
         _closed_pr(ctx, project, item, pr, view)
         return
+    view = _apply_run_pr_body(led, project, item, pr, gh, view)
     blocker = ci_blockers.active(led, project)
     waiting = ci_blockers.pending(led, project, n)
     if waiting:
@@ -1223,6 +1224,11 @@ def _watch_pr(ctx, project, item, pr):
     if not _ship_lease(ctx, project, item):
         return
     state = checks_state(view.get("statusCheckRollup"), required=req)
+    if _body_rerun_pending(ctx, project, item, pr, view, req):
+        return
+    if state == "red":
+        if _rerun_pr_body_failure(ctx, project, item, pr, view, req):
+            return
     # Keep the console's explanation in step with the state this watcher saw.
     # The timestamp for a pending head is initialized by _ci_pending; recording
     # the terminal state here prevents an old pending timestamp from being
@@ -1283,6 +1289,154 @@ def _ship_item(ctx, project, item):
     unconfirmed = bool(led.get_kv(f"unconfirmed:{project}#{n}"))
     _open_pr(ctx, project, item, ctx.gh(project), ctx.policy(project),
              unconfirmed=unconfirmed)
+
+
+def _apply_run_pr_body(led, project, item, pr, gh, view):
+    key = f"pr-body:{project}#{item['number']}"
+    addition = led.get_kv(key) or ""
+    if not addition:
+        return view
+    body = view.get("body") or ""
+    updated = gh_module.merge_pr_body(body, addition)
+    if updated != body:
+        gh.pr_edit_body(pr, updated)
+    led.set_kv(key, None)
+    return {**view, "body": updated}
+
+
+def _pr_body_failure_runs(gh, view, required):
+    """Actions run IDs only when every relevant failure asks for a missing body section."""
+    failures = gh_module.failing_check_urls(
+        view.get("statusCheckRollup"), required=required or None)
+    if not failures or not hasattr(gh, "failed_job_logs"):
+        return None
+    run_ids = []
+    for url in failures.values():
+        match = gh_module._RUN_URL.search(url or "")
+        if not match:
+            return None
+        run_id = int(match.group(1))
+        logs = gh.failed_job_logs(run_id)
+        section = gh_module.pr_body_missing_section(logs)
+        if not section or not re.search(
+                rf"^#{{1,6}}\s+{re.escape(section)}\s*#*\s*$",
+                view.get("body") or "", re.IGNORECASE | re.MULTILINE):
+            return None
+        if run_id not in run_ids:
+            run_ids.append(run_id)
+    return run_ids
+
+
+def _refund_body_only_ci_attempt(led, project, n, pr, sha):
+    key = f"red:{project}#{n}:{pr}:{sha or ''}"
+    if not led.get_kv(f"{key}:charged"):
+        return
+    try:
+        before = json.loads(led.get_kv(f"{key}:before") or "{}")
+    except (TypeError, ValueError):
+        return
+    counters = ("attempts", "esc_tier", "esc_fails")
+    if set(before) == set(counters):
+        fix_run = led.last_run(project, n, roles=("fix",))
+        if not fix_run:
+            return
+        try:
+            attribution = json.loads(led.get_kv(f"ci-fix:{fix_run['id']}") or "{}")
+        except (TypeError, ValueError):
+            return
+        current = led.item(project, n)
+        if (attribution.get("cycle") != key
+                or attribution.get("before") != before
+                or attribution.get("after") != {name: current[name] for name in counters}):
+            return
+        led.upsert_item(project, n, **before)
+        led.set_kv(f"{key}:charged", None)
+
+
+def _body_rerun_key(project, n, pr):
+    return f"pr-body-rerun:{project}#{n}:{pr}"
+
+
+def _body_rerun_pending(ctx, project, item, pr, view, required):
+    key = _body_rerun_key(project, item["number"], pr)
+    raw = ctx.led.get_kv(key)
+    if not raw:
+        return False
+    try:
+        record = json.loads(raw)
+    except (TypeError, ValueError):
+        ctx.led.set_kv(key, None)
+        return False
+    if not isinstance(record, dict) or not isinstance(record.get("runs"), list):
+        ctx.led.set_kv(key, None)
+        return False
+    if record.get("sha") != view.get("headRefOid"):
+        ctx.led.set_kv(key, None)
+        return False
+    try:
+        expired = ctx.led.now() - parse(record["since"]) > timedelta(
+            minutes=RERUN_ATTEMPT_GRACE_MINUTES)
+    except (KeyError, TypeError, ValueError):
+        ctx.led.set_kv(key, None)
+        return False
+    if checks_state(view.get("statusCheckRollup"), required=required or None) != "red":
+        ctx.led.set_kv(key, None)
+        return False
+    gh = ctx.gh(project)
+    try:
+        runs = [gh.actions_run(row["id"]) for row in record["runs"]]
+    except (GHError, ValueError, TypeError, KeyError) as exc:
+        _ci_pending(ctx, project, item, pr, view, reason=f"PR-body CI rerun lookup failed: {exc}")
+        return True
+    if any(run.get("status") != "completed" for run in runs):
+        _ci_pending(ctx, project, item, pr, view, reason="rerunning CI after PR-body update")
+        return True
+    same_attempt = any(int(run.get("run_attempt") or 0) <= row["attempt"]
+                       for run, row in zip(runs, record["runs"]))
+    if same_attempt:
+        if expired:
+            ctx.led.set_kv(key, None)
+            return False
+        _ci_pending(ctx, project, item, pr, view, reason="rerunning CI after PR-body update")
+        return True
+    if all(run.get("conclusion") in ("success", "neutral", "skipped") for run in runs):
+        if expired:
+            ctx.led.set_kv(key, None)
+            return False
+        _ci_pending(ctx, project, item, pr, view, reason="CI rerun passed; refreshing PR checks")
+        return True
+    ctx.led.set_kv(key, None)
+    return False
+
+
+def _rerun_pr_body_failure(ctx, project, item, pr, view, required):
+    gh = ctx.gh(project)
+    run_ids = _pr_body_failure_runs(gh, view, required)
+    if not run_ids or not hasattr(gh, "actions_run") or not hasattr(gh, "rerun_failed_jobs"):
+        return False
+    done_key = (f"pr-body-rerun-done:{project}#{item['number']}:{pr}:"
+                f"{view.get('headRefOid') or ''}")
+    if ctx.led.get_kv(done_key):
+        return False
+    runs = []
+    for run_id in run_ids:
+        current = gh.actions_run(run_id)
+        if current.get("status") != "completed" or not current.get("run_attempt"):
+            return False
+        runs.append({"id": run_id, "attempt": int(current["run_attempt"])})
+    key = _body_rerun_key(project, item["number"], pr)
+    record = {"sha": view.get("headRefOid"), "runs": runs, "since": iso(ctx.led.now())}
+    ctx.led.set_kv(key, json.dumps(record))
+    _refund_body_only_ci_attempt(ctx.led, project, item["number"], pr, view.get("headRefOid"))
+    try:
+        for row in runs:
+            gh.rerun_failed_jobs(row["id"])
+    except (GHError, ValueError):
+        ctx.led.set_kv(key, None)
+        raise
+    ctx.led.set_kv(done_key, "1")
+    _ci_pending(ctx, project, item, pr, view, reason="rerunning CI after PR-body update")
+    return True
 
 
 def _ci_pending(ctx, project, item, pr, view, *, reason="CI still running", lookup=False, held=False):
@@ -3645,17 +3799,30 @@ def _open_pr(ctx, project, item, gh, pol, unconfirmed=False):
         old_head = existing_view.get("headRefOid") if existing_view else None
         sha = gh.push_branch(pol["path"], branch, ref)   # the branch, pushed if needed
         pr = gh.pr_for_head(branch)
+        body_key = f"pr-body:{project}#{n}"
+        body_section = led.get_kv(body_key) or ""
         created = False
         if pr is None:
             needs = needs_human_of(gh.issue_body(n))
+            body = pr_body(n, item["summary"], needs, unconfirmed=unconfirmed)
+            body = gh_module.merge_pr_body(body, body_section)
             pr = gh.pr_create(branch, base, item["title"],
-                              pr_body(n, item["summary"], needs, unconfirmed=unconfirmed))
+                              body)
             created = True
-        elif existing_view and old_head and sha and sha != old_head:
-            last_run = led.last_run(project, n, roles=("build", "fix"))
-            if (last_run and row_get(last_run, "role") == "fix"
-                    and row_get(last_run, "outcome", "").startswith("DONE")):
-                _post_fix_push_comment(ctx, project, n, pr, pol["path"], gh, last_run, old_head, sha)
+            if body_section:
+                led.set_kv(body_key, None)
+        else:
+            if body_section:
+                current_body = (existing_view or gh.pr_view(pr)).get("body") or ""
+                updated_body = gh_module.merge_pr_body(current_body, body_section)
+                if updated_body != current_body:
+                    gh.pr_edit_body(pr, updated_body)
+                led.set_kv(body_key, None)
+            if existing_view and old_head and sha and sha != old_head:
+                last_run = led.last_run(project, n, roles=("build", "fix"))
+                if (last_run and row_get(last_run, "role") == "fix"
+                        and row_get(last_run, "outcome", "").startswith("DONE")):
+                    _post_fix_push_comment(ctx, project, n, pr, pol["path"], gh, last_run, old_head, sha)
     except (GHError, ValueError) as e:
         if isinstance(e, GHError) and _missing_remote_ref(e, ref):
             led.set_kv(f"ship_snapshot:{project}#{n}", None)

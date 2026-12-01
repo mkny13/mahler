@@ -547,6 +547,7 @@ class ResumeLaunchTests(unittest.TestCase):
         self.assertEqual(env["CODEX_HOME"], str(self.home))
         self.assertEqual(env["MAHLER_RUN_ID"], str(self.new))
         self.assertEqual(env["MAHLER_EPOCH"], "3")
+        self.assertEqual(env["MAHLER_PR_BODY_FILE"], str(self.run_dir / "pr-body.md"))
         self.assertEqual(env["GIT_CONFIG_VALUE_0"], "new-hooks")
         self.assertEqual(self.led.run(self.source)["epoch"], 2)
 

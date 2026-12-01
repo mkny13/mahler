@@ -884,6 +884,10 @@ class GH:
     def rerun_failed_jobs(self, run_id):
         self._api_json("POST", f"actions/runs/{int(run_id)}/rerun-failed-jobs")
 
+    def failed_job_logs(self, run_id):
+        """Failed Actions job output for identifying conductor-remediable PR-body checks."""
+        return self._gh("run", "view", str(int(run_id)), "-R", self.repo, "--log-failed")
+
     def rerun_run(self, run_id):
         """Re-run a whole workflow run (a cancelled one, mahler#1530)."""
         self._api_json("POST", f"actions/runs/{int(run_id)}/rerun")
@@ -1649,6 +1653,62 @@ def pr_body(number, summary, needs="", unconfirmed=False):
     if not body.endswith(HELP_FOOTER):
         body += HELP_FOOTER
     return body
+
+
+def merge_pr_body(body, addition):
+    """Merge run-supplied Markdown sections into a conductor-owned PR body."""
+    body = (body or "").strip()
+    addition = (addition or "").strip()
+    if not addition:
+        return body
+    if body.endswith(HELP_FOOTER):
+        body = body[:-len(HELP_FOOTER)].rstrip()
+    if body.startswith(AGENT_NOTE):
+        content = body[len(AGENT_NOTE):].lstrip()
+    else:
+        content = body
+    addition = addition.replace(AGENT_NOTE, "").replace(HELP_FOOTER, "").strip()
+
+    existing = content.splitlines()
+    for match in re.finditer(r"^(#{1,6})\s+(.+?)\s*#*\s*$", addition, re.MULTILINE):
+        heading, title = match.group(1), match.group(2).strip().casefold()
+        start = next((i for i, line in enumerate(existing)
+                      if (found := re.match(r"^(#{1,6})\s+(.+?)\s*#*\s*$", line))
+                      and found.group(1) == heading
+                      and found.group(2).strip().casefold() == title), None)
+        if start is not None:
+            end = start + 1
+            while end < len(existing):
+                found = re.match(r"^(#{1,6})\s+", existing[end])
+                if found and len(found.group(1)) <= len(heading):
+                    break
+                end += 1
+            del existing[start:end]
+
+    content = "\n".join(existing).rstrip()
+    if content:
+        content += "\n\n"
+    merged = f"{AGENT_NOTE}\n{content}{addition}"
+    return merged.rstrip() + HELP_FOOTER
+
+
+def pr_body_missing_section(log):
+    """Required PR-body heading named by a CI diagnostic, or None."""
+    text = log or ""
+    if not re.search(r"\b(?:missing|without|must|requires?|explain)\b", text, re.I):
+        return None
+    if not re.search(r"\bPR body\b", text, re.I):
+        return None
+    error_lines = [line for line in text.splitlines() if "##[error]" in line.lower()]
+    if any(not re.search(
+            r"(?:existing tests changed without an explanation|"
+            r"(?:missing|must include|required).{0,100}(?:section|pr body))",
+            line, re.I) for line in error_lines):
+        return None
+    match = re.search(
+        r"\b(?:under|include)\s+['\"“]([^'\"”\n]{1,160})['\"”]\s+in the PR body",
+        text, re.I)
+    return match.group(1).strip() if match else None
 
 
 def pr_summary_of(body):

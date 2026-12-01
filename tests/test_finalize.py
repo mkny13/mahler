@@ -2873,6 +2873,17 @@ class FinalizeConductorPushTests(unittest.TestCase):
             mock_push.assert_called_once_with(
                 self.cfg["projects"]["x"]["path"], "mahler/5-task", "mahler/snapshot/5-run1")
 
+    def test_done_run_carries_structured_pr_body_content_to_conductor(self):
+        Path(self.log_path).write_text("STATUS: DONE all done\n")
+        body_section = "## Existing tests changed (and why)\n- test_old.py: updated coverage"
+        Path(self.tmp, "pr-body.md").write_text(body_section)
+        saved = {"ref": "mahler/snapshot/5-run1", "sha": "abc123456", "ahead": 2, "stat": "2 files"}
+        with mock.patch.object(runner, "snapshot", return_value=saved), \
+                mock.patch.object(runner, "remove_worktree"):
+            finalize.finalize(self.ctx, self.run)
+
+        self.assertEqual(self.led.get_kv("pr-body:x#5"), body_section)
+
     def test_locally_committed_yielded_run_snapshotted_for_conductor_push(self):
         Path(self.log_path).write_text("STATUS: YIELDED checkpoint\n")
         self.run["yield_at"] = iso(NOW)

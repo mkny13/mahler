@@ -539,6 +539,7 @@ def run_env(ctx, project, number, platform, run_id, epoch):
     env.update(MAHLER_RUN_ID=str(run_id), MAHLER_PROJECT=project,
                MAHLER_ISSUE=str(number), MAHLER_EPOCH=str(epoch),
                MAHLER_HOME=config.STATE, MAHLER_RUNS_DIR=config.RUNS_DIR,
+               MAHLER_PR_BODY_FILE=os.path.join(run_dir, "pr-body.md"),
                **git_config)
     if pconf["kind"] == "vibe":
         env.update(platforms.vibe_env(pconf, run_dir, env))

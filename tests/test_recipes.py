@@ -125,6 +125,7 @@ class RebuildContextTests(unittest.TestCase):
         item = {"number": 1, "title": "T", "pr": None}
         prep = {"worktree": "/tmp", "branch": "b", "replayed": False, "kept": None}
         plain = prompt.build(ctx, "p", item, "build", "claude", prep)
+        self.assertIn("MAHLER_PR_BODY_FILE", plain)
         self.assertNotIn("rejected by independent review", plain)
         ctx.led.set_kv("rebuild-context:p#1", "- app.py:3 leaks a token")
         rebuilt = prompt.build(ctx, "p", item, "build", "claude", prep)

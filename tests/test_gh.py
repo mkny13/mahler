@@ -4,6 +4,7 @@ from contextlib import closing
 from pathlib import Path
 import unittest
 from unittest.mock import patch, MagicMock
+from mahler import gh as gh_module
 from mahler.gh import GH, GHError, GHRateLimit, is_missing_issue_error, project_client, pr_body, HELP_FOOTER, AGENT_NOTE
 
 class TestGH(unittest.TestCase):
@@ -660,6 +661,38 @@ class TestGH(unittest.TestCase):
         body = pr_body(123, "Test summary", needs="- [ ] check this")
         self.assertTrue(body.endswith(HELP_FOOTER))
         self.assertIn("## Needs a human to check\n- [ ] check this", body)
+
+    def test_merge_pr_body_adds_and_replaces_sections_without_losing_conductor_content(self):
+        body = pr_body(123, "Test summary", needs="- [ ] check this")
+        first = "## Existing tests changed (and why)\n- test_old.py: updated coverage"
+        merged = gh_module.merge_pr_body(body, first)
+        self.assertTrue(merged.startswith(AGENT_NOTE))
+        self.assertIn("Fixes #123", merged)
+        self.assertIn("## Needs a human to check\n- [ ] check this", merged)
+        self.assertIn(first, merged)
+        self.assertTrue(merged.endswith(HELP_FOOTER))
+
+        updated = "## Existing tests changed (and why)\n- test_old.py: clarify assertion"
+        merged = gh_module.merge_pr_body(merged, updated)
+        self.assertIn(updated, merged)
+        self.assertNotIn("updated coverage", merged)
+        self.assertEqual(merged.count("## Existing tests changed (and why)"), 1)
+
+    def test_pr_body_missing_section_extracts_required_heading_from_ci_diagnostic(self):
+        log = ("##[error]Existing tests changed without an explanation naming each file.\n"
+               "Explain each changed test under 'Existing tests changed (and why)' "
+               "in the PR body, or revert the test change.")
+        self.assertEqual(gh_module.pr_body_missing_section(log),
+                         "Existing tests changed (and why)")
+        self.assertIsNone(gh_module.pr_body_missing_section("CI failed: assertion mismatch"))
+        self.assertIsNone(gh_module.pr_body_missing_section(
+            log + "\n##[error]Unit tests failed"))
+
+    def test_actions_failed_logs_use_project_gh_identity(self):
+        self.gh._gh.return_value = "failure output"
+        self.assertEqual(self.gh.failed_job_logs(123), "failure output")
+        self.gh._gh.assert_called_once_with("run", "view", "123", "-R", self.gh.repo,
+                                           "--log-failed")
 
     def relationship_result(self, *, blocking=(), blocked_by=()):
         return json.dumps({
