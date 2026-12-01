@@ -2178,8 +2178,9 @@ class ShipTests(unittest.TestCase):
             self.assertNotIn("## Existing tests changed (and why)", event_body)
             self.assertIn("## Existing tests changed (and why)", events[0])
             self.assertEqual(self.gh.pr_view(88)["body"], events[0])
-            self.assertEqual(json.loads(self.led.get_kv("pr-body-rerun:x#5:88"))["sha"],
-                             new_sha)
+            pending = json.loads(self.led.get_kv("pr-body-rerun:x#5:88"))
+            self.assertEqual(pending["sha"], new_sha)
+            self.assertEqual(pending["checks"], ["checks"])
             self.ship()  # old check results can still be returned briefly
             start.assert_not_called()
             old_rollup = self.gh.rollup
