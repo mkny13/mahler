@@ -2103,7 +2103,14 @@ class ShipTests(unittest.TestCase):
             "in the PR body, or revert the test change."
         )
 
-        with mock.patch.object(ship, "start") as start:
+        def push_trigger(gh, path, branch, head):
+            self.assertEqual((path, branch, head), (self.tmp, "mahler/5-x", "abc123"))
+            self.gh.head_sha = "new-sha"
+            self.gh.pushed.append((branch, "new-sha"))
+            return "new-sha"
+
+        with mock.patch.object(ship, "_push_empty_commit_for_rerun", side_effect=push_trigger), \
+                mock.patch.object(ship, "start") as start:
             self.ship()
             self.ship()
             self.assertIsNotNone(self.led.get_kv("pr-body-rerun:x#5:88"))
@@ -2114,9 +2121,104 @@ class ShipTests(unittest.TestCase):
         start.assert_not_called()
         self.assertEqual(self.gh.edited_bodies[0][0], 88)
         self.assertIn("## Existing tests changed (and why)", self.gh.view_body)
-        self.assertEqual(self.gh.pushed, [("mahler/5-x", "mahler/5-x")])
+        self.assertEqual(self.gh.pushed, [
+            ("mahler/5-x", "mahler/snapshot/5-run1"), ("mahler/5-x", "new-sha")])
+        self.assertFalse(getattr(self.gh, "rerun_jobs", []))
         self.assertEqual(self.item()["attempts"], 0)
         self.assertEqual(self.item()["state"], "verifying")
+
+    def test_pr_body_fresh_push_uses_updated_body_and_new_head(self):
+        repo = Path(self.tmp, "repo")
+        remote = Path(self.tmp, "remote.git")
+        subprocess.run(["git", "init", "--bare", str(remote)], check=True, capture_output=True)
+        subprocess.run(["git", "init", str(repo)], check=True, capture_output=True)
+
+        def git(*args):
+            return subprocess.run(["git", "-C", str(repo), *args], check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+        git("config", "user.name", "Test")
+        git("config", "user.email", "test@example.com")
+        git("remote", "add", "origin", str(remote))
+        git("commit", "--allow-empty", "-m", "initial")
+        old_sha = git("rev-parse", "HEAD")
+        git("push", "origin", f"HEAD:refs/heads/mahler/5-x")
+        self.cfg["projects"]["x"]["path"] = str(repo)
+        self.gh.head_sha = old_sha
+        self.led.upsert_item("x", 5, pr=88)
+        self.led.set_kv("pr-body:x#5",
+                        "## Existing tests changed (and why)\n- test_old.py: updated coverage")
+        self.gh.rollup = [{
+            "name": "checks", "conclusion": "FAILURE",
+            "detailsUrl": "https://github.com/x/y/actions/runs/123/job/456",
+        }]
+        self.gh.job_logs = ("Existing tests changed without an explanation naming each file.\n"
+                            "Explain each changed test under 'Existing tests changed (and why)' "
+                            "in the PR body, or revert the test change.")
+        event_body = self.gh.view_body
+        real_gh = gh_module.GH("x/y")
+        self.gh._git = real_gh._git
+        events = []
+
+        def push(path, branch, ref, **kwargs):
+            sha = real_gh.push_branch(path, branch, ref, **kwargs)
+            self.gh.head_sha = sha
+            events.append(self.gh.view_body)
+            return sha
+
+        self.gh.push_branch = mock.Mock(side_effect=push)
+        self.gh.rerun_failed_jobs = mock.Mock()
+        with mock.patch.object(ship, "start") as start:
+            self.ship()
+            new_sha = self.gh.head_sha
+            self.assertNotEqual(new_sha, old_sha)
+            self.assertEqual(git("rev-parse", f"{new_sha}^"), old_sha)
+            self.assertEqual(git("rev-parse", f"{new_sha}^{{tree}}"),
+                             git("rev-parse", f"{old_sha}^{{tree}}"))
+            self.assertNotIn("## Existing tests changed (and why)", event_body)
+            self.assertIn("## Existing tests changed (and why)", events[0])
+            self.assertEqual(self.gh.pr_view(88)["body"], events[0])
+            self.assertEqual(json.loads(self.led.get_kv("pr-body-rerun:x#5:88"))["sha"],
+                             new_sha)
+            self.ship()  # old check results can still be returned briefly
+            start.assert_not_called()
+            old_rollup = self.gh.rollup
+            self.gh.rollup = [{"name": "checks", "status": "IN_PROGRESS"}]
+            self.ship()
+            self.gh.rollup = old_rollup
+            self.ship()
+            start.assert_not_called()
+            self.gh.rollup = [{"name": "checks", "conclusion":
+                               "SUCCESS" if "## Existing tests changed (and why)" in events[0]
+                               else "FAILURE"}]
+            with mock.patch.object(ship, "_review_gate") as gate:
+                self.ship()
+            gate.assert_called_once()
+        self.gh.push_branch.assert_called_once()
+        self.gh.rerun_failed_jobs.assert_not_called()
+        with self.assertRaisesRegex(gh_module.GHError, "PR branch changed"):
+            ship._push_empty_commit_for_rerun(real_gh, str(repo), "mahler/5-x", old_sha)
+        self.assertEqual(git("ls-remote", "origin", "refs/heads/mahler/5-x").split()[0],
+                         new_sha)
+
+    def test_pr_body_fresh_failure_is_not_mistaken_for_stale_red(self):
+        self.led.upsert_item("x", 5, pr=88)
+        self.gh.head_sha = "new-sha"
+        self.gh.rollup = [{
+            "name": "checks", "conclusion": "FAILURE",
+            "detailsUrl": "https://github.com/x/y/actions/runs/124/job/456",
+        }]
+        self.gh.job_logs = ("Explain each changed test under "
+                            "'Existing tests changed (and why)' in the PR body.")
+        self.gh.view_body += "\n## Existing tests changed (and why)\nupdated"
+        self.led.set_kv("pr-body-rerun:x#5:88", json.dumps({
+            "sha": "new-sha", "previous_sha": "old-sha",
+            "runs": [{"id": 123, "attempt": 1}], "since": iso(NOW)}))
+        self.led.set_kv("pr-body-rerun-done:x#5:88:new-sha", "1")
+        start = self.patch_start()
+        self.ship()
+        start.assert_called_once()
+        self.assertIsNone(self.led.get_kv("pr-body-rerun:x#5:88"))
 
     def test_missing_pr_body_section_can_start_fix_at_attempt_limit(self):
         self.led.upsert_item("x", 5, pr=88, attempts=2)

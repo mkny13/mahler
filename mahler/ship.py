@@ -1382,6 +1382,38 @@ def _body_rerun_pending(ctx, project, item, pr, view, required):
     if not isinstance(record, dict) or not isinstance(record.get("runs"), list):
         ctx.led.set_kv(key, None)
         return False
+    if "previous_sha" in record:
+        sha = view.get("headRefOid")
+        if sha not in (record["sha"], record["previous_sha"]):
+            ctx.led.set_kv(key, None)
+            return False
+        try:
+            expired = ctx.led.now() - parse(record["since"]) > timedelta(
+                minutes=RERUN_ATTEMPT_GRACE_MINUTES)
+        except (KeyError, TypeError, ValueError):
+            ctx.led.set_kv(key, None)
+            return False
+        if sha == record["sha"]:
+            state = checks_state(view.get("statusCheckRollup"), required=required or None)
+            if state == "pending":
+                return False
+            if state != "red":
+                ctx.led.set_kv(key, None)
+                return False
+            urls = gh_module.failing_check_urls(
+                view.get("statusCheckRollup"), required=required or None)
+            old_runs = {row["id"] for row in record["runs"]}
+            matches = [gh_module._RUN_URL.search(url or "") for url in urls.values()]
+            if not matches or any(not match or int(match.group(1)) not in old_runs
+                                  for match in matches):
+                ctx.led.set_kv(key, None)
+                return False
+        if expired:
+            ctx.led.set_kv(key, None)
+            return False
+        _ci_pending(ctx, project, item, pr, view,
+                    reason="waiting for fresh CI after PR-body update")
+        return True
     if record.get("sha") != view.get("headRefOid"):
         ctx.led.set_kv(key, None)
         return False
@@ -1421,6 +1453,18 @@ def _body_rerun_pending(ctx, project, item, pr, view, required):
     return False
 
 
+def _push_empty_commit_for_rerun(gh, path, branch, head):
+    if not branch or not head:
+        raise GHError("PR branch and head are required to trigger fresh CI")
+    gh._git(path, "fetch", "--quiet", "origin", f"refs/heads/{branch}")
+    actual = gh._git(path, "rev-parse", "FETCH_HEAD")
+    if actual != head:
+        raise GHError("PR branch changed before triggering fresh CI")
+    tree = gh._git(path, "rev-parse", f"{head}^{{tree}}")
+    sha = gh._git(path, "commit-tree", tree, "-p", head, "-m", "chore: trigger CI")
+    return gh.push_branch(path, branch, sha, expected_head=head)
+
+
 def _rerun_pr_body_failure(ctx, project, item, pr, view, required, *, failure=None):
     gh = ctx.gh(project)
     failure = failure or _pr_body_failure_runs(gh, view, required)
@@ -1445,19 +1489,20 @@ def _rerun_pr_body_failure(ctx, project, item, pr, view, required, *, failure=No
     key = _body_rerun_key(project, item["number"], pr)
     pol = ctx.policy(project)
     branch = view.get("headRefName") or ""
-    _refund_body_only_ci_attempt(ctx.led, project, item["number"], pr, view.get("headRefOid"))
-    new_sha = view.get("headRefOid")
+    old_sha = view.get("headRefOid")
     try:
-        pushed = gh.push_branch(pol["path"], branch, branch)
-        if pushed:
-            new_sha = pushed
+        new_sha = _push_empty_commit_for_rerun(gh, pol["path"], branch, old_sha)
     except (GHError, ValueError):
         ctx.led.set_kv(key, None)
         raise
-    record = {"sha": new_sha, "runs": runs, "since": iso(ctx.led.now())}
+    _refund_body_only_ci_attempt(ctx.led, project, item["number"], pr, old_sha)
+    record = {"sha": new_sha, "previous_sha": old_sha, "runs": runs,
+              "since": iso(ctx.led.now())}
     ctx.led.set_kv(key, json.dumps(record))
     ctx.led.set_kv(done_key, "1")
-    _ci_pending(ctx, project, item, pr, view, reason="rerunning CI after PR-body update")
+    ctx.led.set_kv(f"pr-body-rerun-done:{project}#{item['number']}:{pr}:{new_sha}", "1")
+    _ci_pending(ctx, project, item, pr, {**view, "headRefOid": new_sha},
+                reason="waiting for fresh CI after PR-body update")
     return True
 
 
