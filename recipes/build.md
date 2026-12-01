@@ -127,6 +127,7 @@ issue numbers in `metadata.source`. If you actually applied any listed lesson, a
 optional line before the STATUS line: `LESSONS: lesson-<name>, lesson-<name>`.
 $whats_new
 $rules
+PR-body sections go in `MAHLER_PR_BODY_FILE`; conductor merges.
 Prefix every issue/PR comment with `<!-- mahler:agent -->`.
 On yield, commit locally and end STATUS: YIELDED.
 Already implemented with no new changes: retain STATUS: DONE.

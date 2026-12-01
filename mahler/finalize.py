@@ -29,6 +29,28 @@ AUTH_DENIED_HOLD_MINUTES = 6 * 60
 
 MAX_OPTIONS = 3
 MAX_OPTION_LEN = 40
+MAX_PR_BODY_CONTENT = 16_000
+
+
+def _read_pr_body_content(ctx, run):
+    """Read the optional run-local Markdown section for the conductor's PR body."""
+    log_path = row_get(run, "log_path")
+    if row_get(run, "role") not in ("build", "fix") or not log_path:
+        return None
+    path = os.path.join(os.path.dirname(log_path), "pr-body.md")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            content = fh.read(MAX_PR_BODY_CONTENT + 1).strip()
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeError) as exc:
+        ctx.say(f"{run['project']}#{run['number']}: couldn't read run PR-body content — {exc}")
+        return None
+    if len(content.encode("utf-8")) > MAX_PR_BODY_CONTENT:
+        ctx.say(f"{run['project']}#{run['number']}: run PR-body content exceeds "
+                f"{MAX_PR_BODY_CONTENT} bytes; ignoring it")
+        return None
+    return content or None
 
 
 def split_needs_you(rest):
@@ -107,6 +129,7 @@ class Ending:
         self.push_failed = False    # snapshot push failed: the work is only in the kept worktree
         self.stale = False          # lease revoked or replaced: leave the item alone
         self.after_commit = []
+        self.pr_body = _read_pr_body_content(ctx, run)
         self.verify_green = False
         self.verify_wait = False
         self.blocked_external = False   # prepared before the write lock
@@ -1444,6 +1467,8 @@ def finalize(ctx, run):
         _mark_stale(ending)
         if not ending.stale:
             led.reset_setup_fails(project, n)
+            if ending.pr_body:
+                led.set_kv(f"pr-body:{project}#{n}", ending.pr_body)
             if ending.saved:
                 led.set_kv(_no_work_key(ending), None)
                 led.set_kv(no_change.key(project, n), None)

@@ -75,6 +75,9 @@ class FakeGH:
     def issue_body(self, number):
         return ISSUE_BODY
 
+    def issue_state(self, number):
+        return "OPEN"
+
     def push_branch(self, path, branch, ref):
         self.pushed.append((branch, ref))
         return "abc123def"
@@ -85,6 +88,21 @@ class FakeGH:
     def pr_create(self, head, base, title, body):
         self.created.append((head, base, title, body))
         return 88
+
+    def pr_edit_body(self, number, body):
+        self.edited_bodies = getattr(self, "edited_bodies", [])
+        self.edited_bodies.append((number, body))
+        self.view_body = body
+
+    def failed_job_logs(self, run_id):
+        return getattr(self, "job_logs", "")
+
+    def rerun_failed_jobs(self, run_id):
+        self.rerun_jobs = getattr(self, "rerun_jobs", [])
+        self.rerun_jobs.append(run_id)
+
+    def actions_run(self, run_id):
+        return {"run_attempt": 1, "status": "completed", "conclusion": "failure"}
 
     def pr_view(self, number):
         if number in self.fail_view:
@@ -2042,6 +2060,109 @@ class ShipTests(unittest.TestCase):
         self.assertTrue(body.startswith("<!-- mahler:agent -->"))
         ping.assert_called_once()
         self.assertEqual(ping.call_args[0][0], "CI red — x #5")
+
+    def test_pr_body_only_ci_failure_updates_body_and_reruns_without_attempt_charge(self):
+        self.led.upsert_item("x", 5, state="working", pr=88, attempts=1, esc_fails=1,
+                             branch="mahler/5-x")
+        run_id = self.led.create_run(project="x", number=5, role="fix",
+                                     platform="claude", epoch=1, status="running")
+        cycle = f"red:x#5:88:{self.gh.head_sha}"
+        before = {"attempts": 0, "esc_tier": 0, "esc_fails": 0}
+        after = {"attempts": 1, "esc_tier": 0, "esc_fails": 1}
+        self.led.set_kv(cycle, iso(NOW))
+        self.led.set_kv(cycle + ":before", json.dumps(before))
+        self.led.set_kv(cycle + ":charged", "1")
+        self.led.set_kv(f"ci-fix:{run_id}", json.dumps({
+            "cycle": cycle, "before": before, "after": after}))
+        self.led.claim("x", 5, f"run:{run_id}", "auto", 30,
+                       platform="claude", run_id=run_id)
+        run_dir = Path(self.tmp, "run")
+        run_dir.mkdir()
+        log_path = run_dir / "agent.log"
+        log_path.write_text("STATUS: DONE supplied the required PR section\n")
+        (run_dir / "exit").write_text("0\n")
+        (run_dir / "pr-body.md").write_text(
+            "## Existing tests changed (and why)\n- test_old.py: updated coverage")
+        run = dict(self.led.run(run_id))
+        run.update(log_path=str(log_path), status_path=str(run_dir / "exit"),
+                   worktree=self.tmp, branch="mahler/5-x", stop_reason=None)
+        with mock.patch.object(runner, "snapshot", return_value={
+                "ref": "mahler/snapshot/5-run1", "sha": self.gh.head_sha,
+                "ahead": 1, "stat": "1 file"}), \
+                mock.patch.object(runner, "remove_worktree"):
+            finalize.finalize(self.ctx, run)
+        self.gh.existing_pr = 88
+
+        self.gh.rollup = [{
+            "name": "checks", "conclusion": "FAILURE",
+            "detailsUrl": "https://github.com/x/y/actions/runs/123/job/456",
+        }]
+        self.gh.job_logs = (
+            "Existing tests changed without an explanation naming each file.\n"
+            "Explain each changed test under 'Existing tests changed (and why)' "
+            "in the PR body, or revert the test change."
+        )
+
+        with mock.patch.object(ship, "start") as start:
+            self.ship()
+            self.ship()
+            self.assertIsNotNone(self.led.get_kv("pr-body-rerun:x#5:88"))
+            self.gh.actions_run = mock.Mock(return_value={
+                "run_attempt": 2, "status": "in_progress"})
+            self.ship()
+
+        start.assert_not_called()
+        self.assertEqual(self.gh.edited_bodies[0][0], 88)
+        self.assertIn("## Existing tests changed (and why)", self.gh.view_body)
+        self.assertEqual(self.gh.rerun_jobs, [123])
+        self.assertEqual(self.item()["attempts"], 0)
+        self.assertEqual(self.item()["state"], "verifying")
+
+    def test_missing_pr_body_section_can_start_fix_at_attempt_limit(self):
+        self.led.upsert_item("x", 5, pr=88, attempts=2)
+        self.gh.rollup = [{
+            "name": "checks", "conclusion": "FAILURE",
+            "detailsUrl": "https://github.com/x/y/actions/runs/123/job/456",
+        }]
+        self.gh.job_logs = (
+            "##[error]Existing tests changed without an explanation naming each file.\n"
+            "Explain each changed test under 'Existing tests changed (and why)' "
+            "in the PR body, or revert the test change.\n"
+            "##[error]Process completed with exit code 1."
+        )
+        start = self.patch_start()
+
+        self.ship()
+
+        start.assert_called_once()
+        self.assertEqual(start.call_args.kwargs["fix_reason"], "ci")
+        # The provisional charge is refunded when the supplied section is
+        # merged and CI is rerun (covered by the end-to-end test above).
+        self.assertEqual(self.item()["attempts"], 3)
+        self.assertEqual(self.item()["state"], "working")
+
+    def _assert_inaccessible_failed_logs_fall_back_to_red_ci_fix(self, status):
+        self.led.upsert_item("x", 5, pr=88)
+        self.gh.rollup = [{
+            "name": "checks", "conclusion": "FAILURE",
+            "detailsUrl": "https://github.com/x/y/actions/runs/123/job/456",
+        }]
+        self.gh.failed_job_logs = mock.Mock(side_effect=gh_module.GHError(
+            f"failed to get run log: HTTP {status}"))
+        start = self.patch_start()
+
+        self.ship()
+
+        start.assert_called_once()
+        self.assertEqual(start.call_args.kwargs["fix_reason"], "ci")
+        self.assertEqual(self.item()["attempts"], 1)
+        self.assertEqual(self.item()["state"], "working")
+
+    def test_forbidden_failed_logs_fall_back_to_ordinary_red_ci_fix(self):
+        self._assert_inaccessible_failed_logs_fall_back_to_red_ci_fix(403)
+
+    def test_expired_failed_logs_fall_back_to_ordinary_red_ci_fix(self):
+        self._assert_inaccessible_failed_logs_fall_back_to_red_ci_fix(404)
 
     def test_red_ci_ping_is_not_repeated_per_sha(self):
         self.led.upsert_item("x", 5, pr=88)
