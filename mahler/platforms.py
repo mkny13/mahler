@@ -1560,6 +1560,8 @@ def _read_agent_sdk_event(res, ev, texts, first_quota):
 
 
 def _read_kilo_event(res, ev, texts, first_quota):
+    if ev.get("type") == "text" and (ev.get("part") or {}).get("type") == "text":
+        res["terminal_report"] = ev["part"].get("text") or ""
     _note_session_id(res, ev.get("sessionID"))
     if ev.get("type") == "error":
         _note_log_error(res, ev)
@@ -1638,7 +1640,9 @@ def _read_vibe_event(res, ev, texts, first_quota):
     _note_session_id(res, ev.get("sessionId"))
     t = ev.get("type")
     if t == "message" and ev.get("role") == "assistant":
-        texts.extend(_vibe_text(ev.get("content")))
+        message = _vibe_text(ev.get("content"))
+        res["terminal_report"] = "\n".join(message)
+        texts.extend(message)
     elif t == "error":
         _note_log_error(res, ev)
         res["last_error"] = _extract_error_message(ev)
@@ -1745,7 +1749,8 @@ def read_log(path, kind, model=None):
     if kind == "claude" and (tool_counts["calls"] or tool_counts["failed"]):
         res["tool_counts"] = tool_counts
     res["terminal_report"] = redact.redact(
-        res["final"] or ("".join(plain_report) if not structured else ""))
+        res["final"] or res.get("terminal_report") or
+        ("".join(plain_report) if not structured else ""))
     return _finish_log(res, texts, kind)
 
 

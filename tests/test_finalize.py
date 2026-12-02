@@ -96,6 +96,24 @@ class RunTests(unittest.TestCase):
                     "started_at": iso(NOW), "stop_reason": None}
 
 
+    def test_manual_steps_stream_terminal_messages_exclude_tools_and_earlier_text(self):
+        report = "## Manual steps for the owner\nNone\nSTATUS: DONE done"
+        for kind, event in (
+            ("kilo", lambda text: {"type": "text", "part": {"type": "text", "text": text}}),
+            ("vibe", lambda text: {"type": "message", "role": "assistant", "content": text}),
+        ):
+            with self.subTest(kind=kind):
+                Path(self.log).write_text(json.dumps(event("earlier commentary")) + "\n"
+                    + json.dumps(event(report)) + "\n"
+                    + json.dumps({"type": "tool_result", "text": "untrusted tool text"}) + "\n")
+                log = finalize.platforms.read_log(self.log, kind)
+                self.assertEqual(log["terminal_report"], report)
+                Path(self.log).write_text(json.dumps(event(report)) + "\n"
+                    + json.dumps(event("STATUS: DONE missing handoff")) + "\n")
+                log = finalize.platforms.read_log(self.log, kind)
+                with self.assertRaises(ValueError):
+                    finalize.parse_manual_steps(log["terminal_report"])
+
     def test_manual_steps_ignores_nonterminal_structured_text(self):
         self.run["platform"] = "claude"
         self.cfg["platforms"]["claude"] = {"kind": "claude"}

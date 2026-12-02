@@ -1073,6 +1073,16 @@ class ShipTests(unittest.TestCase):
         self.assertEqual(self.gh.merged, [])           # CI is watched from the next tick
         ping.assert_not_called()
 
+    def test_new_pr_contains_durable_normalized_manual_steps(self):
+        steps = "1. Open https://example.com and tap Save."
+        self.led.upsert_item("x", 5, manual_steps=steps)
+        self.ship()
+        body = self.gh.created[0][3]
+        self.assertEqual(body.count("## Manual steps for the owner"), 1)
+        self.assertIn("## Manual steps for the owner\n" + steps, body)
+        self.assertIn("## Needs a human to check", body)
+        self.assertEqual(self.item()["manual_steps"], steps)
+
     def test_pr_open_resets_pre_pr_failures_once(self):
         self.led.upsert_item("x", 5, attempts=3, esc_fails=2, esc_tier=2)
         self.ship()
