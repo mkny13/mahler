@@ -363,14 +363,14 @@ class LaunchHealthTests(unittest.TestCase):
         self.prep.side_effect = runner._FsTimeout("fetch", "/repo", 120)
         self.assertFalse(self.start())
         self.ctx.tick_id = 12
-        self.assertFalse(self.start('a', 2))
+        self.assertFalse(self.start())
         self.ctx.ping.assert_not_called()
         self.ctx.tick_id = 13
         self.prep.side_effect = runner._FsTimeout("worktree_add", "/repo", 120)
         self.assertFalse(self.start())
         self.ctx.ping.assert_not_called()
         self.prep.side_effect = runner._FsTimeout("fetch", "/repo", 120)
-        self.assertFalse(self.start('a', 2))
+        self.assertFalse(self.start())
         self.assertEqual(self.ctx.ping.call_count, 1)
 
     def test_scheduler_assigns_persistent_tick_sequence(self):
