@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import tempfile
+from datetime import datetime, timezone
 from urllib.parse import quote
 
 from . import config, redact
@@ -882,9 +883,90 @@ class GH:
         self._gh("api", "--method", "GET", f"repos/{self.repo}/pulls/{number}")
 
     def pr_view(self, number):
-        return json.loads(self._gh("pr", "view", str(number), "-R", self.repo, "--json",
+        view = json.loads(self._gh("pr", "view", str(number), "-R", self.repo, "--json",
                                    "state,body,statusCheckRollup,mergeable,headRefName,"
                                    "headRefOid,baseRefName,mergeCommit,title,mergedAt,mergeStateStatus"))
+        rollup = view.get("statusCheckRollup") or []
+        if view.get("headRefOid"):
+            view["statusCheckRollup"] = self._enrich_check_runs(rollup, view["headRefOid"])
+        return view
+
+    def _enrich_check_runs(self, rollup, head_sha):
+        """Attach original Actions execution identity only to duplicate check names."""
+        duplicate_names = {}
+        for check in rollup:
+            name = check.get("name")
+            if name:
+                duplicate_names[name] = duplicate_names.get(name, 0) + 1
+        candidates = []
+        for index, check in enumerate(rollup):
+            if not check.get("name") or duplicate_names.get(check["name"], 0) < 2:
+                continue
+            match = _ACTION_RUN_URL.match(check.get("detailsUrl") or "")
+            if match and match.group(2).casefold() == self.repo.casefold():
+                candidates.append((index, check, match.group(1).casefold(),
+                                   match.group(2), int(match.group(3))))
+        if not candidates:
+            return rollup
+
+        runs = self.workflow_runs_for_commit(head_sha)
+        runs_by_id = {}
+        for run in runs:
+            if not isinstance(run, dict):
+                continue
+            if run.get("head_sha") != head_sha or type(run.get("id")) is not int:
+                continue
+            repository_data = run.get("repository")
+            run_repo = (repository_data.get("full_name")
+                        if isinstance(repository_data, dict) else None)
+            if run_repo and (not isinstance(run_repo, str)
+                             or run_repo.casefold() != self.repo.casefold()):
+                continue
+            runs_by_id.setdefault(run["id"], []).append(run)
+
+        enriched = list(rollup)
+        actions_by_id = {}
+        for index, check, provider, repository, run_id in candidates:
+            matches = runs_by_id.get(run_id, [])
+            if len(matches) != 1:
+                continue
+            listed_run = matches[0]
+            if run_id not in actions_by_id:
+                actions_by_id[run_id] = self.actions_run(run_id)
+            run = actions_by_id[run_id]
+            if not isinstance(run, dict):
+                continue
+            workflow_id = listed_run.get("workflow_id")
+            created_at = listed_run.get("created_at")
+            attempt = run.get("run_attempt")
+            listed_order = _execution_timestamp(created_at)
+            action_order = _execution_timestamp(run.get("created_at"))
+            if (type(workflow_id) is not int or workflow_id <= 0
+                    or type(run.get("id")) is not int or run["id"] != run_id
+                    or type(run.get("workflow_id")) is not int
+                    or run["workflow_id"] != workflow_id
+                    or run.get("head_sha") != head_sha
+                    or type(attempt) is not int or attempt <= 0
+                    or listed_order is None or action_order != listed_order):
+                continue
+            for metadata in (listed_run, run):
+                repository_data = metadata.get("repository")
+                full_name = (repository_data.get("full_name")
+                             if isinstance(repository_data, dict) else None)
+                if full_name and (not isinstance(full_name, str)
+                                  or full_name.casefold() != repository.casefold()):
+                    break
+            else:
+                enriched[index] = {
+                    **check,
+                    "_mahler_execution": {
+                        "provider": provider, "repository": repository,
+                        "workflow_id": workflow_id, "head_sha": head_sha,
+                        "created_at": created_at, "run_id": run_id,
+                        "run_attempt": attempt,
+                    },
+                }
+        return enriched
 
     def actions_run(self, run_id):
         return self._api_json("GET", f"actions/runs/{int(run_id)}")
@@ -1746,6 +1828,79 @@ def pr_summary_of(body):
 
 _BAD_CHECKS = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "STARTUP_FAILURE", "STALE"}
 _WAIT_CHECKS = {"PENDING", "QUEUED", "IN_PROGRESS", "REQUESTED", "WAITING", "EXPECTED"}
+_ACTION_RUN_URL = re.compile(
+    r"^https?://([^/]+)/([^/]+/[^/]+)/actions/runs/(\d+)(?:/|$)", re.IGNORECASE)
+
+
+def _execution_timestamp(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(timezone.utc).timestamp()
+
+
+def _effective_checks(rollup):
+    """Drop superseded Actions executions only when identity and order are complete."""
+    rows = list(rollup or [])
+    groups = {}
+    for index, check in enumerate(rows):
+        execution = check.get("_mahler_execution")
+        if not isinstance(execution, dict):
+            continue
+        name = check.get("name")
+        provider = execution.get("provider")
+        repository = execution.get("repository")
+        workflow_id = execution.get("workflow_id")
+        head_sha = execution.get("head_sha")
+        run_id = execution.get("run_id")
+        attempt = execution.get("run_attempt")
+        created_at = execution.get("created_at")
+        created_order = _execution_timestamp(created_at)
+        if (not name or not isinstance(provider, str) or not provider
+                or not isinstance(repository, str) or not repository
+                or type(workflow_id) is not int or workflow_id <= 0
+                or not isinstance(head_sha, str) or not head_sha
+                or type(run_id) is not int or run_id <= 0
+                or type(attempt) is not int or attempt <= 0
+                or created_order is None):
+            continue
+        identity = (name, provider.casefold(), repository.casefold(),
+                    workflow_id, head_sha)
+        groups.setdefault(identity, []).append(
+            (index, run_id, attempt, created_order))
+
+    superseded = set()
+    for members in groups.values():
+        by_run = {}
+        for index, run_id, attempt, created_order in members:
+            by_run.setdefault(run_id, {}).setdefault(attempt, []).append(
+                (index, created_order))
+        # Duplicate rows for one execution attempt are ambiguous (for example,
+        # duplicate matrix jobs with the same displayed name); keep them all.
+        if any(len(attempt_rows) != 1
+               for attempts in by_run.values() for attempt_rows in attempts.values()):
+            continue
+        latest_attempts = {}
+        for run_id, attempts in by_run.items():
+            attempt = max(attempts)
+            latest_attempts[run_id] = attempts[attempt][0]
+            for older_attempt, entries in attempts.items():
+                if older_attempt != attempt:
+                    superseded.update(index for index, _ in entries)
+        if len(latest_attempts) < 2:
+            continue
+        latest_run_id = max(
+            latest_attempts,
+            key=lambda run_id: (latest_attempts[run_id][1], run_id))
+        superseded.update(
+            index for run_id, (index, _) in latest_attempts.items()
+            if run_id != latest_run_id)
+    return [check for index, check in enumerate(rows) if index not in superseded]
 
 
 def checks_state(rollup, required=None):
@@ -1763,7 +1918,7 @@ def checks_state(rollup, required=None):
         req_set = set(required)
         relevant = []
         matched_reqs = set()
-        for c in (rollup or []):
+        for c in _effective_checks(rollup):
             name = c.get("name")
             context = c.get("context")
             match = (name in req_set if name else False) or (context in req_set if context else False)
@@ -1783,7 +1938,7 @@ def checks_state(rollup, required=None):
         return "green"
 
     states = [(c.get("conclusion") or c.get("state") or c.get("status") or "").upper()
-              for c in (rollup or [])]
+              for c in _effective_checks(rollup)]
     if not states:
         return "none"                       # no CI configured: nothing to wait for
     if any(s in _BAD_CHECKS for s in states):
@@ -1797,7 +1952,7 @@ def checks_state(rollup, required=None):
 def failing_checks(rollup, required=None):
     """Names of failed checks (only required ones when `required` is given)."""
     names = []
-    for c in (rollup or []):
+    for c in _effective_checks(rollup):
         name = c.get("name") or c.get("context")
         state = (c.get("conclusion") or c.get("state") or c.get("status") or "").upper()
         if name and state in _BAD_CHECKS and (not required or name in required) and name not in names:
@@ -1813,7 +1968,7 @@ _BAD_STEPS = {"failure", "timed_out", "cancelled", "startup_failure"}
 def failing_check_urls(rollup, required=None):
     """{failed check name: its detailsUrl} (only required checks when given)."""
     urls = {}
-    for c in (rollup or []):
+    for c in _effective_checks(rollup):
         name = c.get("name") or c.get("context")
         state = (c.get("conclusion") or c.get("state") or c.get("status") or "").upper()
         if name and state in _BAD_CHECKS and (not required or name in required):
@@ -1831,7 +1986,7 @@ def cancelled_only(rollup, required=None):
     if checks_state(rollup, required=required) != "red":
         return False
     bad = []
-    for c in (rollup or []):
+    for c in _effective_checks(rollup):
         name, context = c.get("name"), c.get("context")
         if required and not ((name and name in required) or (context and context in required)):
             continue
@@ -1845,7 +2000,7 @@ def cancelled_run_ids(rollup, required=None):
     """Actions run ids behind the relevant cancelled checks, in rollup order,
     or None when any cancelled check is not an Actions run (nothing to rerun)."""
     ids = []
-    for c in (rollup or []):
+    for c in _effective_checks(rollup):
         name, context = c.get("name"), c.get("context")
         if required and not ((name and name in required) or (context and context in required)):
             continue
@@ -1866,7 +2021,7 @@ def non_required_failures(rollup, required=None):
         return []
     req_set = set(required)
     failures = []
-    for c in (rollup or []):
+    for c in _effective_checks(rollup):
         name = c.get("name")
         context = c.get("context")
         is_req = (name in req_set if name else False) or (context in req_set if context else False)
