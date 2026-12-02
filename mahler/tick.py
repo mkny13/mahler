@@ -733,7 +733,9 @@ def _report_host_problem(ctx, project, n, operation, path):
     tick_id = getattr(ctx, "tick_id", None)
     last_tick = rec.get("last_tick")
     if tick_id is None or last_tick != tick_id:
-        consecutive = tick_id is None or (isinstance(last_tick, int) and last_tick == tick_id - 1)
+        consecutive = tick_id is None or (isinstance(tick_id, int)
+                                           and isinstance(last_tick, int)
+                                           and last_tick == tick_id - 1)
         rec["count"] = rec.get("count", 0) + 1 if consecutive else 1
         rec["last_tick"] = tick_id
     rec["last_path"] = path
