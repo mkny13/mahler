@@ -15,6 +15,7 @@ import re
 import sys
 import signal
 import time
+import uuid
 
 from . import atlas, backup, capacity, config, digest, failures, janitor, notify, platform_audit, practices_audit, review_stall
 from .console import outbox
@@ -168,6 +169,15 @@ def run_pass(ctx, name, action, *, budget=300, reap=True, propagate=False):
 
 
 def tick(ctx):
+    if ctx.dry_run:
+        ctx.tick_id = None
+    else:
+        try:
+            ctx.tick_id = int(ctx.led.get_kv("host_problem_tick") or 0) + 1
+            ctx.led.set_kv("host_problem_tick", str(ctx.tick_id))
+        except Exception as e:                 # noqa: BLE001 — telemetry must not stop a tick
+            ctx.tick_id = f"unpersisted:{uuid.uuid4().hex}"
+            ctx.say(f"couldn't record host-problem tick: {e}")
     ctx.holds = []
     ctx._scorecard_rows = None
     projects = [p for p in config.enabled_projects(ctx.cfg) if _project_ok(ctx, p)]

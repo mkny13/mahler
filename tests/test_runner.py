@@ -789,6 +789,33 @@ class PrepareAccountEnvTests(unittest.TestCase):
         self.assertEqual(fetch.kwargs["env"]["GH_CONFIG_DIR"],
                          os.path.expanduser("~/.config/gh-work"))
 
+    def test_prepare_git_stalls_are_short_host_timeouts(self):
+        item = {"number": 3, "title": "t", "branch": None}
+        for operation, role in (("fetch", "sort"), ("worktree_add", "sort"),
+                                ("worktree_add", "build")):
+            with self.subTest(operation=operation, role=role):
+                calls = []
+
+                def run(argv, **kwargs):
+                    command = argv[3:]
+                    name = ("worktree_add" if command[:2] == ["worktree", "add"]
+                            else command[0])
+                    calls.append((name, kwargs["timeout"]))
+                    if name == operation:
+                        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+                    return mock.Mock(returncode=0, stdout="", stderr="")
+
+                with mock.patch.object(config, "RUNS_DIR", os.path.join(self.tmp.name, "runs")), \
+                     mock.patch.object(runner, "remote_has", return_value=False), \
+                     mock.patch.object(runner.subprocess, "run", side_effect=run):
+                    with self.assertRaises(runner._FsTimeout) as error:
+                        runner.prepare(self.ctx, "acme", item, role, "claude-work", 1)
+                self.assertEqual(error.exception.operation, operation)
+                self.assertEqual(error.exception.path, self.repo)
+                self.assertLess(error.exception.seconds, 300)
+                self.assertTrue(all(seconds < 300 for name, seconds in calls
+                                    if name in ("fetch", "worktree_add")))
+
 
 class ShellSanitizationTests(unittest.TestCase):
     """mahler#74: untrusted content (issue title/body, agent output) reaches
@@ -1608,7 +1635,7 @@ class FetchOriginSshFallbackTests(unittest.TestCase):
     def run_fetch(self, results):
         calls = []
 
-        def fake(repo, *args, env=None, check=True):
+        def fake(repo, *args, env=None, check=True, timeout=300):
             calls.append(args)
             if args[:2] == ("remote", "get-url"):
                 return self.URL
@@ -1643,6 +1670,18 @@ class FetchOriginSshFallbackTests(unittest.TestCase):
         self.URL = "https://github.com/o/r.git"
         calls, err = self.run_fetch([self.DENIED])
         self.assertIs(err, self.DENIED)
+
+    def test_https_fallback_timeout_is_classified_as_fetch(self):
+        with mock.patch.object(runner.subprocess, "run") as run:
+            run.side_effect = [
+                mock.Mock(returncode=1, stderr="Permission denied (publickey)", stdout=""),
+                mock.Mock(returncode=0, stdout=self.URL),
+                subprocess.TimeoutExpired("git", 12),
+            ]
+            with self.assertRaises(runner._FsTimeout) as error:
+                runner.fetch_origin("/r", "origin", timeout=12)
+        self.assertEqual((error.exception.operation, error.exception.path,
+                          error.exception.seconds), ("fetch", "/r", 12))
 
 class DetachedRunTests(unittest.TestCase):
     def test_detached_native_child_after_leader_exit_is_reaped_on_darwin(self):

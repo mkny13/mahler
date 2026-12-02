@@ -321,18 +321,25 @@ class LaunchHealthTests(unittest.TestCase):
         self.prep.side_effect = err
 
         # First stall: no ping yet
+        self.ctx.tick_id = 1
         self.assertFalse(self.start())
+        self.assertFalse(self.start())
+        self.assertFalse(self.start('a', 2))
         self.ctx.ping.assert_not_called()
 
         # Second stall: exactly one high-priority ping
-        self.assertFalse(self.start())
+        self.ctx.tick_id = 2
+        self.prep.side_effect = _FsTimeout("ensure_private_dir",
+                                           "/Volumes/ExtSSD160/worktrees/2-run4", 10)
+        self.assertFalse(self.start('a', 2))
         self.assertEqual(self.ctx.ping.call_count, 1)
         self.assertEqual(self.ctx.ping.call_args.kwargs['priority'], 'high')
         self.assertIn('ensure_private_dir', self.ctx.ping.call_args.args[1])
-        self.assertIn('/Volumes/ExtSSD160', self.ctx.ping.call_args.args[1])
+        self.assertIn('/Volumes/ExtSSD160/worktrees/2-run4', self.ctx.ping.call_args.args[1])
         self.assertIn('macOS permission dialog', self.ctx.ping.call_args.args[1])
 
         # Third stall: still only one ping (deduplicated)
+        self.ctx.tick_id = 3
         self.assertFalse(self.start())
         self.assertEqual(self.ctx.ping.call_count, 1)
 
@@ -343,6 +350,42 @@ class LaunchHealthTests(unittest.TestCase):
         self.led.set_state('a', 2, 'ready', 'retry')
         self.assertTrue(self.start('a', 2))
         self.assertEqual(self.ctx.ping.call_count, 1)  # no new ping after recovery
+        self.prep.side_effect = err
+        self.ctx.tick_id = 4
+        self.assertFalse(self.start())
+        self.assertEqual(self.ctx.ping.call_count, 1)
+        self.ctx.tick_id = 5
+        self.assertFalse(self.start())
+        self.assertEqual(self.ctx.ping.call_count, 2)
+
+    def test_host_stalls_must_be_on_consecutive_ticks_and_same_operation(self):
+        self.ctx.tick_id = 10
+        self.prep.side_effect = runner._FsTimeout("fetch", "/repo", 120)
+        self.assertFalse(self.start())
+        self.ctx.tick_id = 12
+        self.assertFalse(self.start('a', 2))
+        self.ctx.ping.assert_not_called()
+        self.ctx.tick_id = 13
+        self.prep.side_effect = runner._FsTimeout("worktree_add", "/repo", 120)
+        self.assertFalse(self.start())
+        self.ctx.ping.assert_not_called()
+        self.prep.side_effect = runner._FsTimeout("fetch", "/repo", 120)
+        self.assertFalse(self.start('a', 2))
+        self.assertEqual(self.ctx.ping.call_count, 1)
+
+    def test_scheduler_assigns_persistent_tick_sequence(self):
+        with patch.object(scheduler.config, "enabled_projects", return_value=[]), \
+             patch.object(scheduler, "run_pass"), \
+             patch.object(scheduler, "record_holds"), \
+             patch.object(self.ctx.capacity, "flush"):
+            scheduler.tick(self.ctx)
+            first = self.ctx.tick_id
+            scheduler.tick(self.ctx)
+            self.assertEqual(self.ctx.tick_id, first + 1)
+            other = scheduler.Ctx(self.cfg, self.led)
+            with patch.object(other.capacity, "flush"):
+                scheduler.tick(other)
+            self.assertEqual(other.tick_id, first + 2)
 
     def test_history_bounded_and_signatures_normalized(self):
         for n in range(60):
