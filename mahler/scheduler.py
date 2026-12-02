@@ -21,7 +21,7 @@ from . import atlas, backup, capacity, config, digest, failures, janitor, notify
 from .console import outbox
 from .gh import project_client, GHError
 from .ledger import iso
-from .finalize import recheck_blocked
+from .finalize import ensure_needs_you_comments, recheck_blocked
 from .ship import ship
 from .sync import close_finished_parents, mirror_labels, sync
 from .tick import expire, queue_maintenance, reconcile_priority_boost, schedule
@@ -196,6 +196,7 @@ def tick(ctx):
             _sync_access_result(ctx, p)
     run_pass(ctx, "watchdog", lambda: watchdog(ctx), reap=False)
     run_pass(ctx, "failures.backfill", lambda: failures.backfill(ctx, projects))
+    run_pass(ctx, "needs_you.backfill", lambda: ensure_needs_you_comments(ctx, projects))
     run_pass(ctx, "expire", lambda: expire(ctx))
     run_pass(ctx, "recheck_blocked", lambda: recheck_blocked(ctx, projects))
     run_pass(ctx, "close_finished_parents", lambda: close_finished_parents(ctx, projects))
