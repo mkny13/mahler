@@ -1677,7 +1677,7 @@ def read_log(path, kind, model=None):
     Returns {'final': str|None, 'ok': bool|None, 'usage': [(window, pct, resets)],
              'quota_hit': bool, 'credit_exhausted': bool, 'overage': bool,
              'retry_after': int|None,
-             'last_text': str, 'model': str|None, 'session_id': str|None,
+             'last_text': str, 'terminal_report': str, 'model': str|None, 'session_id': str|None,
              'last_error': str|None, 'model_unavailable': bool,
              'auth_denied': bool,
              'tokens': {in, cached, out, reasoning},
@@ -1691,7 +1691,8 @@ def read_log(path, kind, model=None):
     """
     res = {"final": None, "ok": None, "usage": [], "quota_hit": False,
            "credit_exhausted": False, "overage": False,
-           "retry_after": None, "last_text": "", "model": model, "session_id": None,
+           "retry_after": None, "last_text": "", "terminal_report": "",
+           "model": model, "session_id": None,
            "last_error": None, "model_unavailable": False, "auth_denied": False,
            "tokens": dict.fromkeys(("in", "cached", "out", "reasoning")),
            "cost_usd": None, "credits": None, "quota_used": {}}
