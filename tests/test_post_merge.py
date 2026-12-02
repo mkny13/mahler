@@ -670,7 +670,12 @@ class PostMergeTests(unittest.TestCase):
                 observe.assert_called_with(SHA, timeout=2, env=None)
                 row = self.row()
                 self.assertEqual((row["status"], row["phase"]), ("pending", "smoke"))
-                self.assertEqual(row["summary"], "exact live identity not yet verified")
+                if result is None:
+                    self.assertEqual(row["summary"], "daemon not yet updated")
+                else:
+                    self.assertEqual(
+                        row["summary"],
+                        f"exact live check failed: {type(result).__name__}")
                 self.assertEqual(row["deadline_at"], deadline)
                 self.assertFalse(row["evidence_ref"])
                 self.assertFalse(list(self.root.rglob("report.md")))
@@ -702,8 +707,21 @@ class PostMergeTests(unittest.TestCase):
             self.assertFalse(row["failure_code"])
             self.assertFalse(row["evidence_ref"])
         self.gh.create_issue.assert_not_called()
+        # The daemon checks out the merge commit while launch_ok still names the
+        # older proven launch (the atomic swap window). exact_live must defer
+        # with "awaiting daemon self-update" instead of failing with "timeout"
+        # before the extended ceiling; once launch_ok catches up, the check passes.
         subprocess.run(["git", "checkout", "-q", "--detach", merge_sha],
                        cwd=app, check=True)
+        for seconds in (3000, 3300, 3599):
+            self.now = NOW + timedelta(seconds=seconds)
+            self.restart()
+            self.tick()
+            row = self.row(sha=merge_sha)
+            self.assertEqual((row["status"], row["phase"]), ("pending", "smoke"))
+            self.assertEqual(row["summary"], "awaiting daemon self-update")
+            self.assertFalse(row["failure_code"])
+            self.assertFalse(row["evidence_ref"])
         (Path(config.STATE) / "launch_ok").write_text(merge_sha)
         self.restart()
         self.tick()
@@ -724,6 +742,27 @@ class PostMergeTests(unittest.TestCase):
         self.assertEqual(observe.call_count, 3)
         self.assertEqual(self.row()["status"], "FAIL")
         self.assertEqual(self.row()["failure_code"], "awaiting_self_update")
+
+        # exact_live returns None (a transient git/launch_ok mismatch during the
+        # atomic swap window) for several ticks, then recovers to mahler:<sha>.
+        # The smoke check defers without timing out before the extended ceiling.
+        self.now = NOW
+        self.led.con.execute("DELETE FROM post_merge_checks")
+        self.register(sha=SHA)
+        self.mahler_smoke(SHA)
+        with mock.patch("mahler.launch_health.exact_live") as observe:
+            observe.side_effect = [None, None, None, "mahler:" + SHA]
+            for seconds in (3000, 3300, 3599):
+                self.now = NOW + timedelta(seconds=seconds)
+                self.tick()
+                row = self.row()
+                self.assertEqual((row["status"], row["phase"]), ("pending", "smoke"))
+                self.assertEqual(row["summary"], "daemon not yet updated")
+                self.assertFalse(row["failure_code"])
+            self.now = NOW + timedelta(seconds=3599)
+            self.tick()
+        self.assertEqual(self.row()["status"], "PASS")
+        self.assertFalse(self.row()["failure_code"])
 
     def test_mahler_smoke_observation_passes_at_or_after_deadline(self):
         self.mahler_smoke(SHA)
@@ -753,7 +792,7 @@ class PostMergeTests(unittest.TestCase):
                 self.restart()
                 self.tick()
                 self.assertEqual(self.row()["status"], "pending")
-                self.assertEqual(self.row()["summary"], "exact live identity not yet verified")
+                self.assertEqual(self.row()["summary"], "daemon not yet updated")
                 self.assertFalse(self.row()["evidence_ref"])
             self.now = ceiling
             self.tick()

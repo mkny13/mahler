@@ -319,10 +319,30 @@ def _observe_live(ctx, row, policy):
         _change(ctx, row, summary=reason)
 
 
+def _record_smoke_diagnostic(ctx, row, reason):
+    """Durable post-mortem note of why exact_live could not prove the merge.
+
+    Distinguishes "daemon not yet updated" (exact_live returned None) from an
+    exact_live failure (exception) so a post-mortem can identify the failure
+    mode. Mirrors the probe diagnostic kept for the github strategy.
+    """
+    from .ledger import iso
+    project = row["project"]
+    key = f"post_merge_diagnostic:{project}"
+    previous = json.loads(ctx.led.get_kv(key) or "{}")
+    detail = {**previous, "reason": reason, "observed_at": iso(ctx.led.now()),
+              "sha": row["merge_sha"]}
+    with ctx.led._tx():
+        ctx.led.set_kv(key, json.dumps(detail))
+        if previous.get("reason") != detail.get("reason"):
+            ctx.led.event("post_merge_smoke_diagnostic", project, row["number"],
+                          detail={"reason": reason, "sha": row["merge_sha"]})
+
+
 def _pass_on_live_proof(ctx, row, policy):
     """Re-observe the launch-proven artifact before retaining D10 evidence."""
     from . import config, launch_health
-    from .ledger import parse
+    from .ledger import iso, parse
     deadline = parse(row["deadline_at"])
     # A persisted smoke row can outlive its normal budget while the daemon
     # waits for a canary. Anchor the ceiling to the phase, never to a retry.
@@ -331,12 +351,15 @@ def _pass_on_live_proof(ctx, row, policy):
     deadline = self_update_deadline
     remaining = (deadline - ctx.led.now()).total_seconds()
     artifact = None
+    reason = "daemon not yet updated"
     try:
         artifact = launch_health.exact_live(
             row["merge_sha"], timeout=min(5, max(.01, remaining / 2)) if remaining > 0 else 5,
             env=config.run_env(ctx.cfg, config.gh_account_of(policy)))
-    except Exception:
-        pass  # Retry without retaining provider output.
+    except Exception as exc:
+        # Git/launcher failures are retryable; record the failure mode without
+        # retaining provider output, then retry on the next tick.
+        reason = f"exact live check failed: {type(exc).__name__}"
     if artifact is launch_health.AWAITING_SELF_UPDATE:
         if ctx.led.now() >= self_update_deadline:
             _fail(ctx, row, "awaiting_self_update")
@@ -344,10 +367,11 @@ def _pass_on_live_proof(ctx, row, policy):
             _change(ctx, row, summary="awaiting daemon self-update")
         return
     if not isinstance(artifact, str) or not artifact:
+        _record_smoke_diagnostic(ctx, row, reason)
         if ctx.led.now() >= deadline:
             _fail(ctx, row, "timeout")
         else:
-            _change(ctx, row, summary="exact live identity not yet verified")
+            _change(ctx, row, summary=reason)
         return
     observed = artifact.removeprefix("mahler:")
     identity = "exact" if observed == row["merge_sha"] else "descendant"

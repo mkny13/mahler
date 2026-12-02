@@ -127,6 +127,28 @@ class LaunchHealthTests(unittest.TestCase):
                                        Mock(returncode=health)]
                     self.assertIs(launch_health.exact_live(merge), expected)
 
+    def test_exact_live_defers_during_atomic_launch_ok_swap(self):
+        # The daemon checks out the merge commit before _record_launch_ok
+        # rewrites launch_ok atomically after a successful canary, so HEAD and
+        # launch_ok briefly disagree. exact_live must defer (the daemon is
+        # mid-self-update) instead of spuriously returning None.
+        proven, merge = "a" * 40, "b" * 40
+        home = Path(self.tmp.name)
+        (home / "launch_ok").write_text(proven)
+        with patch.object(launch_health.subprocess, "run") as run:
+            run.side_effect = [
+                Mock(returncode=0, stdout=merge),  # git rev-parse HEAD == merge
+                Mock(returncode=0),                 # mahler version exits 0
+            ]
+            self.assertIs(launch_health.exact_live(merge),
+                          launch_health.AWAITING_SELF_UPDATE)
+            self.assertEqual(run.call_args_list[-1].args[0],
+                             [str(home / "app" / "bin" / "mahler"), "version"])
+        # An unrelated installed HEAD still yields no proof from a stale marker.
+        with patch.object(launch_health.subprocess, "run") as run:
+            run.side_effect = [Mock(returncode=0, stdout="c" * 40)]
+            self.assertIsNone(launch_health.exact_live(merge))
+
     def start(self, project='a', number=1):
         return tick.start(self.ctx, project, self.led.item(project, number), 'build', 'claude')
 
