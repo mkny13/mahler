@@ -24,6 +24,53 @@ class TestGH(unittest.TestCase):
             with self.assertRaises(GHError):
                 self.gh.workflow_runs_for_commit(sha)
 
+    def test_pr_view_enriches_duplicate_cli_check_rows_from_actions_metadata(self):
+        sha = "a" * 40
+        cancelled = {
+            "__typename": "CheckRun", "name": "verify", "status": "COMPLETED",
+            "conclusion": "CANCELLED",
+            "detailsUrl": "https://github.com/mkny13/mahler/actions/runs/10/job/1",
+            "completedAt": "2026-12-02T11:36:04Z",
+        }
+        succeeded = {
+            "__typename": "CheckRun", "name": "verify", "status": "COMPLETED",
+            "conclusion": "SUCCESS",
+            "detailsUrl": "https://github.com/mkny13/mahler/actions/runs/11/job/2",
+            "completedAt": "2026-12-02T11:36:09Z",
+        }
+        self.gh._gh.return_value = json.dumps({
+            "headRefOid": sha,
+            "statusCheckRollup": [cancelled, succeeded,
+                                  {"__typename": "StatusContext", "context": "Cloudflare Pages",
+                                   "state": "SUCCESS"}],
+        })
+        runs = [
+            {"id": 10, "workflow_id": 7, "head_sha": sha,
+             "created_at": "2026-12-02T11:36:03Z", "run_attempt": 1,
+             "repository": {"full_name": "mkny13/mahler"}},
+            {"id": 11, "workflow_id": 7, "head_sha": sha,
+             "created_at": "2026-12-02T11:36:08Z", "run_attempt": 1,
+             "repository": {"full_name": "mkny13/mahler"}},
+        ]
+        self.gh.workflow_runs_for_commit = MagicMock(return_value=runs)
+        self.gh.actions_run = MagicMock(side_effect=lambda run_id: next(
+            run for run in runs if run["id"] == run_id))
+
+        view = self.gh.pr_view(316)
+
+        self.gh.workflow_runs_for_commit.assert_called_once_with(sha)
+        self.assertEqual(self.gh.actions_run.call_args_list,
+                         [unittest.mock.call(10), unittest.mock.call(11)])
+        self.assertIn("_mahler_execution", view["statusCheckRollup"][0])
+        from mahler.gh import (cancelled_only, cancelled_run_ids, checks_state,
+                               failing_check_urls, failing_checks)
+        rollup = view["statusCheckRollup"]
+        self.assertEqual(checks_state(rollup), "green")
+        self.assertEqual(failing_checks(rollup), [])
+        self.assertEqual(failing_check_urls(rollup), {})
+        self.assertFalse(cancelled_only(rollup))
+        self.assertEqual(cancelled_run_ids(rollup), [])
+
     def test_pr_close_comments_with_agent_marker(self):
         self.gh.pr_close(7, "Superseded by #9")
         args = self.gh._gh.call_args.args
@@ -974,6 +1021,143 @@ class CancelledChecksTests(unittest.TestCase):
         if run:
             c["detailsUrl"] = self.URL.format(run)
         return c
+
+    def execution(self, check, run, created, *, workflow=7, sha="a" * 40,
+                  provider="github.com", repo="o/r", attempt=1):
+        check = dict(check)
+        check["_mahler_execution"] = {
+            "provider": provider, "repository": repo, "workflow_id": workflow,
+            "head_sha": sha, "created_at": created, "run_id": run,
+            "run_attempt": attempt,
+        }
+        return check
+
+    def test_reported_cancelled_then_success_rollups_are_green(self):
+        from mahler.gh import (cancelled_only, cancelled_run_ids, checks_state,
+                               failing_check_urls, failing_checks, non_required_failures)
+        fixtures = {
+            "#286": ("2026-12-02T02:23:35Z", "2026-12-02T02:23:39Z"),
+            "#309": ("2026-12-02T08:42:34Z", "2026-12-02T08:42:38Z"),
+            "#310": ("2026-12-02T09:54:18Z", "2026-12-02T09:54:21Z"),
+            "#316": ("2026-12-02T11:36:04Z", "2026-12-02T11:36:09Z"),
+        }
+        for pr, (older, newer) in fixtures.items():
+            with self.subTest(pr=pr):
+                base_id = int(pr[1:]) * 10
+                rollup = [
+                    self.execution(self.check("verify", "CANCELLED", base_id),
+                                   base_id, older),
+                    {"context": "Cloudflare Pages", "state": "SUCCESS"},
+                    self.execution(self.check("verify", "SUCCESS", base_id + 1),
+                                   base_id + 1, newer),
+                ]
+                self.assertEqual(checks_state(rollup), "green")
+                self.assertEqual(failing_checks(rollup), [])
+                self.assertEqual(failing_check_urls(rollup), {})
+                self.assertFalse(cancelled_only(rollup))
+                self.assertEqual(cancelled_run_ids(rollup), [])
+                self.assertEqual(non_required_failures(rollup), [])
+
+    def test_selection_uses_creation_order_not_rollup_or_rerun_completion_order(self):
+        from mahler.gh import (cancelled_only, cancelled_run_ids, checks_state,
+                               failing_check_urls, failing_checks)
+        old = self.execution(
+            {**self.check("verify", "FAILURE", 46872807954),
+             "completedAt": "2026-12-02T12:00:00Z"},
+            46872807954, "2026-12-02T11:36:03Z", attempt=2)
+        current = self.execution(
+            self.check("verify", "SUCCESS", 42),
+            42, "2026-12-02T11:36:08Z")
+        for rollup in ([old, current], [current, old]):
+            self.assertEqual(checks_state(rollup), "green")
+            self.assertEqual(failing_checks(rollup), [])
+            self.assertEqual(failing_check_urls(rollup), {})
+            self.assertFalse(cancelled_only(rollup))
+            self.assertEqual(cancelled_run_ids(rollup), [])
+
+    def test_attempt_number_and_run_id_break_execution_order_ties(self):
+        from mahler.gh import cancelled_run_ids, checks_state
+        same_run = [
+            self.execution(self.check("verify", "CANCELLED", 7), 7,
+                           "2026-12-02T02:23:35Z", attempt=1),
+            self.execution(self.check("verify", "SUCCESS", 7), 7,
+                           "2026-12-02T02:23:35Z", attempt=2),
+        ]
+        self.assertEqual(checks_state(same_run), "green")
+        self.assertEqual(cancelled_run_ids(same_run), [])
+
+        tied_runs = [
+            self.execution(self.check("verify", "CANCELLED", 20), 20,
+                           "2026-12-02T02:23:35Z"),
+            self.execution(self.check("verify", "SUCCESS", 21), 21,
+                           "2026-12-02T02:23:35Z"),
+        ]
+        self.assertEqual(checks_state(tied_runs), "green")
+
+    def test_newer_failure_is_red_and_diagnostics_use_its_url(self):
+        from mahler.gh import (cancelled_only, cancelled_run_ids, checks_state,
+                               failing_check_urls, failing_checks)
+        older = self.execution(self.check("verify", "CANCELLED", 1), 1,
+                               "2026-12-02T02:23:35Z")
+        failure = self.execution(self.check("verify", "FAILURE", 2), 2,
+                                 "2026-12-02T02:23:39Z")
+        rollup = [failure, older]
+        self.assertEqual(checks_state(rollup), "red")
+        self.assertEqual(failing_checks(rollup), ["verify"])
+        self.assertEqual(failing_check_urls(rollup), {"verify": self.URL.format(2)})
+        self.assertFalse(cancelled_only(rollup))
+        self.assertEqual(cancelled_run_ids(rollup), [])
+
+    def test_identity_boundaries_missing_evidence_and_pending_replacement(self):
+        from mahler.gh import cancelled_only, checks_state, failing_checks
+        cancelled = self.execution(self.check("verify", "CANCELLED", 1), 1,
+                                   "2026-12-02T02:23:35Z")
+        success = self.execution(self.check("verify", "SUCCESS", 2), 2,
+                                 "2026-12-02T02:23:39Z")
+        unrelated = [
+            self.execution(dict(cancelled), 1, "2026-12-02T02:23:35Z", workflow=8),
+            success,
+        ]
+        self.assertEqual(checks_state(unrelated), "red")
+        self.assertTrue(cancelled_only(unrelated))
+        self.assertEqual(failing_checks(unrelated), ["verify"])
+        for kwargs in ({"sha": "b" * 40}, {"provider": "ghe.example"},
+                       {"repo": "other/repo"}):
+            separate = [self.execution(self.check("verify", "CANCELLED", 1), 1,
+                                       "2026-12-02T02:23:35Z", **kwargs), success]
+            self.assertEqual(checks_state(separate), "red")
+
+        missing_identity = [self.check("verify", "CANCELLED", 1), success]
+        self.assertEqual(checks_state(missing_identity), "red")
+        self.assertTrue(cancelled_only(missing_identity))
+        missing_order = [
+            self.execution(self.check("verify", "CANCELLED", 1), 1, "not-a-time"),
+            success,
+        ]
+        self.assertEqual(checks_state(missing_order), "red")
+
+        pending = self.execution(
+            {"name": "verify", "status": "IN_PROGRESS"}, 3,
+            "2026-12-02T02:23:40Z")
+        self.assertEqual(checks_state([cancelled, pending]), "pending")
+        self.assertFalse(cancelled_only([cancelled, pending]))
+
+    def test_required_filter_and_status_context_remain_unchanged(self):
+        from mahler.gh import checks_state, failing_checks, non_required_failures
+        old_cancelled = self.execution(self.check("verify", "CANCELLED", 1), 1,
+                                       "2026-12-02T02:23:35Z")
+        latest_success = self.execution(self.check("verify", "SUCCESS", 2), 2,
+                                        "2026-12-02T02:23:39Z")
+        optional_failure = self.execution(self.check("optional", "FAILURE", 3), 3,
+                                           "2026-12-02T02:23:40Z", workflow=8)
+        rollup = [old_cancelled, latest_success, optional_failure,
+                  {"context": "legacy", "state": "FAILURE"}]
+        self.assertEqual(checks_state(rollup, {"verify"}), "green")
+        self.assertEqual(failing_checks(rollup, {"verify"}), [])
+        self.assertEqual(non_required_failures(rollup, {"verify"}),
+                         ["optional", "legacy"])
+        self.assertEqual(checks_state([{"context": "legacy", "state": "SUCCESS"}],
+                                      {"legacy"}), "green")
 
     def test_cancelled_only(self):
         from mahler.gh import cancelled_only
