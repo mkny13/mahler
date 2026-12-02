@@ -501,6 +501,8 @@ class ClineNudgeTests(unittest.TestCase):
         """When verify passes, the fallback fires — no nudge needed."""
         self.cfg["projects"]["x"]["verify"] = "true"
         self._write_cline_log_completed_no_status()
+        with open(os.path.join(self.tmp, "pr-body.md"), "w") as body:
+            body.write("## Manual steps for the owner\nNone\n")
         with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
                 mock.patch.object(runner, "snapshot",
                                   return_value={"ref": "mahler/snapshot/5-run7",
