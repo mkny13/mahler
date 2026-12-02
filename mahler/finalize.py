@@ -240,6 +240,66 @@ def _asks_github_write_access(e):
     return bool(_GITHUB_WRITE_REQUEST.fullmatch((rest or "").strip()))
 
 
+_RUN_GH_AUTH = re.compile(
+    r"\bGH_TOKEN\b|\bgh auth (?:status|token|login)\b|"
+    r"\bgh (?:cli )?(?:has |is |with )?(?:invalid|expired|unauthorized|bad|missing)\b",
+    re.IGNORECASE)
+
+
+def _run_gh_auth_failure(e):
+    """The run's injected gh identity is infrastructure, not an owner decision."""
+    if e.run["role"] not in ("sort", "build", "fix"):
+        return False
+    if e.verb not in (None, "NEEDS-YOU"):
+        return False
+    text = e.rest or "\n".join(
+        (e.log.get(key) or "")[-4000:] for key in ("last_text", "last_error"))
+    if e.verb == "NEEDS-YOU":
+        return bool(_RUN_GH_AUTH.search(text))
+    return any(_RUN_GH_AUTH.search(line) and re.search(
+        r"\b(?:invalid|expired|unauthorized|bad|missing|failed|failing|failure|"
+        r"denied|not logged in)\b", line, re.IGNORECASE)
+        for line in text.splitlines())
+
+
+def _ended_run_gh_auth(e):
+    e.led.set_kv(_decide_key(e.project, e.number), None)
+    resume = ("verifying" if e.run["role"] == "fix" and e.item["pr"] else
+              "ready" if e.item["sorted_at"] else "inbox")
+    e.set_state(resume, "run GitHub auth failed — retry with a fresh run identity",
+                **_fix_charge_refund(e))
+    return True
+
+
+def ensure_needs_you_comments(ctx, projects):
+    """Reconcile owner questions after any setter, including interrupted delivery."""
+    if ctx.dry_run:
+        return
+    from .redact import redact
+    for project in projects:
+        name = project["name"]
+        if project.get("enabled") is False:
+            continue
+        for item in ctx.led.items(name, states=("needs_you",)):
+            number = item["number"]
+            try:
+                run = ctx.led.last_run(name, number)
+                marker = f"<!-- mahler:needs-you run={run['id'] if run else 0} -->"
+                question = redact(item["question"] or "Retry now or park?")
+                options = json.loads(item["options"] or "[]")
+                body = f"<!-- mahler:agent -->\n{marker}\n\n{question}"
+                if options:
+                    body += "\n\nOptions:\n" + "\n".join(f"- {redact(option)}" for option in options)
+                gh = ctx.gh(name)
+                comments = gh.issue_comments(number)
+                if not any(marker in (comment.get("body") or "")
+                           and question in (comment.get("body") or "")
+                           for comment in comments):
+                    gh.comment(number, body)
+            except Exception as err:  # One failed delivery must not break the tick.
+                ctx.say(f"{name}#{number}: needs-you backfill failed — {err}")
+
+
 def _ended_write_access_ask(e):
     """Saved work already went through the conductor's push path in _save_work."""
     e.led.set_kv(_decide_key(e.project, e.number), None)
@@ -980,6 +1040,7 @@ def _ended_unconfirmed(e):
 # is the last word before an attempt is counted.
 ENDINGS = (
     (_asks_github_write_access, _ended_write_access_ask),
+    (_run_gh_auth_failure, _ended_run_gh_auth),
     (lambda e: e.verb == "NEEDS-YOU", _needs_you),
     (lambda e: e.verb == "DONE" and e.reason in (None, "quota"), _ended_done),
     (lambda e: e.verb == "YIELDED" and _yield_was_delivered(e), _ended_preempted),
@@ -1478,7 +1539,10 @@ def finalize(ctx, run):
                 if verb == "MERGED":
                     ending.ping(f"Shipped — {project} #{n}", item["title"], tags="rocket")
             elif run["role"] == "sort":
-                SORT_OUTCOMES.get(verb, _retry)(ending)
+                if _run_gh_auth_failure(ending):
+                    _ended_run_gh_auth(ending)
+                else:
+                    SORT_OUTCOMES.get(verb, _retry)(ending)
             elif run["role"] == "review":
                 if not item["pr"] and no_change.read(led, project, n):
                     no_change.finish(ending)

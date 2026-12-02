@@ -596,6 +596,76 @@ class RunTests(unittest.TestCase):
             finalize.finalize(self.ctx, self.run)
         return snap, rm
 
+    def test_run_gh_auth_retries_without_owner_or_attempt_charge(self):
+        incident = ("STATUS: NEEDS-YOU [credentials] gh CLI has invalid GH_TOKEN; "
+                    "cannot push issue edit or labels. Run: "
+                    "`gh auth login -h github.com` then `gh issue edit 178 …`")
+        for role, sorted_, pr, text in (
+            ("sort", False, None, incident),
+            ("sort", True, None, incident),
+            ("build", True, None, incident),
+            ("fix", True, 88, incident),
+            ("build", True, None, "gh auth status failed: token expired"),
+            ("fix", True, 88, "The token in GH_TOKEN is invalid."),
+            ("sort", False, None, "gh CLI has invalid credentials"),
+        ):
+            with self.subTest(role=role, sorted=sorted_, text=text):
+                self.setUp()
+                self.run["role"] = role
+                self.led.update_run(self.run_id, role=role)
+                self.led.upsert_item("x", 5, sorted_at=iso(NOW) if sorted_ else None,
+                                     pr=pr, attempts=1)
+                self.led.set_kv("decide-yourself:x#5", "old question")
+                Path(self.log).write_text(text + "\n")
+                Path(self.run["status_path"]).write_text("1")
+                with mock.patch.object(self.ctx, "ping") as ping:
+                    self.finalize()
+                item = self.led.item("x", 5)
+                self.assertEqual(item["state"], "verifying" if pr else
+                                 "ready" if sorted_ else "inbox")
+                self.assertEqual(item["attempts"], 1)
+                self.assertIsNone(self.led.get_kv("decide-yourself:x#5"))
+                ping.assert_not_called()
+
+    def test_sort_owner_credentials_and_other_repository_access_still_park(self):
+        for question in ("Which production API credentials should I use?",
+                         "Provide GitHub read access to another user's private repository"):
+            with self.subTest(question=question):
+                self.setUp()
+                self.run["role"] = "sort"
+                Path(self.log).write_text("STATUS: NEEDS-YOU [credentials] " + question)
+                with mock.patch.object(self.ctx, "ping") as ping:
+                    self.finalize()
+                self.assertEqual(self.led.item("x", 5)["state"], "needs_you")
+                self.assertEqual(self.led.item("x", 5)["question"], question)
+                ping.assert_called_once()
+
+    def test_needs_you_backfill_is_idempotent_and_contains_options(self):
+        self.led.set_state("x", 5, "needs_you", "owner decision",
+                           question="Which production API credentials should I use?",
+                           options=json.dumps(["staging", "production"]))
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh):
+            finalize.ensure_needs_you_comments(self.ctx, [{"name": "x"}])
+            finalize.ensure_needs_you_comments(self.ctx, [{"name": "x"}])
+        self.assertEqual(len(self.gh.comments), 1)
+        body = self.gh.comments[0]
+        self.assertTrue(body.startswith("<!-- mahler:agent -->"))
+        self.assertIn(f"<!-- mahler:needs-you run={self.run_id} -->", body)
+        for text in ("Which production API credentials should I use?", "staging", "production"):
+            self.assertIn(text, body)
+
+    def test_needs_you_backfill_isolates_project_errors(self):
+        self.led.upsert_item("y", 6, state="needs_you", question="Retry now or park?")
+        self.led.set_state("x", 5, "needs_you", "question", question="Choose?")
+        def gh(project):
+            if project == "x":
+                raise gh_module.GHError("unavailable")
+            return self.gh
+        with mock.patch.object(self.ctx, "gh", side_effect=gh):
+            finalize.ensure_needs_you_comments(self.ctx, [{"name": "x"}, {"name": "y"}])
+        self.assertEqual(len(self.gh.comments), 1)
+        self.assertIn("Retry now or park?", self.gh.comments[0])
+
     def test_github_write_only_question_ships_saved_work_without_ping(self):
         for question in (
             "Please grant the run's GitHub identity write access",
