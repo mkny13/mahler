@@ -1299,6 +1299,9 @@ def _ship_item(ctx, project, item):
 def _apply_run_pr_body(led, project, item, pr, gh, view):
     key = f"pr-body:{project}#{item['number']}"
     addition = led.get_kv(key) or ""
+    manual = row_get(item, "manual_steps")
+    if manual is not None:
+        addition = gh_module.merge_pr_body(addition, "## Manual steps for the owner\n" + manual)
     if not addition:
         return view
     body = view.get("body") or ""
@@ -3870,6 +3873,10 @@ def _open_pr(ctx, project, item, gh, pol, unconfirmed=False):
         pr = gh.pr_for_head(branch)
         body_key = f"pr-body:{project}#{n}"
         body_section = led.get_kv(body_key) or ""
+        manual = row_get(item, "manual_steps")
+        if manual is not None:
+            body_section = gh_module.merge_pr_body(
+                body_section, "## Manual steps for the owner\n" + manual)
         created = False
         if pr is None:
             needs = needs_human_of(gh.issue_body(n))

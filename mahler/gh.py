@@ -1728,7 +1728,7 @@ def needs_human_of(body):
     return text
 
 
-def pr_body(number, summary, needs="", unconfirmed=False):
+def pr_body(number, summary, needs="", unconfirmed=False, manual_steps=None):
     """The PR body the conductor opens with: `Fixes #N`, the agent's one-line
     summary, and the issue's 'Needs a human to check' list."""
     lines = [AGENT_NOTE, f"Fixes #{number}", "", summary or "", ""]
@@ -1738,6 +1738,8 @@ def pr_body(number, summary, needs="", unconfirmed=False):
                   "ahead of base and the project's verify passed.", ""]
     if needs:
         lines += ["## Needs a human to check", needs, ""]
+    if manual_steps is not None:
+        lines += ["## Manual steps for the owner", manual_steps, ""]
     
     body = "\n".join(lines)
     if not body.endswith(HELP_FOOTER):

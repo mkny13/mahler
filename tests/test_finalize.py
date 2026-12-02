@@ -96,6 +96,22 @@ class RunTests(unittest.TestCase):
                     "started_at": iso(NOW), "stop_reason": None}
 
 
+    def test_manual_steps_ignores_nonterminal_structured_text(self):
+        self.run["platform"] = "claude"
+        self.cfg["platforms"]["claude"] = {"kind": "claude"}
+        Path(self.log).write_text(json.dumps({"type": "assistant", "message": {
+            "content": [{"type": "text", "text": "## Manual steps for the owner\nNone"}]}})
+            + "\n" + json.dumps({"type": "result", "result": "STATUS: DONE done"}) + "\n")
+        self.finalize()
+        self.assertNotEqual(self.led.item("x", 5)["state"], "verifying")
+
+    def test_manual_steps_plaintext_is_not_truncated(self):
+        steps = "1. Open https://example.com and tap Save. " + "Details " * 250
+        Path(self.log).write_text("## Manual steps for the owner\n" + steps
+                                 + "\nSTATUS: DONE done\n")
+        self.finalize()
+        self.assertEqual(self.led.item("x", 5)["manual_steps"], steps.strip())
+
     def test_manual_steps_parser(self):
         heading = "## Manual steps for the owner\n"
         for content, expected in (
@@ -129,6 +145,36 @@ class RunTests(unittest.TestCase):
                 self.assertNotEqual(item["state"], "verifying")
                 self.assertEqual(item["manual_steps"], old)
             self.assertEqual(item["state"], "failed")
+
+    def test_manual_steps_malformed_done_never_ships(self):
+        heading = "## Manual steps for the owner\n"
+        for role in ("build", "fix"):
+            for report, body in (
+                ("", ""),
+                (heading + "None", heading + "None"),
+                (heading + "- Tap Save", ""),
+                ("", heading + "1. Tap Save (five-minute task)"),
+                (heading + "1. Tap Save\n2.", ""),
+            ):
+                with self.subTest(role=role, report=report, body=body):
+                    self.run["role"] = role
+                    self.led.upsert_item("x", 5, attempts=0, manual_steps="1. Prior step.")
+                    ending = finalize.Ending(self.ctx, self.run, self.led.item("x", 5),
+                        self.ctx.policy("x"), {"final": report + "\nSTATUS: DONE done"},
+                        "cline", "DONE", "done", None, "DONE")
+                    ending.pr_body = body
+                    ending.saved = {"ref": "saved"}
+                    finalize._ended_done(ending)
+                    self.assertEqual(self.led.item("x", 5)["state"], "ready")
+                    self.assertEqual(self.led.item("x", 5)["manual_steps"], "1. Prior step.")
+
+    def test_manual_steps_timeout_done_cannot_bypass_contract(self):
+        ending = finalize.Ending(self.ctx, self.run, self.led.item("x", 5),
+            self.ctx.policy("x"), {"final": "STATUS: DONE done"}, "cline",
+            "DONE", "done", "timeout", "DONE")
+        ending.verify_green = True
+        finalize._ended_unconfirmed(ending)
+        self.assertEqual(self.led.item("x", 5)["state"], "ready")
 
     def test_manual_steps_valid_report_or_pr_body_replaces_prior(self):
         for role in ("build", "fix"):
@@ -373,7 +419,7 @@ class RunTests(unittest.TestCase):
             {"type": "user", "message": {"content": [
                 {"type": "tool_result", "tool_use_id": "one", "is_error": True}]}},
             {"type": "result", "subtype": "success",
-             "result": "STATUS: DONE changed arbitrary text"},
+             "result": "## Manual steps for the owner\nNone\nSTATUS: DONE changed arbitrary text"},
         )
         Path(self.log).write_text("".join(json.dumps(event) + "\n" for event in events))
         self.finalize()
@@ -408,14 +454,14 @@ class RunTests(unittest.TestCase):
     def test_fix_note_records_review_findings_trigger_without_ci_attribution(self):
         self.run.update(role="fix", started_at=iso(NOW - timedelta(minutes=2)))
         self.led.update_run(self.run_id, role="fix", started_at=self.run["started_at"])
-        Path(self.log).write_text("STATUS: DONE fixed review finding\n")
+        Path(self.log).write_text("## Manual steps for the owner\nNone\nSTATUS: DONE fixed review finding\n")
         self.finalize()
         self.assertIn("fix trigger=review findings", self.led.run_notes("x", 5)[0]["note"])
 
     def test_run_note_requires_minimum_duration_status_and_pushed_snapshot(self):
         self.led.update_run(self.run_id, started_at=iso(NOW - timedelta(seconds=59)))
         self.run["started_at"] = iso(NOW - timedelta(seconds=59))
-        Path(self.log).write_text("STATUS: DONE finished\n")
+        Path(self.log).write_text("## Manual steps for the owner\nNone\nSTATUS: DONE finished\n")
         self.finalize()
         self.assertEqual(self.led.run_notes("x", 5), [])
 
@@ -428,7 +474,7 @@ class RunTests(unittest.TestCase):
     def test_run_note_requires_a_pushed_snapshot(self):
         self.run["started_at"] = iso(NOW - timedelta(minutes=2))
         self.led.update_run(self.run_id, started_at=self.run["started_at"])
-        Path(self.log).write_text("STATUS: DONE finished\n")
+        Path(self.log).write_text("## Manual steps for the owner\nNone\nSTATUS: DONE finished\n")
         with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
                 mock.patch.object(runner, "snapshot", return_value=None), \
                 mock.patch.object(runner, "remove_worktree"):
@@ -440,12 +486,12 @@ class RunTests(unittest.TestCase):
         self.led.update_run(self.run_id, role=role, platform='claude', status='running')
         Path(self.log).write_text(json.dumps({
             'type': 'result', 'subtype': 'success',
-            'session_id': 'session-123', 'result': 'STATUS: DONE implemented'}) + '\n')
+            'session_id': 'session-123', 'result': '## Manual steps for the owner\nNone\nSTATUS: DONE implemented'}) + '\n')
         with mock.patch.object(self.ctx, 'ping'):
             self.finalize()
         row = self.led.run(self.run_id)
         self.assertEqual((row['status'], row['session_id']), ('ended', 'session-123'))
-        Path(self.log).write_text('STATUS: DONE implemented\n')
+        Path(self.log).write_text('## Manual steps for the owner\nNone\nSTATUS: DONE implemented\n')
         with mock.patch.object(self.ctx, 'ping'):
             self.finalize()
         self.assertEqual(self.led.run(self.run_id)['session_id'], 'session-123')
@@ -579,7 +625,7 @@ class RunTests(unittest.TestCase):
         self.cfg["platforms"]["cline-free"]["cost_weight"] = 99
         with open(self.log, "w") as fh:
             json.dump({"type": "run_result", "finishReason": "completed",
-                       "text": "STATUS: DONE implemented",
+                       "text": "## Manual steps for the owner\nNone\nSTATUS: DONE implemented",
                        "aggregateUsage": {"inputTokens": 100, "outputTokens": 20,
                                           "cacheReadTokens": 50}}, fh)
         self.finalize()
@@ -611,7 +657,7 @@ class RunTests(unittest.TestCase):
         self.cfg["platforms"]["cline-free"]["account"] = "work"
         self.led.record_lesson_exposure("x", "work", self.run_id,
                                         [{"name": "lesson-a", "hash": "h"}])
-        Path(self.log).write_text("LESSONS: lesson-a, lesson-zzz\nSTATUS: DONE ok\n")
+        Path(self.log).write_text("LESSONS: lesson-a, lesson-zzz\n## Manual steps for the owner\nNone\nSTATUS: DONE ok\n")
         self.finalize()
         self.finalize()
         self.assertEqual(self.led.lesson_usage_stats("x", "work"),
@@ -765,7 +811,7 @@ class RunTests(unittest.TestCase):
 
     def test_history_captures_files_before_worktree_cleanup(self):
         from mahler import history
-        Path(self.log).write_text("STATUS: DONE implemented\n")
+        Path(self.log).write_text("## Manual steps for the owner\nNone\nSTATUS: DONE implemented\n")
         saved = {"ref": "snapshot", "sha": "abc123", "ahead": 1, "stat": None}
         def removed(*args):
             row = self.led.q1("SELECT body FROM run_history WHERE run_id=?",
@@ -783,7 +829,7 @@ class RunTests(unittest.TestCase):
     def no_work_done(self, base="base-sha", explanation="already implemented",
                      saved=None, snapshot_error=None, probe_error=None, ping_error=None):
         with open(self.log, "w") as stream:
-            stream.write("STATUS: DONE " + explanation + "\n")
+            stream.write("## Manual steps for the owner\nNone\nSTATUS: DONE " + explanation + "\n")
         with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
                 mock.patch.object(self.ctx, "ping", side_effect=ping_error) as ping, \
                 mock.patch.object(runner, "snapshot", return_value=saved,
@@ -1225,7 +1271,7 @@ class RunTests(unittest.TestCase):
         previous = self.led.get_kv("no_work_done:x#5")
         self.next_no_work_run()
         with open(self.log, "w") as stream:
-            stream.write("STATUS: DONE already implemented\n")
+            stream.write("## Manual steps for the owner\nNone\nSTATUS: DONE already implemented\n")
         with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
                 mock.patch.object(self.ctx, "ping"), \
                 mock.patch.object(runner, "snapshot", return_value=None), \
@@ -1552,7 +1598,7 @@ class RunTests(unittest.TestCase):
 
     def test_done_is_a_completed_build_not_a_failed_attempt(self):
         with open(self.log, "w") as fh:
-            fh.write("implemented it, tests pass\nSTATUS: DONE wired the exporter\n")
+            fh.write("implemented it, tests pass\n## Manual steps for the owner\nNone\nSTATUS: DONE wired the exporter\n")
         with mock.patch.object(self.ctx, "ping") as ping:
             snap, rm = self.finalize()
         item = self.led.item("x", 5)
@@ -1573,7 +1619,7 @@ class RunTests(unittest.TestCase):
 
     def test_done_build_is_not_a_schedule_candidate(self):
         with open(self.log, "w") as fh:
-            fh.write("STATUS: DONE everything green\n")
+            fh.write("## Manual steps for the owner\nNone\nSTATUS: DONE everything green\n")
         self.finalize()
         cands = tick._candidates(self.ctx, [config.project_policy(self.cfg, "x")])
         self.assertEqual([(p["name"], r, it["number"]) for p, r, it in cands], [])
@@ -1582,7 +1628,7 @@ class RunTests(unittest.TestCase):
         self.run["explore"] = 1
         self.led.update_run(self.run_id, explore=1)
         with open(self.log, "w") as fh:
-            fh.write("STATUS: DONE implemented\n")
+            fh.write("## Manual steps for the owner\nNone\nSTATUS: DONE implemented\n")
         with mock.patch.object(self.ctx, "ping"):
             self.finalize()
         self.assertEqual(self.led.item("x", 5)["state"], "verifying")
@@ -1772,7 +1818,7 @@ class RunTests(unittest.TestCase):
     def test_done_clears_the_decide_yourself_record(self):
         self.led.set_kv("decide-yourself:x#5", json.dumps({"question": "q", "cycle": ""}))
         with open(self.log, "w") as fh:
-            fh.write("STATUS: DONE did it\n")
+            fh.write("## Manual steps for the owner\nNone\nSTATUS: DONE did it\n")
         self.finalize()
         self.assertIsNone(self.led.get_kv("decide-yourself:x#5"))
 
@@ -1855,7 +1901,7 @@ class RunTests(unittest.TestCase):
 
     def test_a_real_stop_keeps_its_own_handoff(self):
         with open(self.log, "w") as fh:
-            fh.write("STATUS: DONE almost\n")
+            fh.write("## Manual steps for the owner\nNone\nSTATUS: DONE almost\n")
         self.led.claim("x", 5, "interactive:you", "interactive", 30)
         self.run["stop_reason"] = "preempted"
         self.finalize()
@@ -1866,7 +1912,7 @@ class RunTests(unittest.TestCase):
 
     def test_preempted_without_active_session_returns_to_ready(self):
         with open(self.log, "w") as fh:
-            fh.write("STATUS: DONE almost\n")
+            fh.write("## Manual steps for the owner\nNone\nSTATUS: DONE almost\n")
         self.run["stop_reason"] = "preempted"
         self.finalize()
         item = self.led.item("x", 5)
@@ -2162,7 +2208,7 @@ class RunTests(unittest.TestCase):
             return saved
 
         with open(self.log, "w") as fh:
-            fh.write("STATUS: DONE implemented it\n")
+            fh.write("## Manual steps for the owner\nNone\nSTATUS: DONE implemented it\n")
         with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
                 mock.patch.object(runner, "snapshot", side_effect=claim_and_ship) as snap, \
                 mock.patch.object(runner, "remove_worktree") as rm:
@@ -2318,7 +2364,7 @@ class RunTests(unittest.TestCase):
                 }
             }
         }
-        res = {"type": "result", "result": "STATUS: DONE shipped it", "subtype": "success"}
+        res = {"type": "result", "result": "## Manual steps for the owner\nNone\nSTATUS: DONE shipped it", "subtype": "success"}
         with open(self.log, "w") as fh:
             fh.write(json.dumps(ev) + "\n" + json.dumps(res) + "\n")
         self.finalize()
@@ -2332,7 +2378,7 @@ class RunTests(unittest.TestCase):
 
     def test_snapshot_failure_keeps_the_worktree_and_still_ends_the_run(self):
         with open(self.log, "w") as fh:
-            fh.write("STATUS: DONE wired the exporter\n")
+            fh.write("## Manual steps for the owner\nNone\nSTATUS: DONE wired the exporter\n")
         with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
                 mock.patch.object(runner, "snapshot",
                                   side_effect=runner.GitError("no space left on device")), \
@@ -2443,7 +2489,7 @@ class RunTests(unittest.TestCase):
         self.led.set_kv("cline:free_validated", json.dumps({"a/free": iso(NOW)}))
         with open(self.log, "w") as fh:
             fh.write(json.dumps({"type": "run_result", "finishReason": "completed",
-                                 "text": "STATUS: DONE built", "totalCost": 0.25}) + "\n")
+                                 "text": "## Manual steps for the owner\nNone\nSTATUS: DONE built", "totalCost": 0.25}) + "\n")
 
         self.finalize()
 
@@ -2474,7 +2520,7 @@ class RunTests(unittest.TestCase):
         self.led.claim("x", 5, f"run:{self.run_id}", "auto", 60,
                        platform="cline-free", run_id=self.run_id)
         with open(self.log, "w") as fh:
-            fh.write("STATUS: DONE recovered\n")
+            fh.write("## Manual steps for the owner\nNone\nSTATUS: DONE recovered\n")
         with mock.patch.object(self.ctx, "ping") as recovered:
             self.finalize()
         self.assertEqual(self.led.get_kv("credit_state:cline-free"), "{}")
@@ -2490,7 +2536,7 @@ class RunTests(unittest.TestCase):
         self.write_exit(0)
         with open(self.log, "w") as fh:
             fh.write("Error: invalid model during an earlier retry\n")
-            fh.write("STATUS: DONE Fixed invalid model handling\n")
+            fh.write("## Manual steps for the owner\nNone\nSTATUS: DONE Fixed invalid model handling\n")
         self.finalize()
         self.assertEqual(self.led.item("x", 5)["state"], "verifying")
         self.assertNotIn(router.HOLD, self.led.usage("cline-free"))
@@ -2600,7 +2646,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(rec2["checks"], 1)
 
     def test_delayed_finalization_records_process_exit_time(self):
-        Path(self.log).write_text("STATUS: DONE completed task\n")
+        Path(self.log).write_text("## Manual steps for the owner\nNone\nSTATUS: DONE completed task\n")
         exit_time = NOW + timedelta(minutes=5)
         Path(self.run["status_path"]).write_text("0\n")
         os.utime(self.run["status_path"], (exit_time.timestamp(), exit_time.timestamp()))
@@ -2976,7 +3022,7 @@ class FinalizeConductorPushTests(unittest.TestCase):
         os.makedirs(self.run["worktree"], exist_ok=True)
 
     def test_locally_committed_done_run_snapshotted_for_conductor_push(self):
-        Path(self.log_path).write_text("STATUS: DONE all done\n")
+        Path(self.log_path).write_text("## Manual steps for the owner\nNone\nSTATUS: DONE all done\n")
         saved = {"ref": "mahler/snapshot/5-run1", "sha": "abc123456", "ahead": 2, "stat": "2 files"}
         with mock.patch.object(runner, "snapshot", return_value=saved) as mock_snap, \
                 mock.patch.object(runner, "remove_worktree"):
@@ -2996,7 +3042,7 @@ class FinalizeConductorPushTests(unittest.TestCase):
                 self.cfg["projects"]["x"]["path"], "mahler/5-task", "mahler/snapshot/5-run1")
 
     def test_done_run_carries_structured_pr_body_content_to_conductor(self):
-        Path(self.log_path).write_text("STATUS: DONE all done\n")
+        Path(self.log_path).write_text("## Manual steps for the owner\nNone\nSTATUS: DONE all done\n")
         body_section = "## Existing tests changed (and why)\n- test_old.py: updated coverage"
         Path(self.tmp, "pr-body.md").write_text(body_section)
         saved = {"ref": "mahler/snapshot/5-run1", "sha": "abc123456", "ahead": 2, "stat": "2 files"}
@@ -3020,7 +3066,7 @@ class FinalizeConductorPushTests(unittest.TestCase):
         self.assertEqual(item["branch"], "mahler/snapshot/5-run1")
 
     def test_stale_run_observes_epoch_fence_on_finalize(self):
-        Path(self.log_path).write_text("STATUS: DONE all done\n")
+        Path(self.log_path).write_text("## Manual steps for the owner\nNone\nSTATUS: DONE all done\n")
         saved = {"ref": "mahler/snapshot/5-run1", "sha": "abc123456", "ahead": 2, "stat": "2 files"}
         # Supersede the epoch via a newer claim
         self.led.claim("x", 5, "session:human", "interactive", 30)

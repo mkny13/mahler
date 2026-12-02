@@ -53,6 +53,75 @@ def _read_pr_body_content(ctx, run):
     return content or None
 
 
+MANUAL_STEPS_HEADING = "## Manual steps for the owner"
+_TIME_ESTIMATE = re.compile(
+    r"\b(?:\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten|"
+    r"fifteen|twenty|thirty|sixty|a|an|half|couple|few|several)[\s-]*"
+    r"(?:[-–]\s*\d+\s*)?(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?)\b"
+    r"|\b(?:ETA|time estimate|estimated time)\b", re.I)
+
+
+def parse_manual_steps(report):
+    """Validate the one builder-authored section; return normalized Markdown.
+
+    No issue-body fallback and no interpretation or execution of directions.
+    Fenced examples are not handoffs.
+    """
+    lines = report.splitlines()
+    headings = [i for i, line in enumerate(lines)
+                if line.strip() == MANUAL_STEPS_HEADING]
+    if len(headings) != 1:
+        raise ValueError("expected exactly one " + MANUAL_STEPS_HEADING)
+    start = headings[0]
+    fence = None
+    for line in lines[:start]:
+        marker = re.match(r"^\s*(`{3,}|~{3,})", line)
+        if marker:
+            char = marker[1][0]
+            fence = None if fence == char else char
+    if fence:
+        raise ValueError("manual steps must not be fenced")
+    content = []
+    for line in lines[start + 1:]:
+        if re.match(r"^#{1,2}\s|^STATUS:", line):
+            break
+        content.append(line.rstrip())
+    text = "\n".join(content).strip()
+    if text == "None":
+        return text
+    if not text or _TIME_ESTIMATE.search(text):
+        raise ValueError("manual steps must be None or a numbered list with no time estimates")
+    steps = []
+    for line in content:
+        if not line.strip():
+            continue
+        match = re.fullmatch(r"(\d+)\.\s+(\S.*)", line)
+        if match:
+            if int(match[1]) != len(steps) + 1:
+                raise ValueError("manual steps must be consecutively numbered from 1")
+            steps.append(match[2].strip())
+        elif steps and line.startswith(("  ", "\t")) and not re.match(
+                r"\s*(?:[-*+] |\d+[.)]|[#`~])", line):
+            steps[-1] += " " + line.strip()
+        else:
+            raise ValueError("manual steps contain a malformed numbered action")
+    if not steps:
+        raise ValueError("manual steps list is empty")
+    return "\n".join(f"{i}. {step}" for i, step in enumerate(steps, 1))
+
+
+def _manual_steps_recorded(e):
+    report = e.log.get("terminal_report", e.log.get("final") or "")
+    # Both sources belong to this run. Never reuse an earlier run's PR-body KV.
+    try:
+        steps = parse_manual_steps(report + "\n\n" + (e.pr_body or ""))
+    except ValueError as exc:
+        e.outcome = f"manual owner handoff unusable: {exc}"
+        return False
+    e.led.upsert_item(e.project, e.number, manual_steps=steps)
+    return True
+
+
 def split_needs_you(rest):
     """A NEEDS-YOU line's rest, split on its last ` OPTIONS:` (case-insensitive,
     mahler#248) -> (question, options). Options are the `|`-separated choices
@@ -931,6 +1000,8 @@ def _ended_done(e):
     agent) ships it from here: push, PR, CI, merge. A DONE build is a success,
     not a failed attempt — no attempt is counted, and the item leaves the ready
     queue into `verifying`."""
+    if not _manual_steps_recorded(e):
+        return _retry(e)
     e.led.set_kv(_decide_key(e.project, e.number), None)
     if e.run["role"] == "fix":
         # A fix's DONE goes back to verifying on the same PR: the new SHA
@@ -1021,6 +1092,8 @@ def _ended_unconfirmed(e):
     (mahler#145). A Cline run gets one resume before we give up (mahler#17).
     -> False when that nudge restarted it, so finalize leaves it alone."""
     if e.verify_green:
+        if not _manual_steps_recorded(e):
+            return _retry(e)
         _apply_verify_fallback(e)
         return True                             # handled — state set to verifying
     if (not e.ctx.led.get_kv(f"verify_failed:{e.run['id']}") and e.reason is None

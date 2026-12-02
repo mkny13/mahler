@@ -68,6 +68,12 @@ def needs_whats_new(item):
 
 def render(recipe, **vars):
     vars.setdefault("issue_context", "")
+    vars["manual_steps_contract"] = (
+        "DONE: exactly one `## Manual steps for the owner` section in the "
+        "final report or MAHLER_PR_BODY_FILE: `None` or a numbered list of concrete "
+        "phone actions (where to tap, applicable URLs); no time estimates. "
+        "Fixes restate/replace prior steps. Separate from verification coverage."
+    )
     with open(os.path.join(RECIPES, f"{recipe}.md"), encoding="utf-8") as fh:
         text = fh.read()
         if recipe == "review":

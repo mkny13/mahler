@@ -1705,6 +1705,8 @@ def read_log(path, kind, model=None):
     handler = _LOG_HANDLERS.get(kind, _read_agy_event)
     texts = []
     tool_counts = {"calls": {}, "failed": 0}
+    plain_report = []
+    structured = False
     with fh:
         for line in fh:
             try:
@@ -1712,8 +1714,10 @@ def read_log(path, kind, model=None):
             except ValueError:
                 if line.lstrip().startswith("{"):
                     res["_requests"]["malformed"] += 1    # truncated JSON event
+                plain_report.append(line)
                 _read_plaintext(res, line, texts)
                 continue
+            structured = True
             if not isinstance(ev, dict):
                 continue
             if kind == "claude":
@@ -1740,6 +1744,8 @@ def read_log(path, kind, model=None):
     finish_requests(res, kind, True)
     if kind == "claude" and (tool_counts["calls"] or tool_counts["failed"]):
         res["tool_counts"] = tool_counts
+    res["terminal_report"] = redact.redact(
+        res["final"] or ("".join(plain_report) if not structured else ""))
     return _finish_log(res, texts, kind)
 
 

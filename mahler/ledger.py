@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS items (
     pin              TEXT,
     branch           TEXT,
     pr               INTEGER,             -- the PR the conductor opened (D18)
+    manual_steps     TEXT,                -- normalized owner handoff; NULL means unknown
     summary          TEXT,                -- the agent's one-line DONE summary
     question         TEXT,                -- the NEEDS-YOU question, sans OPTIONS (mahler#248)
     options          TEXT NOT NULL DEFAULT '[]',  -- its answer choices, JSON list (mahler#248)
@@ -439,7 +440,7 @@ class Ledger:
             self.con.executescript(SCHEMA)
             # columns added after the daemon's DB already existed
             cols = {r["name"] for r in self.con.execute("PRAGMA table_info(items)")}
-            for col, ddl in (("pr", "INTEGER"), ("summary", "TEXT"),
+            for col, ddl in (("pr", "INTEGER"), ("summary", "TEXT"), ("manual_steps", "TEXT"),
                              ("issue_body", "TEXT"),
                              ("setup_fails", "INTEGER NOT NULL DEFAULT 0"),
                              ("parent", "INTEGER"),
