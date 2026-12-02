@@ -1936,6 +1936,71 @@ class FsTimeoutTests(unittest.TestCase):
         self.assertEqual(
             _fs_call(fast, "/some/path", "ensure_private_dir", seconds=10), "done")
 
+    def test_fs_call_yields_to_earlier_outer_pass_budget(self):
+        from mahler.runner import _fs_call, _FsTimeout
+
+        class OuterAbort(Exception):
+            pass
+
+        def outer_handler(signum, frame):
+            raise OuterAbort("pass budget exhausted")
+
+        signal.signal(signal.SIGALRM, outer_handler)
+        signal.setitimer(signal.ITIMER_REAL, 0.2)
+        started = time.monotonic()
+        try:
+            def slow(path):
+                time.sleep(30)
+
+            with self.assertRaises(OuterAbort):
+                _fs_call(slow, "/some/path", "ensure_private_dir", seconds=5)
+            # The outer (pass-budget) deadline fires at ~0.2 s, not 5 s.
+            self.assertLess(time.monotonic() - started, 1)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+
+    def test_fs_call_still_times_out_without_outer_timer(self):
+        from mahler.runner import _fs_call, _FsTimeout
+
+        def slow(path):
+            time.sleep(30)
+
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        try:
+            with self.assertRaises(_FsTimeout):
+                _fs_call(slow, "/some/path", "ensure_private_dir", seconds=0.1)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+
+    def test_fs_call_restores_longer_outer_timer(self):
+        from mahler.runner import _fs_call, _FsTimeout
+
+        class OuterAbort(Exception):
+            pass
+
+        def outer_handler(signum, frame):
+            raise OuterAbort("pass budget exhausted")
+
+        signal.signal(signal.SIGALRM, outer_handler)
+        signal.setitimer(signal.ITIMER_REAL, 300)
+        started = time.monotonic()
+        try:
+            def slow(path):
+                time.sleep(30)
+
+            with self.assertRaises(_FsTimeout):
+                _fs_call(slow, "/some/path", "ensure_private_dir", seconds=0.1)
+            # The outer timer is restored with roughly its remaining time.
+            remaining = signal.getitimer(signal.ITIMER_REAL)[0]
+            self.assertAlmostEqual(
+                remaining, 300 - (time.monotonic() - started), delta=1)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+
     def test_linux_reads_nul_environment_and_start_identity(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "900007"
