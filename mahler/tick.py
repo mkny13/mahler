@@ -726,8 +726,8 @@ def _report_host_problem(ctx, project, n, operation, path):
     ping naming the operation and path and suggesting a macOS permission
     dialog. Cleared on the next successful launch."""
     led = ctx.led
-    key = f"host_problem:{project}#{n}"
-    alert_key = f"host_problem_alerted:{project}#{n}"
+    key = "host_problem"
+    alert_key = "host_problem_alerted"
     sig = f"{operation}:{path}"
     now = led.now()
     try:
@@ -754,11 +754,11 @@ def _report_host_problem(ctx, project, n, operation, path):
                 project=project, number=n, priority="high", tags="warning")
 
 
-def _clear_host_problem(ctx, project, n):
-    """A launch succeeded: drop any host-problem tracking for this item."""
+def _clear_host_problem(ctx):
+    """A launch succeeded: drop host-problem tracking."""
     led = ctx.led
-    led.set_kv(f"host_problem:{project}#{n}", "")
-    led.set_kv(f"host_problem_alerted:{project}#{n}", "")
+    led.set_kv("host_problem", "")
+    led.set_kv("host_problem_alerted", "")
 
 
 def _diagnose(ctx, p, role, it, st):
@@ -1110,7 +1110,7 @@ def start(ctx, project, item, role, platform, handoff_from=None, size=None, cont
     led.update_run(run_id, epoch=lease["epoch"], **meta)
     led.event("run_start", project, n, {"run": run_id, "role": role, "platform": platform})
     launch_health.succeeded(ctx, project, run_id)
-    _clear_host_problem(ctx, project, n)
+    _clear_host_problem(ctx)
     led.set_kv(f"launch_fails:{project}#{n}", "")
     capacity.of(ctx).launched(project, n, role, run_id, platform)
     ctx.say(f"{project}#{n}: started {role} on {platform} (run {run_id})")

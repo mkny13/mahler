@@ -344,6 +344,29 @@ class LaunchHealthTests(unittest.TestCase):
         self.assertTrue(self.start('a', 2))
         self.assertEqual(self.ctx.ping.call_count, 1)  # no new ping after recovery
 
+    def test_host_stalls_accumulate_across_items_and_success_resets_episode(self):
+        from mahler.runner import _FsTimeout
+        err = _FsTimeout("ensure_private_dir",
+                         "/Volumes/ExtSSD160/.mahler-worktrees/x", 10)
+        self.prep.side_effect = err
+
+        self.assertFalse(self.start('a', 1))
+        self.ctx.ping.assert_not_called()
+        self.assertFalse(self.start('a', 2))
+        self.assertEqual(self.ctx.ping.call_count, 1)
+        self.assertEqual(self.ctx.ping.call_args.kwargs['priority'], 'high')
+
+        self.prep.side_effect = None
+        self.prep.return_value = {'worktree': self.tmp.name, 'branch': 'test',
+                                  'replayed': False, 'kept': None}
+        self.assertTrue(self.start('a', 3))
+
+        self.prep.side_effect = err
+        self.assertFalse(self.start('a', 1))
+        self.assertEqual(self.ctx.ping.call_count, 1)
+        self.assertFalse(self.start('a', 2))
+        self.assertEqual(self.ctx.ping.call_count, 2)
+
     def test_history_bounded_and_signatures_normalized(self):
         for n in range(60):
             launch_health.failed(self.ctx, 'a', 1, n + 1,
