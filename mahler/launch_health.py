@@ -49,11 +49,14 @@ def exact_live(sha, *, timeout=5, env=None):
         if head != proven:
             # The daemon checks out the next commit before _record_launch_ok
             # rewrites launch_ok atomically after a successful canary, so HEAD
-            # and launch_ok briefly disagree during the swap. If the installed
-            # HEAD is exactly the requested merge, the daemon is mid-self-
-            # update: defer instead of spuriously reporting failure.
+            # and launch_ok briefly disagree during the swap. Updates can jump
+            # past the requested merge, so a descendant also means to defer.
             if head != sha:
-                return None
+                contains = subprocess.run(["git", "merge-base", "--is-ancestor", sha, head],
+                                          cwd=app, env=child_env, capture_output=True,
+                                          timeout=timeout)
+                if contains.returncode:
+                    return None
             awaiting = True
         elif proven != sha:
             contains = subprocess.run(["git", "merge-base", "--is-ancestor", sha, proven],
