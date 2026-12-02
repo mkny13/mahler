@@ -1799,6 +1799,60 @@ class ShipTests(unittest.TestCase):
             waits.recheck(self.ctx, "x")
         self.assertEqual(self.item()["state"], "needs_you")
 
+    def test_superseded_cancelled_rollups_resume_and_merge_on_due_wake(self):
+        pairs = [
+            (253, 309, "2026-12-02T08:42:34Z", "2026-12-02T08:42:38Z", 3091),
+            (263, 286, "2026-12-02T02:23:35Z", "2026-12-02T02:23:39Z", 2861),
+            (282, 310, "2026-12-02T09:54:18Z", "2026-12-02T09:54:21Z", 3101),
+            (308, 316, "2026-12-02T11:36:04Z", "2026-12-02T11:36:09Z", 3161),
+        ]
+        sha = self.gh.head_sha
+        self.led.set_state("x", 5, "parked")
+        for number, pr, *_ in pairs:
+            self.led.upsert_item("x", number, pr=pr, state="verifying")
+            waits.hold(self.led, "x", number, "ci_cancelled",
+                       "CI was cancelled before it could report",
+                       resume="verifying", wake={"sha": sha})
+            self.led.set_kv(f"ci-cancel:x#{number}:{pr}:{sha}", json.dumps({
+                "reruns": [{"runs": [{"id": number * 10, "attempt": 1}]}],
+                "limit": 1,
+            }))
+
+        expire_waits(self.led)
+        waits.recheck(self.ctx, "x")
+        self.assertTrue(all(self.led.item("x", number)["state"] == "verifying"
+                            for number, *_ in pairs))
+        start = self.patch_start()
+        for number, pr, old_created, new_created, run in sorted(pairs):
+            def execution(conclusion, run_id, created):
+                return {
+                    "name": "verify", "status": "COMPLETED",
+                    "conclusion": conclusion,
+                    "detailsUrl": f"https://github.com/x/y/actions/runs/{run_id}/job/1",
+                    "_mahler_execution": {
+                        "provider": "github.com", "repository": "x/y",
+                        "workflow_id": 7, "head_sha": sha,
+                        "created_at": created, "run_id": run_id, "run_attempt": 1,
+                    },
+                }
+
+            self.gh.rollup = [
+                execution("CANCELLED", run, old_created),
+                {"context": "Cloudflare Pages", "state": "SUCCESS"},
+                execution("SUCCESS", run + 1, new_created),
+            ]
+            self.gh.view_state = "OPEN"
+            self.ship()
+            self.assertEqual(self.led.item("x", number)["state"], "shipped")
+            self.assertEqual(self.led.item("x", number)["attempts"], 0)
+            self.assertEqual(self.gh.merged[-1], pr)
+
+        self.assertEqual(self.gh.merged, [309, 286, 310, 316])
+        self.assertFalse(any(self.led.get_kv(
+            f"wait:x#{number}") for number, *_ in pairs))
+        self.assertFalse(hasattr(self.gh, "rerun_run"))
+        start.assert_not_called()
+
     def test_new_head_gets_a_fresh_cancelled_budget(self):
         self.cancelled_setup()
         for _ in range(ship.CANCELLED_RERUN_LIMIT):
