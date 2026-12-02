@@ -47,12 +47,15 @@ class LaunchHealthTests(unittest.TestCase):
             self.assertIsNone(launch_health.exact_live(sha))
             run.assert_not_called()
             (home / "launch_ok").write_text("b" * 40)
-            run.side_effect = [Mock(returncode=0, stdout="c" * 40)]
+            run.side_effect = [Mock(returncode=0, stdout="c" * 40),
+                               Mock(returncode=1)]
             self.assertIsNone(launch_health.exact_live(sha))
             (home / "launch_ok").write_text(sha)
             for head, health, expected in (("b" * 40, 0, None), (sha, 1, None),
                                            (sha, 0, "mahler:" + sha)):
-                run.side_effect = [Mock(returncode=0, stdout=head), Mock(returncode=health)]
+                run.side_effect = ([Mock(returncode=0, stdout=head)]
+                                   + ([Mock(returncode=1)] if head != sha else
+                                      [Mock(returncode=health)]))
                 self.assertEqual(launch_health.exact_live(sha, timeout=2,
                     env={"PYTHONPATH": "/task", "LOGIN": "work"}), expected)
             self.assertEqual(run.call_args.args[0], [str(home / "app" / "bin" / "mahler"), "version"])
@@ -100,7 +103,7 @@ class LaunchHealthTests(unittest.TestCase):
                                      ["git", "merge-base", "--is-ancestor", merge, live])
         (home / "launch_ok").write_text(live)
         with patch.object(launch_health.subprocess, "run") as run:
-            run.side_effect = [Mock(returncode=0, stdout="d" * 40)]
+            run.side_effect = [Mock(returncode=0, stdout="d" * 40), Mock(returncode=1)]
             self.assertIsNone(launch_health.exact_live(merge))
 
     def test_exact_live_rejects_malformed_requested_and_marker_shas(self):
@@ -126,6 +129,60 @@ class LaunchHealthTests(unittest.TestCase):
                                        Mock(returncode=1), Mock(returncode=reverse),
                                        Mock(returncode=health)]
                     self.assertIs(launch_health.exact_live(merge), expected)
+
+    def test_exact_live_defers_during_atomic_launch_ok_swap(self):
+        # The daemon checks out the merge commit before _record_launch_ok
+        # rewrites launch_ok atomically after a successful canary, so HEAD and
+        # launch_ok briefly disagree. exact_live must defer (the daemon is
+        # mid-self-update) instead of spuriously returning None.
+        proven, merge = "a" * 40, "b" * 40
+        home = Path(self.tmp.name)
+        (home / "launch_ok").write_text(proven)
+        with patch.object(launch_health.subprocess, "run") as run:
+            run.side_effect = [
+                Mock(returncode=0, stdout=merge),  # git rev-parse HEAD == merge
+                Mock(returncode=0),                 # mahler version exits 0
+            ]
+            self.assertIs(launch_health.exact_live(merge),
+                          launch_health.AWAITING_SELF_UPDATE)
+            self.assertEqual(run.call_args_list[-1].args[0],
+                             [str(home / "app" / "bin" / "mahler"), "version"])
+        # An unrelated installed HEAD still yields no proof from a stale marker.
+        with patch.object(launch_health.subprocess, "run") as run:
+            run.side_effect = [Mock(returncode=0, stdout="c" * 40), Mock(returncode=1)]
+            self.assertIsNone(launch_health.exact_live(merge))
+
+    def test_exact_live_defers_during_jump_update_to_descendant(self):
+        proven, merge, head = "a" * 40, "b" * 40, "c" * 40
+        home = Path(self.tmp.name)
+        marker = home / "launch_ok"
+        marker.write_text(proven)
+        for ancestry, health, expected in (
+                (0, 0, launch_health.AWAITING_SELF_UPDATE),
+                (0, 1, None), (1, 0, None), (128, 0, None)):
+            with self.subTest(ancestry=ancestry, health=health):
+                with patch.object(launch_health.subprocess, "run") as run:
+                    run.side_effect = [Mock(returncode=0, stdout=head),
+                                       Mock(returncode=ancestry),
+                                       Mock(returncode=health)]
+                    self.assertIs(launch_health.exact_live(merge), expected)
+                    self.assertEqual(run.call_args_list[1].args[0],
+                                     ["git", "merge-base", "--is-ancestor", merge, head])
+                    self.assertEqual(run.call_count, 3 if ancestry == 0 else 2)
+                    if ancestry == 0:
+                        self.assertEqual(run.call_args_list[2].args[0],
+                                         [str(home / "app" / "bin" / "mahler"), "version"])
+
+        def changed(args, **kwargs):
+            if args[:2] == ["git", "rev-parse"]:
+                return Mock(returncode=0, stdout=head)
+            if args[0] == "git":
+                return Mock(returncode=0)
+            marker.write_text(head)
+            return Mock(returncode=0)
+
+        with patch.object(launch_health.subprocess, "run", side_effect=changed):
+            self.assertIsNone(launch_health.exact_live(merge))
 
     def start(self, project='a', number=1):
         return tick.start(self.ctx, project, self.led.item(project, number), 'build', 'claude')
