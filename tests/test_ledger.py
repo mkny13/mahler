@@ -37,7 +37,7 @@ class LeaseTests(unittest.TestCase):
     def test_manual_steps_migration_and_reopen(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "legacy.db")
-            with sqlite3.connect(path) as con:
+            with closing(sqlite3.connect(path)) as con, con:
                 con.executescript(SCHEMA)
                 if "manual_steps" in {r[1] for r in con.execute("PRAGMA table_info(items)")}:
                     con.execute("ALTER TABLE items DROP COLUMN manual_steps")
