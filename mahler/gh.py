@@ -833,11 +833,19 @@ class GH:
         return json.loads(self._gh("issue", "view", str(number), "-R", self.repo,
                                    "--json", "body")).get("body") or ""
 
-    def push_branch(self, path, branch, ref):
+    def push_branch(self, path, branch, ref, *, expected_head=None):
         """Make origin's `branch` point at the saved work `ref` (D18).
 
         `ref` is an already-pushed ref (a mahler/snapshot/* branch). No-op when
-        `branch` is already there. Returns the sha now at `branch`."""
+        `branch` is already there. With expected_head, `ref` is a local commit
+        and the push is conditional on the remote still being at expected_head.
+        Returns the sha now at `branch`."""
+        if expected_head is not None:
+            sha = self._git(path, "rev-parse", "--verify", f"{ref}^{{commit}}")
+            self._git(path, "push", "--quiet", "--no-verify",
+                      f"--force-with-lease=refs/heads/{branch}:{expected_head}",
+                      "origin", f"{sha}:refs/heads/{branch}")
+            return sha
         if re.fullmatch(r"mahler/revert-\d+", ref):
             # Console reverts are prepared locally by the tick; only the
             # conductor pushes them, after acquiring its lease.

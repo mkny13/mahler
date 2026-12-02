@@ -1382,6 +1382,31 @@ def _body_rerun_pending(ctx, project, item, pr, view, required):
     if not isinstance(record, dict) or not isinstance(record.get("runs"), list):
         ctx.led.set_kv(key, None)
         return False
+    if "previous_sha" in record:
+        sha = view.get("headRefOid")
+        if sha not in (record["sha"], record["previous_sha"]):
+            ctx.led.set_kv(key, None)
+            return False
+        if sha == record["sha"]:
+            state = checks_state(view.get("statusCheckRollup"), required=required or None)
+            old_runs = {row["id"] for row in record["runs"]}
+            fresh_checks = {}
+            for check in view.get("statusCheckRollup") or []:
+                match = gh_module._RUN_URL.search(
+                    check.get("detailsUrl") or check.get("targetUrl") or "")
+                name = check.get("name") or check.get("context")
+                if name and match and int(match.group(1)) not in old_runs:
+                    fresh_checks[name] = int(match.group(1))
+            expected = record.get("checks")
+            # Records written by older conductors lack check names.
+            appeared = (set(expected).issubset(fresh_checks) if expected
+                        else len(set(fresh_checks.values())) >= len(old_runs))
+            if appeared and state != "pending":
+                ctx.led.set_kv(key, None)
+                return False
+        _ci_pending(ctx, project, item, pr, view,
+                    reason="waiting for fresh CI after PR-body update")
+        return True
     if record.get("sha") != view.get("headRefOid"):
         ctx.led.set_kv(key, None)
         return False
@@ -1421,10 +1446,22 @@ def _body_rerun_pending(ctx, project, item, pr, view, required):
     return False
 
 
+def _push_empty_commit_for_rerun(gh, path, branch, head):
+    if not branch or not head:
+        raise GHError("PR branch and head are required to trigger fresh CI")
+    gh._git(path, "fetch", "--quiet", "origin", f"refs/heads/{branch}")
+    actual = gh._git(path, "rev-parse", "FETCH_HEAD")
+    if actual != head:
+        raise GHError("PR branch changed before triggering fresh CI")
+    tree = gh._git(path, "rev-parse", f"{head}^{{tree}}")
+    sha = gh._git(path, "commit-tree", tree, "-p", head, "-m", "chore: trigger CI")
+    return gh.push_branch(path, branch, sha, expected_head=head)
+
+
 def _rerun_pr_body_failure(ctx, project, item, pr, view, required, *, failure=None):
     gh = ctx.gh(project)
     failure = failure or _pr_body_failure_runs(gh, view, required)
-    if not failure or not hasattr(gh, "actions_run") or not hasattr(gh, "rerun_failed_jobs"):
+    if not failure or not hasattr(gh, "actions_run") or not hasattr(gh, "push_branch"):
         return False
     body = view.get("body") or ""
     if any(not re.search(
@@ -1443,17 +1480,24 @@ def _rerun_pr_body_failure(ctx, project, item, pr, view, required, *, failure=No
             return False
         runs.append({"id": run_id, "attempt": int(current["run_attempt"])})
     key = _body_rerun_key(project, item["number"], pr)
-    record = {"sha": view.get("headRefOid"), "runs": runs, "since": iso(ctx.led.now())}
-    ctx.led.set_kv(key, json.dumps(record))
-    _refund_body_only_ci_attempt(ctx.led, project, item["number"], pr, view.get("headRefOid"))
+    pol = ctx.policy(project)
+    branch = view.get("headRefName") or ""
+    old_sha = view.get("headRefOid")
     try:
-        for row in runs:
-            gh.rerun_failed_jobs(row["id"])
+        new_sha = _push_empty_commit_for_rerun(gh, pol["path"], branch, old_sha)
     except (GHError, ValueError):
         ctx.led.set_kv(key, None)
         raise
+    _refund_body_only_ci_attempt(ctx.led, project, item["number"], pr, old_sha)
+    checks = list(gh_module.failing_check_urls(
+        view.get("statusCheckRollup"), required=required or None))
+    record = {"sha": new_sha, "previous_sha": old_sha, "runs": runs, "checks": checks,
+              "since": iso(ctx.led.now())}
+    ctx.led.set_kv(key, json.dumps(record))
     ctx.led.set_kv(done_key, "1")
-    _ci_pending(ctx, project, item, pr, view, reason="rerunning CI after PR-body update")
+    ctx.led.set_kv(f"pr-body-rerun-done:{project}#{item['number']}:{pr}:{new_sha}", "1")
+    _ci_pending(ctx, project, item, pr, {**view, "headRefOid": new_sha},
+                reason="waiting for fresh CI after PR-body update")
     return True
 
 
