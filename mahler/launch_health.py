@@ -40,10 +40,22 @@ def exact_live(sha, *, timeout=5, env=None):
         child_env["MAHLER_HOME"] = str(home)
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=app,
                               env=child_env, capture_output=True, text=True, timeout=timeout)
-        if head.returncode or head.stdout.strip() != proven:
+        if head.returncode:
+            return None
+        head = head.stdout.strip()
+        if not re.fullmatch(r"[0-9a-f]{40}", head):
             return None
         awaiting = False
-        if proven != sha:
+        if head != proven:
+            # The daemon checks out the next commit before _record_launch_ok
+            # rewrites launch_ok atomically after a successful canary, so HEAD
+            # and launch_ok briefly disagree during the swap. If the installed
+            # HEAD is exactly the requested merge, the daemon is mid-self-
+            # update: defer instead of spuriously reporting failure.
+            if head != sha:
+                return None
+            awaiting = True
+        elif proven != sha:
             contains = subprocess.run(["git", "merge-base", "--is-ancestor", sha, proven],
                                       cwd=app, env=child_env, capture_output=True,
                                       timeout=timeout)
