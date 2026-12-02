@@ -98,3 +98,6 @@ Use `mahler next-id mahler <prefix>` for shared sequential IDs; never invent one
 ## Architecture
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the shipped components and source map.
+
+## Finishing a task
+When you finish a build or any multi-step task, end your final message with a "Manual steps for the owner" section: a numbered list of anything Mike still has to do (commit, push, deploy, decide, test), or "None".
