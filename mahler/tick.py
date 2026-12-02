@@ -721,44 +721,43 @@ def _end_launch_failure(ctx, project, n, item, run_id, lease, prep, pol, outcome
 
 
 def _report_host_problem(ctx, project, n, operation, path):
-    """Track consecutive host-problem launch failures (same operation stalling
-    on the same path). On the second consecutive tick, send one high-priority
-    ping naming the operation and path and suggesting a macOS permission
-    dialog. Cleared on the next successful launch."""
+    """Track stalled operations across items and consecutive ticks."""
     led = ctx.led
-    key = f"host_problem:{project}#{n}"
-    alert_key = f"host_problem_alerted:{project}#{n}"
-    sig = f"{operation}:{path}"
+    key = f"host_problem:{project}"
     now = led.now()
     try:
-        rec = json.loads(led.get_kv(key) or "{}")
+        records = json.loads(led.get_kv(key) or "{}")
     except ValueError:
-        rec = {}
-    if rec.get("sig") == sig:
-        rec["count"] = rec.get("count", 1) + 1
-    else:
-        rec = {"sig": sig, "count": 1, "first_at": iso(now)}
+        records = {}
+    rec = records.get(operation, {})
+    tick_id = getattr(ctx, "tick_id", None)
+    last_tick = rec.get("last_tick")
+    if tick_id is None or last_tick != tick_id:
+        consecutive = tick_id is None or (isinstance(last_tick, int) and last_tick == tick_id - 1)
+        rec["count"] = rec.get("count", 0) + 1 if consecutive else 1
+        rec["last_tick"] = tick_id
+    rec["last_path"] = path
     rec["last_at"] = iso(now)
-    led.set_kv(key, json.dumps(rec))
+    records[operation] = rec
 
-    if rec["count"] >= _HOST_PROBLEM_LIMIT and not ctx.dry_run:
-        if not led.get_kv(alert_key):
-            led.set_kv(alert_key, iso(now))
-            ctx.ping(
-                f"Launch stalled on {project}#{n} — host problem",
-                (f"The same filesystem operation stalled on {_HOST_PROBLEM_LIMIT} "
-                 f"consecutive ticks: {operation} on {path}. "
-                 "Check the Mac mini screen for a macOS permission dialog "
-                 "(e.g. removable-volume access). No platform is being held "
-                 "for this; launches resume once the stall clears."),
-                project=project, number=n, priority="high", tags="warning")
+    if rec["count"] >= _HOST_PROBLEM_LIMIT and not ctx.dry_run and not rec.get("alerted"):
+        rec["alerted"] = iso(now)
+        led.set_kv(key, json.dumps(records))
+        ctx.ping(
+            f"Launch stalled on {project}#{n} — host problem",
+            (f"The same filesystem operation stalled on {_HOST_PROBLEM_LIMIT} "
+             f"consecutive ticks: {operation} on {path}. "
+             "Check the Mac mini screen for a macOS permission dialog "
+             "(e.g. removable-volume access). No platform is being held "
+             "for this; launches resume once the stall clears."),
+            project=project, number=n, priority="high", tags="warning")
+    else:
+        led.set_kv(key, json.dumps(records))
 
 
 def _clear_host_problem(ctx, project, n):
-    """A launch succeeded: drop any host-problem tracking for this item."""
-    led = ctx.led
-    led.set_kv(f"host_problem:{project}#{n}", "")
-    led.set_kv(f"host_problem_alerted:{project}#{n}", "")
+    """A launch succeeded: drop host-problem tracking for the project."""
+    ctx.led.set_kv(f"host_problem:{project}", "")
 
 
 def _diagnose(ctx, p, role, it, st):

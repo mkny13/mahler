@@ -1635,7 +1635,7 @@ class FetchOriginSshFallbackTests(unittest.TestCase):
     def run_fetch(self, results):
         calls = []
 
-        def fake(repo, *args, env=None, check=True):
+        def fake(repo, *args, env=None, check=True, timeout=300):
             calls.append(args)
             if args[:2] == ("remote", "get-url"):
                 return self.URL
