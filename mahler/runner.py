@@ -46,13 +46,33 @@ _GIT_TIMEOUT_SECONDS = 120
 def _fs_call(fn, path, what, seconds=_FS_TIMEOUT_SECONDS):
     """Run `fn(path)` with a short SIGALRM timeout so one hung path
     (e.g. os.chmod on an unmounted or privacy-blocked external volume)
-    can't eat the whole pass budget."""
+    can't eat the whole pass budget.
+
+    When an outer ITIMER_REAL (the pass budget from run_pass) is already
+    armed, the fs window arms at min(seconds, outer_remaining) so the outer
+    deadline is never pushed back. If the outer deadline lands first, the
+    outer handler is restored and invoked so PassBudgetExceeded propagates at
+    the correct time instead of being delayed until the fs window fires.
+    """
     import signal
     started = time.monotonic()
     old_timer = signal.setitimer(signal.ITIMER_REAL, seconds)
     old_handler = signal.getsignal(signal.SIGALRM)
 
+    outer_remaining = old_timer[0]
+    if outer_remaining and outer_remaining < seconds:
+        # Cap the fs window at the outer (pass-budget) deadline so the pass
+        # budget is never pushed back by a longer fs timeout.
+        signal.setitimer(signal.ITIMER_REAL, outer_remaining)
+
     def handler(signum, frame):
+        if outer_remaining and time.monotonic() - started >= outer_remaining:
+            # Outer (pass-budget) deadline landed first: hand back to the
+            # outer handler so PassBudgetExceeded fires on time.
+            signal.signal(signal.SIGALRM, old_handler)
+            if callable(old_handler):
+                old_handler(signum, frame)
+            return
         raise _FsTimeout(what, path, seconds)
     signal.signal(signal.SIGALRM, handler)
     try:
