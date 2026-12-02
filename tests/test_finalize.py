@@ -95,6 +95,58 @@ class RunTests(unittest.TestCase):
                     "log_path": self.log, "status_path": os.path.join(self.tmp, "exit"),
                     "started_at": iso(NOW), "stop_reason": None}
 
+
+    def test_manual_steps_parser(self):
+        heading = "## Manual steps for the owner\n"
+        for content, expected in (
+            ("None", "None"),
+            ("1. Open https://example.com/settings.\n   Tap Save.\n2. Tap Done.",
+             "1. Open https://example.com/settings. Tap Save.\n2. Tap Done."),
+        ):
+            self.assertEqual(finalize.parse_manual_steps(heading + content + "\nSTATUS: DONE done"), expected)
+        for content in ("", "- Tap Save", "None\n1. Tap Save", "1. ",
+                        "1. Tap Save (5 minutes)", "1. Wait two hours",
+                        "1. Tap Save (~10 min)", "1. Tap Save\nprose",
+                        "1. Tap Save\n" + heading + "None"):
+            with self.subTest(content=content), self.assertRaises(ValueError):
+                finalize.parse_manual_steps(heading + content)
+        with self.assertRaises(ValueError):
+            finalize.parse_manual_steps("No section")
+
+    def test_manual_steps_done_retries_and_preserves_prior(self):
+        old = "1. Open https://example.com and tap Save."
+        for role in ("build", "fix"):
+            self.led.upsert_item("x", 5, manual_steps=old, attempts=0)
+            self.run["role"] = role
+            for attempt in range(self.ctx.policy("x")["max_attempts"]):
+                ending = finalize.Ending(self.ctx, self.run, self.led.item("x", 5),
+                    self.ctx.policy("x"), {"final": "STATUS: DONE done"}, "cline",
+                    "DONE", "done", None, "DONE")
+                ending.saved = {"ref": "saved"}
+                finalize._ended_done(ending)
+                item = self.led.item("x", 5)
+                self.assertEqual(item["attempts"], attempt + 1)
+                self.assertNotEqual(item["state"], "verifying")
+                self.assertEqual(item["manual_steps"], old)
+            self.assertEqual(item["state"], "failed")
+
+    def test_manual_steps_valid_report_or_pr_body_replaces_prior(self):
+        for role in ("build", "fix"):
+            for source in ("final", "pr_body"):
+                self.run["role"] = role
+                self.led.upsert_item("x", 5, manual_steps="1. Old action.", branch="saved")
+                ending = finalize.Ending(self.ctx, self.run, self.led.item("x", 5),
+                    self.ctx.policy("x"), {"final": "STATUS: DONE done"}, "cline",
+                    "DONE", "done", None, "DONE")
+                report = "## Manual steps for the owner\nNone\n"
+                if source == "final":
+                    ending.log["final"] = report + "STATUS: DONE done"
+                else:
+                    ending.pr_body = report
+                finalize._ended_done(ending)
+                self.assertEqual(self.led.item("x", 5)["manual_steps"], "None")
+                self.assertEqual(self.led.item("x", 5)["state"], "verifying")
+
     def test_review_fail_with_incomplete_convergence_keeps_blocker(self):
         finding = dict(severity="blocking", category="spec", location="app.py:50",
                        scenario="Query is not cleared", consequence="Search returns no results",

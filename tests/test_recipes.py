@@ -1380,3 +1380,11 @@ class VerificationRunnerRecipeTests(unittest.TestCase):
                            "terminal `STATUS:` line"):
                 with self.subTest(role=role, phrase=phrase):
                     self.assertIn(phrase, text)
+
+class ManualStepsContractTests(unittest.TestCase):
+    def test_build_and_fix_contract(self):
+        for role in ("build", "fix"):
+            text = prompt.render(role)
+            for fragment in ("exactly one", "## Manual steps for the owner",
+                             "numbered list", "None", "phone", "URLs", "no time estimates"):
+                self.assertIn(fragment, text)
