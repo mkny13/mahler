@@ -42,6 +42,70 @@ class Response:
         return self.body
 
 
+class AdvisoryFixWindowTests(unittest.TestCase):
+    def fixture(self, *, age=4, severity="CRITICAL", publisher="Publisher",
+                source="https://example.test/source", failure=None, new_severity=None):
+        def files(version):
+            return {p: t.replace("safe-package", "cross-spawn")
+                    for p, t in npm_files(version, version).items()}
+        published = NOW - timedelta(days=age)
+        def opener(request, timeout):
+            if "api.osv.dev" in request.full_url:
+                base = json.loads(request.data)["version"] == "7.0.6"
+                if base and failure == "advisory":
+                    raise URLError("base lookup unavailable")
+                level = severity if base else new_severity
+                return Response({"vulns": ([{"id": "GHSA-fixed", "database_specific":
+                                             {"severity": level}}] if level else [])})
+            versions = {
+                "7.0.6": {"_npmUser": {"name": "Publisher"},
+                          "repository": {"url": "https://example.test/source"}},
+                "7.1.2": {"_npmUser": {"name": publisher}, "repository": {"url": source}},
+            }
+            if failure == "metadata":
+                del versions["7.0.6"]
+            return Response({"versions": versions, "time": {
+                "7.0.6": "2020-01-01T00:00:00Z", "7.1.2": published.isoformat()}})
+        return files("7.0.6"), files("7.1.2"), opener, published
+
+    def test_advisory_fix_window_and_boundary(self):
+        for age in (2, 3, 4):
+            with self.subTest(age=age):
+                before, after, opener, published = self.fixture(age=age)
+                result = vetting.vet(before, after, now=NOW, opener=opener)
+                finding = result.findings[0]
+                self.assertEqual(finding.blocked, age < 3)
+                self.assertIn("advisory-fix window", finding.report())
+                self.assertIn("GHSA-fixed", finding.note)
+                expected = (published + timedelta(days=3)).isoformat() if age < 3 else None
+                self.assertEqual(result.eligible_at, expected)
+                self.assertEqual(finding.eligible_at, expected)
+                if age < 3:
+                    self.assertIn("published less than 3 days ago", result.reason)
+                else:
+                    self.assertIsNone(result.reason)
+
+    def test_ineligible_bumps_keep_fourteen_days(self):
+        for options in ({"new": True}, {"severity": None}, {"severity": "MODERATE"},
+                        {"severity": "UNKNOWN"}, {"publisher": "Changed"},
+                        {"source": "https://other.test/source"}, {"failure": "metadata"},
+                        {"failure": "advisory"}, {"new_severity": "HIGH"},
+                        {"other_directory": True}):
+            with self.subTest(options=options):
+                args = {k: v for k, v in options.items() if k not in {"new", "other_directory"}}
+                before, after, opener, published = self.fixture(**args)
+                if options.get("new"):
+                    before = {}
+                if options.get("other_directory"):
+                    before = {"other/" + p: t for p, t in before.items()}
+                result = vetting.vet(before, after, now=NOW, opener=opener)
+                self.assertIn("published less than 14 days ago", result.reason)
+                self.assertNotIn("advisory-fix window", result.findings[0].note)
+                expected = None if options.get("new_severity") else (
+                    published + timedelta(days=14)).isoformat()
+                self.assertEqual(result.eligible_at, expected)
+
+
 class DependencyVettingTests(unittest.TestCase):
     def opener(self, *, npm_date="2020-01-01T00:00:00Z", pypi_date="2020-01-01T00:00:00Z",
                vulns=()):
