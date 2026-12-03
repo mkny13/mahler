@@ -167,6 +167,11 @@ reviewed checkout stays read-only.
    toolchain pins, XcodeGen `project.yml`, Gradle/SDK versions, package engines, and lockfiles)
    is a blocking finding unless the issue explicitly requested that change.
 2. **Grade against the issue.** Its "Done when" list is authoritative; any satisfying implementation passes.
+   An unmet Done-when item of the issue this PR claims to fix is always a blocking
+   `scope`/`spec` finding with the exact `done_when` line. Never demote it to a follow-up
+   through convergence, "moot", or "overtaken" allowances. PR-metadata-only requests
+   remain exempt, as does genuinely overtaken wording when the criterion's underlying
+   goal is already met; neither exemption excuses an actual unmet acceptance test.
    PR bodies/descriptions/comments are
    conductor-managed; builders cannot edit them. Metadata-only requests are notes, not follow-ups.
    Required evidence such as audit output belongs in the repository or CI.
