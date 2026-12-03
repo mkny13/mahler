@@ -95,7 +95,8 @@ class ReviewSoftFallbackTests(unittest.TestCase):
                 chosen, _ = router.pick_for_project(
                     cfg, led, pol, 'fix', size='m', allow_soft_quota=True)
                 self.assertIsNone(chosen)
-            with mock.patch('mahler.model_availability.blocked', return_value=True):
+            with mock.patch('mahler.model_availability.blocked',
+                            return_value={'available_models': 'unavailable'}):
                 chosen, _ = router.pick_for_project(
                     cfg, led, pol, 'fix', size='m', allow_soft_quota=True)
                 self.assertIsNone(chosen)
