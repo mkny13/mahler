@@ -529,6 +529,39 @@ class PnpmTests(unittest.TestCase):
                 after["pnpm-workspace.yaml"] = "overrides:\n  cross-spawn: ^7.1.2\n"
                 self.assertEqual(vetting.changed_dependencies(before, after), [])
 
+    def test_groundwork_pnpm_override_bump_uses_three_day_window(self):
+        # groundwork#532 shape: base lock carries cross-spawn 6.0.0 (transitive)
+        # and 7.0.6 (override); the bump to a clean 7.1.2 published four days ago
+        # fixes 7.0.6's critical advisory and must not be held for fourteen days.
+        published = datetime(2026, 11, 29, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 3, tzinfo=timezone.utc)
+
+        def opener(request, timeout):
+            if request.full_url == "https://registry.npmjs.org/cross-spawn":
+                return Response({
+                    "versions": {"7.1.2": {"_npmUser": {"name": "Publisher"},
+                                           "repository": {"url": "https://example.test/source"}},
+                                 "7.0.6": {"_npmUser": {"name": "Publisher"},
+                                           "repository": {"url": "https://example.test/source"}}},
+                    "time": {"created": "2014-01-01T00:00:00Z",
+                             "7.1.2": published.isoformat(),
+                             "7.0.6": "2020-01-01T00:00:00Z"}})
+            self.assertEqual(request.full_url, "https://api.osv.dev/v1/query")
+            if json.loads(request.data)["version"] == "7.0.6":
+                return Response({"vulns": [{"id": "GHSA-critical",
+                                            "database_specific": {"severity": "CRITICAL"}}]})
+            return Response({})
+
+        result = vetting.vet(pnpm_transitive_files("7.0.6"), pnpm_transitive_files(),
+                             now=now, opener=opener)
+        finding = result.findings[0]
+        self.assertFalse(finding.blocked)
+        self.assertFalse(finding.recent)
+        self.assertIn("advisory-fix window", finding.note)
+        self.assertIn("GHSA-critical", finding.note)
+        self.assertIsNone(result.reason)
+        self.assertIsNone(result.eligible_at)
+
     def test_transitive_bump_has_bounded_age_wait(self):
         def opener(request, timeout):
             if request.full_url == "https://registry.npmjs.org/cross-spawn":
