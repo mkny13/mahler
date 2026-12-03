@@ -36,9 +36,22 @@ class WaitTests(unittest.TestCase):
     def hold(self, cause="capacity", **kw):
         waits.hold(self.led, "p", 1, cause, "because", resume=kw.pop("resume", "verifying"), **kw)
 
+    def test_missing_ci_wakes_when_required_check_policy_is_removed(self):
+        self.led.upsert_item("p", 1, pr=88)
+        remote = mock.Mock()
+        remote.pr_view.return_value = {"state": "OPEN", "headRefOid": "a",
+                                       "baseRefName": "main", "statusCheckRollup": []}
+        remote.required_status_checks.return_value = set()
+        self.ctx.gh = lambda project: remote
+        self.hold("ci_missing", wake={"pr": 88, "sha": "a"})
+        self.advance(minutes=16)
+        waits.recheck(self.ctx, "p")
+        self.assertEqual(self.led.item("p", 1)["state"], "verifying")
+
     def test_missing_ci_wake_requires_remote_progress(self):
         self.led.upsert_item("p", 1, pr=88)
         remote = mock.Mock()
+        remote.required_status_checks.return_value = {"tests"}
         self.ctx.gh = lambda project: remote
         for state, sha, rollup, wakes in (
                 ("OPEN", "a", [], False), ("OPEN", "a", None, False),
