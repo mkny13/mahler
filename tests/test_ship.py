@@ -268,6 +268,9 @@ class ShipTests(unittest.TestCase):
             raise gh_module.GHError("response lost")
         with mock.patch.object(ship, "_push_empty_commit_for_rerun", side_effect=uncertain) as push:
             self.ship()
+            self.assertEqual(self.item()["state"], "verifying")
+            self.missing_now += timedelta(minutes=11)
+            self.ship()
             self.assertEqual(self.wait_record()["cause"], "ci_missing")
             for _ in range(3):
                 self.missing_now += timedelta(hours=1)
