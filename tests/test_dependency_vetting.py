@@ -414,7 +414,71 @@ def pnpm_files(version="4.0.0", *, schema="9.0", group="dependencies",
     }
 
 
+def pnpm_transitive_files(version="7.1.2", *, schema="9.0", suffix=""):
+    """groundwork#533: unchanged importer, transitive override and resolved pin."""
+    files = pnpm_files(schema=schema)
+    prefix = "/" if schema == "6.0" else ""
+    packages = "".join(
+        f"  {prefix}{name}@{pin}{suffix if schema == '6.0' else ''}:\n"
+        "    resolution: {integrity: sha512-test}\n"
+        "    engines: {node: '>= 16'}\n"
+        for name, pin in (("cross-spawn", "6.0.0"), ("cross-spawn", version),
+                          ("@scope/child", "1.2.3"), ("web-push", "2.0.0")))
+    snapshots = ("snapshots:\n" + "".join(
+        f"  {name}@{pin}{suffix}: {{}}\n"
+        for name, pin in (("cross-spawn", "6.0.0"), ("cross-spawn", version),
+                          ("@scope/child", "1.2.3"), ("web-push", "2.0.0")))
+        if schema == "9.0" else "")
+    files["pnpm-lock.yaml"] = files["pnpm-lock.yaml"].replace(
+        "snapshots: {}\n", packages + "\n" + snapshots)
+    files["pnpm-workspace.yaml"] = f"overrides:\n  cross-spawn: {version}\n"
+    return files
+
+
 class PnpmTests(unittest.TestCase):
+    def test_transitive_addition_and_bump(self):
+        for schema in ("6.0", "9.0"):
+            with self.subTest(schema=schema):
+                after = pnpm_transitive_files(schema=schema)
+                for before in (pnpm_transitive_files("7.0.6", schema=schema),
+                               pnpm_files(schema=schema)):
+                    deps = vetting.changed_dependencies(before, after)
+                    self.assertIn(vetting.Dependency("npm", "cross-spawn", "7.1.2", "7.1.2"), deps)
+                self.assertEqual(vetting.changed_dependencies(
+                    pnpm_transitive_files("7.0.6", schema=schema), after),
+                    [vetting.Dependency("npm", "cross-spawn", "7.1.2", "7.1.2")])
+                self.assertEqual(vetting._npm_versions(after, {("npm", "web-push"): ("web-push", "^4.0.0")}),
+                                 {"web-push": "4.0.0"})
+
+    def test_transitive_metadata_and_override_without_resolution_change(self):
+        self.assertTrue(vetting.relevant_path("pnpm-workspace.yaml"))
+        self.assertTrue(vetting.relevant_path("nested/pnpm-workspace.yaml"))
+        for schema in ("6.0", "9.0"):
+            with self.subTest(schema=schema):
+                before = pnpm_transitive_files(schema=schema)
+                after = pnpm_transitive_files(schema=schema, suffix="(peer@2.0.0)")
+                after["pnpm-lock.yaml"] = after["pnpm-lock.yaml"].replace(
+                    "sha512-test", "sha512-new").replace(">= 16", ">= 18")
+                after["pnpm-workspace.yaml"] = "overrides:\n  cross-spawn: ^7.1.2\n"
+                self.assertEqual(vetting.changed_dependencies(before, after), [])
+
+    def test_transitive_bump_has_bounded_age_wait(self):
+        def opener(request, timeout):
+            if request.full_url == "https://registry.npmjs.org/cross-spawn":
+                return Response({"versions": {"7.1.2": {"version": "7.1.2"}},
+                                 "time": {"created": "2014-01-01T00:00:00Z",
+                                          "7.1.2": "2026-11-29T00:00:00Z"}})
+            self.assertEqual(request.full_url, "https://api.osv.dev/v1/query")
+            self.assertEqual(json.loads(request.data)["version"], "7.1.2")
+            return Response({})
+        result = vetting.vet(pnpm_transitive_files("7.0.6"), pnpm_transitive_files(),
+                             now=datetime(2026, 12, 3, tzinfo=timezone.utc), opener=opener)
+        self.assertEqual(len(result.findings), 1)
+        self.assertTrue(result.findings[0].recent)
+        self.assertEqual(result.eligible_at, "2026-12-13T00:00:00+00:00")
+        self.assertEqual(result.findings[0].eligible_at, result.eligible_at)
+        self.assertIn("published less than 14 days ago: cross-spawn", result.reason)
+
     def test_addition_bump_and_peer_suffix(self):
         for schema in ("6.0", "9.0"):
             for group in ("dependencies", "devDependencies", "optionalDependencies"):
