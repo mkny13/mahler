@@ -197,6 +197,149 @@ class ShipTests(unittest.TestCase):
         avail.start()
         self.addCleanup(avail.stop)
 
+    def test_missing_ci_lifecycle_is_bounded_across_restart(self):
+        self.led = Ledger(Path(self.tmp) / "lifecycle.db", clock=lambda: NOW)
+        self.addCleanup(self.led.close)
+        self.ctx = scheduler.Ctx(self.cfg, self.led, dry_run=False)
+        self.led.upsert_item("x", 5, state="verifying", title="missing CI", branch="mahler/5-x")
+        self.led.upsert_item("x", 5, pr=88)
+        self.gh.rollup = []
+        self.gh.required_checks = {"tests"}
+        now = [NOW]
+        self.led.now = lambda: now[0]
+        def recover(*args, **kwargs):
+            self.gh.head_sha = "recovery-head"
+            return self.gh.head_sha
+        with mock.patch.object(ship, "_push_empty_commit_for_rerun", side_effect=recover) as push:
+            self.ship()
+            push.assert_not_called()
+            now[0] += timedelta(minutes=11)
+            self.ship()
+            self.assertEqual(push.call_count, 1)
+            self.ctx = scheduler.Ctx(self.cfg, self.led, dry_run=False)
+            now[0] += timedelta(minutes=11)
+            self.ship()
+            rec = self.wait_record()
+            self.assertEqual(rec["cause"], "ci_missing")
+            self.assertIn("CI never started", rec["reason"])
+            self.assertIsNone(self.led.lease("x", 5))
+            with mock.patch.object(self.ctx, "gh", return_value=self.gh), mock.patch.object(self.ctx, "ping") as ping:
+                for minutes in (15, 30, 60):
+                    now[0] += timedelta(minutes=minutes)
+                    waits.recheck(self.ctx, "x")
+                    self.assertEqual(self.wait_record()["since"], rec["since"])
+                    self.assertEqual(self.item()["state"], "waiting")
+                now[0] += timedelta(hours=self.ctx.policy("x")["wait_escalate_hours"])
+                waits.recheck(self.ctx, "x")
+                waits.recheck(self.ctx, "x")
+                self.assertEqual(ping.call_count, 1)
+            self.assertEqual(push.call_count, 1)
+            self.assertEqual(self.item()["attempts"], 0)
+
+    def missing_ci_setup(self):
+        self.led.upsert_item("x", 5, pr=88)
+        self.gh.rollup = []
+        self.gh.required_checks = {"tests"}
+        self.missing_now = NOW
+        self.led.now = lambda: self.missing_now
+        self.ship()
+        self.missing_now += timedelta(minutes=11)
+
+    def test_missing_ci_behind_updates_without_fake_review(self):
+        self.missing_ci_setup()
+        self.gh.merge_state = "BEHIND"
+        def update(path, branch, base, head, authorize):
+            self.assertTrue(authorize())
+            self.assertFalse(self.led.get_kv("reviewed-pr:x#5"))
+            self.gh.head_sha = "updated"
+            return "updated", False
+        with mock.patch.object(self.gh, "update_reviewed_branch", create=True, side_effect=update) as update_mock:
+            self.ship()
+            self.assertEqual(update_mock.call_count, 1)
+        self.assertEqual(json.loads(self.led.get_kv("review:x#5"))["verdict"], "required")
+
+    def test_missing_ci_uncertain_push_does_not_repeat_and_external_head_recovers(self):
+        self.missing_ci_setup()
+        def uncertain(*args, **kwargs):
+            self.gh.head_sha = "possibly-ours"
+            raise gh_module.GHError("response lost")
+        with mock.patch.object(ship, "_push_empty_commit_for_rerun", side_effect=uncertain) as push:
+            self.ship()
+            self.assertEqual(self.wait_record()["cause"], "ci_missing")
+            for _ in range(3):
+                self.missing_now += timedelta(hours=1)
+                with mock.patch.object(self.ctx, "gh", return_value=self.gh):
+                    waits.recheck(self.ctx, "x")
+                self.ship()
+            self.assertEqual(push.call_count, 1)
+            self.gh.head_sha = "external"
+            self.missing_now += timedelta(hours=6)
+            with mock.patch.object(self.ctx, "gh", return_value=self.gh):
+                waits.recheck(self.ctx, "x")
+            self.ship()
+            self.assertEqual(push.call_count, 1)
+            self.missing_now += timedelta(minutes=11)
+            self.ship()
+            self.assertEqual(push.call_count, 2)
+
+    def test_missing_ci_permission_failure_holds_without_build_or_charge(self):
+        self.missing_ci_setup()
+        with mock.patch.object(ship, "_push_empty_commit_for_rerun", side_effect=gh_module.GHError("HTTP 403")) as push:
+            self.ship()
+            self.assertEqual(push.call_count, 1)
+        self.assertEqual(self.wait_record()["cause"], "ci_missing")
+        self.assertIsNone(self.led.lease("x", 5))
+        self.assertEqual(self.item()["attempts"], 0)
+        self.assertEqual(self.led.active_runs(), [])
+
+    def test_missing_ci_stale_identity_or_lost_lease_refuses_mutation(self):
+        self.missing_ci_setup()
+        original = self.gh.pr_view
+        for changed in ({"headRefOid": "external"}, {"baseRefName": "other"}, {"state": "CLOSED"}):
+            with self.subTest(changed=changed), mock.patch.object(ship, "_push_empty_commit_for_rerun") as push:
+                with mock.patch.object(self.gh, "pr_view", side_effect=[original(88), {**original(88), **changed}]):
+                    self.ship()
+                push.assert_not_called()
+        with mock.patch.object(ship, "_ship_lease", side_effect=[True, True, True, False]), mock.patch.object(ship, "_push_empty_commit_for_rerun") as push:
+            self.ship()
+            push.assert_not_called()
+
+    def test_missing_ci_controls_and_checks_appearing(self):
+        self.missing_ci_setup()
+        with mock.patch.object(ship, "_push_empty_commit_for_rerun") as push, mock.patch.object(ship, "_review_gate") as gate:
+            self.gh.required_checks = set()
+            self.ctx._required_checks_cache = {}
+            self.ship()
+            push.assert_not_called()
+            gate.assert_called_once()
+            self.gh.required_checks = {"tests"}
+            self.ctx._required_checks_cache = {}
+            self.gh.rollup = [{"name": "tests", "status": "IN_PROGRESS"}]
+            self.ship()
+            push.assert_not_called()
+            self.gh.rollup = None
+            self.ship()
+            push.assert_not_called()
+            self.gh.fail_view = {88}
+            self.ship()
+            push.assert_not_called()
+            self.gh.fail_view.clear()
+            self.gh.rollup = []
+            self.ctx.dry_run = True
+            self.ship()
+            push.assert_not_called()
+
+    def test_missing_ci_checks_after_recovery_resume_required_ci_gate(self):
+        self.missing_ci_setup()
+        with mock.patch.object(ship, "_push_empty_commit_for_rerun", return_value=self.gh.head_sha) as push:
+            self.ship()
+            self.gh.rollup = [{"name": "tests", "status": "IN_PROGRESS"}]
+            self.ship()
+            self.assertFalse(self.led.get_kv("ci-missing:x#5:88"))
+            self.assertEqual(self.item()["state"], "verifying")
+            self.assertEqual(self.gh.merged, [])
+            self.assertEqual(push.call_count, 1)
+
     def item(self, n=5):
         return self.led.item("x", n)
 
