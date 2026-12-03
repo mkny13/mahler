@@ -1,0 +1,52 @@
+# Splitting ship.py
+
+`mahler/ship.py` was 4,100 lines and 119 functions, the largest and most-changed file in
+the conductor. We are splitting it into single-purpose modules so a builder, often a
+small-context free model, reads less unrelated code for each edit.
+
+**This work runs by hand in interactive Opus sessions, one stage per issue and PR, never as
+a Mahler build.** ship.py decides what merges, so a slip here can merge something it
+shouldn't. File each stage's issue only when you start it, and claim it at once, so the
+backlog never holds an unclaimed stage for a builder to pick up.
+
+## Rules for every stage
+
+1. **Move code only.** Make no logic changes, renames or cleanups in a stage PR, so a
+   reviewer can check the diff by moving text around. File anything you notice as its own
+   issue.
+2. **ship.py re-exports every moved name** (`from .new_module import (...)  # noqa: F401`).
+   Callers and `ship.X` references keep working unchanged.
+3. **Moved code calls back into ship through `_ship().name(...)`**, a function-level
+   `from . import ship`. That avoids an import cycle. It also keeps the tests'
+   `patch.object(ship, "name", ...)` working: tests replace functions on the `ship`
+   module, and a moved function that called `name` directly would silently skip the
+   replacement. Before moving a section, list which ship names the tests patch
+   (`grep -rhoE 'patch\.object\(ship, .[a-z_]+' tests | sort | uniq -c`). Make sure moved
+   code reaches every one of them through `_ship()`. `start` is the big one (~78 patches).
+4. **Constants used on both sides** move to the new module and are re-exported.
+5. Run all five verify commands from CLAUDE.md, then finish with `mahler ship`.
+
+## Stages
+
+| # | Section (function range in ship.py) | New home | Status |
+|---|---|---|---|
+| 1 | Dependency and bot PRs: `_VERSION` … `_close_superseded_bot_prs` | `dependency_prs.py` | mahler#1902 |
+| 2 | CI-blocker detection: `unstick`, `_pr_fails_check` … `detect_ci_blocker` | merge into `ci_blockers.py` or a new `ship_ci_blockers.py` | — |
+| 3 | Dependency-vetting gate: `_unpack_vet_gate` … `_hold_dependency_vetting` | `vet_gate.py` | — |
+| 4 | Red CI and reruns: `_apply_run_pr_body` … `_rerun_pr_body_failure`, `_stale_red_behind_base` … `_post_fix_push_comment` | `ci_failures.py` | — |
+| 5 | Review gate, design follow-ups, review runs, stall waits, review-triggered fixes: `_review_required` … `_review_triggered_fix` (~1,500 lines) | two modules, e.g. `review_gate.py` (gate, routing, waits) and `review_fix.py` (findings, fixes, exhaustion) | — |
+| 6 | Optional, last: `_open_pr`, `_shipped` and the post-merge recorders | decide then | — |
+
+The watch-and-merge core stays in ship.py: `ship`, `_ship_project`, `_ship_item`,
+`_watch_pr`, `_merge_queued`, `_ci_pending`, `_closed_pr`, the rebuild helpers and
+`_unowned_prs`. It is the part we most want readable in one place, and the riskiest to
+move.
+
+Stages 2–4 are independent of each other. Stage 5 is the largest: move it in two PRs if
+the diff gets hard to read.
+
+## Noticed, not fixed (file separately)
+
+- `_kv_json_list` is defined twice in ship.py (once near `_pr_authors`, once near
+  `_accumulated_findings`). The two bodies are identical, so it is harmless; delete one
+  when stage 5 moves that code.
