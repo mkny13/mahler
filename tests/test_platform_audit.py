@@ -3,6 +3,7 @@
 import copy
 import json
 import os
+from pathlib import Path
 import subprocess
 import tempfile
 import unittest
@@ -786,6 +787,33 @@ class AgyCatalogAudit(unittest.TestCase):
         self.assertIn(("agy-old/v/default", "claude-opus-4-5-thinking"), flagged)
         self.assertNotIn(("agy-new", "claude-opus-5-5-medium"), flagged)
         self.assertFalse([f for f in flagged if f[0] == "agy-off"])
+
+    def test_rendered_retired_owner_pins_flagged_even_with_runtime_fallback(self):
+        from tests import test_model_availability as availability
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text('[platforms.agy-gemini]\nmodel = "gemini-3.8-flash-high"\n'
+                            '[platforms.agy-argon]\nenabled = true\nmodel = "gemini-4-argon-medium"\n')
+            cfg = config.load(path=path)
+        led = Ledger(":memory:", clock=lambda: NOW)
+        self.addCleanup(led.close)
+        from mahler import model_availability, router
+        pc = cfg["platforms"]["agy-gemini"]
+        model_availability.reject(led, "agy-gemini", pc, {"role": "build"},
+                                  {"available_models": availability.AGY_AVAILABLE})
+        for name in cfg["platforms"]:
+            for window in ("5h", "weekly"):
+                led.record_usage(name, window, 0, iso(NOW + timedelta(hours=6)))
+        self.assertEqual(router.pick(cfg, led, "build", pin="agy-gemini")[0],
+                         "agy-gemini/gemini-4-hydrogen-medium/default")
+        catalog = AGY_CATALOG + "gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n"
+        with mock.patch.object(platform_audit.platforms, "agy_exe", return_value="/bin/agy"), \
+                mock.patch.object(platform_audit, "bounded_run", return_value=_proc(catalog)):
+            body = platform_audit.build_body(cfg, led, dict(
+                config.platform_audit_policy(cfg), model_list_cli=True))
+        for name, pin in (("agy-gemini", "gemini-3.8-flash-high"),
+                          ("agy-argon", "gemini-4-argon-medium")):
+            self.assertIn(f"| `{name}` | `{pin}` | absent from", body)
 
     def test_other_account_context_skipped(self):
         cfg = self._cfg(**{"agy-work": {"enabled": True, "kind": "agy",
