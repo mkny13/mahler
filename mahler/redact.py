@@ -51,9 +51,9 @@ _TOKEN_SHAPES = (
 _REGISTERED = set()
 
 
-def register(secret):
+def register(secret, *, min_length=8):
     """Always mask this exact value (e.g. a PAT read from a file, D47)."""
-    if secret and len(secret) >= 8:
+    if secret and len(secret) >= min_length:
         _REGISTERED.add(secret)
 
 

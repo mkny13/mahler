@@ -598,3 +598,15 @@ explore_share = { build = 0.15, fix = 0.15, sort = 0.15, plan = 0.05 }
 # Unspecified groups use 1.0; this never enables paid usage.
 # [quota_groups.claude]
 # cost_weight = 1.0
+
+# Optional private Trello integration. Absent means disabled; if enabled, all
+# fields are required. Install real credentials only in ~/.mahler/config.toml.
+# [trello]
+# board_id = "BOARD_ID"
+# key = "API_KEY"
+# token = "API_TOKEN"
+# [trello.lists]
+# "In flight" = "IN_FLIGHT_LIST_ID"
+# "Stuck" = "STUCK_LIST_ID"
+# "Your move" = "YOUR_MOVE_LIST_ID"
+# "Done" = "DONE_LIST_ID"
