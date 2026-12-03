@@ -198,7 +198,7 @@ class ShipTests(unittest.TestCase):
         self.addCleanup(avail.stop)
 
     def test_missing_ci_lifecycle_is_bounded_across_restart(self):
-        self.led = Ledger(Path(self.tmp) / "lifecycle.db", clock=lambda: NOW)
+        self.led = Ledger(str(Path(self.tmp) / "lifecycle.db"), clock=lambda: NOW)
         self.addCleanup(self.led.close)
         self.ctx = scheduler.Ctx(self.cfg, self.led, dry_run=False)
         self.led.upsert_item("x", 5, state="verifying", title="missing CI", branch="mahler/5-x")
@@ -209,6 +209,7 @@ class ShipTests(unittest.TestCase):
         self.led.now = lambda: now[0]
         def recover(*args, **kwargs):
             self.gh.head_sha = "recovery-head"
+            kwargs["before_push"](self.gh.head_sha, True)
             return self.gh.head_sha
         with mock.patch.object(ship, "_push_empty_commit_for_rerun", side_effect=recover) as push:
             self.ship()
@@ -248,8 +249,9 @@ class ShipTests(unittest.TestCase):
     def test_missing_ci_behind_updates_without_fake_review(self):
         self.missing_ci_setup()
         self.gh.merge_state = "BEHIND"
-        def update(path, branch, base, head, authorize):
+        def update(path, branch, base, head, authorize, *, before_push=None):
             self.assertTrue(authorize())
+            before_push("updated", False)
             self.assertFalse(self.led.get_kv("reviewed-pr:x#5"))
             self.gh.head_sha = "updated"
             return "updated", False
@@ -262,6 +264,7 @@ class ShipTests(unittest.TestCase):
         self.missing_ci_setup()
         def uncertain(*args, **kwargs):
             self.gh.head_sha = "possibly-ours"
+            kwargs["before_push"](self.gh.head_sha, True)
             raise gh_module.GHError("response lost")
         with mock.patch.object(ship, "_push_empty_commit_for_rerun", side_effect=uncertain) as push:
             self.ship()
@@ -281,6 +284,35 @@ class ShipTests(unittest.TestCase):
             self.missing_now += timedelta(minutes=11)
             self.ship()
             self.assertEqual(push.call_count, 2)
+
+    def test_missing_ci_reserved_candidate_survives_lost_response_and_restart(self):
+        self.missing_ci_setup()
+        def crash(*args, **kwargs):
+            kwargs["before_push"]("candidate", True)
+            raise gh_module.GHError("response lost before remote observation")
+        with mock.patch.object(ship, "_push_empty_commit_for_rerun", side_effect=crash) as push:
+            self.ship()
+            since = self.wait_record()["since"]
+            for head in ("abc123", "candidate", "candidate"):
+                self.gh.head_sha = head
+                self.missing_now += timedelta(hours=2)
+                self.ctx = scheduler.Ctx(self.cfg, self.led, dry_run=False)
+                with mock.patch.object(self.ctx, "gh", return_value=self.gh):
+                    waits.recheck(self.ctx, "x")
+                self.ship()
+                self.assertEqual(self.item()["state"], "waiting")
+                self.assertEqual(self.wait_record()["since"], since)
+            self.assertEqual(push.call_count, 1)
+
+    def test_missing_ci_empty_commit_checks_authorization_at_push(self):
+        remote = mock.Mock()
+        remote._git.side_effect = ["", "head", "tree", "candidate"]
+        prepared = mock.Mock()
+        with self.assertRaisesRegex(gh_module.GHError, "lease changed"):
+            ship._push_empty_commit_for_rerun(remote, "/unused", "topic", "head",
+                                             authorize=lambda: False, before_push=prepared)
+        prepared.assert_called_once_with("candidate", True)
+        remote.push_branch.assert_not_called()
 
     def test_missing_ci_permission_failure_holds_without_build_or_charge(self):
         self.missing_ci_setup()
