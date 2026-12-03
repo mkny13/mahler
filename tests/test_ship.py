@@ -1264,6 +1264,31 @@ class ShipTests(unittest.TestCase):
         self.assertEqual(self.gh.merged, [88])
         self.assertEqual(self.gh.view_body, "Refs #5")
 
+    def test_goal_target_distinct_from_tracked_issue_preserves_other_text(self):
+        self.led.upsert_item("x", 5, pr=88, labels='["type:feature"]')
+        self.led.upsert_item("x", 10, state="parent")
+        self.gh.view_body = ("Fixes #5\nFixes #10\nfixes #10\n"
+                             "`Fixes #10`\n> Fixes #10\n<!-- Fixes #10 -->")
+        parent_body = "## Children\n- #11: open work"
+        with mock.patch.object(self.gh, "issue_body", return_value=parent_body), \
+                mock.patch.object(self.gh, "sub_issues", return_value=[], create=True):
+            self.ship()
+        self.assertEqual(self.gh.view_body, ("Fixes #5\nRefs #10\nRefs #10\n"
+                                             "`Fixes #10`\n> Fixes #10\n<!-- Fixes #10 -->"))
+        self.assertEqual(self.gh.merged, [88])
+        self.assertEqual(self.gh.closed, 5)
+        self.assertEqual(self.item(10)["state"], "parent")
+
+    def test_goal_child_lookup_failure_blocks_merge(self):
+        self.led.upsert_item("x", 5, pr=88, labels='["type:goal"]')
+        self.gh.view_body = "Fixes #5"
+        with mock.patch.object(self.gh, "sub_issues", side_effect=gh_module.GHError("offline"),
+                               create=True):
+            self.ship()
+        self.assertEqual(self.gh.merged, [])
+        self.assertTrue(any("parent protection failed" in line and "offline" in line
+                            for line in self.ctx.lines))
+
     def test_nonparent_and_finished_parent_prs_are_unchanged(self):
         for labels, children in (('["type:feature"]', [6]), ('["type:goal"]', [])):
             with self.subTest(labels=labels):

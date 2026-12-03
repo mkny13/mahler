@@ -584,10 +584,12 @@ def _close_superseded_bot_prs(ctx, project):
             ctx.say(f"{project}: closing bot PR #{bot} failed — {exc}")
 
 
-def _fixes_issue(body):
-    body = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
+def _fixes_matches(body):
+    body = re.sub(r"<!--.*?-->", lambda m: re.sub(r"[^\n]", " ", m.group()),
+                  body, flags=re.DOTALL)
     fenced = None
-    for line in body.splitlines():
+    offset = 0
+    for line in body.splitlines(keepends=True):
         fence = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
         if fence:
             token = fence.group(1)
@@ -595,14 +597,60 @@ def _fixes_issue(body):
                 fenced = token
             elif token[0] == fenced[0] and len(token) >= len(fenced):
                 fenced = None
-            continue
-        if fenced or line.lstrip().startswith(">") or line.startswith(("    ", "\t")):
-            continue
-        line = re.sub(r"(`+).*?\1", "", line)
-        match = re.search(r"(?i)\bfixes[ \t]+#([1-9]\d*)\b", line)
-        if match:
-            return int(match.group(1))
-    return None
+        elif not fenced and not line.lstrip().startswith(">") and not line.startswith(("    ", "\t")):
+            masked = re.sub(r"(`+).*?\1", lambda m: " " * len(m.group()), line)
+            for match in re.finditer(r"(?i)\bfixes[ \t]+#([1-9]\d*)\b", masked):
+                yield offset + match.start(), offset + match.end(), int(match.group(1))
+        offset += len(line)
+
+
+def _fixes_issue(body):
+    return next((number for _, _, number in _fixes_matches(body)), None)
+
+
+def _protect_parent_targets(ctx, project, item, pr, gh, view):
+    """Keep a goal with open children from being closed by this shipment."""
+    from .sync import _parent_children
+
+    body = view.get("body") or ""
+    matches = list(_fixes_matches(body))
+    protected = set()
+    try:
+        for number in {number for _, _, number in matches}:
+            target = ctx.led.item(project, number)
+            if not target or not (target["state"] == "parent" or
+                                  set(json.loads(target["labels"] or "[]")) &
+                                  {"type:goal", "mahler:parent"}):
+                continue
+            children = _parent_children(gh.issue_body(number), ctx.policy(project)["repo"])
+            children.update(gh.sub_issues(number))
+            children.update(it["number"] for it in ctx.led.items(project) if it["parent"] == number)
+            children.discard(number)
+            for child in sorted(children):
+                state = gh.issue_state(child)
+                if state not in {"OPEN", "CLOSED"}:
+                    raise GHError(f"unknown state for child #{child}")
+                if state == "OPEN":
+                    protected.add(number)
+                    break
+        if not protected:
+            return True
+        if item["number"] in protected:
+            ctx.led.set_kv(f"parent-ship:{project}#{item['number']}", str(pr))
+        updated = body
+        for start, end, number in reversed(matches):
+            if number in protected:
+                updated = updated[:start] + "Refs" + updated[start + 5:end] + updated[end:]
+        gh.pr_edit_body(pr, updated)
+        if (gh.pr_view(pr).get("body") or "") != updated:
+            raise GHError("PR body edit could not be confirmed")
+        ctx.say(f"{project}#{item['number']}: PR #{pr} — preserved parent issue "
+                + ", ".join(f"#{number}" for number in sorted(protected)))
+        return True
+    except (GHError, ValueError, TypeError, KeyError) as exc:
+        ctx.say(f"{project}#{item['number']}: PR #{pr} — parent protection failed; "
+                f"merge held: {exc}")
+        return False
 
 
 def _adopt_labelled_pr(ctx, project, gh, pr):
@@ -1585,6 +1633,8 @@ def _merge_queued(ctx, project, item, pr, view, required=None):
                 _rebuild_on_base(ctx, project, item, pr, fresh["baseRefName"], stale=True)
             return
         if not _vet_pr_dependencies(ctx, project, item, pr, gh, fresh):
+            return
+        if not _protect_parent_targets(ctx, project, item, pr, gh, fresh):
             return
         if not _ship_lease(ctx, project, item):
             return
@@ -4011,7 +4061,8 @@ def _shipped(ctx, project, n, pr, item, view, merged=True):
     except GHError as e:
         ctx.say(f"{project}#{n}: couldn't post the shipped comment — {e}")
     ctx.ping(f"Shipped — {project} #{n}", item["title"], project, n, tags="rocket")
-    led.set_state(project, n, "shipped", f"shipped via PR #{pr}")
+    parent = led.get_kv(f"parent-ship:{project}#{n}") == str(pr)
+    led.set_state(project, n, "parent" if parent else "shipped", f"shipped via PR #{pr}")
     led.set_kv(f"rebuild-context:{project}#{n}", "")
     ci_blockers.active(led, project)
     maintenance = config.maintenance_policy(ctx.cfg, project)
@@ -4029,7 +4080,8 @@ def _shipped(ctx, project, n, pr, item, view, merged=True):
     led.release(project, n, holder=CONDUCTOR)
     from . import post_merge
     post_merge.register(ctx, project, n, view)
-    mirror_shipped(ctx, project, led.item(project, n))
+    if not parent:
+        mirror_shipped(ctx, project, led.item(project, n))
 
 
 def mirror_shipped(ctx, project, item):
