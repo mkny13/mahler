@@ -1632,7 +1632,7 @@ def _missing_ci(ctx, project, item, pr, view, required):
                     rec.update(reconciled=True, outcome="recovery push confirmed after uncertain response")
             except (GHError, ValueError):
                 pass
-            rec["failed"] = True
+            rec["failed"] = not rec.get("reconciled", False)
         led.set_kv(key, json.dumps(rec))
     if not rec.get("failed") and led.now() - parse(rec["requested_at"]) < MISSING_CI_GRACE:
         return True
