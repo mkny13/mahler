@@ -625,7 +625,6 @@ class PlatformVariantTests(unittest.TestCase):
             "claude-opus/claude-opus-5-5/high",
             "agy-claude/claude-opus-5-5-medium/default",
             "agy-claude/claude-sonnet-5-5-medium/default",
-            "agy-gemini/gemini-3.8-flash-high/default",
             "agy-gemini/gemini-4-hydrogen-medium/default",
             "agy-gemini/gemini-4-hydrogen-high/default",
             "agy-gemini/gemini-4-neon-medium/default",
@@ -634,8 +633,6 @@ class PlatformVariantTests(unittest.TestCase):
             "agy-gemini/gemini-4-carbon-medium/default",
             "agy-gemini/gemini-4-carbon-high/default",
             "agy-gemini/gemini-pro-orchestrator/default",
-            "agy-argon/gemini-4-argon-medium/default",
-            "agy-argon/gemini-4-argon-high/default",
             "codex-low/gpt-5.6-luna/default", "codex-low/gpt-6-luna/low",
             "codex-low/gpt-6-luna/medium", "codex-low/gpt-6-luna/high",
             "codex/gpt-5.6-terra/default", "codex/gpt-6-luna/high",
@@ -734,23 +731,25 @@ class BuiltInVariantCandidatesTests(unittest.TestCase):
             "claude-opus-5-5", "claude-opus-5-5@medium",
             "claude-opus-5-5@high"])
         self.assertEqual(platforms["agy-gemini"]["variants"], [
-            "gemini-3.8-flash-high", "gemini-4-hydrogen-medium",
+            "gemini-4-hydrogen-medium",
             "gemini-4-hydrogen-high", "gemini-4-neon-medium",
             "gemini-4-neon-high", "gemini-pro-orchestrator-neon",
             "gemini-4-carbon-medium", "gemini-4-carbon-high",
             "gemini-pro-orchestrator"])
         self.assertEqual(platforms["agy-claude"]["variants"], [
             "claude-opus-5-5-medium", "claude-sonnet-5-5-medium"])
-        self.assertEqual(platforms["agy-argon"]["variants"], [
-            "gemini-4-argon-medium", "gemini-4-argon-high"])
+        self.assertFalse(platforms["agy-argon"]["enabled"])
+        self.assertFalse(platforms["agy-argon"].get("variants"))
+        self.assertFalse(platforms["agy-argon"].get("model"))
+        self.assertEqual(platforms["agy-gemini"]["model"], "gemini-4-hydrogen-medium")
 
     def test_default_route_order_is_unchanged_by_variants(self):
         cfg = config.resolve_platforms(copy.deepcopy(config.DEFAULTS))
         self.assertEqual(router.candidates(cfg, "build"), [
-            "agy-claude", "agy-gemini", "agy-argon", "cline-free", "copilot",
+            "agy-claude", "agy-gemini", "cline-free", "copilot",
             "copilot-high", "kilo", "claude-opus", "claude"])
         self.assertEqual(router.candidates(cfg, "sort"),
-                         ["claude", "agy-gemini", "agy-argon", "agy-claude"])
+                         ["claude", "agy-gemini", "agy-claude"])
         self.assertEqual(router.candidates(cfg, "plan"), ["claude-opus"])
 
 
@@ -759,19 +758,25 @@ class AntigravityCatalogTests(unittest.TestCase):
 
     # `agy models`, 2026-11-29, minus models no slot uses.
     CATALOG = {
-        "gemini-3.8-flash-high", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high",
+        "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high",
         "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-pro-orchestrator-neon",
         "gemini-4-carbon-medium", "gemini-4-carbon-high", "gemini-pro-orchestrator",
-        "gemini-4-argon-medium", "gemini-4-argon-high",
         "claude-opus-5-5-medium", "claude-sonnet-5-5-medium",
     }
 
     def expanded(self):
         return config.resolve_platforms(copy.deepcopy(config.DEFAULTS))["platforms"]
 
+    def test_example_describes_current_gemini_candidates_without_retired_flash(self):
+        example = (Path(__file__).resolve().parents[1] / "config.example.toml").read_text()
+        candidates = example.split("# agy-gemini:", 1)[1].split("# agy-argon", 1)[0]
+        self.assertNotIn("Flash", candidates)
+        for model_family in ("Hydrogen", "Neon", "Carbon", "Orchestrator"):
+            self.assertIn(model_family, candidates)
+
     def test_every_agy_pin_and_variant_is_a_catalog_id_without_effort(self):
         for name, pconf in self.expanded().items():
-            if pconf.get("kind") != "agy":
+            if pconf.get("kind") != "agy" or not pconf.get("enabled"):
                 continue
             with self.subTest(platform=name):
                 self.assertIn(pconf["model"], self.CATALOG)
@@ -801,8 +806,8 @@ class AntigravityCatalogTests(unittest.TestCase):
         self.assertEqual(argon["pool"], "Gemini Models")
         self.assertEqual(argon["windows"], ["5h", "weekly"])
         self.assertEqual(argon["quota_group"], "agy-gemini")
-        self.assertEqual(plats["agy-argon/gemini-4-argon-high/default"]["quota_group"],
-                         "agy-gemini")
+        self.assertFalse(argon["enabled"])
+        self.assertFalse(any(pc.get("slot") == "agy-argon" for pc in plats.values()))
         for line, pct in (("soft", 85), ("hard", 90)):
             self.assertEqual(argon[line], {"5h": pct, "weekly": pct})
             self.assertEqual(argon[line], plats["agy-gemini"][line])

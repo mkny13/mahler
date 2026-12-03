@@ -2454,6 +2454,36 @@ class RunTests(unittest.TestCase):
         with mock.patch.object(self.led, "now", return_value=NOW + timedelta(hours=1)):
             self.assertEqual(router.pick(self.cfg, self.led, "build", size="s")[0], b)
 
+    def test_agy_base_rejection_recovers_at_launch_without_spending_attempt(self):
+        from tests.test_model_availability import AGY_ERROR
+        from mahler import platforms
+        base = "agy-gemini"
+        self.cfg["platforms"][base]["model"] = "gemini-3.8-flash-high"
+        config.expand_variants(self.cfg)
+        self.cfg["routing"]["build"] = [base]
+        self.run.update(platform=base, configured_model="gemini-3.8-flash-high")
+        self.led.update_run(self.run_id, platform=base, configured_model="gemini-3.8-flash-high")
+        for name in self.cfg["platforms"]:
+            for window in ("5h", "weekly"):
+                self.led.record_usage(name, window, 0, iso(NOW + timedelta(hours=6)))
+        Path(self.log).write_text(AGY_ERROR)
+        self.write_exit(1)
+        with mock.patch.object(self.ctx, "ping") as ping:
+            self.finalize()
+        item = self.led.item("x", 5)
+        self.assertEqual((item["state"], item["attempts"]), ("ready", 0))
+        self.assertEqual(self.led.run(self.run_id)["stop_reason"], "model_unavailable")
+        selected, _ = router.pick_for_project(self.cfg, self.led, self.ctx.policy("x"), "build")
+        self.assertEqual(selected, base + "/gemini-4-hydrogen-medium/default")
+        # Exercise the real launch adapter up to its mocked environment boundary.
+        with mock.patch.object(platforms, "argv_for", wraps=platforms.argv_for) as argv, \
+                mock.patch.object(runner, "run_env", side_effect=RuntimeError("launch boundary")):
+            with self.assertRaisesRegex(RuntimeError, "launch boundary"):
+                runner.launch(self.ctx, "x", item, "build", selected, self.run_id, 1,
+                              "prompt", {"worktree": self.tmp, "run_dir": self.tmp})
+        self.assertEqual(argv.call_args.args[0]["model"], "gemini-4-hydrogen-medium")
+        self.assertIn("gemini-4-hydrogen-medium", ping.call_args.args[1])
+
     def test_variant_model_rejection_does_not_hold_sibling(self):
         a, b = self.kilo_variants()
         with open(self.log, "w") as fh:

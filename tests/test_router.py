@@ -95,7 +95,8 @@ class ReviewSoftFallbackTests(unittest.TestCase):
                 chosen, _ = router.pick_for_project(
                     cfg, led, pol, 'fix', size='m', allow_soft_quota=True)
                 self.assertIsNone(chosen)
-            with mock.patch('mahler.model_availability.blocked', return_value=True):
+            with mock.patch('mahler.model_availability.blocked',
+                            return_value={'available_models': 'unavailable'}):
                 chosen, _ = router.pick_for_project(
                     cfg, led, pol, 'fix', size='m', allow_soft_quota=True)
                 self.assertIsNone(chosen)
@@ -338,7 +339,13 @@ class ArgonSharedPoolTests(unittest.TestCase):
 
     def setUp(self):
         self.now = datetime(2026, 11, 23, 14, 30, tzinfo=timezone.utc)
-        self.cfg = config.resolve_platforms(copy.deepcopy(config.DEFAULTS))
+        self.cfg = copy.deepcopy(config.DEFAULTS)
+        # Explicit legacy owner overrides still share the Gemini pool; shipped
+        # defaults now retain only a disabled compatibility definition (#1872).
+        self.cfg['platforms']['agy-argon'].update(
+            enabled=True, model='gemini-4-argon-medium',
+            variants=['gemini-4-argon-medium', 'gemini-4-argon-high'])
+        config.resolve_platforms(self.cfg)
         self.led = Ledger(':memory:', clock=lambda: self.now)
         self.addCleanup(self.led.close)
 
