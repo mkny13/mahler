@@ -102,7 +102,7 @@ def probe_pending(led, name):
 
 # Exact known display/ID pairs, not a general display-name slug generator.
 _AGY_DISPLAY = {
-    f"Gemini 4 {family}": {effort.title(): f"gemini-4-{family.lower()}-{effort}"
+    f"Gemini 4 {family}": {("XHigh" if effort == "xhigh" else effort.title()): f"gemini-4-{family.lower()}-{effort}"
                           for effort in efforts}
     for family, efforts in (
         ("Hydrogen", ("low", "medium", "high", "xhigh")),
@@ -133,6 +133,9 @@ def advertised_agy_models(text):
         if len(set(efforts)) != len(efforts):
             return set()
         mapping = _AGY_DISPLAY.get(family, {})
+        allowed = set(mapping) | ({"Argon"} if family == "Orchestrator" else set())
+        if mapping and not set(efforts) <= allowed:
+            return set()
         models.update(mapping[e] for e in efforts if e in mapping)
     return models
 

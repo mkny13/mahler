@@ -244,3 +244,24 @@ class AgyBaseRecoveryTests(unittest.TestCase):
         for _ in range(3):
             self.assertIsNone(router.pick(self.cfg, self.led, 'build')[0])
         self.assertTrue(models.blocked(self.led, self.base, self.pc))
+
+    def test_missing_or_malformed_advertisement_stays_blocked_and_notifies_once(self):
+        for text in ("unavailable", "Gemini 4 Hydrogen (Medium), broken"):
+            with self.subTest(text=text):
+                led = Ledger(":memory:", clock=lambda: NOW)
+                self.addCleanup(led.close)
+                ctx = SimpleNamespace(cfg=self.cfg, led=led, ping=mock.Mock())
+                for _ in range(3):
+                    finalize._hold_model_unavailable(ctx, self.run, {"available_models": text})
+                    self.assertIsNone(router.pick(self.cfg, led, 'build')[0])
+                ctx.ping.assert_called_once()
+                self.assertIn("No advertised configured fallback", ctx.ping.call_args.args[1])
+                self.assertIn("platforms.agy-gemini.model", ctx.ping.call_args.args[1])
+
+    def test_rejected_sibling_is_not_selected_again(self):
+        pc = self.cfg['platforms'][self.fallback]
+        models.reject(self.led, self.fallback, pc, {'role': 'build'}, {})
+        self.assertEqual(router.pick(self.cfg, self.led, 'build')[0],
+                         self.base + '/gemini-4-hydrogen-high/default')
+        self.pc['model'] = pc['model']
+        self.assertTrue(models.blocked(self.led, self.base, self.pc))

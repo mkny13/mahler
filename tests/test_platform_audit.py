@@ -3,6 +3,7 @@
 import copy
 import json
 import os
+from pathlib import Path
 import subprocess
 import tempfile
 import unittest
@@ -810,9 +811,9 @@ class AgyCatalogAudit(unittest.TestCase):
                 mock.patch.object(platform_audit, "bounded_run", return_value=_proc(catalog)):
             body = platform_audit.build_body(cfg, led, dict(
                 config.platform_audit_policy(cfg), model_list_cli=True))
-        for pin in ("gemini-3.8-flash-high", "gemini-4-argon-medium"):
-            self.assertIn(pin, body)
-        self.assertIn("absent from", body)
+        for name, pin in (("agy-gemini", "gemini-3.8-flash-high"),
+                          ("agy-argon", "gemini-4-argon-medium")):
+            self.assertIn(f"| `{name}` | `{pin}` | absent from", body)
 
     def test_other_account_context_skipped(self):
         cfg = self._cfg(**{"agy-work": {"enabled": True, "kind": "agy",

@@ -910,15 +910,6 @@ def diagnose(cfg, led, pol, role, pin=None, busy=(), size=None, burst_lines=None
         for account in accts:
             route.update(candidates(cfg, role, account=account))
     peak_active, _ = peak_state(cfg, led)
-    # Recovery stays inside the original base slot and configured variant order.
-    recovery = {}
-    expanded = []
-    for name in cand:
-        expanded.append(name)
-        for sibling in model_availability.recovery_candidates(cfg, led, name, role):
-            recovery[sibling] = name
-            expanded.append(sibling)
-    cand = list(dict.fromkeys(expanded))
     excluded_slots = {platform_slot(cfg, name) for name in exclude}
     from . import platforms
     out = {}
