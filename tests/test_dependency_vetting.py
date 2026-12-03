@@ -626,6 +626,51 @@ class PnpmTests(unittest.TestCase):
         self.assertIsNone(result.reason)
         self.assertIsNone(result.eligible_at)
 
+    def test_retained_or_ambiguous_base_versions_cannot_supply_fix(self):
+        published = datetime(2026, 11, 29, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 3, tzinfo=timezone.utc)
+
+        def opener(request, timeout):
+            if request.full_url == "https://registry.npmjs.org/cross-spawn":
+                metadata = {"_npmUser": {"name": "Publisher"},
+                            "repository": {"url": "https://example.test/source"}}
+                return Response({
+                    "versions": {v: metadata for v in ("6.0.0", "7.0.6", "7.1.2", "8.0.0")},
+                    "time": {v: published.isoformat() for v in ("6.0.0", "7.0.6", "7.1.2", "8.0.0")},
+                })
+            self.assertEqual(request.full_url, "https://api.osv.dev/v1/query")
+            version = json.loads(request.data)["version"]
+            return Response({"vulns": ([{"id": "GHSA-unrelated-still-present",
+                                        "database_specific": {"severity": "CRITICAL"}}]
+                                       if (version == "6.0.0" or
+                                           (case == "ambiguous_added" and version == "7.0.6"))
+                                       else [])})
+
+        for schema in ("6.0", "9.0"):
+            for case in ("retained", "ambiguous_removed", "ambiguous_added", "addition"):
+                with self.subTest(schema=schema, case=case):
+                    before = pnpm_transitive_files("7.0.6", schema=schema)
+                    after = pnpm_transitive_files("7.1.2", schema=schema)
+                    if case == "ambiguous_removed":
+                        after["pnpm-lock.yaml"] = after["pnpm-lock.yaml"].replace(
+                            "cross-spawn@6.0.0", "cross-spawn@8.0.0")
+                    if case in ("ambiguous_added", "addition"):
+                        version = "8.0.0" if case == "ambiguous_added" else "7.0.6"
+                        prefix = "/" if schema == "6.0" else ""
+                        after["pnpm-lock.yaml"] = after["pnpm-lock.yaml"].replace(
+                            "packages:\n", f"packages:\n  {prefix}cross-spawn@{version}:\n"
+                            "    resolution: {integrity: sha512-test}\n", 1)
+                        if schema == "9.0":
+                            after["pnpm-lock.yaml"] = after["pnpm-lock.yaml"].replace(
+                                "snapshots:\n", f"snapshots:\n  cross-spawn@{version}: {{}}\n", 1)
+                    result = vetting.vet(before, after, now=now, opener=opener)
+                    finding = next(f for f in result.findings if f.dependency.version == "7.1.2")
+                    self.assertTrue(finding.blocked)
+                    self.assertTrue(finding.recent)
+                    self.assertNotIn("advisory-fix window", finding.note)
+                    self.assertEqual(finding.eligible_at, (published + timedelta(days=14)).isoformat())
+                    self.assertIn("published less than 14 days ago: cross-spawn", result.reason)
+
     def test_transitive_bump_has_bounded_age_wait(self):
         def opener(request, timeout):
             if request.full_url == "https://registry.npmjs.org/cross-spawn":
