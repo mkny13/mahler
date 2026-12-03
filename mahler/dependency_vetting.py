@@ -1070,8 +1070,9 @@ def changed_dependencies(before, after):
                     base_dependencies = []
                 for dep in project_changes:
                     candidates = [base for base in base_dependencies
-                                  if (base.ecosystem, _canonical(base.name)) ==
-                                  (dep.ecosystem, _canonical(dep.name)) and base.version]
+                                  if base.ecosystem == dep.ecosystem and base.version
+                                  and ((_canonical(base.name) == _canonical(dep.name))
+                                       if dep.ecosystem == "pypi" else base.name == dep.name)]
                     identities = {(base.version, base.revision) for base in candidates}
                     base = candidates[0] if len(identities) == 1 else None
                     changed.append(replace(dep, base=base))
