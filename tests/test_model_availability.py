@@ -166,3 +166,81 @@ class ModelAvailabilityTests(unittest.TestCase):
             expected = "replacement-high" if "replacement-high" in text else "GPT-OSS 120B"
             self.assertIn("model", log["model_diagnostic"].lower())
             self.assertIn(expected, log["available_models"])
+
+
+AGY_AVAILABLE = ('Gemini 4 Neon (High/XHigh/Medium/Low), '
+                 'Gemini 4 Carbon (Medium/High/Low), '
+                 'Gemini 4 Hydrogen (High/XHigh/Medium/Low), '
+                 'Orchestrator (Neon/Carbon/Argon), Claude Opus 5.5 (…)')
+AGY_ERROR = ('error: invalid model selection (--model "gemini-3.8-flash-high" '
+             '--effort ""): model gemini-3.8-flash-high is not recognized … '
+             'Available models: ' + AGY_AVAILABLE)
+
+
+class AgyBaseRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = str(Path(self.tmp.name) / 'ledger.db')
+        self.led = Ledger(self.path, clock=lambda: NOW)
+        self.addCleanup(lambda: self.led.close())
+        self.cfg = copy.deepcopy(config.DEFAULTS)
+        self.base = 'agy-gemini'
+        self.cfg['platforms'][self.base]['model'] = 'gemini-3.8-flash-high'
+        self.cfg['platforms'][self.base]['variants'].append('gemini-3.8-flash-high')
+        config.expand_variants(self.cfg)
+        self.cfg['routing']['build'] = [self.base]
+        self.fallback = self.base + '/gemini-4-hydrogen-medium/default'
+        self.pc = self.cfg['platforms'][self.base]
+        self.ctx = SimpleNamespace(cfg=self.cfg, led=self.led, ping=mock.Mock())
+        self.run = dict(id=7, platform=self.base, project='x', number=1,
+                        role='build', configured_model=self.pc['model'])
+        for name in self.cfg['platforms']:
+            for window in ('5h', 'weekly'):
+                self.led.record_usage(name, window, 0, iso(NOW + timedelta(hours=6)))
+        path = Path(self.tmp.name) / 'agent.log'
+        path.write_text(AGY_ERROR)
+        self.log = platforms.read_log(path, 'agy')
+        finalize._hold_model_unavailable(self.ctx, self.run, self.log)
+
+    def test_base_pin_recovery_survives_restart_and_preserves_rejection(self):
+        for reopen in (False, True):
+            if reopen:
+                self.led.close()
+                self.led = Ledger(self.path, clock=lambda: NOW)
+                self.ctx.led = self.led
+            for pin in (None, self.base):
+                chosen, _ = router.pick(self.cfg, self.led, 'build', pin=pin)
+                self.assertEqual(chosen, self.fallback)
+                argv = platforms.argv_for(self.cfg['platforms'][chosen], 'prompt', '/tmp', 'build', 60)
+                self.assertEqual(argv[argv.index('--model') + 1], 'gemini-4-hydrogen-medium')
+            self.assertTrue(models.blocked(self.led, self.base, self.pc))
+            self.assertEqual(self.pc['model'], 'gemini-3.8-flash-high')
+            finalize._hold_model_unavailable(self.ctx, self.run, self.log)
+        self.ctx.ping.assert_called_once()
+        message = self.ctx.ping.call_args.args[1]
+        for expected in ('gemini-3.8-flash-high', 'gemini-4-hydrogen-medium', 'platforms.agy-gemini.model'):
+            self.assertIn(expected, message)
+
+    def test_display_mapping_is_finite_and_malformed_evidence_fails_closed(self):
+        self.assertIn('gemini-4-hydrogen-medium', models.advertised_agy_models(AGY_AVAILABLE))
+        self.assertIn('gemini-pro-orchestrator', models.advertised_agy_models(AGY_AVAILABLE))
+        for text in ('', 'unavailable', 'Gemini 4 Hydrogen (Medium',
+                     'Gemini 4 Hydrogen (Medium), garbage',
+                     'Gemini 4 Hydrogen (Medium), Gemini 4 Hydrogen (High)',
+                     'Gemini 99 Surprise (Medium)', 'x' * 4097):
+            with self.subTest(text=text[:80]):
+                self.assertFalse(models.advertised_agy_models(text))
+
+    def test_strict_pin_and_rejected_synthetic_duplicate(self):
+        duplicate = self.base + '/gemini-3.8-flash-high/default'
+        self.assertTrue(models.blocked(self.led, duplicate, self.cfg['platforms'][duplicate]))
+        self.assertIsNone(router.pick(self.cfg, self.led, 'build', pin=duplicate)[0])
+
+    def test_no_eligible_advertised_sibling_stays_blocked(self):
+        for pc in self.cfg['platforms'].values():
+            if pc.get('slot') == self.base:
+                pc['enabled'] = False
+        for _ in range(3):
+            self.assertIsNone(router.pick(self.cfg, self.led, 'build')[0])
+        self.assertTrue(models.blocked(self.led, self.base, self.pc))

@@ -279,14 +279,14 @@ DEFAULTS = {
     "routing": {
         # sorting is light: when Claude is over its reserve, spend Gemini, and
         # keep Antigravity's scarcer Claude/Opus pool for building
-        "sort": ["claude", "agy-gemini", "agy-argon", "agy-claude"],
+        "sort": ["claude", "agy-gemini", "agy-claude"],
         # planning is a separate route (DESIGN D21): goals, audits, and size:l
         # items are planned by Opus only; when Opus is over its line, they wait
         "plan": ["claude-opus"],
         # copilot-high sits right after copilot: min_size: "l" gates it to
         # size:l items only (mahler#192), so it never changes routing for
         # normal-size items.
-        "build": ["agy-claude", "agy-gemini", "agy-argon", "cline-free", "copilot",
+        "build": ["agy-claude", "agy-gemini", "cline-free", "copilot",
                   "copilot-high", "kilo", "claude-opus", "claude"],
     },
     "platforms": {
@@ -344,7 +344,7 @@ DEFAULTS = {
         },
         "agy-gemini": {
             "enabled": True, "kind": "agy", "pool": "Gemini Models",
-            "model": "gemini-3.8-flash-high",
+            "model": "gemini-4-hydrogen-medium",
             "max_size": "m", "tier": 3,
             "soft": {"5h": 85, "weekly": 85},
             "hard": {"5h": 90, "weekly": 90},
@@ -352,7 +352,7 @@ DEFAULTS = {
             # Incumbent first. Hydrogen is Google's Flash successor; Neon,
             # Carbon, and their Orchestrators are stronger, costlier
             # escalation candidates (D33).
-            "variants": ["gemini-3.8-flash-high", "gemini-4-hydrogen-medium",
+            "variants": ["gemini-4-hydrogen-medium",
                          "gemini-4-hydrogen-high", "gemini-4-neon-medium",
                          "gemini-4-neon-high", "gemini-pro-orchestrator-neon",
                          "gemini-4-carbon-medium", "gemini-4-carbon-high",
@@ -362,18 +362,17 @@ DEFAULTS = {
                               "gemini-4-carbon-medium": 3, "gemini-4-carbon-high": 3,
                               "gemini-pro-orchestrator": 3},
         },
-        # agy 1.5.18 folded Argon into Gemini Models. Keep the slot for
-        # existing configs, sharing Gemini quota and its concurrent run limit.
+        # Retired IDs: disabled compatibility slot for existing route references.
+        # Do not guess the canonical ID or price of Orchestrator (Argon).
         "agy-argon": {
-            "enabled": True, "kind": "agy", "pool": "Gemini Models",
+            "enabled": False,
+            "disabled_reason": "retired Argon models; configure an advertised model explicitly", "kind": "agy", "pool": "Gemini Models",
             "quota_group": "agy-gemini",
-            "model": "gemini-4-argon-medium",
             "max_size": "m", "tier": 2,
             "windows": ["5h", "weekly"],
             "soft": {"5h": 85, "weekly": 85},
             "hard": {"5h": 90, "weekly": 90},
             "stale_minutes": 5,
-            "variants": ["gemini-4-argon-medium", "gemini-4-argon-high"],
         },
     },
     "projects": {},

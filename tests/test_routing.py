@@ -1427,3 +1427,61 @@ class DiagnoseParityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AgyRecoveryEligibilityTests(unittest.TestCase):
+    def setUp(self):
+        from tests import test_model_availability as availability
+        availability.AgyBaseRecoveryTests.setUp(self)
+        # Leave one configured fallback so every negative case proves exclusion.
+        for name, pc in self.cfg['platforms'].items():
+            if pc.get('slot') == self.base and name != self.fallback:
+                pc['enabled'] = False
+
+    def pick(self, **kw):
+        return router.pick(self.cfg, self.led, 'build', **kw)[0]
+
+    def test_base_route_recovery_preserves_configured_order(self):
+        self.assertEqual(self.pick(), self.fallback)
+
+    def test_exhausted_quota(self):
+        self.led.record_usage(self.base, 'weekly', 100, iso(NOW + timedelta(hours=6)))
+        self.assertIsNone(self.pick())
+
+    def test_busy_shared_slot(self):
+        for busy in ({self.base}, {self.fallback}, {'agy-argon'}):
+            with self.subTest(busy=busy):
+                self.assertIsNone(self.pick(busy=busy))
+
+    def test_disabled_sibling(self):
+        self.cfg['platforms'][self.fallback]['enabled'] = False
+        self.assertIsNone(self.pick())
+
+    def test_incompatible_size(self):
+        self.assertIsNone(self.pick(size='l'))
+
+    def test_incompatible_tier(self):
+        self.cfg['platforms'][self.fallback]['tier'] = 1
+        self.assertIsNone(self.pick(min_tier=3))
+
+    def test_different_account_cannot_supply_fallback(self):
+        self.cfg['platforms'][self.fallback]['account'] = 'work'
+        self.assertIsNone(self.pick())
+
+    def test_different_pool_or_quota_group_cannot_supply_fallback(self):
+        pc = self.cfg['platforms'][self.fallback]
+        for key in ('pool', 'quota_group'):
+            old = pc[key]
+            pc[key] = 'other'
+            self.assertIsNone(self.pick())
+            pc[key] = old
+
+    def test_independent_review_exclusion(self):
+        self.assertIsNone(router.pick(self.cfg, self.led, 'review', pin=self.base,
+                                     exclude={self.fallback})[0])
+
+    def test_unrelated_holds_remain_effective(self):
+        self.led.record_usage(self.base, 'hold', 100, iso(self.led.now() + timedelta(hours=1)))
+        self.led.set_kv('hold_reason:' + self.base, 'silent')
+        self.assertIsNone(self.pick())
+        self.assertEqual(self.led.get_kv('hold_reason:' + self.base), 'silent')

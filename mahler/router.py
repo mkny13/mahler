@@ -791,6 +791,15 @@ def pick(cfg, led, role, pin=None, busy=(), size=None, burst_lines=None,
         # D41: Team API credits about to expire go first, like a D23 burst.
         from . import api_credits
         cand = api_credits.promote(cfg, led, cand)
+    # Recovery stays inside the original base slot and configured variant order.
+    recovery = {}
+    expanded = []
+    for name in cand:
+        expanded.append(name)
+        for sibling in model_availability.recovery_candidates(cfg, led, name, role):
+            recovery[sibling] = name
+            expanded.append(sibling)
+    cand = list(dict.fromkeys(expanded))
     excluded_slots = {platform_slot(cfg, name) for name in exclude}
     needs_github_read = _needs_github_read(item)
     for name in cand:
@@ -798,6 +807,17 @@ def pick(cfg, led, role, pin=None, busy=(), size=None, burst_lines=None,
             reasons.append(f"{name}: busy" if name in busy else f"{name}: excluded ({exclude_reason or 'same platform as the builder'})")
             continue
         pconf = cfg["platforms"][name]
+        base = recovery.get(name)
+        if base:
+            group = pconf.get("quota_group", base)
+            if any(platform_slot(cfg, b) == base or
+                   cfg["platforms"].get(b, {}).get("quota_group", b) == group for b in busy):
+                reasons.append(f"{name}: busy")
+                continue
+            state, detail = _quota_usage_state(led, base, cfg["platforms"][base])
+            if state != "ok" or project_hold(led, project, base):
+                reasons.append(f"{name}: base slot unavailable ({detail})")
+                continue
         if needs_github_read and not pconf.get("reads_github"):
             reasons.append(f"{name}: item requires needs:gh-read but platform does not declare reads_github")
             continue
@@ -890,6 +910,15 @@ def diagnose(cfg, led, pol, role, pin=None, busy=(), size=None, burst_lines=None
         for account in accts:
             route.update(candidates(cfg, role, account=account))
     peak_active, _ = peak_state(cfg, led)
+    # Recovery stays inside the original base slot and configured variant order.
+    recovery = {}
+    expanded = []
+    for name in cand:
+        expanded.append(name)
+        for sibling in model_availability.recovery_candidates(cfg, led, name, role):
+            recovery[sibling] = name
+            expanded.append(sibling)
+    cand = list(dict.fromkeys(expanded))
     excluded_slots = {platform_slot(cfg, name) for name in exclude}
     from . import platforms
     out = {}

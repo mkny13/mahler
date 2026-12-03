@@ -251,7 +251,7 @@ screenshot_path = []              # inherited operator absolute executable direc
 # Priority projects reject broken references and undeclared accounts.
 # The console preserves @tokens when saving settings.
 # [groups]
-# free = ["agy-claude", "agy-gemini", "agy-argon", "cline-free", "copilot", "kilo"]
+# free = ["agy-claude", "agy-gemini", "cline-free", "copilot", "kilo"]
 # personal-build = ["@free", "copilot-high", "agy-gemini-pro", "claude-opus", "claude"]
 # work-plan = ["work-claude-high", "work-codex-gpt1-high", "work-codex-gpt1-astra"]
 # work-build = ["work-copilot", "work-codex-gpt1-low", "work-codex-gpt1-medium", "work-codex-gpt1-high", "work-codex-gpt1-astra", "work-claude-high", "work-claude-medium", "work-claude-low"]
@@ -260,7 +260,7 @@ screenshot_path = []              # inherited operator absolute executable direc
 
 # [routing]
 # plan = ["claude-opus"]         # goals, audits, size:l → Opus only (DESIGN D21)
-# sort = ["claude", "agy-gemini", "agy-argon", "agy-claude"]
+# sort = ["claude", "agy-gemini", "agy-claude"]
 # build = ["@personal-build"]
 # A machine logged into ChatGPT through Codex CLI can opt in explicitly:
 # plan = ["codex", "claude-opus"]
@@ -370,10 +370,12 @@ screenshot_path = []              # inherited operator absolute executable direc
 # agy-claude: Opus 5.5 medium, then Sonnet 5.5 medium
 # agy-gemini: Gemini 3.8 Flash high, then Gemini 4 Hydrogen medium/high,
 #   Neon medium/high and Orchestrator (Neon) (tier 3)
-# agy-argon: Gemini 4 Argon medium, then high. Since agy 1.5.18 these share
-#   the Gemini Models pool (5h/weekly) and agy-gemini quota group/run slot.
-# Agy variants are exact `agy models` IDs (the ID carries the effort), never
-# `model@effort`. An override of [groups]/[routing] must list agy-argon itself.
+# agy-gemini defaults to gemini-4-hydrogen-medium; Flash is retired.
+# agy-argon is a disabled compatibility slot, absent from default routing.
+# Its retired medium/high pins and variants have been removed. Explicit owner
+# overrides need an advertised model; no Orchestrator (Argon) ID is assumed.
+# A rejected base pin can use an advertised configured sibling without changing
+# the owner config. Repair the pin reported in the rejection notification.
 
 # Work logins on this same machine (DESIGN D25). Log each CLI in once with its
 # env var set (e.g. `CLAUDE_CONFIG_DIR=~/.claude-work claude`, then /login).
