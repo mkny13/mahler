@@ -104,7 +104,7 @@ def _wake_ci_missing(ctx, project, item, record):
     rollup = view.get("statusCheckRollup")
     if not isinstance(rollup, list):
         return False, "checks lookup incomplete"
-    if rollup or view["headRefOid"] != wake.get("sha"):
+    if rollup or view["headRefOid"] not in (wake.get("sha"), wake.get("original")):
         return True, "PR head or checks changed"
     return False, "CI never started"
 
