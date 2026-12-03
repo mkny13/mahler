@@ -102,6 +102,7 @@ class CloseFinishedParentsTests(unittest.TestCase):
 
     def test_child_list_criteria_tick_when_all_children_merged(self):
         for criterion in ("#11, #12 and #13 are merged", "#11 and #12 merged",
+                          "#11, #12 closed",
                           "#11, #12, and #13 are closed",
                           "#11, #12,\n  and #13 are merged"):
             with self.subTest(criterion=criterion):
@@ -112,7 +113,7 @@ class CloseFinishedParentsTests(unittest.TestCase):
                 self.bodies[10] = f"## Done when\n- [ ] {criterion}\n"
                 self.run_pass()
                 self.assertEqual(self.bodies[10], f"## Done when\n- [x] {criterion}\n")
-                for child in (11, 12):
+                for child in (11, 12, 13) if "#13" in criterion else (11, 12):
                     self.assertEqual(self.led.get_kv(f"parent_tick:mahler:10#{child}"), "1")
                 self.assertEqual(self.led.item("mahler", 10)["state"], "done")
                 self.gh.close_issue.assert_called_once_with(10)
@@ -205,9 +206,14 @@ class CloseFinishedParentsTests(unittest.TestCase):
         self.gh.close_issue.assert_called_once()
 
     def test_qualified_or_extended_criteria_are_not_ticked(self):
-        for criterion in ("other/repo#11 closed", "#11 closed and deployed"):
+        for criterion in ("other/repo#11 closed", "#11 closed and deployed",
+                          "#11, #12 and #13 are merged and deployed"):
             with self.subTest(criterion=criterion):
                 self.setUp()
+                if criterion.startswith("#11,"):
+                    self.led.upsert_item("mahler", 12, parent=10, state="shipped")
+                    self.led.upsert_item("mahler", 13, parent=10, state="shipped")
+                    self.states[13] = "CLOSED"
                 self.bodies[10] = f"## Done when\n- [ ] {criterion}"
                 self.run_pass()
                 self.gh.edit_issue_body.assert_not_called()
@@ -474,6 +480,21 @@ class CloseFinishedParentsTests(unittest.TestCase):
         self.run_pass()
         self.assertIn("- [x] #11 closed", self.bodies[10])
         self.assertIn("- [ ] #11 merged", self.bodies[10])
+        self.gh.close_issue.assert_not_called()
+
+    def test_verified_prless_child_does_not_tick_list_criterion(self):
+        self._unmerged_with_reason("completed", "## Done when\n- [ ] #11 and #12 are closed\n")
+        self.led.upsert_item("mahler", 12, parent=10, state="shipped", pr=100)
+        key = sync.evidence_key("mahler", 249, 16060)
+        self.led.set_kv(key, json.dumps({
+            "parent": 10, "verify": 249, "run": 16060, "done": True,
+            "entries": [{"met": True, "criterion": "#11: closed",
+                         "evidence": "Closed as completed without a PR"}]}))
+        self.led.set_kv(f"parent_evidence_replay:v1:{key}", "1")
+        self.gh.pr_merge_info.side_effect = lambda n: {
+            "state": "MERGED" if n == 100 else "CLOSED"}
+        self.run_pass()
+        self.assertIn("- [ ] #11 and #12 are closed", self.bodies[10])
         self.gh.close_issue.assert_not_called()
 
     def test_740_owner_closed_child_with_verify_evidence_completes(self):

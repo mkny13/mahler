@@ -922,6 +922,18 @@ def _parent_children(body, repo):
     return children
 
 
+def _parent_child_criterion(text):
+    single = re.fullmatch(r"#(\d+) (?:closed|(?:is )?merged)", text)
+    if single:
+        return {int(single[1])}
+    refs = r"#\d+(?:,\s*#\d+)*(?:(?:,\s*and\s+|\s+and\s+)#\d+)?"
+    if re.fullmatch(rf"{refs} (?:are )?(?:closed|merged)", text):
+        children = re.findall(r"#(\d+)", text)
+        if len(children) > 1:
+            return {int(child) for child in children}
+    return None
+
+
 def _parent_checks(body):
     """Return source positions, checkboxes and exact local child criteria."""
     checks = []
@@ -939,12 +951,10 @@ def _parent_checks(body):
                 idx, prev, _ = checks[-1]
                 text = f"{prev[2]} {line}"
                 joined = re.fullmatch(r"[-*+] \[([ xX])\]\s+(.+)", f"- [{prev[1]}] {text}")
-                ref = re.fullmatch(r"#(\d+) (?:closed|(?:is )?merged)", text)
-                checks[-1] = (idx, joined, int(ref[1]) if ref else None)
+                checks[-1] = (idx, joined, _parent_child_criterion(text))
                 continue
             return []
-        ref = re.fullmatch(r"#(\d+) (?:closed|(?:is )?merged)", check[2])
-        checks.append((index, check, int(ref[1]) if ref else None))
+        checks.append((index, check, _parent_child_criterion(check[2])))
     return checks
 
 
@@ -1531,11 +1541,13 @@ def _close_finished_parents_project(ctx, project):
                         blockers.append(f"#{child}: closed without confirmed merged PR evidence")
             lines = body.splitlines(keepends=True)
             ticked = set()
-            for index, check, child in checks:
-                if (check[1] == " " and child in completed
-                        and (child not in verified_closed or check[2] == f"#{child} closed")):
+            for index, check, refs in checks:
+                if (check[1] == " " and refs and refs <= completed
+                        and (not refs & verified_closed
+                             or (len(refs) == 1
+                                 and check[2] == f"#{next(iter(refs))} closed"))):
                     lines[index] = lines[index].replace("[ ]", "[x]", 1)
-                    ticked.add(child)
+                    ticked.update(refs)
             if ticked:
                 if ctx.dry_run:
                     body = "".join(lines)
