@@ -4,7 +4,7 @@ import json
 import math
 import re
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from urllib.error import HTTPError, URLError
@@ -14,6 +14,7 @@ from xml.etree import ElementTree
 
 
 MIN_AGE = timedelta(days=14)
+ADVISORY_FIX_MIN_AGE = timedelta(days=3)
 
 
 class VettingError(RuntimeError):
@@ -68,6 +69,8 @@ class Dependency:
     checksum: str | None = None  # gradle-wrapper: distributionSha256Sum, if declared
     jar: str | None = None  # gradle-wrapper: "sha256:<hex>" of a changed wrapper jar
 
+    base: "Dependency | None" = field(default=None, compare=False, repr=False)
+
 
 @dataclass(frozen=True)
 class Finding:
@@ -80,6 +83,7 @@ class Finding:
     recent: bool
     eligible_at: str | None = None
     note: str = ""
+    minimum_age_days: int = 14
 
     def report(self):
         advisories = "; ".join(self.advisories) if self.advisories else "none"
@@ -1057,7 +1061,20 @@ def changed_dependencies(before, after):
             old = {p: t for p, t in before.items() if _project_dir(p) == directory}
             new = {p: t for p, t in after.items() if _project_dir(p) == directory}
             if old != new:
-                changed.extend(_changed_project_dependencies(old, new))
+                project_changes = _changed_project_dependencies(old, new)
+                # Enumerate the base using the same parsers, within this directory.
+                # Unsupported or ambiguous base evidence cannot earn an exception.
+                try:
+                    base_dependencies = _changed_project_dependencies({}, old)
+                except VettingError:
+                    base_dependencies = []
+                for dep in project_changes:
+                    candidates = [base for base in base_dependencies
+                                  if (base.ecosystem, _canonical(base.name)) ==
+                                  (dep.ecosystem, _canonical(dep.name)) and base.version]
+                    identities = {(base.version, base.revision) for base in candidates}
+                    base = candidates[0] if len(identities) == 1 else None
+                    changed.append(replace(dep, base=base))
         return changed
     except (TypeError, AttributeError, KeyError, ValueError) as exc:
         raise VettingError(f"ambiguous dependency evidence: {exc}") from None
@@ -1618,12 +1635,33 @@ def vet(before, after, *, now=None, opener=None):
         except (TypeError, AttributeError, KeyError, ValueError) as exc:
             raise VettingError(f"{dependency.ecosystem} {dependency.name}@{dependency.version}: "
                                f"invalid registry/advisory evidence: {exc}") from None
-        recent = published > now - MIN_AGE
+        minimum_age = MIN_AGE
+        base = dependency.base
+        if (published > now - MIN_AGE and not advisory_block and base is not None
+                and base.version != dependency.version
+                and publisher and source and "unavailable" not in (publisher, source)
+                and dependency.ecosystem != "gradle-wrapper"):
+            try:
+                _, base_publisher, base_source = _metadata(base, opener)
+                base_advisories, _ = _advisories(base, opener)
+                current_ids = {a.rsplit(" (", 1)[0] for a in advisories}
+                fixed = sorted({a.rsplit(" (", 1)[0] for a in base_advisories
+                                if a.endswith((" (high)", " (critical)"))
+                                and a.rsplit(" (", 1)[0] not in current_ids})
+                if (fixed and publisher and source
+                        and publisher != "unavailable" and source != "unavailable"
+                        and (publisher, source) == (base_publisher, base_source)):
+                    minimum_age = ADVISORY_FIX_MIN_AGE
+                    note = "3-day advisory-fix window; fixes " + ", ".join(fixed)
+            except (VettingError, TypeError, AttributeError, KeyError, ValueError):
+                pass  # Failed base evidence retains the ordinary age requirement.
+        recent = published > now - minimum_age
         blocked = recent or advisory_block
-        dep_eligible = (published + MIN_AGE).isoformat() if (recent and not advisory_block) else None
+        dep_eligible = (published + minimum_age).isoformat() if (recent and not advisory_block) else None
         findings.append(Finding(dependency, published.isoformat(),
                                 publisher, source, advisories, blocked, recent,
-                                eligible_at=dep_eligible, note=note))
+                                eligible_at=dep_eligible, note=note,
+                                minimum_age_days=minimum_age.days))
     reasons = []
     has_non_age_block = False
     for finding in findings:
@@ -1631,7 +1669,7 @@ def vet(before, after, *, now=None, opener=None):
             reasons.append(f"unresolved version: {finding.dependency.name}")
             has_non_age_block = True
         if finding.recent:
-            reasons.append(f"published less than 14 days ago: {finding.dependency.name}")
+            reasons.append(f"published less than {finding.minimum_age_days} days ago: {finding.dependency.name}")
         if finding.blocked and any("(high)" in a or "(critical)" in a or "(unknown)" in a
                                    for a in finding.advisories):
             reasons.append(f"high/critical advisory: {finding.dependency.name}")
