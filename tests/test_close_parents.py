@@ -100,6 +100,47 @@ class CloseFinishedParentsTests(unittest.TestCase):
                 self.gh.edit_issue_body.assert_called_once()
                 self.gh.comment.assert_called_once()
 
+    def test_child_list_criteria_tick_when_all_children_merged(self):
+        for criterion in ("#11, #12 and #13 are merged", "#11 and #12 merged",
+                          "#11, #12, and #13 are closed",
+                          "#11, #12,\n  and #13 are merged"):
+            with self.subTest(criterion=criterion):
+                self.setUp()
+                self.led.upsert_item("mahler", 12, parent=10, state="shipped")
+                self.led.upsert_item("mahler", 13, parent=10, state="shipped")
+                self.states[13] = "CLOSED"
+                self.bodies[10] = f"## Done when\n- [ ] {criterion}\n"
+                self.run_pass()
+                self.assertEqual(self.bodies[10], f"## Done when\n- [x] {criterion}\n")
+                for child in (11, 12):
+                    self.assertEqual(self.led.get_kv(f"parent_tick:mahler:10#{child}"), "1")
+                self.assertEqual(self.led.item("mahler", 10)["state"], "done")
+                self.gh.close_issue.assert_called_once_with(10)
+
+    def test_child_list_waits_for_each_closed_merged_child(self):
+        for condition in ("open", "unmerged", "unrelated"):
+            with self.subTest(condition=condition):
+                self.setUp()
+                self.led.upsert_item("mahler", 12, parent=10, state="shipped")
+                self.led.upsert_item("mahler", 13, parent=10, state="shipped")
+                self.states[13] = "CLOSED"
+                if condition == "open":
+                    self.states[12] = "OPEN"
+                elif condition == "unmerged":
+                    self.gh.closing_prs.side_effect = lambda n: (
+                        [] if n == 12 else [{"number": 99, "state": "MERGED"}])
+                else:
+                    self.led.upsert_item("mahler", 12, parent=None)
+                self.bodies[10] = "## Done when\n- [ ] #11, #12 and #13 are merged\n"
+                self.run_pass()
+                self.gh.edit_issue_body.assert_not_called()
+                self.gh.close_issue.assert_not_called()
+                self.assertEqual(self.led.item("mahler", 10)["state"], "parent")
+                if condition == "open":
+                    self.run_pass()
+                    self.gh.comment.assert_not_called()
+                    self.gh.create_issue.assert_not_called()
+
     def assert_evidence_contract(self, body):
         self.assertIn(sync.EVIDENCE_CONTRACT, body)
         self.assertIn("- met | <criterion> |", body)
