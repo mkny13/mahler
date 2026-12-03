@@ -109,7 +109,7 @@ _RELEVANT = re.compile(
     r"constraints[^/]*\.txt|setup\.py|setup\.cfg|"
     r"Package\.swift|Package\.resolved|build\.gradle(?:\.kts)?|"
     r"settings\.gradle(?:\.kts)?|gradle\.properties|libs\.versions\.toml|"
-    r"gradle\.lockfile|gradle-wrapper\.(?:properties|jar)|gradle/dependency-locks/[^/]+\.lockfile|pnpm-lock\.yaml|yarn\.lock|Pipfile|Pipfile\.lock)$"
+    r"gradle\.lockfile|gradle-wrapper\.(?:properties|jar)|gradle/dependency-locks/[^/]+\.lockfile|pnpm-lock\.yaml|pnpm-workspace\.yaml|yarn\.lock|Pipfile|Pipfile\.lock)$"
 )
 _UNSUPPORTED_LOCKS = {
     "yarn.lock", "Pipfile", "Pipfile.lock",
@@ -312,7 +312,7 @@ def _pnpm_mapping(text, path):
     return result
 
 
-def _pnpm_packages(text, path):
+def _pnpm_packages(text, path, *, direct_only=False):
     data = _pnpm_mapping(text, path)
     schema = _pnpm_scalar(data.get("lockfileVersion", ""), path)
     if schema not in ("6.0", "9.0"):
@@ -328,6 +328,22 @@ def _pnpm_packages(text, path):
     else:
         raise VettingError(f"missing pnpm importers in {path}")
     packages = _pnpm_mapping(data.get("packages", ""), path)
+
+    def candidate_for(package_key, name, version):
+        package = _pnpm_mapping(packages.get(package_key, ""), path)
+        raw_resolution = package.get("resolution", "").strip()
+        if raw_resolution.startswith("{") and raw_resolution.endswith("}"):
+            raw_resolution = "\n".join(part.strip() for part in raw_resolution[1:-1].split(","))
+        resolution = {key: _pnpm_scalar(value, path) for key, value in
+                      _pnpm_mapping(raw_resolution, path).items()}
+        if (not resolution or set(resolution) - {"integrity", "tarball"}
+                or ("integrity" in resolution and not re.fullmatch(
+                    r"sha(?:1|256|384|512)-[A-Za-z0-9+/=]+", resolution["integrity"]))):
+            raise VettingError(f"non-registry or missing pnpm resolution for {name} in {path}")
+        candidate = {"version": version, "resolved": resolution.get("tarball")}
+        _npm_source(candidate, name, path)
+        return candidate
+
     entries = {}
     for group in groups:
         for name, raw in _pnpm_mapping(root.get(group, ""), path).items():
@@ -342,21 +358,30 @@ def _pnpm_packages(text, path):
                 raise VettingError(f"stale pnpm resolution for {name} in {path}")
             package_key = ("/" + name + "@" + resolved if schema == "6.0"
                            else name + "@" + version)
-            package = _pnpm_mapping(packages.get(package_key, ""), path)
-            raw_resolution = package.get("resolution", "").strip()
-            if raw_resolution.startswith("{") and raw_resolution.endswith("}"):
-                raw_resolution = "\n".join(part.strip() for part in raw_resolution[1:-1].split(","))
-            resolution = {key: _pnpm_scalar(value, path) for key, value in
-                          _pnpm_mapping(raw_resolution, path).items()}
-            if (not resolution or set(resolution) - {"integrity", "tarball"}
-                    or ("integrity" in resolution and not re.fullmatch(
-                        r"sha(?:1|256|384|512)-[A-Za-z0-9+/=]+", resolution["integrity"]))):
-                raise VettingError(f"non-registry or missing pnpm resolution for {name} in {path}")
-            candidate = {"version": version, "resolved": resolution.get("tarball")}
-            _npm_source(candidate, name, path)
+            candidate = candidate_for(package_key, name, version)
             if name in entries and entries[name][2] != candidate:
                 raise VettingError(f"ambiguous pnpm resolution for {name} in {path}")
             entries[name] = ("npm", name, candidate)
+    if direct_only:
+        return entries
+
+    # Package keys retain every installed version and peer context. Importers
+    # alone cannot reveal override bumps or other transitive changes.
+    entries = {}
+    sections = [packages]
+    if schema == "9.0":
+        sections.append(_pnpm_mapping(data.get("snapshots", ""), path))
+    for section in sections:
+        for key in section:
+            match = re.fullmatch(
+                (r"/" if schema == "6.0" else "")
+                + r"((?:@[A-Za-z0-9_.-]+/)?[A-Za-z0-9_.-]+)@"
+                r"(\d+\.\d+\.\d+)(?:\([^\s]+\))*", key)
+            if not match:
+                raise VettingError(f"non-registry or unresolved pnpm package {key} in {path}")
+            name, version = match.groups()
+            package_key = key if schema == "6.0" else name + "@" + version
+            entries[key] = ("npm", name, candidate_for(package_key, name, version))
     return entries
 
 
@@ -373,7 +398,7 @@ def _npm_versions(files, direct):
 
     for path, text in files.items():
         if path.rsplit("/", 1)[-1] == "pnpm-lock.yaml":
-            for _, name, package in _pnpm_packages(text, path).values():
+            for _, name, package in _pnpm_packages(text, path, direct_only=True).values():
                 add(name, package["version"], path)
             continue
         if path.rsplit("/", 1)[-1] not in ("package-lock.json", "npm-shrinkwrap.json"):
@@ -736,8 +761,14 @@ def _changed_lock_dependencies(before, after):
         if before.get(path) == text:
             continue
         old = _lock_packages(path, before[path]) if path in before else {}
+        # A pnpm peer-context key can change without changing the registry pin.
+        # Keep full keys in the index, but compare their version/source identity.
+        pnpm_pins = {(name, p.get("version"), p.get("resolved"))
+                     for _, name, p in old.values()} if path.endswith("pnpm-lock.yaml") else set()
         for location, (ecosystem, name, package) in _lock_packages(path, text).items():
             version = package.get("version")
+            if (name, version, package.get("resolved")) in pnpm_pins:
+                continue
             previous = old.get(location)
             source_fields = ("resolved", "link", "name") if ecosystem == "npm" else ("source",)
             if (previous and previous[2].get("version") == version
@@ -1164,7 +1195,12 @@ def _metadata(dep, opener):
         if not isinstance(versions, dict) or not isinstance(times, dict) or not isinstance(maintainers, list):
             raise VettingError(f"invalid registry response for npm {dep.name}")
         version_data = versions.get(dep.version)
-        dates = [_date(d) for key, d in times.items() if key != "modified"]
+        # npm overrides can select a newly published release of an old package.
+        # Use that release's timestamp for the age gate when registry evidence
+        # supplies it; retain first-publication fallback for sparse metadata.
+        selected_date = _date(times.get(dep.version))
+        dates = ([selected_date] if selected_date else
+                 [_date(d) for key, d in times.items() if key != "modified"])
         publisher = ", ".join(m.get("name", "") for m in maintainers
                               if isinstance(m, dict) and m.get("name")) or "unavailable"
         if isinstance(version_data, dict):
