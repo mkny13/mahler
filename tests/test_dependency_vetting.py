@@ -90,10 +90,13 @@ class AdvisoryFixWindowTests(unittest.TestCase):
                         {"severity": "UNKNOWN"}, {"publisher": "Changed"},
                         {"source": "https://other.test/source"}, {"failure": "metadata"},
                         {"failure": "advisory"}, {"new_severity": "HIGH"},
-                        {"other_directory": True}):
+                        {"other_directory": True}, {"different_name": True}):
             with self.subTest(options=options):
-                args = {k: v for k, v in options.items() if k not in {"new", "other_directory"}}
+                args = {k: v for k, v in options.items() if k not in {"new", "other_directory", "different_name"}}
                 before, after, opener, published = self.fixture(**args)
+                if options.get("different_name"):
+                    before = {p: t.replace("cross-spawn", "cross_spawn")
+                              for p, t in before.items()}
                 if options.get("new"):
                     before = {}
                 if options.get("other_directory"):
