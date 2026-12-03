@@ -721,9 +721,9 @@ def _end_launch_failure(ctx, project, n, item, run_id, lease, prep, pol, outcome
 
 
 def _report_host_problem(ctx, project, n, operation, path):
-    """Track stalled operations across items and consecutive ticks."""
+    """Track stalled operations across projects, items and consecutive ticks."""
     led = ctx.led
-    key = f"host_problem:{project}"
+    key = "host_problem"
     now = led.now()
     try:
         records = json.loads(led.get_kv(key) or "{}")
@@ -757,9 +757,9 @@ def _report_host_problem(ctx, project, n, operation, path):
         led.set_kv(key, json.dumps(records))
 
 
-def _clear_host_problem(ctx, project, n):
-    """A launch succeeded: drop host-problem tracking for the project."""
-    ctx.led.set_kv(f"host_problem:{project}", "")
+def _clear_host_problem(ctx):
+    """A launch succeeded: drop host-problem tracking for the host."""
+    ctx.led.set_kv("host_problem", "")
 
 
 def _diagnose(ctx, p, role, it, st):
@@ -1111,7 +1111,7 @@ def start(ctx, project, item, role, platform, handoff_from=None, size=None, cont
     led.update_run(run_id, epoch=lease["epoch"], **meta)
     led.event("run_start", project, n, {"run": run_id, "role": role, "platform": platform})
     launch_health.succeeded(ctx, project, run_id)
-    _clear_host_problem(ctx, project, n)
+    _clear_host_problem(ctx)
     led.set_kv(f"launch_fails:{project}#{n}", "")
     capacity.of(ctx).launched(project, n, role, run_id, platform)
     ctx.say(f"{project}#{n}: started {role} on {platform} (run {run_id})")

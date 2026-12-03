@@ -415,6 +415,37 @@ class LaunchHealthTests(unittest.TestCase):
         self.assertFalse(self.start())
         self.assertEqual(self.ctx.ping.call_count, 2)
 
+    def test_host_stalls_accumulate_across_projects_and_success_resets_episode(self):
+        self.prep.side_effect = runner._FsTimeout("ensure_private_dir", "/repo/a", 10)
+        self.ctx.tick_id = 1
+        self.assertFalse(self.start('a', 1))
+        self.ctx.ping.assert_not_called()
+
+        self.ctx.tick_id = 2
+        self.prep.side_effect = runner._FsTimeout("ensure_private_dir", "/repo/b", 10)
+        self.assertFalse(self.start('b', 1))
+        self.assertEqual(self.ctx.ping.call_count, 1)
+        self.assertEqual(self.ctx.ping.call_args.kwargs['priority'], 'high')
+        self.assertEqual(self.ctx.ping.call_args.kwargs['project'], 'b')
+        self.assertEqual(self.ctx.ping.call_args.kwargs['number'], 1)
+
+        self.ctx.tick_id = 3
+        self.assertFalse(self.start('a', 2))
+        self.assertEqual(self.ctx.ping.call_count, 1)
+
+        # A success in another project clears the entire host episode.
+        self.prep.side_effect = None
+        self.assertTrue(self.start('a', 3))
+        self.assertEqual(self.ctx.ping.call_count, 1)
+        self.prep.side_effect = runner._FsTimeout("ensure_private_dir", "/repo/b", 10)
+        self.ctx.tick_id = 4
+        self.assertFalse(self.start('b', 1))
+        self.assertEqual(self.ctx.ping.call_count, 1)
+        self.ctx.tick_id = 5
+        self.assertFalse(self.start('a', 2))
+        self.assertEqual(self.ctx.ping.call_count, 2)
+        self.assertEqual(self.ctx.ping.call_args.kwargs['priority'], 'high')
+
     def test_host_stalls_must_be_on_consecutive_ticks_and_same_operation(self):
         self.ctx.tick_id = 10
         self.prep.side_effect = runner._FsTimeout("fetch", "/repo", 120)
