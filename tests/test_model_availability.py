@@ -228,7 +228,8 @@ class AgyBaseRecoveryTests(unittest.TestCase):
         for text in ('', 'unavailable', 'Gemini 4 Hydrogen (Medium',
                      'Gemini 4 Hydrogen (Medium), garbage',
                      'Gemini 4 Hydrogen (Medium), Gemini 4 Hydrogen (High)',
-                     'Gemini 99 Surprise (Medium)', 'x' * 4097):
+                     'Gemini 99 Surprise (Medium)', 'Gemini 4 Hydrogen (Medium/Typo)',
+                     'x' * 4097):
             with self.subTest(text=text[:80]):
                 self.assertFalse(models.advertised_agy_models(text))
 

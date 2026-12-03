@@ -1702,11 +1702,12 @@ def _hold_model_unavailable(ctx, run, log=None):
         from .config import account_of
         name = run["platform"]
         pc = ctx.cfg["platforms"][name]
-        chosen, _ = router.pick(ctx.cfg, ctx.led, run.get("role") or "build",
+        chosen, reasons = router.pick(ctx.cfg, ctx.led, run.get("role") or "build",
                                 pin=name, account=account_of(pc), project=run["project"])
         fallback = (f"Fallback: {ctx.cfg['platforms'][chosen].get('model')} "
                     "on the next eligible attempt." if chosen else
-                    "No advertised configured fallback currently qualifies; selection remains blocked.")
+                    "No advertised configured fallback currently qualifies; selection remains blocked. "
+                    + "; ".join(reasons))
         ctx.ping(f"Mahler: {run['platform']}'s model is unavailable",
                  f"Run {run['id']} failed fast — the CLI rejected its configured model. "
                  f"Repair platforms.{name}.model (rejected pin {record['model']}) or effort. {fallback}\n"

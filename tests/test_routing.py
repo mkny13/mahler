@@ -1445,7 +1445,7 @@ class AgyRecoveryEligibilityTests(unittest.TestCase):
         self.assertEqual(self.pick(), self.fallback)
 
     def test_exhausted_quota(self):
-        self.led.record_usage(self.base, 'weekly', 100, iso(NOW + timedelta(hours=6)))
+        self.led.record_usage(self.base, 'weekly', 100, iso(self.led.now() + timedelta(hours=6)))
         self.assertIsNone(self.pick())
 
     def test_busy_shared_slot(self):
