@@ -1443,6 +1443,27 @@ clears the global breaker and its own project's breaker, with recovery pings.
 Other projects' breakers remain held. State and the last 50 failures live in
 ledger KV, so restarting the tick does not reset the hold.
 
+A narrow project-clone exception (mahler#1887) keeps clone outages from consuming
+item retries: a clone-config preflight error immediately holds that project; matching
+normalized clone-fetch Git errors on two distinct items promote to a project incident
+and discount only matching provisional item launch counts. Failed canaries do not
+charge item attempts or park items. Other projects' successes leave the incident
+intact; a successful project launch clears it. Generic platform/prompt errors retain
+the global policy above.
+
+Before launch fetch and dependency-vetting fetch, preflight inspects the explicit
+primary `.git/config` outside repository discovery, clearing inherited Git location
+overrides while preserving project credentials. Automatic repair removes only one
+explicit `core.worktree` pointing to a missing directory outside the primary checkout,
+with explicit `core.bare=false`, using Git's config-file lock. A successful removal
+emits one path-free `clone_config_repaired` event. Healthy configurations and existing
+external worktrees are unchanged; bare and `.git`-file layouts are excluded. Symlinked
+configs, includes, duplicate values, malformed/unreadable config, and failed writes
+are not rewritten blindly and hold the project with an actionable diagnostic.
+Dependency vetting stays closed on preflight failure and retries its existing wait.
+Review baselines use disposable local clones with independent metadata, never Git
+environment redirects to shared metadata.
+
 Successful launches also atomically record the running app's full SHA in
 `$MAHLER_HOME/launch_ok` (default `~/.mahler/launch_ok`), independently of clean
 ticks advancing `known_good` (mahler#425). A global breaker makes the tick exit 3
