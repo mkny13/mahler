@@ -8,6 +8,12 @@ from mahler import gh as gh_module
 from mahler.gh import GH, GHError, GHRateLimit, is_missing_issue_error, project_client, pr_body, HELP_FOOTER, AGENT_NOTE
 
 class TestGH(unittest.TestCase):
+    def test_pr_body_manual_steps(self):
+        for steps in ("None", "1. Open https://example.com and tap Save."):
+            body = pr_body(5, "Done", manual_steps=steps)
+            self.assertEqual(body.count("## Manual steps for the owner"), 1)
+            self.assertIn("## Manual steps for the owner\n" + steps, body)
+
     def setUp(self):
         self.gh = GH("mkny13/mahler")
         self.gh._gh = MagicMock()

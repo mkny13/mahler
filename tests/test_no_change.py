@@ -509,6 +509,7 @@ class ClaimTests(unittest.TestCase):
 
     def parent_verify_done(self, final, run_id=7):
         from mahler import sync
+        final = final.replace('STATUS:', '## Manual steps for the owner\nNone\n\nSTATUS:', 1)
         self.led.upsert_item('x', 5, state='working',
                              issue_body='<!-- mahler:parent-verify:653:abc -->\nplan')
         e = finalize.Ending(self.ctx, {"id": run_id, "epoch": 1, "project": "x", "number": 5,

@@ -539,7 +539,7 @@ class ReadLogContractTests(unittest.TestCase):
     def empty_result(self):
         return dict(final=None, ok=None, usage=[], quota_hit=False,
                     credit_exhausted=False, overage=False, retry_after=None,
-                    last_text='', model='configured', session_id=None,
+                    last_text='', terminal_report='', model='configured', session_id=None,
                     last_error=None, model_unavailable=False, auth_denied=False,
                     tokens=dict.fromkeys(('in', 'cached', 'out', 'reasoning')),
                     cost_usd=None, credits=None, quota_used={}, requests=None, request_buckets=None,
@@ -582,12 +582,13 @@ class ReadLogContractTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 expected = self.empty_result()
                 expected.update(final=None if kind in ('kilo', 'vibe') else final, ok=ok,
-                               last_text=final, session_id=session_id)
+                               last_text=final, terminal_report=final, session_id=session_id)
                 if kind == 'cline':     # no request event seen: unknown, flags observed
                     expected.update(rate_limited=False)
                 elif kind == 'kilo':    # real events, no step_start: known zero
                     expected.update(requests=0, request_buckets={},
-                                    request_coverage='complete', rate_limited=False)
+                                    request_coverage='complete', rate_limited=False,
+                                    terminal_report='')
                 result = self.read(kind, events)
                 self.assertEqual(result, expected)
                 self.assertEqual(platforms.status_line(result['last_text']), ('DONE', 'complete'))

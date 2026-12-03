@@ -1073,6 +1073,16 @@ class ShipTests(unittest.TestCase):
         self.assertEqual(self.gh.merged, [])           # CI is watched from the next tick
         ping.assert_not_called()
 
+    def test_new_pr_contains_durable_normalized_manual_steps(self):
+        steps = "1. Open https://example.com and tap Save."
+        self.led.upsert_item("x", 5, manual_steps=steps)
+        self.ship()
+        body = self.gh.created[0][3]
+        self.assertEqual(body.count("## Manual steps for the owner"), 1)
+        self.assertIn("## Manual steps for the owner\n" + steps, body)
+        self.assertIn("## Needs a human to check", body)
+        self.assertEqual(self.item()["manual_steps"], steps)
+
     def test_pr_open_resets_pre_pr_failures_once(self):
         self.led.upsert_item("x", 5, attempts=3, esc_fails=2, esc_tier=2)
         self.ship()
@@ -2133,7 +2143,7 @@ class ShipTests(unittest.TestCase):
         run_dir = Path(self.tmp, "run")
         run_dir.mkdir()
         log_path = run_dir / "agent.log"
-        log_path.write_text("STATUS: DONE supplied the required PR section\n")
+        log_path.write_text("## Manual steps for the owner\nNone\nSTATUS: DONE supplied the required PR section\n")
         (run_dir / "exit").write_text("0\n")
         (run_dir / "pr-body.md").write_text(
             "## Existing tests changed (and why)\n- test_old.py: updated coverage")
@@ -3903,7 +3913,7 @@ class ShipTests(unittest.TestCase):
     def test_a_fix_run_gets_the_pr_branch_in_its_prompt(self):
         run = self.fix_run()
         with open(self.log, "w") as fh:
-            fh.write("fixed the failing import\nSTATUS: DONE done\n")
+            fh.write("fixed the failing import\n## Manual steps for the owner\nNone\nSTATUS: DONE done\n")
         with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
                 mock.patch.object(self.ctx, "ping"), \
                 mock.patch.object(self.ctx, "say"), \
@@ -8433,3 +8443,32 @@ class TestShip(unittest.TestCase):
                 ship._open_pr(self.ctx, "x", self.item(), self.gh, self.cfg["projects"]["x"])
         self.assertTrue(any("couldn't post fix-push comment on PR #88" in line for line in self.ctx.lines))
         self.assertEqual(self.item()["pr"], 88)
+
+class ManualStepsShippingTests(unittest.TestCase):
+    def test_stored_steps_survive_restart_and_replace_pr_body(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "ledger.db")
+            led = Ledger(path)
+            try:
+                led.upsert_item("x", 5, manual_steps="1. Open https://example.com and tap Save.")
+                led.set_kv("pr-body:x#5", "## Checks\nPassed\n\n## Manual steps for the owner\nNone")
+            finally:
+                led.close()
+            led = Ledger(path)
+            try:
+                gh = mock.Mock()
+                view = {"body": "Fixes #5\n\n## Manual steps for the owner\n1. Old action."}
+                updated = ship._apply_run_pr_body(led, "x", led.item("x", 5), 12, gh, view)
+                self.assertEqual(updated["body"].count("## Manual steps for the owner"), 1)
+                self.assertIn("1. Open https://example.com and tap Save.", updated["body"])
+                self.assertNotIn("Old action.", updated["body"])
+                self.assertIn("## Checks\nPassed", updated["body"])
+                self.assertIsNone(led.get_kv("pr-body:x#5"))
+                gh.reset_mock()
+                self.assertEqual(ship._apply_run_pr_body(
+                    led, "x", led.item("x", 5), 12, gh, updated), updated)
+                gh.pr_edit_body.assert_not_called()
+                self.assertEqual(led.item("x", 5)["manual_steps"],
+                                 "1. Open https://example.com and tap Save.")
+            finally:
+                led.close()

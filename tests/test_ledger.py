@@ -1,6 +1,7 @@
 """Lease semantics (DESIGN D6) — the part of the kernel that must be right."""
 
 import copy
+from contextlib import closing
 import json
 import os
 import sqlite3
@@ -32,6 +33,24 @@ class LeaseTests(unittest.TestCase):
         self.clock = Clock()
         self.led = Ledger(":memory:", clock=self.clock)
         self.addCleanup(self.led.close)
+
+    def test_manual_steps_migration_and_reopen(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "legacy.db")
+            with closing(sqlite3.connect(path)) as con, con:
+                con.executescript(SCHEMA)
+                if "manual_steps" in {r[1] for r in con.execute("PRAGMA table_info(items)")}:
+                    con.execute("ALTER TABLE items DROP COLUMN manual_steps")
+                con.execute("INSERT INTO items(project,number) VALUES ('p',1)")
+            with closing(Ledger(path)) as led:
+                self.assertIsNone(led.item("p", 1)["manual_steps"])
+                led.upsert_item("p", 1, manual_steps="1. Open https://example.com and tap Save.")
+                led.set_state("p", 1, "verifying", "build done")
+            with closing(Ledger(path)) as led:
+                self.assertEqual(led.item("p", 1)["manual_steps"],
+                                 "1. Open https://example.com and tap Save.")
+                led.upsert_item("p", 1, title="Refreshed")
+                self.assertIsNotNone(led.item("p", 1)["manual_steps"])
 
     def post_merge_policy(self):
         return {"enabled": True, "post_merge": {
