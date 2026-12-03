@@ -330,7 +330,8 @@ def file_followups(ctx, project, item):
         if record["pr"] != item["pr"]:
             continue
         for f in record["findings"]:
-            if _unmet_acceptance(f, item):
+            if (f.get("effective_severity", f["severity"]) == "follow-up"
+                    or f["severity"] == "follow-up") and _unmet_acceptance(f, item):
                 f.update(effective_severity="blocking", disposition_reason=_ACCEPTANCE_REASON)
                 ctx.led.set_kv(key, json.dumps(records))
                 # Historical findings must not prevent a later fixed head from merging.
