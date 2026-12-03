@@ -368,9 +368,9 @@ screenshot_path = []              # inherited operator absolute executable direc
 # claude: claude-sonnet-5-5, then Sonnet 5.5 low/high and Opus 5.5 low
 # claude-opus: Opus 5.5 default/medium/high
 # agy-claude: Opus 5.5 medium, then Sonnet 5.5 medium
-# agy-gemini: Gemini 3.8 Flash high, then Gemini 4 Hydrogen medium/high,
-#   Neon medium/high and Orchestrator (Neon) (tier 3)
-# agy-gemini defaults to gemini-4-hydrogen-medium; Flash is retired.
+# agy-gemini: Gemini 4 Hydrogen medium/high, then Neon medium/high,
+#   Orchestrator (Neon), Carbon medium/high and Orchestrator (tier 3)
+# agy-gemini defaults to gemini-4-hydrogen-medium.
 # agy-argon is a disabled compatibility slot, absent from default routing.
 # Its retired medium/high pins and variants have been removed. Explicit owner
 # overrides need an advertised model; no Orchestrator (Argon) ID is assumed.

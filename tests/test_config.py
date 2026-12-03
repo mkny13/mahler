@@ -767,6 +767,13 @@ class AntigravityCatalogTests(unittest.TestCase):
     def expanded(self):
         return config.resolve_platforms(copy.deepcopy(config.DEFAULTS))["platforms"]
 
+    def test_example_describes_current_gemini_candidates_without_retired_flash(self):
+        example = (Path(__file__).resolve().parents[1] / "config.example.toml").read_text()
+        candidates = example.split("# agy-gemini:", 1)[1].split("# agy-argon", 1)[0]
+        self.assertNotIn("Flash", candidates)
+        for model_family in ("Hydrogen", "Neon", "Carbon", "Orchestrator"):
+            self.assertIn(model_family, candidates)
+
     def test_every_agy_pin_and_variant_is_a_catalog_id_without_effort(self):
         for name, pconf in self.expanded().items():
             if pconf.get("kind") != "agy" or not pconf.get("enabled"):
