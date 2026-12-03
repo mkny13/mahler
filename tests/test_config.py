@@ -1143,3 +1143,39 @@ class AtlasConfigTests(unittest.TestCase):
                 config.atlas_policy({"atlas": bad})
         ok = config.atlas_policy({"atlas": {"phase": {"a": "idea", "/p": "steady"}}})
         self.assertEqual(ok["phase"]["/p"], "steady")
+
+
+class TrelloConfigTests(unittest.TestCase):
+    def setUp(self):
+        from mahler import redact
+        self.registry = patch.object(redact, "_REGISTERED", set())
+        self.registry.start()
+        self.addCleanup(self.registry.stop)
+
+    def test_absent_and_complete(self):
+        from tests.test_trello import settings
+        self.assertIsNone(config.trello_policy({}))
+        self.assertEqual(config.trello_policy({"trello": settings()}), settings())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'config.toml'
+            path.write_text('[trello]\nboard_id="board1"\nkey="synthetic-key"\n'
+                            'token="synthetic-token"\n[trello.lists]\n'
+                            '"In flight"="list1"\nStuck="list2"\n"Your move"="list3"\nDone="list4"\n')
+            self.assertEqual(config.load(path)["trello"], settings())
+            path.write_text('[trello]\nkey="synthetic-key"\n')
+            with self.assertRaises(ValueError):
+                config.load(path)
+
+    def test_invalid_fields_safe(self):
+        from tests.test_trello import settings
+        bads = [None, {}, {"key": "synthetic-key", "token": "synthetic-token"}]
+        for field in ('board_id', 'key', 'token', 'lists'):
+            for value in ('', 42, [], 'bad\nheader'):
+                bads.append({**settings(), field: value})
+        bads += [{**settings(), "lists": {**settings()['lists'], "Extra": "list5"}},
+                 {**settings(), "lists": dict.fromkeys(settings()['lists'], 'same')}]
+        for bad in bads:
+            with self.subTest(bad=type(bad)), self.assertRaises(ValueError) as caught:
+                config.trello_policy({"trello": bad})
+            self.assertNotIn('synthetic-key', str(caught.exception))
+            self.assertNotIn('synthetic-token', str(caught.exception))

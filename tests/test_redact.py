@@ -131,3 +131,21 @@ class TestErrorRedactionOrder(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TrelloRedactionTests(unittest.TestCase):
+    def test_configured_secrets_in_output_and_ntfy(self):
+        from mahler import config, notify
+        from tests.test_trello import settings
+        with mock.patch.object(redact, '_REGISTERED', set()):
+            cfg = settings()
+            cfg['key'] = 'short'
+            config.trello_policy({'trello': cfg})
+            text = cfg['key'] + ' ' + cfg['token']
+            self.assertEqual(redact.redact(text), '<redacted> <redacted>')
+            with mock.patch('urllib.request.urlopen') as opened:
+                notify.send({'ntfy': {'topic': 'test'}}, text, text)
+            req = opened.call_args.args[0]
+            for secret in (cfg['key'], cfg['token']):
+                self.assertNotIn(secret, req.get_header('Title'))
+                self.assertNotIn(secret.encode(), req.data)

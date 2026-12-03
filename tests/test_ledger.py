@@ -2515,3 +2515,40 @@ class BacklogSnapshotTests(unittest.TestCase):
             {"at": iso(newest), "count": 6},
         ])
         self.assertEqual(self.led.backlog_series("missing"), [])
+
+
+class TrelloIdentityTests(unittest.TestCase):
+    def test_migration_reopen_and_first_mapping_wins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'legacy.db')
+            with closing(sqlite3.connect(path)) as con:
+                con.executescript(SCHEMA)
+                con.execute('DROP TABLE IF EXISTS trello_cards')
+                con.execute("INSERT INTO items(project,number,manual_steps) VALUES ('p',1,'[]')")
+                con.commit()
+            with closing(Ledger(path)) as led:
+                self.assertIsNone(led.trello_card('p', 1))
+                self.assertEqual(led.remember_trello_card('p', 1, 'card1'), 'card1')
+                self.assertEqual(led.remember_trello_card('p', 1, 'card2'), 'card1')
+                self.assertEqual(led.remember_trello_card('p', 2, 'card2'), 'card2')
+                self.assertEqual(led.remember_trello_card('other', 1, 'card3'), 'card3')
+            with closing(Ledger(path)) as led:
+                self.assertEqual(led.trello_card('p', 1), 'card1')
+                self.assertEqual(led.q1("SELECT manual_steps FROM items WHERE project='p'")[0], '[]')
+
+    def test_concurrent_connections_return_same_identity(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'db')
+            with closing(Ledger(path)):
+                pass
+            barrier = threading.Barrier(4)
+            def attempt(i):
+                with closing(Ledger(path)) as led:
+                    barrier.wait(timeout=10)
+                    return led.remember_trello_card('p', 1, 'card' + str(i))
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                results = list(pool.map(attempt, range(4)))
+            self.assertEqual(len(set(results)), 1)
+            with closing(Ledger(path)) as led:
+                self.assertEqual(led.trello_card('p', 1), results[0])
