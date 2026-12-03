@@ -688,6 +688,111 @@ class PrepareAccountEnvTests(unittest.TestCase):
         self.assertIn("already-green", normal)
         self.assertNotIn("claim mode", normal)
 
+    def test_clone_preflight_exclusions_and_failed_write(self):
+        self.ctx.led = Ledger(":memory:")
+        self.addCleanup(self.ctx.led.close)
+        cfg = Path(self.repo) / ".git/config"
+        original = cfg.read_bytes()
+        for extra, fails in (
+                ("", False),
+                ("[core]\nworktree = " + self.tmp.name + "\n", False),
+                ("[core]\nworktree = ../missing\n", False),
+                ("[core]\nbare = true\nworktree = /missing/external\n", True),
+                ("[core]\nworktree = /missing/one\nworktree = /missing/two\n", True),
+                ("[include]\npath = /missing/include\n[core]\nworktree = /missing/external\n", True),
+                ("[broken", True)):
+            with self.subTest(extra=extra):
+                cfg.write_bytes(original + extra.encode())
+                before = cfg.read_bytes()
+                if fails:
+                    with self.assertRaises(runner.ClonePreflightError):
+                        runner.clone_preflight(self.ctx, "acme")
+                else:
+                    runner.clone_preflight(self.ctx, "acme")
+                self.assertEqual(cfg.read_bytes(), before)
+        cfg.write_bytes(original + b"[core]\nworktree = /missing/external\n")
+        before = cfg.read_bytes()
+        # Git's own lock contention is deterministic even as root.
+        lock = cfg.with_name("config.lock")
+        lock.write_text("held")
+        with self.assertRaises(runner.ClonePreflightError):
+            runner.clone_preflight(self.ctx, "acme")
+        self.assertEqual(cfg.read_bytes(), before)
+        lock.unlink()
+        real_run = subprocess.run
+        def unreadable(*args, **kwargs):
+            if "--file" in args[0]:
+                raise PermissionError("unreadable")
+            return real_run(*args, **kwargs)
+        with mock.patch.object(runner.subprocess, "run", side_effect=unreadable):
+            with self.assertRaises(runner.ClonePreflightError):
+                runner.clone_preflight(self.ctx, "acme")
+        self.assertEqual(cfg.read_bytes(), before)
+        self.ctx.policy("acme")["path"] = self.remote  # bare layout
+        remote_config = Path(self.remote) / "config"
+        before = remote_config.read_bytes()
+        runner.clone_preflight(self.ctx, "acme")
+        self.assertEqual(remote_config.read_bytes(), before)
+        gitfile = Path(self.tmp.name) / "gitfile"
+        gitfile.mkdir()
+        (gitfile / ".git").write_text("gitdir: " + str(cfg.parent))
+        self.ctx.policy("acme")["path"] = str(gitfile)
+        runner.clone_preflight(self.ctx, "acme")
+        self.assertEqual(cfg.read_bytes(), original + b"[core]\nworktree = /missing/external\n")
+
+    def test_clone_preflight_ignores_repository_redirects_preserves_credentials(self):
+        self.ctx.led = Ledger(":memory:")
+        self.addCleanup(self.ctx.led.close)
+        sh(self.repo, "git", "config", "core.worktree", self.tmp.name + "/gone")
+        child = dict(os.environ, GIT_DIR="/wrong", GIT_COMMON_DIR="/wrong",
+                     GIT_WORK_TREE="/wrong", GH_CONFIG_DIR="/credential-scope")
+        real_run = subprocess.run
+        with mock.patch.object(runner.subprocess, "run", wraps=real_run) as run:
+            runner.clone_preflight(self.ctx, "acme", env=child)
+        for call in run.call_args_list:
+            self.assertEqual(call.kwargs["env"]["GH_CONFIG_DIR"], "/credential-scope")
+            self.assertFalse({"GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE"} & call.kwargs["env"].keys())
+        self.assertEqual(child["GIT_DIR"], "/wrong")
+        sh(self.repo, "git", "status", "--porcelain")
+
+    def test_documented_independent_review_baseline(self):
+        import shutil
+        cfg = Path(self.repo) / ".git/config"
+        before = cfg.read_bytes()
+        sha = sh(self.repo, "git", "rev-parse", "HEAD")
+        baseline = Path(self.tmp.name) / "baseline"
+        recipe = prompt.render("review", claim_mode=True)
+        script = recipe.split("```sh\n", 1)[1].split("```", 1)[0]
+        env = dict(os.environ, REVIEW_SOURCE=self.repo, CHECKED_COMMIT=sha,
+                   BASELINE_DIR=str(baseline), GIT_DIR="/wrong", GIT_COMMON_DIR="/wrong",
+                   GIT_WORK_TREE="/wrong")
+        subprocess.run(["/bin/sh", "-eu", "-c", script], env=env, check=True,
+                       capture_output=True, text=True)
+        self.assertTrue((baseline / ".git/config").is_file())
+        self.assertEqual(sh(baseline, "git", "rev-parse", "HEAD"), sha)
+        sh(baseline, "git", "init", "-q")
+        sh(baseline, "git", "config", "core.worktree", str(baseline))
+        shutil.rmtree(baseline)
+        self.assertEqual(cfg.read_bytes(), before)
+        sh(self.repo, "git", "fetch", "--quiet", "origin")
+        sh(self.repo, "git", "status", "--porcelain")
+
+    def test_poisoned_clone_prepare_repairs_once(self):
+        self.ctx.led = Ledger(":memory:")
+        self.addCleanup(self.ctx.led.close)
+        cfg = Path(self.repo) / ".git/config"
+        sh(self.repo, "git", "config", "core.worktree", self.tmp.name + "/missing/head")
+        with self.assertRaises(subprocess.CalledProcessError):
+            sh(self.repo, "git", "status", "--porcelain")
+        with mock.patch.object(config, "RUNS_DIR", self.tmp.name + "/runs"):
+            runner.prepare(self.ctx, "acme", {"number": 3, "title": "t", "branch": "main"},
+                           "review", "claude-work", 1)
+        self.assertEqual(sh(self.repo, "git", "config", "user.email"), "t@t")
+        before = cfg.read_bytes()
+        runner.clone_preflight(self.ctx, "acme")
+        self.assertEqual(cfg.read_bytes(), before)
+        self.assertEqual(len(self.ctx.led.q("SELECT * FROM events WHERE kind='clone_config_repaired'")), 1)
+
     def test_review_worktree_detached_when_branch_held(self):
         item = {"number": 3, "title": "t", "branch": "main"}
         sha = sh(self.repo, "git", "rev-parse", "HEAD")

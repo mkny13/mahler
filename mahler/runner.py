@@ -29,6 +29,74 @@ class GitError(RuntimeError):
     pass
 
 
+class ClonePreflightError(GitError):
+    """A primary clone's local configuration cannot safely be inspected/repaired."""
+
+
+def clone_preflight(ctx, project, *, env=None):
+    """Repair only a missing external core.worktree in an ordinary primary clone.
+
+    Explicit file access avoids repository discovery through the poisoned path.
+    Includes, duplicate values and unusual layouts are never rewritten.
+    """
+    repo = Path(ctx.policy(project)["path"]).resolve()
+    metadata = repo / ".git"
+    if not metadata.is_dir() or metadata.is_symlink():
+        return
+    cfg = metadata / "config"
+    if cfg.is_symlink():
+        raise ClonePreflightError("clone config is a symlink; inspect local core.worktree")
+    if env is None:
+        env = config.run_env(ctx.cfg, config.gh_account_of(ctx.policy(project)))
+    child_env = dict(os.environ if env is None else env)
+    for key in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM"):
+        child_env.pop(key, None)
+
+    def command(*args):
+        try:
+            result = subprocess.run(["git", "config", "--file", str(cfg),
+                                     "--no-includes", *args], cwd=repo.anchor, env=child_env,
+                                    capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ClonePreflightError("clone config inaccessible; inspect local core.worktree") from exc
+        return result
+
+    def values(key, *options):
+        result = command(*options, "--get-all", key)
+        if result.returncode not in (0, 1):
+            raise ClonePreflightError("clone config unreadable or invalid; inspect local core.worktree")
+        return result.stdout.splitlines()
+
+    worktrees = values("core.worktree")
+    if not worktrees:
+        return
+    bare = values("core.bare", "--bool")
+    includes = command("--get-regexp", r"^(include|includeif)\.")
+    if includes.returncode != 1 or len(worktrees) != 1 or bare != ["false"]:
+        raise ClonePreflightError("ambiguous clone config; inspect local core.worktree (no repair attempted)")
+    target = Path(worktrees[0])
+    if not target.is_absolute():
+        target = metadata / target
+    try:
+        target = target.resolve()
+        if target == repo or repo in target.parents:
+            return
+        target.stat()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        raise ClonePreflightError("core.worktree target inaccessible; no repair attempted") from exc
+    else:
+        return
+    result = command("--unset-all", "core.worktree")
+    if result.returncode or values("core.worktree"):
+        raise ClonePreflightError("cannot repair missing external core.worktree; check clone config lock and write access")
+    ctx.led.event("clone_config_repaired", project,
+                  detail={"key": "core.worktree", "reason": "missing external directory"})
+
+
 class _FsTimeout(TimeoutError):
     """A filesystem operation exceeded its short per-operation budget."""
 
@@ -320,6 +388,7 @@ def prepare(ctx, project, item, role, platform, run_id):
     wt = os.path.join(worktree_root(pol), project, f"{item['number']}-run{run_id}")
     _fs_call(config.ensure_private_dir, os.path.dirname(wt), "ensure_private_dir")
 
+    clone_preflight(ctx, project, env=env)
     fetch_origin(repo, "--prune", "origin", env=env, timeout=_GIT_TIMEOUT_SECONDS)
     push_branch = None
     branch, start = None, f"origin/{base}"
