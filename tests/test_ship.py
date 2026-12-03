@@ -1217,6 +1217,66 @@ class ShipTests(unittest.TestCase):
 
     # ---------- watching CI, and merging on green ----------
 
+    def test_goal_pr_preserves_parent_until_child_is_merged(self):
+        self.led.upsert_item("x", 5, pr=88, labels='["type:goal"]')
+        self.led.upsert_item("x", 6, parent=5, state="ready", pr=89)
+        self.gh.view_body = "Fixes #5\n\nGoal work"
+        states = {5: "OPEN", 6: "OPEN"}
+        original_merge = self.gh.pr_merge
+
+        def merge(number, head):
+            if ship._fixes_issue(self.gh.view_body) == 5:
+                states[5] = "CLOSED"
+            original_merge(number, head)
+
+        with mock.patch.object(self.gh, "pr_merge", side_effect=merge), \
+                mock.patch.object(self.gh, "issue_body", return_value="## Done when\n- [x] Goal work"), \
+                mock.patch.object(self.gh, "issue_state", side_effect=lambda n: states[n]), \
+                mock.patch.object(self.gh, "sub_issues", return_value=[6], create=True), \
+                mock.patch.object(self.gh, "parent_issue_inventory", return_value=[], create=True), \
+                mock.patch.object(self.gh, "issue_comments", return_value=[], create=True), \
+                mock.patch.object(self.gh, "pr_merge_info", return_value={"state": "MERGED"}, create=True), \
+                mock.patch.object(self.gh, "close_issue", side_effect=lambda n: states.update({n: "CLOSED"})) as close, \
+                mock.patch.object(self.ctx, "gh", return_value=self.gh):
+            self.ship()
+            self.assertEqual(self.gh.view_body, "Refs #5\n\nGoal work")
+            self.assertEqual(self.gh.merged, [88])
+            self.assertEqual(states[5], "OPEN")
+            close.assert_not_called()
+            self.assertEqual(self.item()["state"], "parent")
+            sync.close_finished_parents(self.ctx, [{"name": "x"}])
+            self.assertEqual(states[5], "OPEN")
+            states[6] = "CLOSED"
+            sync.close_finished_parents(self.ctx, [{"name": "x"}])
+            close.assert_called_once_with(5)
+            self.assertEqual(self.item()["state"], "done")
+
+    def test_goal_edit_failure_blocks_merge_and_retries(self):
+        self.led.upsert_item("x", 5, pr=88, labels='["mahler:parent"]')
+        self.gh.view_body = "Fixes #5"
+        with mock.patch.object(self.gh, "sub_issues", return_value=[6], create=True), \
+                mock.patch.object(self.gh, "pr_edit_body", side_effect=gh_module.GHError("offline")):
+            self.ship()
+        self.assertEqual(self.gh.merged, [])
+        self.assertTrue(any("offline" in line and "merge" in line for line in self.ctx.lines))
+        with mock.patch.object(self.gh, "sub_issues", return_value=[6], create=True):
+            self.ship()
+        self.assertEqual(self.gh.merged, [88])
+        self.assertEqual(self.gh.view_body, "Refs #5")
+
+    def test_nonparent_and_finished_parent_prs_are_unchanged(self):
+        for labels, children in (('["type:feature"]', [6]), ('["type:goal"]', [])):
+            with self.subTest(labels=labels):
+                self.led.upsert_item("x", 5, pr=88, state="verifying", labels=labels)
+                self.gh.view_state = "OPEN"
+                self.gh.view_body = "Fixes #5"
+                self.gh.merged.clear()
+                self.led.set_kv("queue:x#5:88", "")
+                with mock.patch.object(self.gh, "sub_issues", return_value=children, create=True):
+                    self.ship()
+                self.assertEqual(self.gh.merged, [88])
+                self.assertEqual(self.gh.view_body, "Fixes #5")
+
     def test_green_ci_squash_merges_and_closes_the_loop(self):
         self.led.upsert_item("x", 5, pr=88)
         ping = self.ship()
