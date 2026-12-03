@@ -69,7 +69,7 @@ class Dependency:
     checksum: str | None = None  # gradle-wrapper: distributionSha256Sum, if declared
     jar: str | None = None  # gradle-wrapper: "sha256:<hex>" of a changed wrapper jar
 
-    base: "Dependency | None" = field(default=None, compare=False, repr=False)
+    base: "Dependency | tuple[Dependency, ...] | None" = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -1101,9 +1101,13 @@ def changed_dependencies(before, after):
                                   if base.ecosystem == dep.ecosystem and base.version
                                   and ((_canonical(base.name) == _canonical(dep.name))
                                        if dep.ecosystem == "pypi" else base.name == dep.name)]
-                    identities = {(base.version, base.revision) for base in candidates}
-                    base = candidates[0] if len(identities) == 1 else None
-                    changed.append(replace(dep, base=base))
+                    # Keep every distinct base version; the vetting step decides
+                    # whether any of them the new version fixes qualifies for the
+                    # shorter advisory-fix window.
+                    identities = {base.version for base in candidates}
+                    bases = tuple(candidates) if len(identities) > 1 else (
+                        candidates[0] if candidates else None)
+                    changed.append(replace(dep, base=bases))
         return changed
     except (TypeError, AttributeError, KeyError, ValueError) as exc:
         raise VettingError(f"ambiguous dependency evidence: {exc}") from None
@@ -1665,25 +1669,32 @@ def vet(before, after, *, now=None, opener=None):
             raise VettingError(f"{dependency.ecosystem} {dependency.name}@{dependency.version}: "
                                f"invalid registry/advisory evidence: {exc}") from None
         minimum_age = MIN_AGE
-        base = dependency.base
-        if (published > now - MIN_AGE and not advisory_block and base is not None
-                and base.version != dependency.version
+        # The changed dependency may pin several base versions (a pnpm transitive
+        # plus an override). Any distinct base version that the new version fixes
+        # with a matching publisher/source qualifies for the shorter window.
+        bases = dependency.base if isinstance(dependency.base, tuple) else (
+            (dependency.base,) if dependency.base is not None else ())
+        if (published > now - MIN_AGE and not advisory_block and bases
                 and publisher and source and "unavailable" not in (publisher, source)
                 and dependency.ecosystem != "gradle-wrapper"):
-            try:
-                _, base_publisher, base_source = _metadata(base, opener)
-                base_advisories, _ = _advisories(base, opener)
-                current_ids = {a.rsplit(" (", 1)[0] for a in advisories}
-                fixed = sorted({a.rsplit(" (", 1)[0] for a in base_advisories
-                                if a.endswith((" (high)", " (critical)"))
-                                and a.rsplit(" (", 1)[0] not in current_ids})
-                if (fixed and publisher and source
-                        and publisher != "unavailable" and source != "unavailable"
-                        and (publisher, source) == (base_publisher, base_source)):
-                    minimum_age = ADVISORY_FIX_MIN_AGE
-                    note = "3-day advisory-fix window; fixes " + ", ".join(fixed)
-            except (VettingError, TypeError, AttributeError, KeyError, ValueError):
-                pass  # Failed base evidence retains the ordinary age requirement.
+            current_ids = {a.rsplit(" (", 1)[0] for a in advisories}
+            for base in bases:
+                if base.version == dependency.version:
+                    continue
+                try:
+                    _, base_publisher, base_source = _metadata(base, opener)
+                    base_advisories, _ = _advisories(base, opener)
+                    fixed = sorted({a.rsplit(" (", 1)[0] for a in base_advisories
+                                    if a.endswith((" (high)", " (critical)"))
+                                    and a.rsplit(" (", 1)[0] not in current_ids})
+                    if (fixed and publisher and source
+                            and publisher != "unavailable" and source != "unavailable"
+                            and (publisher, source) == (base_publisher, base_source)):
+                        minimum_age = ADVISORY_FIX_MIN_AGE
+                        note = "3-day advisory-fix window; fixes " + ", ".join(fixed)
+                        break
+                except (VettingError, TypeError, AttributeError, KeyError, ValueError):
+                    continue  # Failed base evidence retains the ordinary age requirement.
         recent = published > now - minimum_age
         blocked = recent or advisory_block
         dep_eligible = (published + minimum_age).isoformat() if (recent and not advisory_block) else None
