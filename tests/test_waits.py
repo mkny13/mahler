@@ -36,6 +36,25 @@ class WaitTests(unittest.TestCase):
     def hold(self, cause="capacity", **kw):
         waits.hold(self.led, "p", 1, cause, "because", resume=kw.pop("resume", "verifying"), **kw)
 
+    def test_missing_ci_wake_requires_remote_progress(self):
+        self.led.upsert_item("p", 1, pr=88)
+        remote = mock.Mock()
+        self.ctx.gh = lambda project: remote
+        for state, sha, rollup, wakes in (
+                ("OPEN", "a", [], False), ("OPEN", "a", None, False),
+                ("OPEN", "b", [], True), ("OPEN", "a", [{"status": "IN_PROGRESS"}], True),
+                ("CLOSED", "a", [], True), ("MERGED", "a", [], True)):
+            with self.subTest(state=state, sha=sha, rollup=rollup):
+                self.hold("ci_missing", wake={"pr": 88, "sha": "a"})
+                since = self.record()["since"]
+                remote.pr_view.return_value = {"state": state, "headRefOid": sha, "statusCheckRollup": rollup}
+                self.advance(minutes=16)
+                waits.recheck(self.ctx, "p")
+                self.assertEqual(self.led.item("p", 1)["state"], "verifying" if wakes else "waiting")
+                if not wakes:
+                    self.assertEqual(self.record()["since"], since)
+        self.assertEqual(self.pings, [])
+
     def test_hold_sets_state_and_record_without_ping(self):
         self.hold()
         item = self.led.item("p", 1)
