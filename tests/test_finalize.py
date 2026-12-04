@@ -2806,6 +2806,7 @@ class ResumeNudgeTests(unittest.TestCase):
         self.cfg["projects"]["x"] = {
             "path": self.tmp, "repo": "x/y", "base": "main",
             "account": "work", "link": [], "run_timeout_minutes": 60,
+            "worktree_root": self.tmp,
         }
         self.led = Ledger(":memory:", clock=lambda: NOW)
         self.addCleanup(self.led.close)
@@ -2950,6 +2951,7 @@ class ResumeNudgeTests(unittest.TestCase):
         self.assertEqual(self.led.run(run_id)["nudged"], 1)
 
     def test_network_error_resumes_kilo_on_exit_1(self):
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": self.tmp}))
         run, run_id, log_path, status_path = self._make_run("kilo", nudged=0)
         with open(log_path, "w") as fh:
             fh.write(json.dumps({"type": "step_start", "sessionID": "ses_kilo999",
@@ -2973,6 +2975,7 @@ class ResumeNudgeTests(unittest.TestCase):
         self.assertEqual(self.led.run(run_id)["status"], "running")
 
     def test_kilo_session_not_found_uses_fresh_run_fallback(self):
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": self.tmp}))
         run, run_id, log_path, status_path = self._make_run("kilo", nudged=0)
         with open(log_path, "w") as fh:
             fh.write(json.dumps({"type": "step_start", "sessionID": "ses_stale",

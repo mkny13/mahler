@@ -65,6 +65,7 @@ def maybe_run(ctx):
 
 def _maybe_run(ctx):
     led = ctx.led
+    recover_cli_state(ctx)
     today = _local_now().date().isoformat()
     if not ctx.dry_run and led.get_kv(KV_KEY) == today:
         return                                   # already swept today
@@ -100,6 +101,13 @@ def _maybe_run(ctx):
 # ---------- per-run folders (mahler#1386) ----------
 
 DONE_STATES = ("done", "shipped")
+
+
+
+def recover_cli_state(ctx):
+    """Retry ended-run disposal every pass, independently of log retention."""
+    for run in ctx.led.q("SELECT id, project FROM runs WHERE status='ended'"):
+        runner.cleanup_cli_state(ctx, run["project"], run["id"])
 
 
 def _tree_size(path):
@@ -147,6 +155,9 @@ def prune_run_dirs(ctx, dirs=None):
         for name in os.listdir(root):
             path = os.path.join(root, name)
             if not name.isdigit() or not os.path.isdir(path) or os.path.islink(path):
+                continue
+            # Keep recovery ownership until disposal succeeds.
+            if os.path.lexists(os.path.join(path, runner.CLI_STATE_MANIFEST)):
                 continue
             run = runs.get(int(name))
             if run is not None:

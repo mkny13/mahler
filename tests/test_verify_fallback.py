@@ -295,6 +295,8 @@ class ClineNudgeTests(unittest.TestCase):
         self.tmp = tmp.name
         self.cfg = copy.deepcopy(config.DEFAULTS)
         self.cfg["projects"]["x"] = {"path": self.tmp, "repo": "x/y"}
+        self.cfg["projects"]["x"]["worktree_root"] = self.tmp
+        self.enterContext(mock.patch.object(config, "RUNS_DIR", os.path.join(self.tmp, "runs")))
         self.led = Ledger(":memory:", clock=lambda: NOW)
         self.addCleanup(self.led.close)
         self.led.upsert_item("x", 5, state="working", priority=2, sorted_at=iso(NOW))
@@ -368,6 +370,7 @@ class ClineNudgeTests(unittest.TestCase):
         treat it as untrusted. It must be shlex-quoted inside the /bin/sh -c
         string, never able to break out and run as shell."""
         self.run["platform"] = "kilo"
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": self.tmp}))
         with open(self.log, "w") as fh:
             fh.write(json.dumps({"type": "step_finish", "sessionID": "x'; touch /tmp/mahler-pwned; '",
                                  "part": {"type": "step-finish"}}) + "\n")

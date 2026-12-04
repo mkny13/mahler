@@ -2120,3 +2120,404 @@ class FsTimeoutTests(unittest.TestCase):
             self.assertEqual(row["run_id"], "123")
             self.assertEqual(row["identity"], "999")
             self.assertEqual(row["ppid"], 1)
+
+class CLIStateTests(unittest.TestCase):
+    """Real fake-CLI launches bound bulk storage to each run (#1912)."""
+
+    def setUp(self):
+        import copy
+        from mahler import scheduler
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.runs = self.root / "runs"
+        self.storage = self.root / "worktrees"
+        self.storage.mkdir()
+        self.home = self.root / "home"
+        self.home.mkdir()
+        cfg = copy.deepcopy(config.DEFAULTS)
+        cfg["projects"]["x"] = {"path": str(self.root), "repo": "x/y",
+                                "worktree_root": str(self.storage)}
+        self.led = Ledger(":memory:")
+        self.addCleanup(self.led.close)
+        self.ctx = scheduler.Ctx(cfg, self.led, dry_run=False)
+        self.enterContext(mock.patch.object(config, "RUNS_DIR", str(self.runs)))
+        self.enterContext(mock.patch.dict(os.environ, {
+            "HOME": str(self.home), "PATH": os.environ["PATH"]}, clear=True))
+        self.enterContext(mock.patch.object(runner, "fence_hooks", return_value="/unused"))
+        self.enterContext(mock.patch.object(config, "project_github_app", return_value=None))
+        self.children = []
+        real_popen = subprocess.Popen
+        def popen(*args, **kwargs):
+            child = real_popen(*args, **kwargs)
+            self.children.append(child)
+            return child
+        self.enterContext(mock.patch.object(subprocess, "Popen", side_effect=popen))
+        self.addCleanup(self.reap_children)
+        self.messages = []
+        self.ctx.say = self.messages.append
+
+    def reap_children(self):
+        for child in self.children:
+            if child.poll() is None:
+                child.kill()
+            child.wait()
+
+    def launch(self, kind, wait=False, code=0):
+        from mahler import platforms
+        rid = self.led.create_run(project="x", number=1, role="build",
+                                  platform=kind, epoch=1, status="running")
+        d = self.runs / str(rid)
+        d.mkdir(parents=True)
+        wt = self.storage / f"1-run{rid}"
+        wt.mkdir()
+        script = """
+import os, time
+from pathlib import Path
+kind, wait, code = __import__('sys').argv[1:]
+home = Path(os.environ['HOME'])
+base = Path(os.environ.get('COPILOT_HOME', home / '.copilot')) if kind == 'copilot' else Path(os.environ.get('XDG_DATA_HOME', home / '.local/share')) / 'kilo'
+p = base / ('session-state/session/files/build' if kind == 'copilot' else 'snapshot/project/session')
+p.parent.mkdir(parents=True, exist_ok=True)
+p.write_bytes(b'x' * (16 * 1024 * 1024))
+if kind == 'kilo':
+    (base / 'kilo.db').write_bytes(b'database')
+Path('ready').write_text(str(base))
+while wait == 'True' and not Path('release').exists():
+    time.sleep(.02)
+raise SystemExit(int(code))
+"""
+        with mock.patch.object(platforms, "argv_for",
+                               return_value=[sys.executable, "-c", script, kind, str(wait), str(code)]):
+            meta = runner.launch(self.ctx, "x", {"number": 1}, "build", kind,
+                                 rid, 1, "fixture prompt",
+                                 {"worktree": str(wt), "run_dir": str(d),
+                                  "branch": "fixture", "base_ref": "main"})
+        self.led.update_run(rid, **meta)
+        self.addCleanup(self.stop_child, rid, meta["pid"])
+        deadline = time.monotonic() + 10
+        while not (wt / "ready").exists() and time.monotonic() < deadline:
+            time.sleep(.02)
+        self.assertTrue((wt / "ready").exists(), (d / "agent.log").read_text())
+        return rid, wt, Path((wt / "ready").read_text())
+
+    @staticmethod
+    def stop_child(rid, pid):
+        runner.kill(pid)
+        try:
+            os.waitpid(pid, 0)
+        except ChildProcessError:
+            pass
+
+    def finish(self, rid, wt):
+        from mahler import watchdog
+        (wt / "release").touch()
+        pid = self.led.run(rid)["pid"]
+        try:
+            os.waitpid(pid, 0)
+        except ChildProcessError:
+            pass
+        with mock.patch.object(watchdog, "finalize"):
+            watchdog.watchdog(self.ctx)
+        self.led.update_run(rid, status="ended")
+
+    def test_sequential_and_concurrent_bulk_storage(self):
+        for kind in ("copilot", "kilo"):
+            shared = self.home / (".copilot" if kind == "copilot" else ".local/share/kilo")
+            shared.mkdir(parents=True)
+            (shared / "sentinel").write_bytes(b"interactive session")
+            before = {p.relative_to(shared): p.read_bytes() for p in shared.rglob("*") if p.is_file()}
+            for i in range(3):
+                rid, wt, private = self.launch(kind, code=i % 2)
+                self.assertTrue(private.is_relative_to(self.storage.resolve()))
+                self.assertFalse(private.is_relative_to(wt.resolve()))
+                self.finish(rid, wt)
+                self.assertFalse(private.exists())
+            first, wt1, p1 = self.launch(kind, wait=True)
+            second, wt2, p2 = self.launch(kind, wait=True)
+            self.assertNotEqual(p1, p2)
+            self.finish(first, wt1)
+            self.assertFalse(p1.exists())
+            self.assertTrue(p2.exists())
+            self.finish(second, wt2)
+            self.assertFalse(p2.exists())
+            after = {p.relative_to(shared): p.read_bytes() for p in shared.rglob("*") if p.is_file()}
+            self.assertEqual(before, after)
+
+    def test_timeout_and_explicit_stop_dispose_after_writer_exit(self):
+        from mahler import watchdog
+        for kind in ("copilot", "kilo"):
+            for reason in ("timeout", "parked"):
+                with self.subTest(kind=kind, reason=reason):
+                    rid, wt, private = self.launch(kind, wait=True)
+                    self.assertTrue(private.exists())
+                    if reason == "timeout":
+                        from datetime import timedelta
+                        from mahler.ledger import iso
+                        lease, _ = self.led.claim("x", 1, f"run:{rid}", "auto", 60, run_id=rid)
+                        self.led.update_run(rid, epoch=lease["epoch"], started_at=iso(
+                            self.led.now() - timedelta(minutes=self.ctx.policy("x")["run_timeout_minutes"] + 1)))
+                        watchdog.watchdog(self.ctx)
+                    else:
+                        watchdog.stop(self.ctx, self.led.run(rid), reason)
+                    os.waitpid(self.led.run(rid)["pid"], 0)
+                    with mock.patch.object(watchdog, "finalize"):
+                        watchdog.watchdog(self.ctx)
+                    self.assertFalse(private.exists())
+                    self.assertEqual(self.led.run(rid)["stop_reason"], reason)
+                    self.led.update_run(rid, status="ended")
+                    self.led.release("x", 1, holder=f"run:{rid}")
+
+    def test_restart_janitor_retries_disposal_without_pruning_logs(self):
+        from mahler import janitor
+        for kind in ("copilot", "kilo"):
+            rid, wt, private = self.launch(kind)
+            os.waitpid(self.led.run(rid)["pid"], 0)
+            self.led.update_run(rid, status="ended")
+            # Fresh context models a conductor restart, with retained run evidence.
+            restarted = type(self.ctx)(self.ctx.cfg, self.led, dry_run=False)
+            restarted.say = self.messages.append
+            self.led.set_kv(janitor.KV_KEY, janitor._local_now().date().isoformat())
+            with mock.patch.object(runner.shutil, "rmtree", side_effect=OSError("fixture")):
+                janitor.maybe_run(restarted)
+            self.assertTrue(private.exists())
+            self.assertIn("cleanup deferred", self.messages[-1])
+            janitor.maybe_run(restarted)
+            self.assertFalse(private.exists())
+            self.assertTrue((self.runs / str(rid) / "agent.log").exists())
+            self.assertTrue((self.runs / str(rid) / "prompt.md").exists())
+
+    def test_kilo_rejected_resume_routes_to_fresh_launch(self):
+        from mahler import tick, ship, platforms
+        self.led.upsert_item("x", 1, state="ready", branch="fixture")
+        source = self.led.create_run(project="x", number=1, role="build", platform="kilo",
+                                    epoch=1, status="ended", session_id="saved-session")
+        shared = self.home / ".local/share/kilo"
+        shared.mkdir(parents=True)
+        (shared / "kilo.db").write_bytes(b"interactive database")
+        def prepare(ctx, project, item, role, platform, rid):
+            d = self.runs / str(rid)
+            d.mkdir(parents=True)
+            return dict(worktree=str(self.storage), run_dir=str(d),
+                        branch="fixture", base_ref="main")
+        script = "import os; from pathlib import Path; p=Path(os.environ['XDG_DATA_HOME'])/'kilo'/'kilo.db'; p.write_bytes(b'fresh session')"
+        with mock.patch.object(runner, "prepare", side_effect=prepare), \
+                mock.patch.object(tick.prompt, "build", return_value="fresh handoff"), \
+                mock.patch.object(platforms, "argv_for", return_value=[sys.executable, "-c", script]), \
+                mock.patch.object(runner, "remove_worktree"), \
+                mock.patch.object(self.ctx, "gh"), \
+                mock.patch.object(self.ctx, "ping"), \
+                mock.patch.object(tick.launch_health, "failed") as failed:
+            self.assertFalse(tick.start(self.ctx, "x", self.led.item("x", 1), "fix", "kilo",
+                                        resume_from=source, resume_cycle="fixture-cycle"))
+            rejected = self.led.last_run("x", 1)
+            self.assertEqual(rejected["stop_reason"], "resume_rejected")
+            self.assertFalse((self.storage / ".mahler-cli-state" / str(rejected["id"])).exists())
+            failed.assert_not_called()
+            self.assertIsNone(ship._resume_source(self.ctx, "x", self.led.item("x", 1),
+                                                  "head", "fixture-cycle", set(), "m", 1))
+            self.assertTrue(tick.start(self.ctx, "x", self.led.item("x", 1), "fix", "kilo"))
+        fresh = self.led.last_run("x", 1)
+        self.addCleanup(self.stop_child, fresh["id"], fresh["pid"])
+        os.waitpid(fresh["pid"], 0)
+        private = self.storage / ".mahler-cli-state" / str(fresh["id"]) / "data/kilo"
+        self.assertEqual((private / "kilo.db").read_bytes(), b"fresh session")
+        self.finish(fresh["id"], self.storage)
+        self.assertFalse(private.exists())
+        self.assertEqual((shared / "kilo.db").read_bytes(), b"interactive database")
+
+    def test_tick_spawn_failure_disposes_bootstrapped_state(self):
+        from mahler import tick, platforms
+        for kind in ("copilot", "kilo"):
+            self.led.upsert_item("x", 1, state="ready")
+            def prepare(ctx, project, item, role, platform, rid):
+                d = self.runs / str(rid)
+                d.mkdir(parents=True)
+                return dict(worktree=str(self.storage), run_dir=str(d),
+                            branch="fixture", base_ref="main")
+            def fail_spawn(*args, **kwargs):
+                env = kwargs["env"]
+                private = Path(env["COPILOT_HOME"] if kind == "copilot" else env["XDG_DATA_HOME"])
+                (private / "payload").write_bytes(b"x" * (16 * 1024 * 1024))
+                raise OSError("fixture spawn failed")
+            with mock.patch.object(runner, "prepare", side_effect=prepare), \
+                    mock.patch.object(tick.prompt, "build", return_value="fixture prompt"), \
+                    mock.patch.object(runner, "spawn", side_effect=fail_spawn), \
+                    mock.patch.object(platforms, "argv_for", return_value=[sys.executable, "-c", "pass"]), \
+                    mock.patch.object(runner, "remove_worktree"), \
+                    mock.patch.object(tick.launch_health, "failed", return_value=True):
+                self.assertFalse(tick.start(self.ctx, "x", self.led.item("x", 1), "build", kind))
+            run = self.led.last_run("x", 1)
+            self.assertIn("fixture spawn failed", run["outcome"])
+            self.assertFalse((self.storage / ".mahler-cli-state" / str(run["id"])).exists())
+            self.assertTrue((self.runs / str(run["id"]) / "prompt.md").exists())
+
+    def test_bootstrap_refuses_other_account_symlink(self):
+        shared = self.home / ".copilot"
+        shared.mkdir()
+        foreign = self.home / "other-account.json"
+        foreign.write_text('{"token":"foreign-secret"}')
+        (shared / "config.json").symlink_to(foreign)
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            runner.run_env(self.ctx, "x", 1, "copilot", 123, 1)
+        self.assertNotIn("foreign-secret", str(self.messages))
+
+    def test_work_account_refuses_ambient_personal_stores(self):
+        for index, kind in enumerate(("copilot", "kilo")):
+            with self.subTest(kind=kind):
+                source = self.home / (".copilot" if kind == "copilot" else "ambient/kilo")
+                source.mkdir(parents=True)
+                (source / ("config.json" if kind == "copilot" else "auth.json")).write_text(
+                    '{"token":"personal-secret"}')
+                self.ctx.cfg["platforms"]["work-" + kind] = {"kind": kind, "account": "work"}
+                self.ctx.cfg.setdefault("accounts", {})["work"] = {"env": {}}
+                with mock.patch.dict(os.environ, {"XDG_DATA_HOME": str(self.home / "ambient")}):
+                    with self.assertRaisesRegex(ValueError, "explicit.*account"):
+                        runner.run_env(self.ctx, "x", 1, "work-" + kind, 300 + index, 1)
+                self.assertNotIn("personal-secret", str(self.messages))
+
+    def test_copilot_bootstraps_mcp_configuration(self):
+        source = self.home / ".copilot"
+        source.mkdir()
+        content = '{"mcpServers":{"fixture":{"command":"fixture-tool"}}}'
+        (source / "mcp-config.json").write_text(content)
+        private = self.prepared_state()
+        self.assertEqual((private / "mcp-config.json").read_text(), content)
+        self.assertEqual((private / "mcp-config.json").stat().st_mode & 0o777, 0o600)
+        self.assertEqual((source / "mcp-config.json").read_text(), content)
+
+    def prepared_state(self, kind="copilot", rid=123):
+        self.runs.mkdir(exist_ok=True)
+        env = runner.run_env(self.ctx, "x", 1, kind, rid, 1)
+        return Path(env["COPILOT_HOME"] if kind == "copilot" else env["XDG_DATA_HOME"])
+
+    def test_cleanup_refuses_wrong_run_manifest_and_escaping_symlinks(self):
+        import json
+        private = self.prepared_state()
+        owner = private.parent
+        manifest_path = self.runs / "123" / runner.CLI_STATE_MANIFEST
+        original = manifest_path.read_text()
+        manifest = json.loads(original)
+        manifest["run_id"] = 124
+        manifest_path.write_text(json.dumps(manifest))
+        self.assertFalse(runner.cleanup_cli_state(self.ctx, "x", 123))
+        self.assertTrue(private.exists())
+        manifest_path.write_text(original)
+        moved = owner.with_name("other-account")
+        owner.rename(moved)
+        owner.symlink_to(moved, target_is_directory=True)
+        self.assertFalse(runner.cleanup_cli_state(self.ctx, "x", 123))
+        self.assertTrue((moved / "copilot").exists())
+        owner.unlink()
+        moved.rename(owner)
+        outside = self.home / "interactive"
+        outside.mkdir()
+        (outside / "keep").write_text("sentinel")
+        (private / "escape").symlink_to(outside, target_is_directory=True)
+        self.assertTrue(runner.cleanup_cli_state(self.ctx, "x", 123))
+        self.assertEqual((outside / "keep").read_text(), "sentinel")
+
+    def test_cleanup_failure_is_observable_and_retryable(self):
+        private = self.prepared_state()
+        with mock.patch.object(runner.shutil, "rmtree", side_effect=OSError("fixture")):
+            self.assertFalse(runner.cleanup_cli_state(self.ctx, "x", 123))
+        self.assertTrue(private.exists())
+        self.assertTrue((private.parent / runner.CLI_STATE_MANIFEST).exists())
+        self.assertIn("cleanup deferred", self.messages[-1])
+        self.assertTrue(runner.cleanup_cli_state(self.ctx, "x", 123))
+        self.assertTrue(runner.cleanup_cli_state(self.ctx, "x", 123))
+        self.assertFalse(private.exists())
+
+    def test_cleanup_dry_run_and_live_writer_preserve_payload(self):
+        private = self.prepared_state()
+        self.ctx.dry_run = True
+        self.assertFalse(runner.cleanup_cli_state(self.ctx, "x", 123))
+        self.assertTrue(private.exists())
+        self.ctx.dry_run = False
+        with mock.patch.object(runner, "find_run_processes", return_value=[{"pid": 999}]):
+            self.assertFalse(runner.cleanup_cli_state(self.ctx, "x", 123))
+        self.assertTrue(private.exists())
+        self.assertTrue(runner.cleanup_cli_state(self.ctx, "x", 123))
+
+    def test_missing_root_fails_closed(self):
+        self.storage.rmdir()
+        with self.assertRaises(FileNotFoundError):
+            self.prepared_state()
+        self.assertFalse((self.home / ".copilot").exists())
+
+    def test_kilo_resume_rejects_even_when_shared_database_exists(self):
+        shared = self.home / ".local/share/kilo"
+        shared.mkdir(parents=True)
+        (shared / "kilo.db").write_bytes(b"interactive")
+        rid = self.led.create_run(project="x", number=1, role="build",
+                                  platform="kilo", epoch=1, status="ended",
+                                  session_id="session123")
+        with self.assertRaisesRegex(runner.ResumeUnsupported, "disposable"):
+            runner.resume_session(self.ctx, "x", {"number": 1}, "fix", "kilo",
+                                  rid, {"HOME": str(self.home)})
+        self.assertEqual((shared / "kilo.db").read_bytes(), b"interactive")
+
+    def test_kilo_nudge_reuses_only_its_existing_run_state(self):
+        private = self.prepared_state("kilo")
+        database = private / "kilo" / "kilo.db"
+        database.write_bytes(b"same-run session")
+        env = runner.run_env(self.ctx, "x", 1, "kilo", 123, 1, reuse_cli_state=True)
+        self.assertEqual(Path(env["XDG_DATA_HOME"]), private)
+        self.assertEqual(database.read_bytes(), b"same-run session")
+        with self.assertRaises((ValueError, FileExistsError)):
+            runner.run_env(self.ctx, "x", 1, "copilot", 123, 1, reuse_cli_state=True)
+
+    def test_watchdog_retains_state_when_finalization_restarts_same_run(self):
+        from mahler import watchdog
+        rid, wt, private = self.launch("kilo")
+        pid = self.led.run(rid)["pid"]
+        os.waitpid(pid, 0)
+
+        def resume(ctx, run):
+            self.assertTrue((private / "kilo.db").exists())
+            ctx.led.update_run(rid, status="running", pid=os.getpid())
+
+        with mock.patch.object(watchdog, "finalize", side_effect=resume):
+            watchdog.watchdog(self.ctx)
+        self.assertTrue((private / "kilo.db").exists())
+        self.led.update_run(rid, status="ended", pid=None)
+        self.assertTrue(runner.cleanup_cli_state(self.ctx, "x", rid))
+
+    def test_two_accounts_bootstrap_only_selected_login(self):
+        import json
+        for kind in ("copilot", "kilo"):
+            for index, account in enumerate(("personal", "work")):
+                source = self.home / account
+                source.mkdir(exist_ok=True)
+                if kind == "copilot":
+                    data = source / "copilot"
+                    data.mkdir()
+                    login = data / "config.json"
+                    login.write_text(json.dumps({"logged_in_users": [account], "token": account + "-fake"}))
+                    variable, path = "COPILOT_HOME", data
+                else:
+                    data = source / "data/kilo"
+                    data.mkdir(parents=True)
+                    login = data / "auth.json"
+                    login.write_text(json.dumps({"kilo": {"type": "api", "key": account + "-fake"}}))
+                    variable, path = "XDG_DATA_HOME", data.parent
+                (data / "session-state").mkdir()
+                (data / "kilo.db").write_text("shared-database")
+                original = login.read_bytes()
+                platform = account + "-" + kind
+                self.ctx.cfg["platforms"][platform] = {"kind": kind, "account": account}
+                self.ctx.cfg.setdefault("accounts", {})[account] = {"env": {variable: str(path)}}
+                rid = 200 + index + (10 if kind == "kilo" else 0)
+                env = runner.run_env(self.ctx, "x", 1, platform, rid, 1)
+                dest = Path(env[variable]) / ("kilo" if kind == "kilo" else "")
+                self.assertEqual((dest / login.name).read_bytes(), original)
+                self.assertEqual((dest / login.name).stat().st_mode & 0o777, 0o600)
+                self.assertEqual(dest.stat().st_mode & 0o777, 0o700)
+                self.assertFalse((dest / "kilo.db").exists())
+                self.assertFalse((dest / "session-state").exists())
+                (dest / login.name).write_text("run update")
+                self.assertEqual(login.read_bytes(), original)
+                self.assertNotIn(account + "-fake", str(self.messages))
+            self.assertTrue(runner.cleanup_cli_state(self.ctx, "x", 200 + (10 if kind == "kilo" else 0)))
+            self.assertTrue(dest.exists())
+            self.assertTrue(runner.cleanup_cli_state(self.ctx, "x", 201 + (10 if kind == "kilo" else 0)))

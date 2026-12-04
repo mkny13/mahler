@@ -62,6 +62,7 @@ def _watch_one(ctx, run, now):
         if not ctx.dry_run:
             runner.kill(run["pid"])
             runner.reap_run(run["id"])
+            runner.cleanup_cli_state(ctx, run["project"], run["id"])
         finalize(ctx, run)
         return
     if not runner.alive(run["pid"]):
@@ -71,12 +72,17 @@ def _watch_one(ctx, run, now):
         if not ctx.dry_run:
             runner.kill(run["pid"])
             runner.reap_run(run["id"])
-        finalize(ctx, run)
+        try:
+            finalize(ctx, run)
+        finally:
+            if not ctx.dry_run:
+                runner.cleanup_cli_state(ctx, run["project"], run["id"])
         return
     if run["status"] == "stopping":
         if not ctx.dry_run:
             runner.kill(run["pid"])              # asked nicely last tick
             runner.reap_run(run["id"])
+            runner.cleanup_cli_state(ctx, run["project"], run["id"])
         return
     holder = f"run:{run['id']}"
     still_ours = led.heartbeat(run["project"], run["number"], holder, run["epoch"],
