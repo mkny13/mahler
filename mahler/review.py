@@ -83,10 +83,30 @@ def effective_dispositions(rounds, info, threshold):
     return result
 
 
+def _done_when_lines(issue_body):
+    section = re.search(r"^## Done when\s*\n(.*?)(?=^## |\Z)", issue_body or "",
+                        re.MULTILINE | re.DOTALL | re.IGNORECASE)
+    return {line.strip() for line in section[1].splitlines()} if section else set()
+
+
+def _unmet_acceptance(finding, item):
+    criterion = finding.get("done_when")
+    return (isinstance(criterion, str)
+            and bool(re.match(r"^[-*]\s+\[ \]\s+", criterion))
+            and criterion in _done_when_lines(dict(item).get("issue_body", ""))
+            and not pr_metadata_only(finding))
+
+
+_ACCEPTANCE_REASON = "Unmet Done-when criterion of the fixed issue remains blocking"
+
+
 def apply_dispositions(ctx, project, item, info):
     """Persist effective intake separately; return routing evidence without rewriting verdict."""
     rounds = window(ctx.led, project, item["number"], item["pr"])
     dispositions = effective_dispositions(rounds, info, ctx.policy(project)["review_green_rounds"])
+    for disposition, finding in zip(dispositions, info.get("classified") or []):
+        if _unmet_acceptance(finding, item):
+            disposition.update(severity="blocking", reason=_ACCEPTANCE_REASON)
     if not any(d["severity"] != f["severity"] for d, f in zip(dispositions, info.get("classified") or [])):
         return info
     key = f"reviewresults:{project}#{item['number']}"
@@ -95,7 +115,11 @@ def apply_dispositions(ctx, project, item, info):
     # No archived intake means no durable, reviewable handoff: retain the blocker.
     if (not record or record.get("sha") != info.get("sha") or record.get("pr") != item["pr"]
             or len(record["findings"]) != len(dispositions) or ctx.dry_run):
-        return info
+        findings = [{**f, "severity": "blocking"} if _unmet_acceptance(f, item) else f
+                    for f in info.get("classified") or []]
+        blockers = [f for f in findings if f["severity"] == "blocking"]
+        return {**info, "verdict": "fail" if blockers else info["verdict"],
+                "classified": findings, "findings": render(blockers)}
     effective_findings = []
     for original, archived, disposition in zip(info["classified"], record["findings"], dispositions):
         archived.update(effective_severity=disposition["severity"], disposition_reason=disposition["reason"])
@@ -118,9 +142,7 @@ def parse(verdict, text, issue_body=""):
     findings = payload["findings"]
     if not isinstance(findings, list):
         raise ValueError("expected findings list")
-    section = re.search(r"^## Done when\s*\n(.*?)(?=^## |\Z)", issue_body,
-                        re.MULTILINE | re.DOTALL | re.IGNORECASE)
-    criteria = {line.strip() for line in section[1].splitlines()} if section else set()
+    criteria = _done_when_lines(issue_body)
     for f in findings:
         if not isinstance(f, dict) or any(not isinstance(f.get(k), str) or not f[k].strip()
                 for k in ("severity", "category", "location", "scenario", "consequence")):
@@ -302,10 +324,20 @@ def file_followups(ctx, project, item):
     records = json.loads(ctx.led.get_kv(key) or "{}")
     gh = ctx.gh(project)
     pol = ctx.policy(project)
+    blocked = False
+    current = json.loads(ctx.led.get_kv(f"review:{project}#{item['number']}") or "{}")
     for record in records.values():
         if record["pr"] != item["pr"]:
             continue
         for f in record["findings"]:
+            if (f.get("effective_severity", f["severity"]) == "follow-up"
+                    or f["severity"] == "follow-up") and _unmet_acceptance(f, item):
+                f.update(effective_severity="blocking", disposition_reason=_ACCEPTANCE_REASON)
+                ctx.led.set_kv(key, json.dumps(records))
+                # Historical findings must not prevent a later fixed head from merging.
+                if not current.get("sha") or current["sha"] == record["sha"]:
+                    blocked = True
+                continue
             if f.get("effective_severity", f["severity"]) != "follow-up" or f.get("linked"):
                 continue
             if pr_metadata_only(f):
@@ -336,7 +368,7 @@ def file_followups(ctx, project, item):
             except GHError as err:
                 ctx.say(f"{project}#{item['number']}: follow-up filing pending — {err}")
                 return False
-    return True
+    return not blocked
 
 
 def effective(binding, pr=None, sha=None, run=None, *, project=None, number=None, required=False):
@@ -570,4 +602,3 @@ def adjudicate(led, project, number, *, review_run, sha, classification, evidenc
                 existing_triggers[fix_id] = review_run
 
     return True
-

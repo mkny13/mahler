@@ -74,6 +74,73 @@ class TestMetadataFollowups(unittest.TestCase):
         gh.comment.assert_called_once()
 
 
+class TestAcceptanceFollowups(unittest.TestCase):
+    def setUp(self):
+        self.led = Ledger(":memory:")
+        self.addCleanup(self.led.close)
+        self.gh = mock.Mock()
+        self.gh.issue_by_marker.return_value = None
+        self.gh.create_issue.return_value = "https://github.com/x/y/issues/99"
+        self.ctx = SimpleNamespace(led=self.led, dry_run=False, gh=lambda _: self.gh,
+            policy=lambda _: {"repo": "x/y", "review_green_rounds": 3})
+        self.criterion = "- [ ] Parser preserves all fields"
+        self.item = {"number": 5, "pr": 88,
+                     "issue_body": "## Done when\n" + self.criterion}
+        self.finding = dict(severity="follow-up", category="spec", location="parser.py:19",
+            scenario="Parser drops fields", consequence="Acceptance fails",
+            done_when=self.criterion)
+
+    def archive(self, finding):
+        self.led.set_kv("reviewresults:x#5", json.dumps({"1": {
+            "pr": 88, "run_id": 1, "sha": "head", "findings": [
+                {**finding, "marker": "<!-- finding:1 -->"}]}}))
+
+    def test_unmet_acceptance_followup_stays_red_and_is_not_filed(self):
+        self.archive(self.finding)
+        info = dict(run_id=1, sha="head", verdict="fail", classified=[self.finding])
+        result = review.apply_dispositions(self.ctx, "x", self.item, info)
+        self.assertEqual(result["verdict"], "fail")
+        self.assertEqual(result["classified"][0]["severity"], "blocking")
+        review.file_followups(self.ctx, "x", self.item)
+        self.gh.create_issue.assert_not_called()
+        self.gh.comment.assert_not_called()
+
+    def test_filing_rechecks_acceptance_without_dispositions(self):
+        self.archive(self.finding)
+        self.assertFalse(review.file_followups(self.ctx, "x", self.item))
+        self.gh.create_issue.assert_not_called()
+        stored = json.loads(self.led.get_kv("reviewresults:x#5"))["1"]["findings"][0]
+        self.assertEqual(stored["effective_severity"], "blocking")
+
+    def test_ledger_row_acceptance_followup_stays_blocking(self):
+        self.item = self.led.con.execute(
+            "SELECT ? AS number, ? AS pr, ? AS issue_body",
+            (5, 88, self.item["issue_body"])).fetchone()
+        self.archive(self.finding)
+        info = dict(run_id=1, sha="head", verdict="fail", classified=[self.finding])
+        result = review.apply_dispositions(self.ctx, "x", self.item, info)
+        self.assertEqual(result["verdict"], "fail")
+        self.assertEqual(result["classified"][0]["severity"], "blocking")
+        self.assertFalse(review.file_followups(self.ctx, "x", self.item))
+        self.gh.create_issue.assert_not_called()
+
+    def test_outside_acceptance_followup_still_files(self):
+        self.archive({**self.finding, "done_when": "- [ ] Support a new input format"})
+        self.assertTrue(review.file_followups(self.ctx, "x", self.item))
+        self.gh.create_issue.assert_called_once()
+        self.gh.comment.assert_called_once()
+
+    def test_convergence_cannot_demote_unmet_acceptance(self):
+        finding = {**self.finding, "severity": "blocking"}
+        self.archive(finding)
+        info = dict(run_id=1, sha="head", verdict="fail", classified=[finding])
+        with mock.patch.object(review, "effective_dispositions", return_value=[
+                {"severity": "follow-up", "reason": "Convergence"}]):
+            result = review.apply_dispositions(self.ctx, "x", self.item, info)
+        self.assertEqual(result["verdict"], "fail")
+        self.assertEqual(result["classified"][0]["severity"], "blocking")
+
+
 class TestEffectiveReviewPure(unittest.TestCase):
     """Pure helper tests: identity, launch binding, run lifecycle, and verdict evidence."""
 
@@ -664,4 +731,3 @@ class TestDependencyGateReviewContext(unittest.TestCase):
         context = review.start_context(self.ctx, "x", item, 88, sha)
         self.assertIn(f"Dependency-vetting gate evidence (head {sha}):", context)
         self.assertIn("No dependency changes detected.", context)
-
