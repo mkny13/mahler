@@ -699,6 +699,17 @@ def _current_branch():
     return b if r.returncode == 0 and b and b != "HEAD" else None
 
 
+def _likely_branch_hint(gh, pol, n):
+    """` Did you mean --branch X?` when exactly one mahler/<n>-* branch is on origin."""
+    try:
+        out = gh._git(pol["path"], "ls-remote", "--heads", "origin", f"mahler/{n}-*")
+    except (GHError, subprocess.SubprocessError, OSError):
+        return ""
+    names = [ln.split("refs/heads/", 1)[1].strip() for ln in (out or "").splitlines()
+             if "refs/heads/" in ln]
+    return f" Likely branch: --branch {names[0]}" if len(names) == 1 else ""
+
+
 def _links_issue(body, n):
     """Does the PR body close issue #n on merge?"""
     return re.search(rf"(?im)\b(fix(es|ed)?|close[sd]?|resolve[sd]?)\s+#{n}\b",
@@ -733,6 +744,11 @@ def cmd_ship(a, cfg, led):
             branch = branch or _current_branch()
             if not branch:
                 print("no --pr or --branch, and not on a branch here")
+                return 1
+            if branch == pol.get("base", "main"):
+                print(f"refusing to ship {branch!r}: that is the project's base "
+                      f"branch, not the work. Pass --branch <name> or run this "
+                      f"from the worktree.{_likely_branch_hint(gh, pol, n)}")
                 return 1
             pr = gh.pr_for_head(branch)
         if pr is not None:
