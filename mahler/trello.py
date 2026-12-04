@@ -1,0 +1,134 @@
+"""Bounded, credential-safe Trello primitives; scheduling and ownership live in callers.
+
+Only IDs from Mahler's durable card mapping should be passed to card operations.
+The board boundary is additionally checked before reading or changing a card.
+No automatic retries: a lost POST response is ambiguous and needs reconciliation.
+"""
+import http.client
+import json
+import math
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from .config import trello_policy
+
+
+class TrelloError(RuntimeError):
+    """Safe to include in logs or notifications (no server text or credentials)."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # urllib otherwise forwards Authorization even to a different origin.
+        return None
+
+
+def _id(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', value):
+        raise ValueError('trello: invalid resource ID')
+    return value
+
+
+class Client:
+    _base_url = 'https://api.trello.com/1'
+    _max_response = 2 * 1024 * 1024
+
+    def __init__(self, settings, *, timeout=15, opener=None):
+        self._settings = trello_policy({'trello': settings})
+        if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+                or not math.isfinite(timeout) or not 0 < timeout <= 60):
+            raise ValueError('trello.timeout must be finite and between 0 and 60 seconds')
+        self._timeout = timeout
+        self._opener = opener or urllib.request.build_opener(_NoRedirect())
+
+    def _request(self, method, path, data=None):
+        body = urllib.parse.urlencode(data).encode() if data is not None else None
+        auth = ('OAuth oauth_consumer_key="' + self._settings['key']
+                + '", oauth_token="' + self._settings['token'] + '"')
+        request = urllib.request.Request(self._base_url + path, data=body, method=method,
+                                        headers={'Authorization': auth,
+                                                 'Accept': 'application/json',
+                                                 'Content-Type': 'application/x-www-form-urlencoded'})
+        error = None
+        try:
+            with self._opener.open(request, timeout=self._timeout) as response:
+                raw = response.read(self._max_response + 1)
+            if len(raw) > self._max_response:
+                error = 'Trello response exceeds size limit'
+            else:
+                result = json.loads(raw)
+                if isinstance(result, (dict, list)):
+                    return result
+                error = 'Trello response is invalid'
+        except urllib.error.HTTPError as exc:
+            error = f'Trello HTTP {exc.code}'
+            exc.close()
+        except (OSError, urllib.error.URLError, http.client.HTTPException):
+            error = 'Trello transport failed or timed out'
+        except (ValueError, UnicodeError):
+            error = 'Trello response is invalid'
+        # Raise outside the handler so credential-bearing exceptions are not chained.
+        raise TrelloError(error)
+
+    def resolve(self):
+        """Verify the configured board and exactly the four configured lists."""
+        board = self._request('GET', '/boards/' + self._settings['board_id'])
+        if not isinstance(board, dict) or board.get('id') != self._settings['board_id']:
+            raise TrelloError('Trello board mismatch')
+        for name, list_id in self._settings['lists'].items():
+            item = self._request('GET', '/lists/' + list_id)
+            if (not isinstance(item, dict) or item.get('id') != list_id
+                    or item.get('idBoard') != board['id'] or item.get('name') != name
+                    or item.get('closed')):
+                raise TrelloError('Trello configured list mismatch')
+        return {'board_id': board['id'], 'lists': dict(self._settings['lists'])}
+
+    def _list(self, name):
+        if name not in self._settings['lists']:
+            raise ValueError('trello: unknown list name')
+        return self._settings['lists'][name]
+
+    def create_card(self, list_name, name, desc=''):
+        return self._request('POST', '/cards',
+                             {'idList': self._list(list_name), 'name': name, 'desc': desc})
+
+    def get_card(self, card_id):
+        card = self._request('GET', '/cards/' + _id(card_id))
+        if not isinstance(card, dict) or card.get('idBoard') != self._settings['board_id']:
+            raise TrelloError('Trello card outside configured board')
+        return card
+
+    def _card_request(self, method, card_id, suffix='', data=None):
+        self.get_card(card_id)
+        return self._request(method, '/cards/' + _id(card_id) + suffix, data)
+
+    def update_card(self, card_id, *, name=None, desc=None):
+        data = {k: v for k, v in (('name', name), ('desc', desc)) if v is not None}
+        return self._card_request('PUT', card_id, data=data)
+
+    def move_card(self, card_id, list_name):
+        return self._card_request('PUT', card_id, data={'idList': self._list(list_name)})
+
+    def archive_card(self, card_id):
+        return self._card_request('PUT', card_id, data={'closed': 'true'})
+
+    def get_checklists(self, card_id):
+        return self._card_request('GET', card_id, '/checklists')
+
+    def create_checklist(self, card_id, name):
+        return self._card_request('POST', card_id, '/checklists', {'name': name})
+
+    def add_check_item(self, card_id, checklist_id, name, *, checked=False):
+        self.get_card(card_id)
+        path = '/checklists/' + _id(checklist_id)
+        checklist = self._request('GET', path)
+        if not isinstance(checklist, dict) or checklist.get('idCard') != card_id:
+            raise TrelloError('Trello checklist outside requested card')
+        return self._request('POST', path + '/checkItems',
+                             {'name': name, 'checked': 'true' if checked else 'false'})
+
+    def update_check_item(self, card_id, item_id, *, complete):
+        return self._card_request('PUT', card_id, '/checkItem/' + _id(item_id),
+                                  {'state': 'complete' if complete else 'incomplete'})

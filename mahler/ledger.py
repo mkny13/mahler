@@ -246,6 +246,12 @@ CREATE TABLE IF NOT EXISTS completion_evidence (
     body TEXT NOT NULL,
     PRIMARY KEY (project, number)
 );
+CREATE TABLE IF NOT EXISTS trello_cards (
+    project TEXT NOT NULL,
+    root_issue INTEGER NOT NULL CHECK(root_issue > 0),
+    card_id TEXT NOT NULL CHECK(length(card_id) > 0),
+    PRIMARY KEY (project, root_issue)
+);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS lesson_usage (   -- D44: scoped to one project and account (D25)
     project      TEXT NOT NULL,
@@ -1260,6 +1266,28 @@ class Ledger:
                         "covered": newest_at - parse(base["at"]),
                         "full": full}
         return out
+
+    def trello_card(self, project, root_issue):
+        """Return the durable card identity for a root, or None."""
+        row = self.q1("SELECT card_id FROM trello_cards WHERE project=? AND root_issue=?",
+                      (project, root_issue))
+        return row["card_id"] if row else None
+
+    def remember_trello_card(self, project, root_issue, card_id):
+        """First mapping wins across connections/restarts; return that identity.
+
+        This records an existing remote card, not a remote create transaction.
+        Callers must reconcile uncertain Trello creates before trying another POST.
+        """
+        if (not isinstance(project, str) or not project.strip()
+                or type(root_issue) is not int or root_issue <= 0
+                or not isinstance(card_id, str) or not card_id.strip()):
+            raise ValueError("trello card identity requires project, root_issue, card_id")
+        with self._tx():
+            self.con.execute("INSERT INTO trello_cards(project,root_issue,card_id) VALUES (?,?,?) "
+                             "ON CONFLICT(project,root_issue) DO NOTHING",
+                             (project, root_issue, card_id))
+            return self.trello_card(project, root_issue)
 
     # ---------- plumbing ----------
 

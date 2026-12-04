@@ -891,6 +891,7 @@ def load(path=None):
         with open(path, "rb") as fh:
             user = tomllib.load(fh)
     cfg = resolve_platforms(_merge(DEFAULTS, user))
+    trello_policy(cfg)
     validate_review_stall_hours(cfg)
     validate_accounts(cfg)
     validate_post_merge(cfg)
@@ -1866,3 +1867,38 @@ def set_project_max_parallel(project, value, path=None):
     resolve_platforms(_merge(DEFAULTS, tomllib.loads(encoded)))
     _write_private(path, encoded)
     return value
+
+
+TRELLO_LISTS = ("In flight", "Stuck", "Your move", "Done")
+
+
+def trello_policy(cfg):
+    """Absent means disabled; a present table must be complete. Never echo values."""
+    from . import redact
+    if "trello" not in cfg:
+        return None
+    raw = cfg["trello"]
+    if not isinstance(raw, dict):
+        raise ValueError("trello must be a table")
+    # Register even incomplete configurations before any diagnostic can escape.
+    for field in ("key", "token"):
+        if isinstance(raw.get(field), str):
+            redact.register(raw[field], min_length=1)
+    if set(raw) - {"board_id", "key", "token", "lists"}:
+        raise ValueError("trello: unexpected fields")
+    for field in ("board_id", "key", "token"):
+        value = raw.get(field)
+        if (not isinstance(value, str) or not value or not value.isascii()
+                or not all(c.isalnum() or c in "_-" for c in value)):
+            raise ValueError(f"trello.{field} must be a non-empty identifier")
+    lists = raw.get("lists")
+    if not isinstance(lists, dict) or set(lists) != set(TRELLO_LISTS):
+        raise ValueError("trello.lists requires In flight, Stuck, Your move, Done")
+    for name in TRELLO_LISTS:
+        value = lists[name]
+        if (not isinstance(value, str) or not value or not value.isascii()
+                or not all(c.isalnum() or c in "_-" for c in value)):
+            raise ValueError(f"trello.lists.{name} must be a non-empty identifier")
+    if len(set(lists.values())) != 4:
+        raise ValueError("trello.lists must contain four distinct IDs")
+    return {**raw, "lists": dict(lists)}
