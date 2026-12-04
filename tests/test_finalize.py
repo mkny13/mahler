@@ -929,7 +929,7 @@ class RunTests(unittest.TestCase):
         ping.assert_called_once()
         self.assertTrue(json.loads(self.led.get_kv("blocked:x#5"))["checkable"])
 
-    def test_blocked_repeat_parks_but_different_reason_retries(self):
+    def test_blocked_repeat_replans_but_different_reason_retries(self):
         self.blocked_done("waiting for the upstream thing")
         item = self.led.item("x", 5)
         self.assertEqual(item["state"], "ready")
@@ -939,11 +939,78 @@ class RunTests(unittest.TestCase):
         self.blocked_done("waiting for something else")
         self.assertNotEqual(self.led.item("x", 5)["state"], "parked")
         self.next_no_work_run()
-        ping = self.blocked_done("waiting for something else")
+        self.blocked_done("waiting for something else")
         item = self.led.item("x", 5)
-        self.assertEqual(item["state"], "parked")
+        self.assertEqual(item["state"], "inbox")
         self.assertEqual(item["attempts"], 2)   # the repeat was not charged
-        ping.assert_called_once()
+
+    def test_repeated_build_blockers_replan_and_reach_sort_prompt(self):
+        for first_verb, second_verb in (("BLOCKED", "BLOCKED"),
+                                        ("YIELDED", "YIELDED"),
+                                        ("YIELDED", "BLOCKED")):
+            with self.subTest(first=first_verb, second=second_verb):
+                case = RunTests()
+                case.setUp()
+                try:
+                    first = "Awaiting   source evidence for #123"
+                    second = "awaiting source EVIDENCE for #456"
+                    for verb, text in ((first_verb, first), (second_verb, second)):
+                        Path(case.log).write_text(f"STATUS: {verb} {text}\n")
+                        case.finalize()
+                        if verb == first_verb and text == first:
+                            self.assertEqual(case.led.item("x", 5)["attempts"], 1)
+                            case.next_no_work_run()
+                    item = case.led.item("x", 5)
+                    self.assertEqual((item["state"], item["attempts"]), ("inbox", 1))
+                    prep = {"worktree": case.tmp, "branch": "", "replayed": False, "kept": None}
+                    with mock.patch.object(case.ctx, "gh", return_value=case.gh):
+                        rendered = prompt.build(case.ctx, "x", item, "sort", "cline-free", prep)
+                    self.assertIn(first, rendered)
+                    self.assertIn(second, rendered)
+                    self.assertIn("Depends on:", rendered)
+                    self.assertIn("owner", rendered.lower())
+                finally:
+                    case.doCleanups()
+
+    def test_replan_cap_persists_across_sort_and_falls_back_to_failed(self):
+        reason = "Awaiting source evidence"
+        for cycle in range(3):
+            for attempt in range(3):
+                Path(self.log).write_text(f"STATUS: YIELDED {reason}\n")
+                with mock.patch.object(failures, "report"), mock.patch.object(self.ctx, "ping"):
+                    self.finalize()
+                item = self.led.item("x", 5)
+                if item["state"] in ("inbox", "failed"):
+                    break
+                self.next_no_work_run()
+            if cycle < 2:
+                self.assertEqual((item["state"], item["attempts"]), ("inbox", 1))
+                sort_id = self.led.create_run(project="x", number=5, role="sort",
+                                              platform="cline-free", epoch=item["epoch"],
+                                              status="ended")
+                self.led.update_run(sort_id, outcome="READY")
+                sort_run = {**self.run, "id": sort_id, "role": "sort"}
+                ending = finalize.Ending(self.ctx, sort_run, item, self.ctx.policy("x"),
+                                         {}, "cline", "READY", "", None, "READY")
+                finalize._sorted_ready(ending)
+                self.next_no_work_run()
+            else:
+                self.assertEqual((item["state"], item["attempts"]), ("failed", 3))
+
+    def test_intervening_delivered_yield_breaks_blocker_sequence(self):
+        reason = "Awaiting source evidence"
+        Path(self.log).write_text(f"STATUS: YIELDED {reason}\n")
+        self.finalize()
+        self.next_no_work_run()
+        self.run["yield_at"] = iso(NOW)
+        self.finalize()
+        self.assertEqual((self.led.item("x", 5)["state"],
+                          self.led.item("x", 5)["attempts"]), ("ready", 1))
+        self.next_no_work_run()
+        self.run["yield_at"] = None
+        self.finalize()
+        self.assertEqual((self.led.item("x", 5)["state"],
+                          self.led.item("x", 5)["attempts"]), ("ready", 2))
 
     def test_blocked_condition_met_goes_ready_and_recheck_resumes(self):
         reason = "needs PR #609 merged"
@@ -1964,10 +2031,13 @@ class RunTests(unittest.TestCase):
     def test_unsolicited_yield_counts_attempts_and_keeps_blocker(self):
         self.run["stop_reason"] = None
         self.led.upsert_item("x", 5, state="working", attempts=0)
-        blocker = "Awaiting conductor-supplied admitted source evidence"
+        blockers = ("Awaiting conductor-supplied admitted source evidence",
+                    "A different missing source",
+                    "Another missing source")
         self.assertNotIn("unsolicited_yield", finalize.NO_ATTEMPT)
         for attempt in range(3):
             with self.subTest(attempt=attempt + 1):
+                blocker = blockers[attempt]
                 Path(self.log).write_text(f"STATUS: YIELDED {blocker}\n")
                 with mock.patch.object(failures, "report"), \
                         mock.patch.object(self.ctx, "ping"):
@@ -1976,7 +2046,7 @@ class RunTests(unittest.TestCase):
                 self.assertEqual(item["attempts"], attempt + 1)
                 self.assertEqual(item["state"], "failed" if attempt == 2 else "ready")
                 run = self.led.q("SELECT outcome, stop_reason, status FROM runs "
-                                 "WHERE id=?", (self.run_id,))[0]
+                                 "WHERE id=?", (self.run["id"],))[0]
                 self.assertEqual(run["outcome"], f"YIELDED {blocker}")
                 self.assertEqual(run["stop_reason"], "unsolicited_yield")
                 self.assertEqual(run["status"], "ended")
