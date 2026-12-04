@@ -12,6 +12,8 @@ import re
 import shlex
 import shutil
 import signal
+import stat
+import uuid
 import subprocess
 import sys
 import time
@@ -605,6 +607,150 @@ def keep_copilot_login(env, base_env, run_dir):
     env.pop("GITHUB_TOKEN", None)
 
 
+
+CLI_STATE_MANIFEST = "cli-state.json"
+
+
+def _state_path(root, run_id):
+    if not re.fullmatch(r"[0-9]+", str(run_id)):
+        raise ValueError("invalid CLI state run ID")
+    return root / ".mahler-cli-state" / str(run_id)
+
+
+def _no_state_symlinks(path, root):
+    """Reject redirects at or below an already resolved storage boundary."""
+    for part in (path, *path.parents):
+        if part.is_symlink():
+            raise ValueError("CLI state symlink refused")
+        if part == root:
+            return
+    raise ValueError("CLI state outside storage boundary")
+
+
+def _copy_cli_config(source, target):
+    # Only callers' explicit filenames are admitted; no recursive home copying.
+    for part in (source, *source.parents):
+        if part.is_symlink():
+            raise ValueError("CLI configuration symlink refused")
+    try:
+        fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise ValueError("CLI configuration is not an owned regular file")
+        if info.st_size > 4 * 1024 * 1024:
+            raise ValueError("CLI configuration exceeds bootstrap limit")
+        with open(target, "xb") as out:
+            os.chmod(target, 0o600)
+            shutil.copyfileobj(stream, out)
+
+
+def isolate_cli_state(ctx, project, platform, run_id, env, base_env):
+    kind = ctx.cfg["platforms"][platform]["kind"]
+    if kind not in ("copilot", "kilo"):
+        return
+    root = Path(worktree_root(ctx.policy(project))).resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError("CLI state worktree root unavailable")
+    target = _state_path(root, run_id)
+    _no_state_symlinks(target, root)
+    target.parent.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(target.parent, 0o700)
+    target.mkdir(mode=0o700)  # Never adopt an existing run's storage.
+    run_dir = Path(config.RUNS_DIR).resolve() / str(run_id)
+    config.ensure_private_dir(str(run_dir))
+    manifest = dict(version=1, run_id=int(run_id), project=project, platform=platform,
+                    root=str(root), path=str(target), nonce=uuid.uuid4().hex)
+    # Publish recovery ownership before bootstrapping credentials or spawning.
+    for path in (run_dir / CLI_STATE_MANIFEST, target / CLI_STATE_MANIFEST):
+        with open(path, "x") as out:
+            os.chmod(path, 0o600)
+            json.dump(manifest, out)
+    source_home = Path(base_env.get("HOME", platforms.HOME))
+    home = source_home.resolve()
+
+    def account_path(value, default):
+        path = Path(value) if value else default
+        # Normalize the OS home alias (macOS /var -> /private/var), but do not
+        # resolve account-directory or credential-file symlinks.
+        if path.is_relative_to(source_home):
+            path = home / path.relative_to(source_home)
+        return path
+
+    if kind == "copilot":
+        source = account_path(base_env.get("COPILOT_HOME"), home / ".copilot")
+        dest = target / "copilot"
+        dest.mkdir(mode=0o700)
+        for name in ("config.json", "settings.json"):
+            _copy_cli_config(source / name, dest / name)
+        env["COPILOT_HOME"] = str(dest)
+    else:
+        source = account_path(base_env.get("XDG_DATA_HOME"), home / ".local/share") / "kilo"
+        dest = target / "data" / "kilo"
+        dest.mkdir(mode=0o700, parents=True)
+        os.chmod(dest.parent, 0o700)
+        _copy_cli_config(source / "auth.json", dest / "auth.json")
+        # XDG_CONFIG_HOME and KILO_CONFIG remain account-authoritative, including
+        # small_model/free-model policy. Never import snapshots or kilo.db.
+        env["XDG_DATA_HOME"] = str(dest.parent)
+
+
+def cleanup_cli_state(ctx, project, run_id):
+    """Dispose only proved run-owned state with no live writers. Retry on failure."""
+    manifest_path = Path(config.RUNS_DIR).resolve() / str(run_id) / CLI_STATE_MANIFEST
+    try:
+        if not manifest_path.exists() and not manifest_path.is_symlink():
+            return True
+        _no_state_symlinks(manifest_path, Path(config.RUNS_DIR).resolve())
+        manifest = json.loads(manifest_path.read_text())
+        root = Path(worktree_root(ctx.policy(project))).resolve(strict=True)
+        target = _state_path(root, run_id)
+        if (manifest.get("version") != 1 or manifest.get("run_id") != int(run_id)
+                or manifest.get("project") != project
+                or manifest.get("root") != str(root) or manifest.get("path") != str(target)
+                or not re.fullmatch(r"[a-f0-9]{32}", manifest.get("nonce", ""))):
+            raise ValueError("CLI state ownership mismatch")
+        _no_state_symlinks(target, root)
+        if target.exists():
+            marker = target / CLI_STATE_MANIFEST
+            _no_state_symlinks(marker, root)
+            if json.loads(marker.read_text()) != manifest:
+                raise ValueError("CLI state ownership mismatch")
+        run = ctx.led.run(run_id)
+        if run and row_get(run, "pid") and alive(run["pid"]):
+            return False
+        if find_run_processes(run_id):
+            return False
+        if ctx.dry_run:
+            return False
+        if target.exists():
+            # Keep the ownership marker until all bulk deletion succeeds, so a
+            # partial rmtree failure remains retryable. Interior symlinks are
+            # unlinked, never traversed.
+            for child in target.iterdir():
+                if child.name == CLI_STATE_MANIFEST:
+                    continue
+                if child.is_symlink() or not child.is_dir():
+                    child.unlink()
+                else:
+                    shutil.rmtree(child)
+            marker.unlink()
+            try:
+                target.rmdir()
+            except OSError:
+                with open(marker, "x") as out:
+                    os.chmod(marker, 0o600)
+                    json.dump(manifest, out)
+                raise
+        manifest_path.unlink()
+        return True
+    except (OSError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError):
+        # Never log source contents, auth values, or attacker-controlled JSON.
+        ctx.say(f"{project}: run {run_id} CLI state cleanup deferred; ownership/storage/process check failed")
+        return False
+
 def run_env(ctx, project, number, platform, run_id, epoch):
     """Shared environment for a run: platform account env, GH identity
     overlay (D25/D26), MAHLER_* vars, and the pre-push fence hooks (DESIGN D6)."""
@@ -691,6 +837,7 @@ def run_env(ctx, project, number, platform, run_id, epoch):
         gw = api_credits.gateway_for_run(ctx, platform, pconf)
         env[pool["base_url_env"]] = f"http://{pool['gateway_host']}:{gw.port}"
         env["ANTHROPIC_API_KEY"] = gw.register(run_id)
+    isolate_cli_state(ctx, project, platform, run_id, env, base_env)
     return env
 
 
@@ -706,6 +853,8 @@ def resume_session(ctx, project, item, role, platform, resume_from, env):
     """
     source = ctx.led.run(resume_from)
     pconf = ctx.cfg["platforms"][platform]
+    if pconf["kind"] == "kilo":
+        raise ResumeUnsupported("Kilo run state is disposable; start a fresh run with handoff")
     old_conf = ctx.cfg["platforms"].get(row_get(source, "platform"), {})
     session_id = row_get(source, "session_id")
     if (role != "fix" or not source or source["status"] != "ended"
@@ -735,11 +884,6 @@ def resume_session(ctx, project, item, role, platform, resume_from, env):
             # resumability. Only a persisted rollout is usable.
             root = Path(env.get("CODEX_HOME", home / ".codex")) / "sessions"
             paths = list(root.glob(f"**/*-{session_id}.jsonl"))
-        elif kind == "kilo":
-            # Kilo 7.6.2 uses the account's XDG data store, shared across
-            # worktrees. Never point a work account at another login's store.
-            root = Path(env.get("XDG_DATA_HOME", home / ".local/share")) / "kilo"
-            paths = [root]
         else:
             # Vibe 2.25.8 local source: paths/_vibe_home.py stores sessions at
             # VIBE_HOME/logs/session. app_server/_runtime.py's _load_session

@@ -2120,3 +2120,136 @@ class FsTimeoutTests(unittest.TestCase):
             self.assertEqual(row["run_id"], "123")
             self.assertEqual(row["identity"], "999")
             self.assertEqual(row["ppid"], 1)
+
+class CLIStateTests(unittest.TestCase):
+    """Real fake-CLI launches bound bulk storage to each run (#1912)."""
+
+    def setUp(self):
+        import copy
+        from mahler import scheduler
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.runs = self.root / "runs"
+        self.storage = self.root / "worktrees"
+        self.storage.mkdir()
+        self.home = self.root / "home"
+        self.home.mkdir()
+        cfg = copy.deepcopy(config.DEFAULTS)
+        cfg["projects"]["x"] = {"path": str(self.root), "repo": "x/y",
+                                "worktree_root": str(self.storage)}
+        self.led = Ledger(":memory:")
+        self.addCleanup(self.led.close)
+        self.ctx = scheduler.Ctx(cfg, self.led, dry_run=False)
+        self.enterContext(mock.patch.object(config, "RUNS_DIR", str(self.runs)))
+        self.enterContext(mock.patch.dict(os.environ, {
+            "HOME": str(self.home), "PATH": os.environ["PATH"]}, clear=True))
+        self.enterContext(mock.patch.object(runner, "fence_hooks", return_value="/unused"))
+        self.enterContext(mock.patch.object(config, "project_github_app", return_value=None))
+        self.children = []
+        real_popen = subprocess.Popen
+        def popen(*args, **kwargs):
+            child = real_popen(*args, **kwargs)
+            self.children.append(child)
+            return child
+        self.enterContext(mock.patch.object(subprocess, "Popen", side_effect=popen))
+        self.addCleanup(self.reap_children)
+        self.messages = []
+        self.ctx.say = self.messages.append
+
+    def reap_children(self):
+        for child in self.children:
+            if child.poll() is None:
+                child.kill()
+            child.wait()
+
+    def launch(self, kind, wait=False, code=0):
+        from mahler import platforms
+        rid = self.led.create_run(project="x", number=1, role="build",
+                                  platform=kind, epoch=1, status="running")
+        d = self.runs / str(rid)
+        d.mkdir(parents=True)
+        wt = self.storage / f"1-run{rid}"
+        wt.mkdir()
+        script = """
+import os, time
+from pathlib import Path
+kind, wait, code = __import__('sys').argv[1:]
+home = Path(os.environ['HOME'])
+base = Path(os.environ.get('COPILOT_HOME', home / '.copilot')) if kind == 'copilot' else Path(os.environ.get('XDG_DATA_HOME', home / '.local/share')) / 'kilo'
+p = base / ('session-state/session/files/build' if kind == 'copilot' else 'snapshot/project/session')
+p.parent.mkdir(parents=True, exist_ok=True)
+p.write_bytes(b'x' * (16 * 1024 * 1024))
+if kind == 'kilo':
+    (base / 'kilo.db').write_bytes(b'database')
+Path('ready').write_text(str(base))
+while wait == 'True' and not Path('release').exists():
+    time.sleep(.02)
+raise SystemExit(int(code))
+"""
+        with mock.patch.object(platforms, "argv_for",
+                               return_value=[sys.executable, "-c", script, kind, str(wait), str(code)]):
+            meta = runner.launch(self.ctx, "x", {"number": 1}, "build", kind,
+                                 rid, 1, "fixture prompt",
+                                 {"worktree": str(wt), "run_dir": str(d),
+                                  "branch": "fixture", "base_ref": "main"})
+        self.led.update_run(rid, **meta)
+        self.addCleanup(self.stop_child, rid, meta["pid"])
+        deadline = time.monotonic() + 10
+        while not (wt / "ready").exists() and time.monotonic() < deadline:
+            time.sleep(.02)
+        self.assertTrue((wt / "ready").exists(), (d / "agent.log").read_text())
+        return rid, wt, Path((wt / "ready").read_text())
+
+    @staticmethod
+    def stop_child(rid, pid):
+        runner.kill(pid)
+        try:
+            os.waitpid(pid, 0)
+        except ChildProcessError:
+            pass
+
+    def finish(self, rid, wt):
+        from mahler import watchdog
+        (wt / "release").touch()
+        pid = self.led.run(rid)["pid"]
+        try:
+            os.waitpid(pid, 0)
+        except ChildProcessError:
+            pass
+        with mock.patch.object(watchdog, "finalize"):
+            watchdog.watchdog(self.ctx)
+        self.led.update_run(rid, status="ended")
+
+    def test_sequential_and_concurrent_bulk_storage(self):
+        for kind in ("copilot", "kilo"):
+            shared = self.home / (".copilot" if kind == "copilot" else ".local/share/kilo")
+            shared.mkdir(parents=True)
+            (shared / "sentinel").write_bytes(b"interactive session")
+            before = {p.relative_to(shared): p.read_bytes() for p in shared.rglob("*") if p.is_file()}
+            for i in range(3):
+                rid, wt, private = self.launch(kind, code=i % 2)
+                self.assertTrue(private.is_relative_to(self.storage.resolve()))
+                self.assertFalse(private.is_relative_to(wt.resolve()))
+                self.finish(rid, wt)
+                self.assertFalse(private.exists())
+            first, wt1, p1 = self.launch(kind, wait=True)
+            second, wt2, p2 = self.launch(kind, wait=True)
+            self.assertNotEqual(p1, p2)
+            self.finish(first, wt1)
+            self.assertFalse(p1.exists())
+            self.assertTrue(p2.exists())
+            self.finish(second, wt2)
+            self.assertFalse(p2.exists())
+            after = {p.relative_to(shared): p.read_bytes() for p in shared.rglob("*") if p.is_file()}
+            self.assertEqual(before, after)
+
+    def test_bootstrap_refuses_other_account_symlink(self):
+        shared = self.home / ".copilot"
+        shared.mkdir()
+        foreign = self.home / "other-account.json"
+        foreign.write_text('{"token":"foreign-secret"}')
+        (shared / "config.json").symlink_to(foreign)
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            runner.run_env(self.ctx, "x", 1, "copilot", 123, 1)
+        self.assertNotIn("foreign-secret", str(self.messages))

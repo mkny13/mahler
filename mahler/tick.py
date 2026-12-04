@@ -703,6 +703,8 @@ def _end_launch_failure(ctx, project, n, item, run_id, lease, prep, pol, outcome
     clean up the worktree, end the run, record the failure, and count it
     toward launch_health."""
     led = ctx.led
+    runner.reap_run(run_id)
+    runner.cleanup_cli_state(ctx, project, run_id)
     if prep is not None:
         branch = prep.get("branch")
         own_branch = (branch if branch and branch.endswith(f"-r{run_id}") else None)
@@ -1061,6 +1063,8 @@ def start(ctx, project, item, role, platform, handoff_from=None, size=None, cont
                             f"pass budget exhausted in {operation}")
         raise                # keep unwinding so the pass really yields
     except Exception as e:                       # noqa: BLE001 — any launch failure
+        runner.reap_run(run_id)
+        runner.cleanup_cli_state(ctx, project, run_id)
         if prep is not None:
             branch = prep.get("branch")
             own_branch = (branch if branch and branch.endswith(f"-r{run_id}") else None)

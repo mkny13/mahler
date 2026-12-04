@@ -37,7 +37,7 @@ DENIED_LOG = (
 def app_ctx(d, platform_conf, accounts=None):
     policy = {"path": os.path.join(d, "repo"), "repo": "mkny13/mahler", "base": "main",
               "accounts": ["personal", "work"], "link": [], "rules": "",
-              "run_timeout_minutes": 60}
+              "run_timeout_minutes": 60, "worktree_root": d}
     return SimpleNamespace(
         cfg={"platforms": platform_conf, "accounts": accounts or {
             "work": {"env": {"COPILOT_HOME": "~/.copilot-work",
@@ -66,7 +66,7 @@ class RunEnvTests(unittest.TestCase):
             # its own COPILOT_HOME — never the App token.
             for var in ("GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN"):
                 self.assertNotIn(var, env)
-            self.assertEqual(env["COPILOT_HOME"], os.path.join(d, ".copilot-work"))
+            self.assertEqual(Path(env["COPILOT_HOME"]), Path(d).resolve() / ".mahler-cli-state/42/copilot")
             self.assertNotIn("ghs_scoped_agent_token_1211", env.values())
             # gh gets an empty private config dir: Copilot's fallback to `gh`
             # must not find the App token either (#1506).
@@ -99,14 +99,14 @@ class RunEnvTests(unittest.TestCase):
         # daemon's own GH_TOKEN is the account's login, not an overlay.
         with tempfile.TemporaryDirectory() as d:
             env = self.run_env(d, "copilot", {"copilot": {"kind": "copilot"}},
-                               ambient={"GH_TOKEN": "gho_personal_login", "PATH": "/bin"},
+                               ambient={"GH_TOKEN": "gho_personal_login", "PATH": "/bin", "HOME": d},
                                app=False)
             self.assertEqual(env["GH_TOKEN"], "gho_personal_login")
             self.assertFalse(os.path.exists(os.path.join(d, "runs", "42", "gh")))
 
     def test_an_overlay_token_from_another_account_is_moved_too(self):
         with tempfile.TemporaryDirectory() as d:
-            env_in = {"GH_TOKEN": "gho_old", "PATH": "/bin"}
+            env_in = {"GH_TOKEN": "gho_old", "PATH": "/bin", "HOME": d}
             ctx = app_ctx(d, {"work-copilot": {"kind": "copilot", "account": "work"}},
                           accounts={"work": {"env": {"COPILOT_HOME": "~/.copilot-work"}},
                                     "personal": {"env": {"GH_TOKEN": "gho_personal_overlay"}}})
