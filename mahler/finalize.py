@@ -30,6 +30,7 @@ AUTH_DENIED_HOLD_MINUTES = 6 * 60
 MAX_OPTIONS = 3
 MAX_OPTION_LEN = 40
 MAX_PR_BODY_CONTENT = 16_000
+MAX_BLOCKER_REPLANS = 2
 
 
 def _read_pr_body_content(ctx, run):
@@ -234,6 +235,21 @@ class Ending:
 
 def _retry(e):
     """No usable outcome: another attempt, or `failed` once they run out."""
+    if _repeated_build_blocker(e):
+        key = f"blocker-replan:{e.project}#{e.number}"
+        record = json.loads(e.led.get_kv(key) or "{}")
+        if record.get("count", 0) < MAX_BLOCKER_REPLANS:
+            previous = e.led.last_run(e.project, e.number, roles=("build", "fix", "sort"),
+                                      exclude_run_id=e.run["id"])
+            record.update(count=record.get("count", 0) + 1,
+                          reasons=[previous["outcome"], e.outcome], pending=True)
+            e.led.set_kv(key, json.dumps(record))
+            e.set_state("inbox", "repeated build blocker — re-sort the plan", sorted_at=None)
+            return True
+    if (e.run["role"] == "build" and e.verb in ("BLOCKED", "YIELDED")
+            and e.rest and e.reason not in NO_ATTEMPT
+            and not row_get(e.run, "explore", 0)):
+        e.led.set_kv(f"build-block-retry:{e.project}#{e.number}", str(e.run["id"]))
     retry_or_fail(e.ctx, e.project, e.number, e.item, e.reason, e.outcome,
                   platform=e.run["platform"], duration_mins=e.duration_mins,
                   explore=bool(row_get(e.run, "explore", 0)), run=e.run, defer=e.defer)
@@ -414,6 +430,22 @@ def _norm(text):
     return " ".join((text or "").lower().split())
 
 
+def _repeated_build_blocker(e):
+    if (e.run["role"] != "build" or e.verb not in ("BLOCKED", "YIELDED")
+            or not e.rest or e.reason in NO_ATTEMPT or row_get(e.run, "explore", 0)
+            or (e.verb == "YIELDED" and _yield_was_delivered(e))):
+        return False
+    prev = e.led.last_run(e.project, e.number, roles=("build", "fix", "sort"),
+                          exclude_run_id=e.run["id"])
+    if not prev or e.led.get_kv(f"build-block-retry:{e.project}#{e.number}") != str(prev["id"]):
+        return False
+    match = re.match(r"^(?:BLOCKED|YIELDED)\s+(.+)$", row_get(prev, "outcome") or "", re.S)
+    if not match:
+        return False
+    normalize = lambda text: _norm(re.sub(r"#\d+", "#", text))
+    return bool(normalize(e.rest)) and normalize(match[1]) == normalize(e.rest)
+
+
 def _blocked_dependencies(e):
     return ci_blockers.references(e.led, e.project, e.number, e.rest, e.pol['repo'])
 
@@ -590,7 +622,15 @@ def recheck_blocked(ctx, projects):
 
 
 def _sorted_ready(e):
-    e.set_state("ready", "sorted", sorted_at=iso(e.led.now()))
+    key = f"blocker-replan:{e.project}#{e.number}"
+    record = json.loads(e.led.get_kv(key) or "{}")
+    if record.get("pending"):
+        record["pending"] = False
+        e.led.set_kv(key, json.dumps(record))
+        e.set_state("ready", "re-sorted after repeated build blocker", sorted_at=iso(e.led.now()),
+                    attempts=0, esc_tier=0, esc_fails=0)
+    else:
+        e.set_state("ready", "sorted", sorted_at=iso(e.led.now()))
     return True
 
 
@@ -1128,6 +1168,7 @@ ENDINGS = (
      and _ACCESS_BLOCKER.search(e.rest or ""), _access_blocked),
     (lambda e: e.verb == "BLOCKED" and e.run["role"] in ("build", "fix")
      and _blocked_dependencies(e), _ended_blocked_dependency),
+    (_repeated_build_blocker, _retry),
     (lambda e: e.verb == "BLOCKED" and e.run["role"] in ("build", "fix")
      and e.blocked_external, _ended_blocked_external),
     (lambda e: e.verb == "BLOCKED", _retry),

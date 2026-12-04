@@ -997,6 +997,21 @@ class RunTests(unittest.TestCase):
             else:
                 self.assertEqual((item["state"], item["attempts"]), ("failed", 3))
 
+    def test_intervening_delivered_yield_breaks_blocker_sequence(self):
+        reason = "Awaiting source evidence"
+        Path(self.log).write_text(f"STATUS: YIELDED {reason}\n")
+        self.finalize()
+        self.next_no_work_run()
+        self.run["yield_at"] = iso(NOW)
+        self.finalize()
+        self.assertEqual((self.led.item("x", 5)["state"],
+                          self.led.item("x", 5)["attempts"]), ("ready", 1))
+        self.next_no_work_run()
+        self.run["yield_at"] = None
+        self.finalize()
+        self.assertEqual((self.led.item("x", 5)["state"],
+                          self.led.item("x", 5)["attempts"]), ("ready", 2))
+
     def test_blocked_condition_met_goes_ready_and_recheck_resumes(self):
         reason = "needs PR #609 merged"
         self.led.upsert_item("x", 5, issue_body=reason)
