@@ -625,7 +625,7 @@ def recheck_blocked(ctx, projects):
 def _sorted_ready(e):
     key = f"blocker-replan:{e.project}#{e.number}"
     record = json.loads(e.led.get_kv(key) or "{}")
-    body, deps, note = e.plan_check
+    body, deps, note = e.plan_check or (None, [], "")
     e.led.set_kv(f"plan-note:{e.project}#{e.number}", note)
     e.led.set_kv(f"etag:{e.project}", None)
     if body is not None:
