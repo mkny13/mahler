@@ -2251,13 +2251,22 @@ raise SystemExit(int(code))
                 with self.subTest(kind=kind, reason=reason):
                     rid, wt, private = self.launch(kind, wait=True)
                     self.assertTrue(private.exists())
-                    watchdog.stop(self.ctx, self.led.run(rid), reason)
+                    if reason == "timeout":
+                        from datetime import timedelta
+                        from mahler.ledger import iso
+                        lease, _ = self.led.claim("x", 1, f"run:{rid}", "auto", 60, run_id=rid)
+                        self.led.update_run(rid, epoch=lease["epoch"], started_at=iso(
+                            self.led.now() - timedelta(minutes=self.ctx.policy("x")["run_timeout_minutes"] + 1)))
+                        watchdog.watchdog(self.ctx)
+                    else:
+                        watchdog.stop(self.ctx, self.led.run(rid), reason)
                     os.waitpid(self.led.run(rid)["pid"], 0)
                     with mock.patch.object(watchdog, "finalize"):
                         watchdog.watchdog(self.ctx)
                     self.assertFalse(private.exists())
                     self.assertEqual(self.led.run(rid)["stop_reason"], reason)
                     self.led.update_run(rid, status="ended")
+                    self.led.release("x", 1, holder=f"run:{rid}")
 
     def test_restart_janitor_retries_disposal_without_pruning_logs(self):
         from mahler import janitor
