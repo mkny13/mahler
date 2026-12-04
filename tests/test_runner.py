@@ -2327,7 +2327,7 @@ raise SystemExit(int(code))
         self.assertEqual((shared / "kilo.db").read_bytes(), b"interactive database")
 
     def test_tick_spawn_failure_disposes_bootstrapped_state(self):
-        from mahler import tick
+        from mahler import tick, platforms
         for kind in ("copilot", "kilo"):
             self.led.upsert_item("x", 1, state="ready")
             def prepare(ctx, project, item, role, platform, rid):
@@ -2343,6 +2343,7 @@ raise SystemExit(int(code))
             with mock.patch.object(runner, "prepare", side_effect=prepare), \
                     mock.patch.object(tick.prompt, "build", return_value="fixture prompt"), \
                     mock.patch.object(runner, "spawn", side_effect=fail_spawn), \
+                    mock.patch.object(platforms, "argv_for", return_value=[sys.executable, "-c", "pass"]), \
                     mock.patch.object(runner, "remove_worktree"), \
                     mock.patch.object(tick.launch_health, "failed", return_value=True):
                 self.assertFalse(tick.start(self.ctx, "x", self.led.item("x", 1), "build", kind))
