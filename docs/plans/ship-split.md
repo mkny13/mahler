@@ -34,8 +34,8 @@ backlog never holds an unclaimed stage for a builder to pick up.
 | 2 | CI-blocker detection: `unstick`, `_pr_fails_check` … `detect_ci_blocker` | `ci_blocker_detect.py` | done (mahler#1905) |
 | 3 | Dependency-vetting gate: `_unpack_vet_gate` … `_hold_dependency_vetting` | `vet_gate.py` | done (mahler#1911) |
 | 4 | Red CI and reruns: `_apply_run_pr_body` … `_rerun_pr_body_failure`, `_stale_red_behind_base` … `_post_fix_push_comment` | `ci_failures.py` | done (mahler#1924) |
-| 5a | Review gate, design follow-ups, review routing, review runs, capacity waits and stall pings: `_review_required` … `_fix_wait` | `review_gate.py` | mahler#1936 |
-| 5b | Findings, repeat and convergence checks, review exhaustion, review-triggered fixes: `_finding_files` … `_review_triggered_fix` (~580 lines, incl. ship.py's remaining `_kv_json_list` copy) | `review_fix.py` | — |
+| 5a | Review gate, design follow-ups, review routing, review runs, capacity waits and stall pings: `_review_required` … `_fix_wait` | `review_gate.py` | done (mahler#1936) |
+| 5b | Findings, repeat and convergence checks, review exhaustion, review-triggered fixes: `_finding_files` … `_review_triggered_fix` (~580 lines, incl. ship.py's remaining `_kv_json_list` copy) | `review_fix.py` | mahler#1939 |
 | 6 | Optional, last: `_open_pr`, `_shipped` and the post-merge recorders | decide then | — |
 
 The watch-and-merge core stays in ship.py: `ship`, `_ship_project`, `_ship_item`,
@@ -50,5 +50,6 @@ the diff gets hard to read.
 
 - `_kv_json_list` was defined twice in ship.py (once near `_pr_authors`, once near
   `_accumulated_findings`), with equivalent bodies. Stage 5a moved the first copy to
-  `review_gate.py` verbatim (used there, not re-exported); ship.py keeps the second.
-  Stage 5b should drop ship's copy and import the one from `review_gate.py`.
+  `review_gate.py` verbatim. Stage 5b (mahler#1939) dropped ship's second copy: the
+  bodies differed only in a local variable name (`val` vs `v`). `review_fix.py` imports
+  the `review_gate.py` copy, and ship.py re-exports it for `ship._kv_json_list` callers.
