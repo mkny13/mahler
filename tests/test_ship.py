@@ -369,39 +369,55 @@ class ShipTests(unittest.TestCase):
         self.assertEqual(self.item()["attempts"], 0)
         self.assertEqual(self.led.active_runs(), [])
 
-    def test_missing_ci_stale_identity_or_lost_lease_refuses_mutation(self):
+    def rearm_missing_ci(self):
+        """Fresh ledger and an unrecovered missing-CI episode past its grace."""
+        self.setUp()
         self.missing_ci_setup()
-        original = self.gh.pr_view
+
+    def test_missing_ci_stale_identity_or_lost_lease_refuses_mutation(self):
+        # Valid conditions recover; this fails where no recovery path exists.
+        self.rearm_missing_ci()
+        with mock.patch.object(ship, "_push_empty_commit_for_rerun") as push:
+            self.ship()
+            self.assertEqual(push.call_count, 1)
         for changed in ({"headRefOid": "external"}, {"baseRefName": "other"}, {"state": "CLOSED"}):
+            self.rearm_missing_ci()
+            original = self.gh.pr_view
             with self.subTest(changed=changed), mock.patch.object(ship, "_push_empty_commit_for_rerun") as push:
                 with mock.patch.object(self.gh, "pr_view", side_effect=[original(88), {**original(88), **changed}]):
                     self.ship()
                 push.assert_not_called()
+        self.rearm_missing_ci()
         with mock.patch.object(ship, "_ship_lease", side_effect=[True, True, True, False]), mock.patch.object(ship, "_push_empty_commit_for_rerun") as push:
             self.ship()
             push.assert_not_called()
 
     def test_missing_ci_controls_and_checks_appearing(self):
-        self.missing_ci_setup()
+        # Valid conditions recover; this fails where no recovery path exists.
+        self.rearm_missing_ci()
+        with mock.patch.object(ship, "_push_empty_commit_for_rerun") as push:
+            self.ship()
+            self.assertEqual(push.call_count, 1)
+        self.rearm_missing_ci()
         with mock.patch.object(ship, "_push_empty_commit_for_rerun") as push, mock.patch.object(ship, "_review_gate") as gate:
             self.gh.required_checks = set()
             self.ctx._required_checks_cache = {}
             self.ship()
             push.assert_not_called()
             gate.assert_called_once()
-            self.gh.required_checks = {"tests"}
-            self.ctx._required_checks_cache = {}
-            self.gh.rollup = [{"name": "tests", "status": "IN_PROGRESS"}]
-            self.ship()
-            push.assert_not_called()
-            self.gh.rollup = None
-            self.ship()
-            push.assert_not_called()
+        for label, rollup in (("in progress", [{"name": "tests", "status": "IN_PROGRESS"}]), ("malformed", None)):
+            self.rearm_missing_ci()
+            with self.subTest(label), mock.patch.object(ship, "_push_empty_commit_for_rerun") as push:
+                self.gh.rollup = rollup
+                self.ship()
+                push.assert_not_called()
+        self.rearm_missing_ci()
+        with mock.patch.object(ship, "_push_empty_commit_for_rerun") as push:
             self.gh.fail_view = {88}
             self.ship()
             push.assert_not_called()
-            self.gh.fail_view.clear()
-            self.gh.rollup = []
+        self.rearm_missing_ci()
+        with mock.patch.object(ship, "_push_empty_commit_for_rerun") as push:
             self.ctx.dry_run = True
             self.ship()
             push.assert_not_called()
