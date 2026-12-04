@@ -95,6 +95,30 @@ class RunTests(unittest.TestCase):
                     "log_path": self.log, "status_path": os.path.join(self.tmp, "exit"),
                     "started_at": iso(NOW), "stop_reason": None}
 
+    def test_sort_ready_checks_fresh_body_before_build(self):
+        self.led.upsert_item("x", 5, state="working", sorted_at=None)
+        self.run["role"] = "sort"
+        self.led.update_run(self.run_id, role="sort")
+        self.gh.body = "## Plan\n- Fetch raw issue comments.\n## Done when\n- [ ] Done\n"
+        with open(self.log, "w") as fh:
+            fh.write("STATUS: READY\n")
+        self.finalize()
+        self.assertEqual(self.led.item("x", 5)["state"], "inbox")
+        self.assertIn("rewrite", self.led.get_kv("plan-note:x#5").lower())
+
+    def test_sort_repairs_prerequisites_before_ready(self):
+        self.led.upsert_item("x", 5, state="working", sorted_at=None, depends="[77]")
+        self.run["role"] = "sort"
+        self.led.update_run(self.run_id, role="sort")
+        self.gh.body = "## Plan\nImplement.\n## Done when\n- [ ] #9 closed with merged PR\n"
+        self.gh.edit_issue_body = mock.Mock()
+        with open(self.log, "w") as fh:
+            fh.write("STATUS: READY\n")
+        self.finalize()
+        item = self.led.item("x", 5)
+        self.assertEqual(item["state"], "ready")
+        self.assertEqual(json.loads(item["depends"]), [9, 77])
+        self.assertEqual(gh_module.depends_of(self.gh.edit_issue_body.call_args.args[1]), [9])
 
     def test_manual_steps_stream_terminal_messages_exclude_tools_and_earlier_text(self):
         report = "## Manual steps for the owner\nNone\nSTATUS: DONE done"

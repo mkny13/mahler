@@ -247,6 +247,11 @@ def build(ctx, project, item, role, platform, prep, context=None):
                 f"- Latest: {json.dumps(reasons[1], ensure_ascii=True)}\n"
                 "Re-plan: rewrite the plan so it is buildable, add `Depends on:` lines for "
                 "named open issues, or classify a genuine owner question under D52.\n")
+    led = getattr(ctx, "led", None)
+    if role == "sort" and led is not None:
+        note = led.get_kv(f"plan-note:{project}#{item['number']}")
+        if note:
+            rendered_issue_context += "\n\nSort note: " + note
     if role == "design":
         pr = row_get(item, "pr")
         if not pr or not prep.get("head_sha") or not context:

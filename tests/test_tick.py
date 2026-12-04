@@ -114,6 +114,7 @@ class PassBudgetTests(unittest.TestCase):
                 stack.enter_context(patch('mahler.scheduler.relearn_due', return_value=False))
                 stack.enter_context(patch('mahler.scheduler._project_ok', return_value=True))
                 stack.enter_context(patch('mahler.scheduler.sync', side_effect=slow))
+                stack.enter_context(patch.object(ctx, 'gh')).return_value.issue_body.return_value = ""
                 stack.enter_context(patch('mahler.runner.alive', side_effect=lambda pid: pid not in exited))
                 stack.enter_context(patch('mahler.runner.kill'))
                 stack.enter_context(patch('builtins.print'))
