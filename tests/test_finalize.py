@@ -145,7 +145,10 @@ class RunTests(unittest.TestCase):
             "content": [{"type": "text", "text": "## Manual steps for the owner\nNone"}]}})
             + "\n" + json.dumps({"type": "result", "result": "STATUS: DONE done"}) + "\n")
         self.finalize()
-        self.assertNotEqual(self.led.item("x", 5)["state"], "verifying")
+        # Non-terminal text is never read as the handoff; the unreadable
+        # sentinel is recorded instead of "None" (mahler#1920).
+        self.assertEqual(self.led.item("x", 5)["manual_steps"],
+                         finalize.MANUAL_STEPS_UNREADABLE)
 
     def test_manual_steps_plaintext_is_not_truncated(self):
         steps = "1. Open https://example.com and tap Save. " + "Details " * 250
@@ -171,52 +174,78 @@ class RunTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             finalize.parse_manual_steps("No section")
 
-    def test_manual_steps_done_retries_and_preserves_prior(self):
-        old = "1. Open https://example.com and tap Save."
-        for role in ("build", "fix"):
-            self.led.upsert_item("x", 5, manual_steps=old, attempts=0)
-            self.run["role"] = role
-            for attempt in range(self.ctx.policy("x")["max_attempts"]):
-                ending = finalize.Ending(self.ctx, self.run, self.led.item("x", 5),
-                    self.ctx.policy("x"), {"final": "STATUS: DONE done"}, "cline",
-                    "DONE", "done", None, "DONE")
-                ending.saved = {"ref": "saved"}
-                finalize._ended_done(ending)
-                item = self.led.item("x", 5)
-                self.assertEqual(item["attempts"], attempt + 1)
-                self.assertNotEqual(item["state"], "verifying")
-                self.assertEqual(item["manual_steps"], old)
-            self.assertEqual(item["state"], "failed")
+    def _done_ending(self, report, body="", role="build", reason=None):
+        self.run["role"] = role
+        ending = finalize.Ending(self.ctx, self.run, self.led.item("x", 5),
+            self.ctx.policy("x"), {"final": report + "\nSTATUS: DONE done"},
+            "cline", "DONE", "done", reason, "DONE")
+        ending.pr_body = body
+        ending.saved = {"ref": "saved"}
+        return ending
 
-    def test_manual_steps_malformed_done_never_ships(self):
+    def test_manual_steps_parser_real_world_variants(self):
+        H = "## Manual steps for the owner"
+        ok = {
+            "None.": H + "\nNone.",
+            "none": H + "\nnone",
+            "- None": H + "\n- None",
+            "N/A": H + "\nN/A",
+            "###": "### Manual steps for the owner\nNone",
+            "######": "###### Manual steps for the owner\n\nNone.",
+            "bold": "**Manual steps for the owner**\nNone",
+            "unheaded inline": "Manual steps for the owner: None",
+            "unheaded inline period": "Manual steps for the owner: None.",
+            "unheaded following": "Manual steps for the owner:\nNone",
+            "bold inline": "**Manual steps for the owner:** N/A",
+            "parent evidence": H + "\nNone\nPARENT-EVIDENCE:\n- foo: bar\nEND-PARENT-EVIDENCE\nSTATUS: DONE x",
+            "parent evidence blank": H + "\nNone\n\nPARENT-EVIDENCE:\nfoo\nEND-PARENT-EVIDENCE",
+        }
+        for name, text in ok.items():
+            with self.subTest(name=name):
+                self.assertEqual(finalize.parse_manual_steps(text), "None")
+        steps = H + "\n1. Open the app and note the 15-minute timer.\n2. Tap Done.\n\nPARENT-EVIDENCE:\nx\nEND-PARENT-EVIDENCE\nSTATUS: DONE"
+        self.assertEqual(finalize.parse_manual_steps(steps),
+                         "1. Open the app and note the 15-minute timer.\n2. Tap Done.")
+        self.assertEqual(finalize.parse_manual_steps(
+            "Manual steps for the owner:\n1. Tap the 30-day trial banner."),
+            "1. Tap the 30-day trial banner.")
+        self.assertEqual(finalize.parse_manual_steps(H + "\n1. Watch a 5-minute video."),
+                         "1. Watch a 5-minute video.")
+        for step in ("Tap Save, takes 5 minutes.", "Tap Save ~10 min", "Tap Save (5 minutes)",
+                     "Wait two hours."):
+            with self.subTest(step=step), self.assertRaises(ValueError):
+                finalize.parse_manual_steps(H + "\n1. " + step)
+        for bad in (H + "\nNone\n" + H + "\nNone",
+                    "```\n" + H + "\nNone\n```\n",
+                    "### Manual steps for the owner\n1. a\n\n## Manual steps for the owner\nNone"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                finalize.parse_manual_steps(bad)
+
+    def test_manual_steps_unparseable_done_ships_with_sentinel(self):
         heading = "## Manual steps for the owner\n"
         for role in ("build", "fix"):
             for report, body in (
                 ("", ""),
                 (heading + "None", heading + "None"),
                 (heading + "- Tap Save", ""),
-                ("", heading + "1. Tap Save (five-minute task)"),
+                ("", heading + "1. Tap Save (5 minutes)"),
                 (heading + "1. Tap Save\n2.", ""),
             ):
                 with self.subTest(role=role, report=report, body=body):
-                    self.run["role"] = role
                     self.led.upsert_item("x", 5, attempts=0, manual_steps="1. Prior step.")
-                    ending = finalize.Ending(self.ctx, self.run, self.led.item("x", 5),
-                        self.ctx.policy("x"), {"final": report + "\nSTATUS: DONE done"},
-                        "cline", "DONE", "done", None, "DONE")
-                    ending.pr_body = body
-                    ending.saved = {"ref": "saved"}
-                    finalize._ended_done(ending)
-                    self.assertEqual(self.led.item("x", 5)["state"], "ready")
-                    self.assertEqual(self.led.item("x", 5)["manual_steps"], "1. Prior step.")
+                    finalize._ended_done(self._done_ending(report, body, role))
+                    item = self.led.item("x", 5)
+                    self.assertEqual(item["state"], "verifying")
+                    self.assertEqual(item["attempts"], 0)
+                    self.assertEqual(item["manual_steps"], finalize.MANUAL_STEPS_UNREADABLE)
 
-    def test_manual_steps_timeout_done_cannot_bypass_contract(self):
-        ending = finalize.Ending(self.ctx, self.run, self.led.item("x", 5),
-            self.ctx.policy("x"), {"final": "STATUS: DONE done"}, "cline",
-            "DONE", "done", "timeout", "DONE")
+    def test_manual_steps_timeout_done_ships_with_sentinel(self):
+        ending = self._done_ending("", reason="timeout")
         ending.verify_green = True
         finalize._ended_unconfirmed(ending)
-        self.assertEqual(self.led.item("x", 5)["state"], "ready")
+        item = self.led.item("x", 5)
+        self.assertEqual(item["state"], "verifying")
+        self.assertEqual(item["manual_steps"], finalize.MANUAL_STEPS_UNREADABLE)
 
     def test_manual_steps_valid_report_or_pr_body_replaces_prior(self):
         for role in ("build", "fix"):
