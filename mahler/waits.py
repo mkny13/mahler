@@ -362,6 +362,7 @@ def _wake_dependency_vetting(ctx, project, item, record):
             record["transient"] = True
             return False, f"transient lookup failure: {detail}"
 
+        record["gate_blocked"] = True
         was_transient = record.pop("transient", None)
         if eligible_at:
             wake["eligible_at"] = eligible_at
@@ -394,6 +395,7 @@ def _wake_dependency_vetting(ctx, project, item, record):
                 else:
                     led.set_kv(key, "commented")
         return False, f"gate still failing: {detail}"
+    record.pop("gate_blocked", None)
     if kind == "evidence":
         current = vetting_evidence(led, project, n, pr, sha)
         if sha and sha == wake.get("sha") and current == previous:
@@ -456,25 +458,31 @@ def _recheck_item(ctx, project, item):
     transient = cause == "dependency_vetting" and bool(record.get("transient"))
 
     evidence_wait = cause == "dependency_vetting" and wake.get("kind") == "evidence"
-    if cause == "conductor_gap" or evidence_wait:
-        pass
-    elif eligible_dt:
+    if cause != "conductor_gap" and not evidence_wait and eligible_dt:
         if (not transient and now >= eligible_dt
                 and now - eligible_dt >= timedelta(hours=limit)):
             _backstop(ctx, project, item, record, int((now - eligible_dt).total_seconds() // 3600))
             return
-    elif not transient:
+    elif cause != "conductor_gap" and not evidence_wait and not transient:
         if since and now - since >= timedelta(hours=limit):
             _backstop(ctx, project, item, record, int((now - since).total_seconds() // 3600))
             return
     next_at = parse(record["next_at"])
-    if next_at and now < next_at:
+    overdue_evidence = (evidence_wait and not transient and (eligible_dt or since) and
+                        now - (eligible_dt or since) >= timedelta(hours=limit))
+    if next_at and now < next_at and not overdue_evidence:
         return
     met, detail = WAKES.get(cause, _wake_time)(ctx, project, item, record)
     if led.item(project, n)["state"] != "waiting":
         return
     if (load(led, project, n) or {}).get("cause") != cause:
         return
+    if evidence_wait and record.get("gate_blocked") and not record.get("transient"):
+        wake = record.get("wake") or {}
+        since = parse(wake.get("eligible_at")) or parse(record["since"])
+        if since and now - since >= timedelta(hours=limit):
+            _backstop(ctx, project, item, record, int((now - since).total_seconds() // 3600))
+            return
     if met:
         led.set_state(project, n, record["resume"], f"wait over ({cause}): {detail}")
         clear(led, project, n)
