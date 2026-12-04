@@ -293,7 +293,7 @@ def _park_needs_you(e):
     question, options = split_needs_you(e.rest)
     e.set_state("needs_you", question, question=question, options=json.dumps(options))
     e.ping(f"Mahler needs you — {e.project} #{e.number}", question or e.item["title"],
-           priority="high", tags="question", console=True)
+           priority="high", tags="question", console=True, card=True)
     return True
 
 
@@ -1048,7 +1048,7 @@ def _ended_done(e):
         # re-triggers CI. The summary stays the build's.
         e.set_state("verifying", "fix pushed — CI re-runs on the new SHA")
         e.ping(f"Fix pushed — {e.project} #{e.number}",
-               f"{e.run['platform']} ended DONE; CI re-runs on the PR", priority="low")
+               f"{e.run['platform']} ended DONE; CI re-runs on the PR", priority="low", card=True)
         return True
     if not _parent_evidence_recorded(e):
         return _retry(e)                        # parent-verify DONE without usable evidence
@@ -1077,7 +1077,7 @@ def _ended_done(e):
                 summary=e.rest or e.item["title"])
     e.ping(f"Build finished — {e.project} #{e.number}",
            f"{e.run['platform']} ended DONE; the conductor opens the PR next",
-           priority="low")
+           priority="low", card=True)
     return True
 
 
@@ -1094,7 +1094,7 @@ def _ended_preempted(e):
         e.set_state("ready", "handoff (preempted)")
     e.ping(f"Handoff to you — {e.project} #{e.number}",
            f"{e.run['platform']} stepped aside; its work is on "
-           f"{e.saved['ref'] if e.saved else 'nothing new to save'}", priority="low")
+           f"{e.saved['ref'] if e.saved else 'nothing new to save'}", priority="low", card=True)
     return True
 
 
@@ -1121,7 +1121,7 @@ def _ended_out_of_reach(e):
     if e.reason not in ("no_credit", "model_unavailable", "auth_denied"):
         e.ping(f"Handoff — {e.project} #{e.number}",
                f"{e.run['platform']} stopped ({e.reason}); next platform picks it up",
-               priority="low")
+               priority="low", card=True)
     return True
 
 
@@ -1293,13 +1293,13 @@ def _push_failed_done(e):
                     f"the commits are in the kept worktree {where}")
         e.set_state("needs_you", question, question=question, options=json.dumps([]))
         e.ping(f"Push keeps failing — {e.project} #{e.number}", question,
-               priority="high", tags="warning", console=True)
+               priority="high", tags="warning", console=True, card=True)
         return True
     e.set_state("ready", f"DONE but the snapshot push failed ({n}/{MAX_PUSH_FAILURES}) — "
                          f"retrying, no attempt spent")
     e.ping(f"Push failed — {e.project} #{e.number}",
            f"{e.run['platform']} ended DONE but the push failed; work kept at {where}",
-           priority="default", tags="warning")
+           priority="default", tags="warning", card=True)
     return True
 
 
@@ -1651,7 +1651,7 @@ def finalize(ctx, run):
             if ending.closed:
                 ending.set_state("done", outcome)
                 if verb == "MERGED":
-                    ending.ping(f"Shipped — {project} #{n}", item["title"], tags="rocket")
+                    ending.ping(f"Shipped — {project} #{n}", item["title"], tags="rocket", card=True)
             elif run["role"] == "sort":
                 if _run_gh_auth_failure(ending):
                     _ended_run_gh_auth(ending)
@@ -1934,7 +1934,7 @@ def _apply_verify_fallback(e):
     e.led.set_kv(f"unconfirmed:{e.project}#{e.number}", "1")
     e.ping(f"Build finished (fallback) — {e.project} #{e.number}",
            f"{e.run['platform']} didn't end with STATUS: DONE, but "
-           "verify passes; the conductor opens the PR next", priority="low")
+           "verify passes; the conductor opens the PR next", priority="low", card=True)
 
 
 RESUME_CAP = 2

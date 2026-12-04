@@ -90,6 +90,18 @@ class Client:
             raise ValueError('trello: unknown list name')
         return self._settings['lists'][name]
 
+    @property
+    def lists(self):
+        """Configured list name -> ID (read-only copy)."""
+        return dict(self._settings['lists'])
+
+    def list_cards(self, list_name):
+        """Open cards in one configured list; used only to adopt our own uncertain create."""
+        result = self._request('GET', '/lists/' + self._list(list_name) + '/cards')
+        if not isinstance(result, list):
+            raise TrelloError('Trello response is invalid')
+        return result
+
     def create_card(self, list_name, name, desc=''):
         return self._request('POST', '/cards',
                              {'idList': self._list(list_name), 'name': name, 'desc': desc})
@@ -132,3 +144,11 @@ class Client:
     def update_check_item(self, card_id, item_id, *, complete):
         return self._card_request('PUT', card_id, '/checkItem/' + _id(item_id),
                                   {'state': 'complete' if complete else 'incomplete'})
+
+    def delete_checklist(self, card_id, checklist_id):
+        self.get_card(card_id)
+        path = '/checklists/' + _id(checklist_id)
+        checklist = self._request('GET', path)
+        if not isinstance(checklist, dict) or checklist.get('idCard') != card_id:
+            raise TrelloError('Trello checklist outside requested card')
+        return self._request('DELETE', path)

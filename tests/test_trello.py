@@ -30,6 +30,20 @@ class TrelloTests(unittest.TestCase):
     def card(self, board="board1"):
         self.reply({"id": "card1", "idBoard": board})
 
+    def test_list_cards_lists_and_delete_checklist(self):
+        self.assertEqual(self.client.lists["Stuck"], "list2")
+        self.reply([{"id": "card1"}])
+        self.assertEqual(self.client.list_cards("Stuck"), [{"id": "card1"}])
+        self.assertTrue(self.open.open.call_args.args[0].full_url.endswith("/lists/list2/cards"))
+        self.open.open.side_effect = [io.BytesIO(json.dumps(x).encode()) for x in [
+            {"id": "card1", "idBoard": "board1"}, {"idCard": "card1"}, {}]]
+        self.client.delete_checklist("card1", "chk")
+        self.assertEqual(self.open.open.call_args.args[0].method, "DELETE")
+        self.open.open.side_effect = [io.BytesIO(json.dumps(x).encode()) for x in [
+            {"id": "card1", "idBoard": "board1"}, {"idCard": "other"}]]
+        with self.assertRaises(trello.TrelloError):
+            self.client.delete_checklist("card1", "chk")
+
     def test_resolve_and_operations(self):
         self.open.open.side_effect = [io.BytesIO(json.dumps(x).encode()) for x in [
             {"id": "board1"}, *({"id": v, "idBoard": "board1", "name": k,

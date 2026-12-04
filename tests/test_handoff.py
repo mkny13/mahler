@@ -1,0 +1,249 @@
+"""Handoff board reconciliation against a fake Trello client (mahler#1878)."""
+import copy
+import json
+import unittest
+from contextlib import closing
+from unittest.mock import patch
+
+from mahler import config, handoff, redact, scheduler, trello
+from mahler.ledger import Ledger
+
+LISTS = {"In flight": "l1", "Stuck": "l2", "Your move": "l3", "Done": "l4"}
+MARK = "Mahler issue: https://github.com/x/y/issues/"
+
+
+class Fake:
+    lists = LISTS
+
+    def __init__(self):
+        self.cards, self.calls, self.fail = {}, [], False
+        self.checklists = {}
+
+    def _go(self, what):
+        self.calls.append(what)
+        if self.fail:
+            raise trello.TrelloError("Trello transport failed or timed out")
+
+    def create_card(self, list_name, name, desc=""):
+        self._go("create")
+        cid = f"c{len(self.cards) + 1}"
+        self.cards[cid] = {"id": cid, "idList": LISTS[list_name], "name": name, "desc": desc}
+        return self.cards[cid]
+
+    def get_card(self, cid):
+        self._go("get")
+        return dict(self.cards[cid])
+
+    def update_card(self, cid, name=None, desc=None):
+        self._go("update")
+        self.cards[cid].update(name=name, desc=desc)
+
+    def move_card(self, cid, list_name):
+        self._go("move")
+        self.cards[cid]["idList"] = LISTS[list_name]
+
+    def list_cards(self, list_name):
+        self._go("list")
+        return [c for c in self.cards.values() if c["idList"] == LISTS[list_name]]
+
+    def get_checklists(self, cid):
+        self._go("checklists")
+        return [{"id": k, "name": v["name"], "checkItems": [{"name": i} for i in v["items"]]}
+                for k, v in self.checklists.items() if v["card"] == cid]
+
+    def create_checklist(self, cid, name):
+        self._go("mkchecklist")
+        k = f"k{len(self.checklists) + 1}"
+        self.checklists[k] = {"card": cid, "name": name, "items": []}
+        return {"id": k}
+
+    def add_check_item(self, cid, k, name, checked=False):
+        self.checklists[k]["items"].append(name)
+
+    def delete_checklist(self, cid, k):
+        self._go("rmchecklist")
+        del self.checklists[k]
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        cfg = copy.deepcopy(config.DEFAULTS)
+        cfg["projects"]["x"] = {"repo": "x/y", "path": "/unused"}
+        cfg["trello"] = {"board_id": "b", "key": "synthetic-key", "token": "synthetic-token", "lists": dict(LISTS)}
+        reg = patch.object(redact, "_REGISTERED", set())
+        reg.start()
+        self.addCleanup(reg.stop)
+        self.led = Ledger(":memory:")
+        self.addCleanup(self.led.close)
+        self.ctx = scheduler.Ctx(cfg, self.led)
+        self.ctx.trello_client = self.fake = Fake()
+        self.projects = [{"name": "x"}]
+        self.pings = []
+        p = patch("mahler.notify.send", lambda cfg, title, *a, **k: self.pings.append(title) or True)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def item(self, n, state="ready", **kw):
+        self.led.upsert_item("x", n, state=state, title=f"T{n}", **kw)
+
+    def tick(self):
+        handoff.reconcile(self.ctx, self.projects)
+
+    def card(self, n=1):
+        return self.fake.cards[self.led.trello_card("x", n)]
+
+    def listname(self, n=1):
+        return {v: k for k, v in LISTS.items()}[self.card(n)["idList"]]
+
+
+class Roots(Base):
+    def test_goal_plain_and_subissue_make_two_cards(self):
+        self.item(1, "parent", labels='["type:goal"]')
+        for n in range(2, 9):
+            self.item(n, "shipped" if n < 6 else "ready", parent=1)
+        self.item(9, "inbox")
+        self.item(10, "ready", parent=99)       # standalone sub-issue
+        for _ in range(3):
+            self.tick()
+        self.assertEqual(len(self.fake.cards), 2)
+        self.assertEqual(self.fake.calls.count("create"), 2)
+        self.assertIn("Progress: 4/7", self.card(1)["desc"])
+        self.assertIn(MARK + "1", self.card(1)["desc"])
+        self.assertIsNone(self.led.trello_card("x", 10))
+
+    def test_restart_reuses_mapping_and_lost_create_adopts_marked_card(self):
+        self.item(1)
+        self.led.set_kv("handoff_create:x#1", "t")       # POST succeeded, response lost
+        self.fake.create_card("In flight", "T1", MARK + "1")
+        self.tick()
+        self.assertEqual(len(self.fake.cards), 1)
+        self.assertEqual(self.led.trello_card("x", 1), "c1")
+
+    def test_unmarked_foreign_card_never_adopted_or_edited(self):
+        self.item(1)
+        self.led.set_kv("handoff_create:x#1", "t")
+        self.fake.create_card("In flight", "Duet", "Source: x · added by Duet\nSource ID: 1")
+        before = copy.deepcopy(self.fake.cards["c1"])
+        self.tick()
+        self.assertEqual(self.fake.cards["c1"], before)
+        self.assertEqual(self.led.trello_card("x", 1), "c2")
+
+    def test_state_mapping(self):
+        cases = [("inbox", "In flight"), ("ready", "In flight"), ("working", "In flight"),
+                 ("verifying", "In flight"), ("waiting", "In flight"),
+                 ("needs_you", "Stuck"), ("failed", "Stuck"),
+                 ("shipped", "Done"), ("done", "Done")]
+        for i, (state, lst) in enumerate(cases, 1):
+            self.item(i, state, manual_steps="None")
+        self.item(20, "waiting")
+        self.led.set_kv("wait:x#20", json.dumps({"cause": "review_nonconvergent"}))
+        self.item(21, "shipped", manual_steps="1. Tap it")
+        self.tick()
+        for i, (state, lst) in enumerate(cases, 1):
+            with self.subTest(state=state):
+                self.assertEqual(self.listname(i), lst)
+        self.assertEqual(self.listname(20), "Stuck")
+        self.assertEqual(self.listname(21), "Your move")
+
+
+class Content(Base):
+    def test_stuck_need_line_and_url(self):
+        self.item(1, "needs_you", question="Pick a\n option?\n\nlong")
+        self.tick()
+        desc = self.card()["desc"]
+        self.assertEqual(desc.splitlines()[0], "Needs you: Pick a option? long")
+        self.assertIn(MARK + "1", desc)
+
+    def test_combined_steps_checklist_once_and_replaced(self):
+        self.item(1, "shipped", manual_steps="1. Root step")
+        self.item(3, "shipped", parent=1, manual_steps="1. B1\n2. B2")
+        self.item(2, "shipped", parent=1, manual_steps="1. A1")
+        self.item(4, "shipped", parent=1, manual_steps="None")
+        self.tick()
+        self.tick()
+        self.assertEqual(self.listname(), "Your move")
+        (cl,) = self.fake.checklists.values()
+        self.assertEqual((cl["name"], cl["items"]),
+                         ("Your steps", ["#1: Root step", "#2: A1", "#3: B1", "#3: B2"]))
+        self.assertEqual(self.fake.calls.count("mkchecklist"), 1)
+        self.item(2, "shipped", parent=1, manual_steps="1. A1 changed")
+        self.tick()
+        (cl,) = self.fake.checklists.values()
+        self.assertIn("#2: A1 changed", cl["items"])
+        self.assertEqual(len(cl["items"]), 4)
+
+
+class OwnerMoves(Base):
+    def test_backward_move_becomes_needs_you_once_and_sticks(self):
+        self.item(1, "shipped", manual_steps="1. Tap")
+        self.tick()
+        self.assertEqual(self.listname(), "Your move")
+        self.card()["idList"] = LISTS["Stuck"]          # owner moves it back
+        self.tick()
+        self.assertEqual(self.led.item("x", 1)["state"], "needs_you")
+        self.tick()
+        self.assertEqual(self.led.item("x", 1)["state"], "needs_you")
+        self.assertEqual(self.listname(), "Stuck")
+        events = [e for e in self.led.q("SELECT * FROM events WHERE kind='state'")
+                  if "owner moved" in (e["detail"] or "")]
+        self.assertEqual(len(events), 1)
+        # owner answers; item resumes; card is not dragged backward to In flight
+        self.led.set_state("x", 1, "ready")
+        self.tick()
+        self.assertEqual(self.listname(), "Stuck")
+        # a later finish moves it forward again
+        self.led.set_state("x", 1, "shipped")
+        self.tick()
+        self.assertEqual(self.listname(), "Your move")
+
+
+class Notifications(Base):
+    def test_only_stuck_and_your_move_ping_once(self):
+        self.item(1)
+        self.tick()
+        self.assertEqual(self.pings, [])
+        self.led.set_state("x", 1, "needs_you", question="Q")
+        self.tick()
+        self.tick()
+        self.assertEqual(self.pings, ["Stuck — x #1"])
+        self.led.set_state("x", 1, "ready")
+        self.tick()
+        self.assertEqual(self.pings, ["Stuck — x #1"])   # In flight silent
+        self.led.set_state("x", 1, "shipped", manual_steps="1. Tap")
+        self.tick()
+        self.tick()
+        self.assertEqual(self.pings, ["Stuck — x #1", "Your move — x #1"])
+        self.led.set_state("x", 1, "shipped", manual_steps="None")
+        self.tick()
+        self.assertEqual(len(self.pings), 2)             # Done silent
+
+    def test_item_pings_suppressed_only_for_card_transitions(self):
+        self.assertFalse(self.ctx.ping("Shipped — x #1", card=True))
+        self.assertTrue(self.ctx.ping("Backup failed — x"))
+        self.assertEqual(self.pings, ["Backup failed — x"])
+        self.ctx.cfg.pop("trello")
+        self.assertTrue(self.ctx.ping("Shipped — x #1", card=True))
+
+
+class Outage(Base):
+    def test_failures_isolated_and_redacted(self):
+        self.item(1)
+        self.fake.fail = True
+        self.tick()
+        self.assertTrue(any("not synced" in l for l in self.ctx.lines))
+        self.assertFalse(any("synthetic" in l for l in self.ctx.lines))
+        self.fake.fail = False
+        self.tick()
+        self.assertEqual(self.listname(), "In flight")
+
+    def test_scheduler_pass_survives_bad_client(self):
+        def boom(*a, **k):
+            raise trello.TrelloError("down")
+        self.ctx.trello_client = None
+        with patch("mahler.trello.Client", boom):
+            self.tick()
+        self.assertTrue(any("Trello unavailable" in l for l in self.ctx.lines))
+
+
+if __name__ == "__main__":
+    unittest.main()
