@@ -13,7 +13,7 @@ from datetime import timedelta
 from . import ci_blockers, no_change
 from .ledger import iso, parse
 
-CAUSES = ("ci_repo_wide", "ci_stalled", "ci_cancelled", "merge_queue", "capacity", "github", "setup",
+CAUSES = ("ci_repo_wide", "ci_stalled", "ci_missing", "ci_cancelled", "merge_queue", "capacity", "github", "setup",
           "worktree_conflict", "review_inconclusive", "review_nonconvergent", "launch",
           "dependency_vetting", "other")
 RESUMES = ("verifying", "ready", "inbox")
@@ -91,6 +91,26 @@ def _wake_ci_stalled(ctx, project, item, record):
         for prefix in ("ci", "pr-lookup"):
             ctx.led.set_kv(f"{prefix}:{project}#{item['number']}:{item['pr']}", "")
     return True, "retrying with a fresh CI timer"
+
+
+def _wake_ci_missing(ctx, project, item, record):
+    """Elapsed backoff is not progress; retain both age and recovery budget."""
+    wake = record.get("wake") or {}
+    view = ctx.gh(project).pr_view(item["pr"] or wake.get("pr"))
+    if view.get("state") in ("CLOSED", "MERGED"):
+        return True, "PR is no longer open"
+    if view.get("state") != "OPEN" or not view.get("headRefOid"):
+        return False, "PR lookup incomplete"
+    rollup = view.get("statusCheckRollup")
+    if not isinstance(rollup, list):
+        return False, "checks lookup incomplete"
+    from .ship import _required_checks
+    base = view.get("baseRefName") or ctx.policy(project).get("base", "main")
+    if not _required_checks(ctx, project, base):
+        return True, "required CI policy no longer expects checks"
+    if rollup or view["headRefOid"] not in (wake.get("sha"), wake.get("original")):
+        return True, "PR head or checks changed"
+    return False, "CI never started"
 
 
 def _wake_ci_cancelled(ctx, project, item, record):
@@ -340,6 +360,7 @@ def _wake_dependency_vetting(ctx, project, item, record):
 WAKES = {cause: _wake_time for cause in CAUSES}
 WAKES["ci_repo_wide"] = _wake_ci_repo_wide
 WAKES["ci_stalled"] = _wake_ci_stalled
+WAKES["ci_missing"] = _wake_ci_missing
 WAKES["ci_cancelled"] = _wake_ci_cancelled
 WAKES["merge_queue"] = _wake_merge_queue
 WAKES["capacity"] = _wake_capacity

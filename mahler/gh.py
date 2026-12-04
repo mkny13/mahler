@@ -886,8 +886,8 @@ class GH:
         view = json.loads(self._gh("pr", "view", str(number), "-R", self.repo, "--json",
                                    "state,body,statusCheckRollup,mergeable,headRefName,"
                                    "headRefOid,baseRefName,mergeCommit,title,mergedAt,mergeStateStatus"))
-        rollup = view.get("statusCheckRollup") or []
-        if view.get("headRefOid"):
+        rollup = view.get("statusCheckRollup")
+        if isinstance(rollup, list) and view.get("headRefOid"):
             view["statusCheckRollup"] = self._enrich_check_runs(rollup, view["headRefOid"])
         return view
 
@@ -1298,7 +1298,7 @@ class GH:
 
         return snapshot(target), snapshot(head)
 
-    def update_reviewed_branch(self, path, branch, base, head, authorize):
+    def update_reviewed_branch(self, path, branch, base, head, authorize, *, before_push=None):
         """Merge current target into the reviewed head in an isolated checkout.
 
         Return (new SHA, identical patch), or None for a proven conflict.
@@ -1335,6 +1335,8 @@ class GH:
                 return self._git(wt, "diff", "--no-ext-diff", "--no-textconv",
                                  "--binary", "--full-index", parent, tip, "--")
             unchanged = patch(old_base, head) == patch(target, updated)
+            if before_push is not None:
+                before_push(updated, unchanged)
             if not authorize():
                 raise GHError("update: PR or lease changed before push")
             self._git(wt, "push", "--quiet",

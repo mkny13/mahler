@@ -545,6 +545,12 @@ def _watch_pr(ctx, project, item, pr):
         led.set_kv(f"pr-lookup:{project}#{n}:{pr}", None)
         _closed_pr(ctx, project, item, pr, view)
         return
+    # Incomplete observations cannot establish absent CI or erase its budget.
+    if (not view.get("headRefOid")
+            or not isinstance(view.get("statusCheckRollup"), list)):
+        _ci_pending(ctx, project, item, pr, view,
+                    reason="PR lookup incomplete: head or checks missing", lookup=True)
+        return
     view = _apply_run_pr_body(led, project, item, pr, gh, view)
     blocker = ci_blockers.active(led, project)
     waiting = ci_blockers.pending(led, project, n)
@@ -560,6 +566,8 @@ def _watch_pr(ctx, project, item, pr):
             checks_state(view.get("statusCheckRollup"), required=req) == "red"):
         _ci_pending(ctx, project, item, pr, view,
                     reason=f"held waiting for CI blocker {ci_blockers.label(blocker)}", held=True)
+        return
+    if _missing_ci(ctx, project, item, pr, view, req):
         return
     if view.get("mergeable") == "CONFLICTING":
         base = view.get("baseRefName") or ctx.policy(project).get("base", "main")
@@ -800,7 +808,7 @@ def _body_rerun_pending(ctx, project, item, pr, view, required):
     return False
 
 
-def _push_empty_commit_for_rerun(gh, path, branch, head):
+def _push_empty_commit_for_rerun(gh, path, branch, head, *, authorize=None, before_push=None):
     if not branch or not head:
         raise GHError("PR branch and head are required to trigger fresh CI")
     gh._git(path, "fetch", "--quiet", "origin", f"refs/heads/{branch}")
@@ -809,6 +817,10 @@ def _push_empty_commit_for_rerun(gh, path, branch, head):
         raise GHError("PR branch changed before triggering fresh CI")
     tree = gh._git(path, "rev-parse", f"{head}^{{tree}}")
     sha = gh._git(path, "commit-tree", tree, "-p", head, "-m", "chore: trigger CI")
+    if before_push is not None:
+        before_push(sha, True)
+    if authorize is not None and not authorize():
+        raise GHError("PR or lease changed before triggering fresh CI")
     return gh.push_branch(path, branch, sha, expected_head=head)
 
 
@@ -852,6 +864,96 @@ def _rerun_pr_body_failure(ctx, project, item, pr, view, required, *, failure=No
     ctx.led.set_kv(f"pr-body-rerun-done:{project}#{item['number']}:{pr}:{new_sha}", "1")
     _ci_pending(ctx, project, item, pr, {**view, "headRefOid": new_sha},
                 reason="waiting for fresh CI after PR-body update")
+    return True
+
+
+MISSING_CI_GRACE = timedelta(minutes=10)
+
+
+def _missing_ci(ctx, project, item, pr, view, required):
+    """Reserve one recovery per absent-CI episode, including its resulting head.
+
+    Persist the exact candidate before pushing so a lost response cannot make
+    our own head look external, while genuinely external heads get a new episode.
+    """
+    led, n = ctx.led, item["number"]
+    key = f"ci-missing:{project}#{n}:{pr}"
+    sha = view.get("headRefOid")
+    if not required or view.get("statusCheckRollup") != [] or not sha:
+        if not ctx.dry_run and isinstance(view.get("statusCheckRollup"), list):
+            led.set_kv(key, None)
+        return False
+    if ctx.dry_run:
+        return True
+    rec = _kv_json(led, key)
+    if not rec or sha not in (rec.get("original"), rec.get("recovery_sha")):
+        rec = {"original": sha, "since": iso(led.now())}
+        led.set_kv(key, json.dumps(rec))
+    if rec.get("reserved") and sha == rec.get("recovery_sha") and not rec.get("reconciled"):
+        rec["reconciled"] = True
+        led.set_kv(key, json.dumps(rec))
+    if not rec.get("reserved"):
+        if led.now() - parse(rec["since"]) < MISSING_CI_GRACE:
+            ctx.say(f"{project}#{n}: PR #{pr} — waiting for CI to start")
+            return True
+        gh = ctx.gh(project)
+        def authorize():
+            fresh = gh.pr_view(pr)
+            return (fresh.get("state") == "OPEN"
+                    and all(fresh.get(k) == view.get(k) for k in
+                            ("headRefOid", "headRefName", "baseRefName", "baseRefOid"))
+                    and fresh.get("statusCheckRollup") == []
+                    and _ship_lease(ctx, project, item))
+        if not authorize():
+            return True
+        rec.update(reserved=True, requested_at=iso(led.now()), outcome="recovery response uncertain")
+        led.set_kv(key, json.dumps(rec))
+        def before_push(candidate, unchanged):
+            rec.update(recovery_sha=candidate)
+            led.set_kv(key, json.dumps(rec))
+        try:
+            if view.get("mergeStateStatus") == "BEHIND":
+                result = gh.update_reviewed_branch(
+                    ctx.policy(project)["path"], view.get("headRefName"),
+                    view.get("baseRefName"), sha, authorize, before_push=before_push)
+                if result is None:
+                    raise GHError("branch update conflicts with base")
+                recovered, unchanged = result
+            else:
+                recovered = _push_empty_commit_for_rerun(
+                    gh, ctx.policy(project)["path"], view.get("headRefName"), sha,
+                    authorize=authorize, before_push=before_push)
+                unchanged = True
+            rec.update(recovery_sha=recovered, reconciled=True, outcome="recovery pushed")
+            info = _kv_json(led, f"review:{project}#{n}")
+            if unchanged and review.effective(info, pr=pr, sha=sha) == "pass":
+                info.update(sha=recovered, updated_from=sha)
+            else:
+                info = {"sha": recovered, "verdict": "required"}
+            led.set_kv(f"review:{project}#{n}", json.dumps(info))
+        except (GHError, ValueError, AttributeError) as exc:
+            rec["outcome"] = f"recovery unavailable or uncertain: {exc}"
+            # Read-only reconciliation on later ticks also covers a process crash.
+            try:
+                fresh = gh.pr_view(pr)
+                if (fresh.get("state") == "OPEN"
+                        and fresh.get("headRefOid") == rec.get("recovery_sha")):
+                    rec.update(reconciled=True, outcome="recovery push confirmed after uncertain response")
+            except (GHError, ValueError):
+                pass
+            rec["failed"] = not rec.get("reconciled", False)
+        led.set_kv(key, json.dumps(rec))
+    if not rec.get("failed") and led.now() - parse(rec["requested_at"]) < MISSING_CI_GRACE:
+        return True
+    if not _ship_lease(ctx, project, item):
+        return True
+    rec.setdefault("hold_since", iso(led.now()))
+    led.set_kv(key, json.dumps(rec))
+    waits.hold(led, project, n, "ci_missing",
+               f"PR #{pr}: CI never started; {rec['outcome']}", resume="verifying",
+               since=rec["hold_since"], wake={"pr": pr, "sha": rec.get("recovery_sha") or sha,
+                                              "original": rec["original"]})
+    led.release(project, n, holder=CONDUCTOR)
     return True
 
 
