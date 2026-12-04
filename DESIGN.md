@@ -3318,3 +3318,29 @@ We reject generic merge-time renumbering: decision headings can have
 repository-specific meaning and syntax, and prose links or cross-file references
 may not be safely found and rewritten. See the
 [project-chat workflow](docs/by-hand.md#working-with-mahler-from-a-project-chat).
+
+
+### D56 — Three-day age window for verified advisory fixes (mahler#1895)
+
+Owner decision: Mike, 2026-12-03. The dependency age gate introduced by
+mahler#1130 retains its 14-day default, with a 3-day window only when all four
+conditions hold:
+
+1. The same ecosystem and package name already resolves on the base ref in the
+   same manifest directory; this is a version change, not a new package.
+2. The base version has a high or critical OSV advisory absent from the new version.
+   Moderate, low and unknown severity do not qualify.
+3. Publisher and source from registry metadata both match the base version.
+   Missing evidence or a changed publisher or repository retains 14 days.
+4. The new version has no high/critical advisory; the existing advisory block,
+   including unknown severity, still applies.
+
+Base metadata and advisory lookups use the same transport as ordinary vetting.
+Any failed lookup or ambiguous base version retains the 14-day window. Findings
+name the applied advisory-fix window and fixed advisory IDs, including in reviewer
+gate evidence; an age hold expires at publication plus the applied window.
+
+The default protects against hallucinated or hijacked packages. Holding a verified
+security patch for two weeks also prolongs a known vulnerability, as groundwork#532
+showed for cross-spawn. Three days preserves a settling period for malicious
+releases while allowing existing packages' verified security fixes sooner.

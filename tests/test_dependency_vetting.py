@@ -42,6 +42,73 @@ class Response:
         return self.body
 
 
+class AdvisoryFixWindowTests(unittest.TestCase):
+    def fixture(self, *, age=4, severity="CRITICAL", publisher="Publisher",
+                source="https://example.test/source", failure=None, new_severity=None):
+        def files(version):
+            return {p: t.replace("safe-package", "cross-spawn")
+                    for p, t in npm_files(version, version).items()}
+        published = NOW - timedelta(days=age)
+        def opener(request, timeout):
+            if "api.osv.dev" in request.full_url:
+                base = json.loads(request.data)["version"] == "7.0.6"
+                if base and failure == "advisory":
+                    raise URLError("base lookup unavailable")
+                level = severity if base else new_severity
+                return Response({"vulns": ([{"id": "GHSA-fixed", "database_specific":
+                                             {"severity": level}}] if level else [])})
+            versions = {
+                "7.0.6": {"_npmUser": {"name": "Publisher"},
+                          "repository": {"url": "https://example.test/source"}},
+                "7.1.2": {"_npmUser": {"name": publisher}, "repository": {"url": source}},
+            }
+            if failure == "metadata":
+                del versions["7.0.6"]
+            return Response({"versions": versions, "time": {
+                "7.0.6": "2020-01-01T00:00:00Z", "7.1.2": published.isoformat()}})
+        return files("7.0.6"), files("7.1.2"), opener, published
+
+    def test_advisory_fix_window_and_boundary(self):
+        for age in (2, 3, 4):
+            with self.subTest(age=age):
+                before, after, opener, published = self.fixture(age=age)
+                result = vetting.vet(before, after, now=NOW, opener=opener)
+                finding = result.findings[0]
+                self.assertEqual(finding.blocked, age < 3)
+                self.assertIn("advisory-fix window", finding.report())
+                self.assertIn("GHSA-fixed", finding.note)
+                expected = (published + timedelta(days=3)).isoformat() if age < 3 else None
+                self.assertEqual(result.eligible_at, expected)
+                self.assertEqual(finding.eligible_at, expected)
+                if age < 3:
+                    self.assertIn("published less than 3 days ago", result.reason)
+                else:
+                    self.assertIsNone(result.reason)
+
+    def test_ineligible_bumps_keep_fourteen_days(self):
+        for options in ({"new": True}, {"severity": None}, {"severity": "MODERATE"},
+                        {"severity": "UNKNOWN"}, {"publisher": "Changed"},
+                        {"source": "https://other.test/source"}, {"failure": "metadata"},
+                        {"failure": "advisory"}, {"new_severity": "HIGH"},
+                        {"other_directory": True}, {"different_name": True}):
+            with self.subTest(options=options):
+                args = {k: v for k, v in options.items() if k not in {"new", "other_directory", "different_name"}}
+                before, after, opener, published = self.fixture(**args)
+                if options.get("different_name"):
+                    before = {p: t.replace("cross-spawn", "cross_spawn")
+                              for p, t in before.items()}
+                if options.get("new"):
+                    before = {}
+                if options.get("other_directory"):
+                    before = {"other/" + p: t for p, t in before.items()}
+                result = vetting.vet(before, after, now=NOW, opener=opener)
+                self.assertIn("published less than 14 days ago", result.reason)
+                self.assertNotIn("advisory-fix window", result.findings[0].note)
+                expected = None if options.get("new_severity") else (
+                    published + timedelta(days=14)).isoformat()
+                self.assertEqual(result.eligible_at, expected)
+
+
 class DependencyVettingTests(unittest.TestCase):
     def opener(self, *, npm_date="2020-01-01T00:00:00Z", pypi_date="2020-01-01T00:00:00Z",
                vulns=()):
@@ -525,6 +592,84 @@ class PnpmTests(unittest.TestCase):
                     "sha512-test", "sha512-new").replace(">= 16", ">= 18")
                 after["pnpm-workspace.yaml"] = "overrides:\n  cross-spawn: ^7.1.2\n"
                 self.assertEqual(vetting.changed_dependencies(before, after), [])
+
+    def test_groundwork_pnpm_override_bump_uses_three_day_window(self):
+        # groundwork#532 shape: base lock carries cross-spawn 6.0.0 (transitive)
+        # and 7.0.6 (override); the bump to a clean 7.1.2 published four days ago
+        # fixes 7.0.6's critical advisory and must not be held for fourteen days.
+        published = datetime(2026, 11, 29, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 3, tzinfo=timezone.utc)
+
+        def opener(request, timeout):
+            if request.full_url == "https://registry.npmjs.org/cross-spawn":
+                return Response({
+                    "versions": {"7.1.2": {"_npmUser": {"name": "Publisher"},
+                                           "repository": {"url": "https://example.test/source"}},
+                                 "7.0.6": {"_npmUser": {"name": "Publisher"},
+                                           "repository": {"url": "https://example.test/source"}}},
+                    "time": {"created": "2014-01-01T00:00:00Z",
+                             "7.1.2": published.isoformat(),
+                             "7.0.6": "2020-01-01T00:00:00Z"}})
+            self.assertEqual(request.full_url, "https://api.osv.dev/v1/query")
+            if json.loads(request.data)["version"] == "7.0.6":
+                return Response({"vulns": [{"id": "GHSA-critical",
+                                            "database_specific": {"severity": "CRITICAL"}}]})
+            return Response({})
+
+        result = vetting.vet(pnpm_transitive_files("7.0.6"), pnpm_transitive_files(),
+                             now=now, opener=opener)
+        finding = result.findings[0]
+        self.assertFalse(finding.blocked)
+        self.assertFalse(finding.recent)
+        self.assertIn("advisory-fix window", finding.note)
+        self.assertIn("GHSA-critical", finding.note)
+        self.assertIsNone(result.reason)
+        self.assertIsNone(result.eligible_at)
+
+    def test_retained_or_ambiguous_base_versions_cannot_supply_fix(self):
+        published = datetime(2026, 11, 29, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 3, tzinfo=timezone.utc)
+
+        def opener(request, timeout):
+            if request.full_url == "https://registry.npmjs.org/cross-spawn":
+                metadata = {"_npmUser": {"name": "Publisher"},
+                            "repository": {"url": "https://example.test/source"}}
+                return Response({
+                    "versions": {v: metadata for v in ("6.0.0", "7.0.6", "7.1.2", "8.0.0")},
+                    "time": {v: published.isoformat() for v in ("6.0.0", "7.0.6", "7.1.2", "8.0.0")},
+                })
+            self.assertEqual(request.full_url, "https://api.osv.dev/v1/query")
+            version = json.loads(request.data)["version"]
+            return Response({"vulns": ([{"id": "GHSA-unrelated-still-present",
+                                        "database_specific": {"severity": "CRITICAL"}}]
+                                       if (version == "6.0.0" or
+                                           (case == "ambiguous_added" and version == "7.0.6"))
+                                       else [])})
+
+        for schema in ("6.0", "9.0"):
+            for case in ("retained", "ambiguous_removed", "ambiguous_added", "addition"):
+                with self.subTest(schema=schema, case=case):
+                    before = pnpm_transitive_files("7.0.6", schema=schema)
+                    after = pnpm_transitive_files("7.1.2", schema=schema)
+                    if case == "ambiguous_removed":
+                        after["pnpm-lock.yaml"] = after["pnpm-lock.yaml"].replace(
+                            "cross-spawn@6.0.0", "cross-spawn@8.0.0")
+                    if case in ("ambiguous_added", "addition"):
+                        version = "8.0.0" if case == "ambiguous_added" else "7.0.6"
+                        prefix = "/" if schema == "6.0" else ""
+                        after["pnpm-lock.yaml"] = after["pnpm-lock.yaml"].replace(
+                            "packages:\n", f"packages:\n  {prefix}cross-spawn@{version}:\n"
+                            "    resolution: {integrity: sha512-test}\n", 1)
+                        if schema == "9.0":
+                            after["pnpm-lock.yaml"] = after["pnpm-lock.yaml"].replace(
+                                "snapshots:\n", f"snapshots:\n  cross-spawn@{version}: {{}}\n", 1)
+                    result = vetting.vet(before, after, now=now, opener=opener)
+                    finding = next(f for f in result.findings if f.dependency.version == "7.1.2")
+                    self.assertTrue(finding.blocked)
+                    self.assertTrue(finding.recent)
+                    self.assertNotIn("advisory-fix window", finding.note)
+                    self.assertEqual(finding.eligible_at, (published + timedelta(days=14)).isoformat())
+                    self.assertIn("published less than 14 days ago: cross-spawn", result.reason)
 
     def test_transitive_bump_has_bounded_age_wait(self):
         def opener(request, timeout):
