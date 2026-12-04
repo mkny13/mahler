@@ -1988,7 +1988,8 @@ def _try_cline_nudge(ctx, run, kind, log, pol):
     # For cline, session_id stays None (verified that --id rejects --json mode in 3.0.64)
 
     argv = platforms.resume_argv_for(pconf, nudge_prompt, wt, run["role"], timeout_mins, session_id=session_id)
-    env = runner.run_env(ctx, run["project"], run["number"], run["platform"], run["id"], run["epoch"])
+    env = runner.run_env(ctx, run["project"], run["number"], run["platform"], run["id"], run["epoch"],
+                         **({"reuse_cli_state": True} if kind == "kilo" else {}))
 
     pid = runner.spawn(argv, wt, run["log_path"], run["status_path"], env=env,
                        append=True, stdin_path=resume_file)

@@ -72,8 +72,11 @@ def _watch_one(ctx, run, now):
         if not ctx.dry_run:
             runner.kill(run["pid"])
             runner.reap_run(run["id"])
-            runner.cleanup_cli_state(ctx, run["project"], run["id"])
-        finalize(ctx, run)
+        try:
+            finalize(ctx, run)
+        finally:
+            if not ctx.dry_run:
+                runner.cleanup_cli_state(ctx, run["project"], run["id"])
         return
     if run["status"] == "stopping":
         if not ctx.dry_run:

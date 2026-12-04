@@ -2325,6 +2325,32 @@ raise SystemExit(int(code))
                                   rid, {"HOME": str(self.home)})
         self.assertEqual((shared / "kilo.db").read_bytes(), b"interactive")
 
+    def test_kilo_nudge_reuses_only_its_existing_run_state(self):
+        private = self.prepared_state("kilo")
+        database = private / "kilo" / "kilo.db"
+        database.write_bytes(b"same-run session")
+        env = runner.run_env(self.ctx, "x", 1, "kilo", 123, 1, reuse_cli_state=True)
+        self.assertEqual(Path(env["XDG_DATA_HOME"]), private)
+        self.assertEqual(database.read_bytes(), b"same-run session")
+        with self.assertRaises((ValueError, FileExistsError)):
+            runner.run_env(self.ctx, "x", 1, "copilot", 123, 1, reuse_cli_state=True)
+
+    def test_watchdog_retains_state_when_finalization_restarts_same_run(self):
+        from mahler import watchdog
+        rid, wt, private = self.launch("kilo")
+        pid = self.led.run(rid)["pid"]
+        os.waitpid(pid, 0)
+
+        def resume(ctx, run):
+            self.assertTrue((private / "kilo.db").exists())
+            ctx.led.update_run(rid, status="running", pid=os.getpid())
+
+        with mock.patch.object(watchdog, "finalize", side_effect=resume):
+            watchdog.watchdog(self.ctx)
+        self.assertTrue((private / "kilo.db").exists())
+        self.led.update_run(rid, status="ended", pid=None)
+        self.assertTrue(runner.cleanup_cli_state(self.ctx, "x", rid))
+
     def test_two_accounts_bootstrap_only_selected_login(self):
         import json
         for kind in ("copilot", "kilo"):

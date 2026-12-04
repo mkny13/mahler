@@ -647,7 +647,7 @@ def _copy_cli_config(source, target):
             shutil.copyfileobj(stream, out)
 
 
-def isolate_cli_state(ctx, project, platform, run_id, env, base_env):
+def isolate_cli_state(ctx, project, platform, run_id, env, base_env, reuse=False):
     kind = ctx.cfg["platforms"][platform]["kind"]
     if kind not in ("copilot", "kilo"):
         return
@@ -656,10 +656,31 @@ def isolate_cli_state(ctx, project, platform, run_id, env, base_env):
         raise ValueError("CLI state worktree root unavailable")
     target = _state_path(root, run_id)
     _no_state_symlinks(target, root)
+    run_dir = Path(config.RUNS_DIR).resolve() / str(run_id)
+    if reuse and target.exists():
+        manifest_path = run_dir / CLI_STATE_MANIFEST
+        _no_state_symlinks(manifest_path, Path(config.RUNS_DIR).resolve())
+        marker = target / CLI_STATE_MANIFEST
+        _no_state_symlinks(marker, root)
+        manifest = json.loads(manifest_path.read_text())
+        if (manifest != json.loads(marker.read_text())
+                or manifest.get("version") != 1
+                or manifest.get("run_id") != int(run_id)
+                or manifest.get("project") != project
+                or manifest.get("platform") != platform
+                or manifest.get("root") != str(root)
+                or manifest.get("path") != str(target)
+                or not re.fullmatch(r"[a-f0-9]{32}", manifest.get("nonce", ""))):
+            raise ValueError("CLI state ownership mismatch")
+        dest = target / ("copilot" if kind == "copilot" else "data")
+        _no_state_symlinks(dest, root)
+        if not dest.is_dir():
+            raise ValueError("CLI state unavailable")
+        env["COPILOT_HOME" if kind == "copilot" else "XDG_DATA_HOME"] = str(dest)
+        return
     target.parent.mkdir(mode=0o700, exist_ok=True)
     os.chmod(target.parent, 0o700)
     target.mkdir(mode=0o700)  # Never adopt an existing run's storage.
-    run_dir = Path(config.RUNS_DIR).resolve() / str(run_id)
     config.ensure_private_dir(str(run_dir))
     manifest = dict(version=1, run_id=int(run_id), project=project, platform=platform,
                     root=str(root), path=str(target), nonce=uuid.uuid4().hex)
@@ -751,7 +772,7 @@ def cleanup_cli_state(ctx, project, run_id):
         ctx.say(f"{project}: run {run_id} CLI state cleanup deferred; ownership/storage/process check failed")
         return False
 
-def run_env(ctx, project, number, platform, run_id, epoch):
+def run_env(ctx, project, number, platform, run_id, epoch, *, reuse_cli_state=False):
     """Shared environment for a run: platform account env, GH identity
     overlay (D25/D26), MAHLER_* vars, and the pre-push fence hooks (DESIGN D6)."""
     pol = ctx.policy(project)
@@ -837,7 +858,7 @@ def run_env(ctx, project, number, platform, run_id, epoch):
         gw = api_credits.gateway_for_run(ctx, platform, pconf)
         env[pool["base_url_env"]] = f"http://{pool['gateway_host']}:{gw.port}"
         env["ANTHROPIC_API_KEY"] = gw.register(run_id)
-    isolate_cli_state(ctx, project, platform, run_id, env, base_env)
+    isolate_cli_state(ctx, project, platform, run_id, env, base_env, reuse=reuse_cli_state)
     return env
 
 
