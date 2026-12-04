@@ -15,7 +15,7 @@ from .ledger import iso, parse
 
 CAUSES = ("ci_repo_wide", "ci_stalled", "ci_missing", "ci_cancelled", "merge_queue", "capacity", "github", "setup",
           "worktree_conflict", "review_inconclusive", "review_nonconvergent", "launch",
-          "dependency_vetting", "other")
+          "dependency_vetting", "conductor_gap", "other")
 RESUMES = ("verifying", "ready", "inbox")
 BACKOFF_MINUTES = (15, 30, 60, 120, 240, 360)   # capped at the last value
 # A cause whose first retry must not come sooner than this (mahler#1261).
@@ -270,6 +270,64 @@ def vetting_evidence(led, project, n, pr, sha):
         return None
 
 
+def _hold_conductor_gap(ctx, project, item, pr, sha, kind):
+    n = item["number"]
+    repo = ctx.policy(project)["repo"]
+    marker = f"<!-- mahler:conductor-gap:{project}#{n}:{kind} -->"
+    gh = ctx.gh("mahler")
+    url = gh.issue_by_marker(marker)
+    if not url:
+        body = (
+            f"{marker}\n\n"
+            f"## Problem\n"
+            f"Review of {repo}#{n}, PR {repo}#{pr}, blocked on missing or disputed "
+            f"dependency-vetting evidence. The gate passed but produced identical evidence "
+            f"on unchanged head `{sha}` after a recheck.\n\n"
+            f"## Done when\n"
+            f"- Identify and fix the disagreement between the dependency-vetting gate and review.\n"
+            f"- Add a regression test for the discovered gap.\n\n"
+            f"## Context\n"
+            f"- Item: https://github.com/{repo}/issues/{n}\n"
+            f"- PR: https://github.com/{repo}/pull/{pr}\n"
+            f"- Head: `{sha}`\n"
+        )
+        url = gh.create_issue(f"Conductor gap: {project}#{n} dependency-vetting evidence", body)
+    match = re.fullmatch(r"https://github\.com/mkny13/mahler/issues/([1-9]\d*)/?", url)
+    if not match:
+        raise ValueError(f"invalid Mahler issue URL: {url}")
+    issue = int(match.group(1))
+    hold(ctx.led, project, n, "conductor_gap", f"waiting for {url}", resume="verifying",
+         wake={"issue": issue, "pr": pr})
+    ctx.say(f"{project}#{n}: waiting on conductor gap {url}")
+
+
+def _wake_conductor_gap(ctx, project, item, record):
+    from . import dependency_vetting, ship
+
+    wake = record["wake"]
+    issue = wake["issue"]
+    if ctx.gh("mahler").issue_state(issue) != "CLOSED":
+        return False, f"mahler#{issue} is still open"
+    pr = item["pr"] or wake.get("pr")
+    if not pr:
+        return True, "conductor gap closed; no PR to vet"
+    gh = ctx.gh(project)
+    view = gh.pr_view(pr)
+    if view.get("state") not in (None, "OPEN"):
+        return True, "conductor gap closed; PR is no longer open"
+    if not view.get("headRefOid"):
+        return False, "PR head lookup incomplete"
+    try:
+        result = ship._vet_gate(ctx, project, item, pr, gh, view)
+    except dependency_vetting.VettingError as exc:
+        return False, f"gate recheck failed: {exc}"
+    detail, _ = ship._unpack_vet_gate(result)
+    if detail is not None:
+        return False, f"gate still failing: {detail}"
+    ctx.led.set_kv(f"review:{project}#{item['number']}", None)
+    return True, "conductor gap closed; gate rechecked on current head"
+
+
 def _wake_dependency_vetting(ctx, project, item, record):
     """Re-run the gate against the PR's current head (fetching it again). Missing
     conductor evidence never launches a build or fix: a passing gate resumes
@@ -304,6 +362,7 @@ def _wake_dependency_vetting(ctx, project, item, record):
             record["transient"] = True
             return False, f"transient lookup failure: {detail}"
 
+        record["gate_blocked"] = True
         was_transient = record.pop("transient", None)
         if eligible_at:
             wake["eligible_at"] = eligible_at
@@ -336,18 +395,14 @@ def _wake_dependency_vetting(ctx, project, item, record):
                 else:
                     led.set_kv(key, "commented")
         return False, f"gate still failing: {detail}"
+    record.pop("gate_blocked", None)
     if kind == "evidence":
         current = vetting_evidence(led, project, n, pr, sha)
         if sha and sha == wake.get("sha") and current == previous:
             reason = (f"PR #{pr}: review blocked on missing or disputed gate evidence on "
-                      f"head {sha}, but gate recheck produced identical evidence. "
-                      "Correct the conductor evidence or push a corrected head, then retry.")
+                      f"head {sha}, but gate recheck produced identical evidence.")
             if int(record.get("checks") or 0) >= 1:
-                led.set_state(project, n, "needs_you", "dependency-vetting evidence did not change",
-                              question=reason, options=json.dumps(["retry now", "park"]))
-                clear(led, project, n)
-                ctx.ping(f"{project}#{n} dependency evidence unchanged", reason,
-                         project=project, number=n)
+                _hold_conductor_gap(ctx, project, item, pr, sha, kind)
             else:
                 record["wake"] = {**wake, "evidence": current}
             return False, reason
@@ -367,6 +422,7 @@ WAKES["capacity"] = _wake_capacity
 WAKES["worktree_conflict"] = _wake_worktree_conflict
 WAKES["review_inconclusive"] = _wake_review_inconclusive
 WAKES["dependency_vetting"] = _wake_dependency_vetting
+WAKES["conductor_gap"] = _wake_conductor_gap
 
 
 def _fresh_record(led, item):
@@ -401,21 +457,32 @@ def _recheck_item(ctx, project, item):
     eligible_dt = parse(eligible_str) if eligible_str else None
     transient = cause == "dependency_vetting" and bool(record.get("transient"))
 
-    if eligible_dt:
+    evidence_wait = cause == "dependency_vetting" and wake.get("kind") == "evidence"
+    if cause != "conductor_gap" and not evidence_wait and eligible_dt:
         if (not transient and now >= eligible_dt
                 and now - eligible_dt >= timedelta(hours=limit)):
             _backstop(ctx, project, item, record, int((now - eligible_dt).total_seconds() // 3600))
             return
-    elif not transient:
+    elif cause != "conductor_gap" and not evidence_wait and not transient:
         if since and now - since >= timedelta(hours=limit):
             _backstop(ctx, project, item, record, int((now - since).total_seconds() // 3600))
             return
     next_at = parse(record["next_at"])
-    if next_at and now < next_at:
+    overdue_evidence = (evidence_wait and not transient and (eligible_dt or since) and
+                        now - (eligible_dt or since) >= timedelta(hours=limit))
+    if next_at and now < next_at and not overdue_evidence:
         return
     met, detail = WAKES.get(cause, _wake_time)(ctx, project, item, record)
     if led.item(project, n)["state"] != "waiting":
         return
+    if (load(led, project, n) or {}).get("cause") != cause:
+        return
+    if evidence_wait and record.get("gate_blocked") and not record.get("transient"):
+        wake = record.get("wake") or {}
+        since = parse(wake.get("eligible_at")) or parse(record["since"])
+        if since and now - since >= timedelta(hours=limit):
+            _backstop(ctx, project, item, record, int((now - since).total_seconds() // 3600))
+            return
     if met:
         led.set_state(project, n, record["resume"], f"wait over ({cause}): {detail}")
         clear(led, project, n)
