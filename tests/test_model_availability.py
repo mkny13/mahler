@@ -266,3 +266,28 @@ class AgyBaseRecoveryTests(unittest.TestCase):
                          self.base + '/gemini-4-hydrogen-high/default')
         self.pc['model'] = pc['model']
         self.assertTrue(models.blocked(self.led, self.base, self.pc))
+
+
+class AgyExplicitPinEventTests(AgyBaseRecoveryTests):
+    def test_recovery_records_one_durable_event_naming_selection_and_fallback(self):
+        for reopen in (False, True, True):
+            if reopen:
+                self.led.close()
+                self.led = Ledger(self.path, clock=lambda: NOW)
+                self.ctx.led = self.led
+            finalize._hold_model_unavailable(self.ctx, self.run, self.log)
+        events = self.led.q("SELECT * FROM events WHERE kind='model_rejected'")
+        self.assertEqual(len(events), 1)
+        detail = json.loads(events[0]["detail"])
+        self.assertEqual(detail["platform"], self.base)
+        self.assertEqual(detail["rejected_model"], "gemini-3.8-flash-high")
+        self.assertEqual(detail["fallback"], self.fallback)
+        self.assertEqual(detail["config_key"], "platforms.agy-gemini.model")
+
+    def test_event_without_fallback_names_no_fallback(self):
+        led = Ledger(":memory:", clock=lambda: NOW)
+        self.addCleanup(led.close)
+        ctx = SimpleNamespace(cfg=self.cfg, led=led, ping=mock.Mock())
+        finalize._hold_model_unavailable(ctx, self.run, {"available_models": "unavailable"})
+        detail = json.loads(led.q("SELECT detail FROM events WHERE kind='model_rejected'")[0]["detail"])
+        self.assertIsNone(detail["fallback"])
