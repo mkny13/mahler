@@ -33,8 +33,9 @@ backlog never holds an unclaimed stage for a builder to pick up.
 | 1 | Dependency and bot PRs: `_VERSION` … `_close_superseded_bot_prs` | `dependency_prs.py` | done (mahler#1902) |
 | 2 | CI-blocker detection: `unstick`, `_pr_fails_check` … `detect_ci_blocker` | `ci_blocker_detect.py` | done (mahler#1905) |
 | 3 | Dependency-vetting gate: `_unpack_vet_gate` … `_hold_dependency_vetting` | `vet_gate.py` | done (mahler#1911) |
-| 4 | Red CI and reruns: `_apply_run_pr_body` … `_rerun_pr_body_failure`, `_stale_red_behind_base` … `_post_fix_push_comment` | `ci_failures.py` | mahler#1924 |
-| 5 | Review gate, design follow-ups, review runs, stall waits, review-triggered fixes: `_review_required` … `_review_triggered_fix` (~1,500 lines) | two modules, e.g. `review_gate.py` (gate, routing, waits) and `review_fix.py` (findings, fixes, exhaustion) | — |
+| 4 | Red CI and reruns: `_apply_run_pr_body` … `_rerun_pr_body_failure`, `_stale_red_behind_base` … `_post_fix_push_comment` | `ci_failures.py` | done (mahler#1924) |
+| 5a | Review gate, design follow-ups, review routing, review runs, capacity waits and stall pings: `_review_required` … `_fix_wait` | `review_gate.py` | mahler#1936 |
+| 5b | Findings, repeat and convergence checks, review exhaustion, review-triggered fixes: `_finding_files` … `_review_triggered_fix` (~580 lines, incl. ship.py's remaining `_kv_json_list` copy) | `review_fix.py` | — |
 | 6 | Optional, last: `_open_pr`, `_shipped` and the post-merge recorders | decide then | — |
 
 The watch-and-merge core stays in ship.py: `ship`, `_ship_project`, `_ship_item`,
@@ -47,6 +48,7 @@ the diff gets hard to read.
 
 ## Noticed, not fixed (file separately)
 
-- `_kv_json_list` is defined twice in ship.py (once near `_pr_authors`, once near
-  `_accumulated_findings`). The two bodies are identical, so it is harmless; delete one
-  when stage 5 moves that code.
+- `_kv_json_list` was defined twice in ship.py (once near `_pr_authors`, once near
+  `_accumulated_findings`), with equivalent bodies. Stage 5a moved the first copy to
+  `review_gate.py` verbatim (used there, not re-exported); ship.py keeps the second.
+  Stage 5b should drop ship's copy and import the one from `review_gate.py`.
