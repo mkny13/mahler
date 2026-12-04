@@ -112,6 +112,18 @@ class TestAcceptanceFollowups(unittest.TestCase):
         stored = json.loads(self.led.get_kv("reviewresults:x#5"))["1"]["findings"][0]
         self.assertEqual(stored["effective_severity"], "blocking")
 
+    def test_ledger_row_acceptance_followup_stays_blocking(self):
+        self.item = self.led.con.execute(
+            "SELECT ? AS number, ? AS pr, ? AS issue_body",
+            (5, 88, self.item["issue_body"])).fetchone()
+        self.archive(self.finding)
+        info = dict(run_id=1, sha="head", verdict="fail", classified=[self.finding])
+        result = review.apply_dispositions(self.ctx, "x", self.item, info)
+        self.assertEqual(result["verdict"], "fail")
+        self.assertEqual(result["classified"][0]["severity"], "blocking")
+        self.assertFalse(review.file_followups(self.ctx, "x", self.item))
+        self.gh.create_issue.assert_not_called()
+
     def test_outside_acceptance_followup_still_files(self):
         self.archive({**self.finding, "done_when": "- [ ] Support a new input format"})
         self.assertTrue(review.file_followups(self.ctx, "x", self.item))
@@ -719,4 +731,3 @@ class TestDependencyGateReviewContext(unittest.TestCase):
         context = review.start_context(self.ctx, "x", item, 88, sha)
         self.assertIn(f"Dependency-vetting gate evidence (head {sha}):", context)
         self.assertIn("No dependency changes detected.", context)
-

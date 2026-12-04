@@ -93,7 +93,7 @@ def _unmet_acceptance(finding, item):
     criterion = finding.get("done_when")
     return (isinstance(criterion, str)
             and bool(re.match(r"^[-*]\s+\[ \]\s+", criterion))
-            and criterion in _done_when_lines(item.get("issue_body", ""))
+            and criterion in _done_when_lines(dict(item).get("issue_body", ""))
             and not pr_metadata_only(finding))
 
 
@@ -602,4 +602,3 @@ def adjudicate(led, project, number, *, review_run, sha, classification, evidenc
                 existing_triggers[fix_id] = review_run
 
     return True
-

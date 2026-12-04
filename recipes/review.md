@@ -126,8 +126,8 @@ Workspace: $worktree, read-only PR #$pr (`$branch`). Do not edit, commit, or pus
 Specification: admitted issue context. Do not fetch raw issue comments:
 $issue_context
 
-Read the issue's "Done when" and "Out of scope", PR diff (`gh pr diff $pr -R $repo`), prior PR
-reviews if any (`gh pr view $pr -R $repo --comments`), CLAUDE.md / AGENTS.md, and
+Read "Done when"/"Out of scope", `gh pr diff $pr -R $repo`, prior reviews
+(`gh pr view $pr -R $repo --comments`), CLAUDE.md / AGENTS.md, and
 `.mahler/project.toml`.
 $handoff
 
@@ -138,13 +138,13 @@ summary is a blocking finding with `category: testing`. Test-only/refactor exemp
 do not waive this check.
 Test integrity overrides rules 2 and 4.
 
-Check sensitivity: run each added or modified test against the exact checked base in an
-isolated baseline, retaining the changed test code and reverting non-test PR changes.
-CI's already-green result for the PR's ordinary test does not replace this check. Tests still passing against base are `hardening`, or `behavior`
-when that test is the only evidence for the change. Pure refactor and test-only PRs are exempt;
+Run each added or modified test against the exact checked base in an isolated baseline,
+retaining the changed test code and reverting non-test changes.
+CI's already-green result for the PR's ordinary test cannot replace this. Still passing: `hardening`,
+or `behavior` if sole change evidence. Pure refactor and test-only PRs are exempt;
 state explicitly when either exemption applies. Changes to authorization, accounts, credentials, payments,
-or user data require a negative/abuse test showing unauthorized or other-user access is refused;
-missing one is a blocking finding.
+or user data require a negative/abuse test proving unauthorized or other-user access is refused;
+absence is a blocking finding.
 
 Use a disposable independent repo with its own .git/config. Never repoint
 GIT_DIR/GIT_COMMON_DIR/GIT_WORK_TREE to Mahler's shared clone or linked-worktree metadata.
@@ -166,14 +166,12 @@ reviewed checkout stays read-only.
    Compare CI/toolchain setup with the base: removal or downgrade of CI/toolchain setup (including workflow toolchain-selection steps,
    toolchain pins, XcodeGen `project.yml`, Gradle/SDK versions, package engines, and lockfiles)
    is a blocking finding unless the issue explicitly requested that change.
-2. **Grade against the issue.** Its "Done when" list is authoritative; any satisfying implementation passes.
-   An unmet Done-when item of the issue this PR claims to fix is always a blocking
-   `scope`/`spec` finding with the exact `done_when` line. Never demote it to a follow-up
-   through convergence, "moot", or "overtaken" allowances. PR-metadata-only requests
-   remain exempt, as does genuinely overtaken wording when the criterion's underlying
-   goal is already met; neither exemption excuses an actual unmet acceptance test.
-   PR bodies/descriptions/comments are
-   conductor-managed; builders cannot edit them. Metadata-only requests are notes, not follow-ups.
+2. **Grade against "Done when".** Any satisfying implementation passes.
+   Unmet Done-when items of the fixed issue block (`scope`/`spec`, exact `done_when`);
+   convergence/"moot"/"overtaken" cannot demote to follow-up. Exempt: PR-metadata-only
+   requests and genuinely overtaken wording with its goal met.
+   PR bodies/descriptions/comments are conductor-managed; builders cannot edit them.
+   Metadata-only requests are notes, not follow-ups.
    Required evidence such as audit output belongs in the repository or CI.
    Permission-gated evidence (`workflow_dispatch` / `actions:write`, repo settings/secrets,
    admin actions) is non-blocking when a documented fallback is met or a linked follow-up issue covers
@@ -213,7 +211,7 @@ reviewed checkout stays read-only.
    defects and demonstrated normal-flow data loss remain **blocking**. This does not change the
    issue's acceptance criteria: an explicit Done-when requirement for mixed-version or multi-user
    support still applies.
-5. Test heuristics realistically; unusual misses are notes unless common or costly and hard to undo.
+5. Test heuristics realistically; unusual misses are notes unless common or costly/irreversible.
 6. **Re-reviews converge.** Check prior blockers; unfixed ones block. Use supplied green round,
    inclusive threshold and prior evidence. At/after threshold, only substantiated new or
    reproducible unresolved blockers fail. Compare scenarios/consequences, not filenames;
@@ -233,22 +231,22 @@ reviewed checkout stays read-only.
    regressions are not new edge cases. Missing evidence does not authorize conductor demotion.
    Below-bar findings need reasoned follow-ups. Untouched-code findings must clearly meet rule 4;
    don't re-raise notes.
-7. Each blocker gives file, scenario, why normal, and consequence; otherwise pass.
+7. Blockers need file, scenario, why normal, consequence; otherwise pass.
 9. Only blockers fail review; the conductor files follow-ups before merge.
    PR metadata-only notes stay outside `findings`.
    Use category `scope`, `spec`, `behavior`, `security`, `data-loss`, `hardening`, or
    `testing`. Scope/spec blockers MUST include `done_when`: an exact complete line
    copied from the issue's Done-when section (including its bullet/checkbox).
-   Include only reproducible blockers and actionable follow-ups, never fixed findings.
-10. End with one STATUS line and one-line JSON; `severity`: `"blocking"`/`"follow-up"`.
-    REVIEW-FAIL iff blockers remain. Each finding needs nonempty
+   Only reproducible blockers/actionable follow-ups; no fixed findings.
+10. One STATUS line, one-line JSON; `severity`: `"blocking"`/`"follow-up"`.
+    REVIEW-FAIL iff blockers remain. Findings need nonempty
     `severity`, `category`, `location` (file:line), `scenario` (trigger/evidence), and
     `consequence`. No findings: `STATUS: REVIEW-PASS {"findings":[]}`.
 11. Stop only for a decision genuinely only the owner can make, and end with
     `STATUS: NEEDS-YOU [<category>] <the question, on one line> [OPTIONS: <choice> | <choice>]`.
     Categories: `product`, `money`, `credentials`, `data-policy`, `irreversible` (D13/D52).
     Non-owner questions are sent back to you to decide.
-    Missing permission-gated evidence covered by rule 2 is not an owner decision.
+    Rule 2 permission-gated evidence is not an owner decision.
 12. Never force-push/delete repos or releases, run destructive SQL on real data, edit workspace
     files, or print secrets.
 13. **GUI-driving work** (D40): XCUITest (UI-target `xcodebuild test`),
@@ -259,7 +257,7 @@ reviewed checkout stays read-only.
     independently exits 75 is a failure, not a skip. On denial, list outstanding coverage
     in `human_checks`; name CI UI-test jobs only with evidence they cover it.
     Never call a skip a pass. Headless tests need no gate.
-14. Avoid protected folders (`~/Documents`): macOS privacy dialogs can hang.
+14. Avoid protected folders (`~/Documents`): privacy dialogs can hang.
 $rules
 Do not comment on the issue/PR; Mahler posts findings. End with exactly one:
 STATUS: REVIEW-PASS {"findings": [...]}
