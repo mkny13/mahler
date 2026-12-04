@@ -1896,6 +1896,11 @@ def _hold_model_unavailable(ctx, run, log=None):
                     "on the next eligible attempt." if chosen else
                     "No advertised configured fallback currently qualifies; selection remains blocked. "
                     + "; ".join(reasons))
+        ctx.led.event("model_rejected", run["project"], run["number"],
+                      {"platform": name, "run": run["id"], "rejected_model": record["model"],
+                       "effort": record["effort"], "fallback": chosen,
+                       "config_key": f"platforms.{name}.model",
+                       "available_models": record["available_models"]})
         ctx.ping(f"Mahler: {run['platform']}'s model is unavailable",
                  f"Run {run['id']} failed fast — the CLI rejected its configured model. "
                  f"Repair platforms.{name}.model (rejected pin {record['model']}) or effort. {fallback}\n"
