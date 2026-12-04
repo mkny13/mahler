@@ -127,7 +127,7 @@ class DependencyVettingTests(unittest.TestCase):
                     for path, text in after.items()}
                 self.assertNotEqual(before, after)
                 for path in after:
-                    self.assertTrue(vetting.relevant_path(path), path)
+                    self.assertTrue(vetting.relevant_path(path), f"unrecognized fixture path: {path}")
                 changed = vetting.changed_dependencies(before, after)
                 self.assertEqual([(dep.name, dep.version) for dep in changed],
                                  [(name, "1.2.3")])
