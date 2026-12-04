@@ -134,32 +134,52 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(waits.vetting_carry(self.led, "p", 1, 88, "evidence"), (iso(T0), 2))
         self.assertIn("missing or disputed", ship.vetting_reason(88, "", kind="evidence"))
 
-    def test_identical_evidence_rechecks_once_then_escalates(self):
+    def test_identical_evidence_waits_for_conductor_fix_and_revets_current_head(self):
         self.led.upsert_item("p", 1, pr=88)
         gh = mock.Mock()
+        mahler_gh = mock.Mock()
+        issues = {}
+        mahler_gh.issue_by_marker.side_effect = lambda marker: issues.get(marker)
+        def create_issue(title, body, labels=()):
+            marker = "<!-- mahler:conductor-gap:p#1:evidence -->"
+            self.assertIn(marker, body)
+            for text in ("x/p#1", "x/p#88", "abc", "identical evidence"):
+                self.assertIn(text, body)
+            issues[marker] = "https://github.com/mkny13/mahler/issues/99"
+            return issues[marker]
+        mahler_gh.create_issue.side_effect = create_issue
+        mahler_gh.issue_state.return_value = "OPEN"
         view = {"state": "OPEN", "headRefOid": "abc", "baseRefName": "main"}
         gh.pr_view.return_value = view
-        gh.dependency_files.return_value = ({}, {})
-        self.ctx.gh = lambda project: gh
+        self.ctx.gh = lambda project: mahler_gh if project == "mahler" else gh
         evidence_key = "dependency-vetting-evidence:p#1:88:abc"
         self.led.set_kv(evidence_key, json.dumps(
             {"sha": "abc", "clean": True, "findings": []}))
         self.led.set_kv("review:p#1", "failed review")
         ship._hold_dependency_vetting(self.ctx, "p", self.led.item("p", 1),
                                       88, gh, view, "", kind="evidence")
-        self.advance(minutes=15)
-        waits.recheck(self.ctx, "p")
-        self.assertEqual(self.led.item("p", 1)["state"], "waiting")
-        self.assertEqual(self.led.get_kv("review:p#1"), "failed review")
-        self.advance(minutes=30)
-        waits.recheck(self.ctx, "p")
-        self.assertEqual(self.led.item("p", 1)["state"], "needs_you")
-        self.assertIn("identical evidence", self.led.item("p", 1)["question"])
-        self.assertIn("abc", self.led.item("p", 1)["question"])
-        self.assertFalse(waits.load(self.led, "p", 1))
-        self.assertEqual(len(self.pings), 1)
-        waits.recheck(self.ctx, "p")
-        self.assertEqual(len(self.pings), 1)
+        with mock.patch("mahler.ship._vet_gate", return_value=(None, None)) as vet:
+            self.advance(minutes=15)
+            waits.recheck(self.ctx, "p")
+            self.assertEqual(self.led.item("p", 1)["state"], "waiting")
+            self.assertEqual(self.led.get_kv("review:p#1"), "failed review")
+            self.advance(minutes=30)
+            waits.recheck(self.ctx, "p")
+            self.assertEqual(self.led.item("p", 1)["state"], "waiting")
+            self.assertEqual(self.record()["cause"], "conductor_gap")
+            self.assertEqual(self.record()["wake"]["issue"], 99)
+            self.advance(hours=100)
+            waits.recheck(self.ctx, "p")
+            self.assertEqual(self.led.item("p", 1)["state"], "waiting")
+            self.assertEqual(mahler_gh.create_issue.call_count, 1)
+            mahler_gh.issue_state.return_value = "CLOSED"
+            gh.pr_view.return_value = {**view, "headRefOid": "def"}
+            self.advance(hours=7)
+            waits.recheck(self.ctx, "p")
+            self.assertEqual(self.led.item("p", 1)["state"], "verifying")
+            self.assertEqual(vet.call_args.args[-1]["headRefOid"], "def")
+            self.assertFalse(self.led.get_kv("review:p#1"))
+        self.assertEqual(self.pings, [])
 
     def test_evidence_wait_resumes_when_evidence_or_head_changes(self):
         for new_sha in ("abc", "def"):
