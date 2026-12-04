@@ -545,6 +545,12 @@ def _watch_pr(ctx, project, item, pr):
         led.set_kv(f"pr-lookup:{project}#{n}:{pr}", None)
         _closed_pr(ctx, project, item, pr, view)
         return
+    # Incomplete observations cannot establish absent CI or erase its budget.
+    if (not view.get("headRefOid")
+            or not isinstance(view.get("statusCheckRollup"), list)):
+        _ci_pending(ctx, project, item, pr, view,
+                    reason="PR lookup incomplete: head or checks missing", lookup=True)
+        return
     view = _apply_run_pr_body(led, project, item, pr, gh, view)
     blocker = ci_blockers.active(led, project)
     waiting = ci_blockers.pending(led, project, n)

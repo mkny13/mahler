@@ -246,6 +246,48 @@ class ShipTests(unittest.TestCase):
         self.ship()
         self.missing_now += timedelta(minutes=11)
 
+    def test_missing_ci_missing_head_preserves_recovery_budget(self):
+        self.missing_ci_setup()
+        def recover(*args, **kwargs):
+            self.gh.head_sha = "recovery-head"
+            kwargs["before_push"](self.gh.head_sha, True)
+            return self.gh.head_sha
+        with mock.patch.object(ship, "_push_empty_commit_for_rerun", side_effect=recover) as push:
+            self.ship()
+            episode = self.led.get_kv("ci-missing:x#5:88")
+            self.gh.head_sha = None
+            self.ship()
+            self.assertEqual(self.led.get_kv("ci-missing:x#5:88"), episode)
+            self.gh.head_sha = "recovery-head"
+            self.ctx = scheduler.Ctx(self.cfg, self.led, dry_run=False)
+            self.ship()
+            self.missing_now += timedelta(minutes=11)
+            self.ship()
+            self.assertEqual(push.call_count, 1)
+            self.assertEqual(self.wait_record()["cause"], "ci_missing")
+
+    def test_missing_ci_malformed_rollup_through_real_adapter_never_recovers(self):
+        self.led.upsert_item("x", 5, pr=88)
+        self.gh.required_checks = {"tests"}
+        self.missing_now = NOW
+        self.led.now = lambda: self.missing_now
+        valid = self.gh.pr_view(88)
+        adapter = gh_module.GH("x/y")
+        for fields in ({}, {"statusCheckRollup": None}):
+            with self.subTest(fields=fields):
+                payload = {k: v for k, v in valid.items() if k != "statusCheckRollup"}
+                payload.update(fields)
+                with mock.patch.object(adapter, "_gh", return_value=json.dumps(payload)), \
+                        mock.patch.object(self.gh, "pr_view", side_effect=adapter.pr_view), \
+                        mock.patch.object(ship, "_push_empty_commit_for_rerun") as push:
+                    self.ship()
+                    self.missing_now += timedelta(minutes=11)
+                    self.ship()
+                    push.assert_not_called()
+                    self.assertFalse(self.led.get_kv("ci-missing:x#5:88"))
+                    self.assertTrue(self.led.get_kv("pr-lookup:x#5:88"))
+                    self.assertEqual(self.gh.merged, [])
+
     def test_missing_ci_behind_updates_without_fake_review(self):
         self.missing_ci_setup()
         self.gh.merge_state = "BEHIND"
