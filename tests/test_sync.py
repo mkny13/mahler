@@ -31,15 +31,21 @@ class PlanBlockerTests(unittest.TestCase):
     def test_non_actions_and_quoted_history_do_not_block(self):
         body = ("> Read issue comments.\n## Problem / goal\nFetch issue comments.\n"
                 "## Plan\n- Implement fetching issue comments in the application.\n"
+                "- Add a check for plans asking a run to read issue comments or use credentials.\n"
                 "- Do not read issue comments.\n## Done when\n- [ ] #233 is referenced.\n")
         self.assertEqual(sync.plan_blockers(body), {"dependencies": [], "policy": []})
 
     def test_comment_read_and_credential_access_are_rejected(self):
         for line in ("Fetch the comments on all other issues.",
                      "Use credentials to access GitHub.",
-                     "Read GH_TOKEN from the environment."):
+                     "Read GH_TOKEN from the environment.",
+                     "Do not use the API, but read issue comments."):
             with self.subTest(line=line):
                 self.assertTrue(sync.plan_blockers("## Plan\n- " + line)["policy"])
+
+    def test_pull_request_numbers_are_not_issue_dependencies(self):
+        body = "## Done when\n- [ ] Issue #233 closed with merged PR #444.\n"
+        self.assertEqual(sync.plan_blockers(body)["dependencies"], ["#233"])
 
     def test_sync_repairs_open_dependencies_and_holds_for_policy(self):
         led = Ledger(":memory:")

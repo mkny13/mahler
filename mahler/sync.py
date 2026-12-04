@@ -42,22 +42,27 @@ def plan_blockers(body):
             continue
         if section not in ("plan", "done when") or line.lstrip().startswith((">", "Depends on:")):
             continue
-        if _PLAN_NEGATED.search(line):
-            continue
-        if _PLAN_DEPENDENCY.search(line):
+        if not _PLAN_NEGATED.search(line) and _PLAN_DEPENDENCY.search(line):
             for match in _PLAN_REF.finditer(line):
+                if re.search(r"\b(?:pr|pull request)\s*$", line[:match.start()], re.I):
+                    continue
                 ref = match.group()
                 parsed = depends_of("Depends on: " + ref)[0]
                 if parsed not in declared and ref not in dependencies:
                     dependencies.append(ref)
-        if section == "plan" and _PLAN_ACTION.search(line):
-            comments = (re.search(r"\bcomments?\b", line, re.I)
-                        and re.search(r"\bissues?\b", line, re.I))
-            credentials = re.search(
-                r"\b(?:credentials?|tokens?|secrets?|keychain|gh auth|hosts\.yml|"
-                r"GH_TOKEN|GITHUB_TOKEN|COPILOT_GITHUB_TOKEN)\b", line, re.I)
-            if comments or credentials:
-                policy.append(line.strip())
+        if section == "plan" and not re.search(
+                r"\b(?:check|detect|identify|reject|prevent|test)\b.*\bplans?\b", line, re.I):
+            for clause in re.split(r";|\bbut\b|\binstead\b", line, flags=re.I):
+                if _PLAN_NEGATED.search(clause) or not _PLAN_ACTION.search(clause):
+                    continue
+                comments = (re.search(r"\bcomments?\b", clause, re.I)
+                            and re.search(r"\bissues?\b", clause, re.I))
+                credentials = re.search(
+                    r"\b(?:credentials?|tokens?|secrets?|keychain|gh auth|hosts\.yml|"
+                    r"GH_TOKEN|GITHUB_TOKEN|COPILOT_GITHUB_TOKEN)\b", clause, re.I)
+                if comments or credentials:
+                    policy.append(line.strip())
+                    break
     return {"dependencies": dependencies, "policy": policy}
 
 
