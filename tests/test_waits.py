@@ -175,10 +175,40 @@ class WaitTests(unittest.TestCase):
             mahler_gh.issue_state.return_value = "CLOSED"
             gh.pr_view.return_value = {**view, "headRefOid": "def"}
             self.advance(hours=7)
+            vet.return_value = ("registry unavailable", None)
+            waits.recheck(self.ctx, "p")
+            self.assertEqual(self.led.item("p", 1)["state"], "waiting")
+            self.assertEqual(self.led.get_kv("review:p#1"), "failed review")
+            vet.return_value = (None, None)
+            self.advance(hours=7)
             waits.recheck(self.ctx, "p")
             self.assertEqual(self.led.item("p", 1)["state"], "verifying")
             self.assertEqual(vet.call_args.args[-1]["headRefOid"], "def")
             self.assertFalse(self.led.get_kv("review:p#1"))
+        self.assertEqual(self.pings, [])
+
+    def test_conductor_gap_creation_failure_retries_and_reuses_marker(self):
+        self.led.upsert_item("p", 1, pr=88)
+        gh, mahler_gh = mock.Mock(), mock.Mock()
+        gh.pr_view.return_value = {"state": "OPEN", "headRefOid": "abc"}
+        self.ctx.gh = lambda project: mahler_gh if project == "mahler" else gh
+        mahler_gh.issue_by_marker.side_effect = [
+            None, "https://github.com/mkny13/mahler/issues/99"]
+        mahler_gh.create_issue.side_effect = RuntimeError("response lost")
+        self.hold("dependency_vetting", wake={"pr": 88, "kind": "evidence",
+                                              "sha": "abc", "evidence": None})
+        with mock.patch("mahler.ship._vet_gate", return_value=(None, None)):
+            self.advance(minutes=15)
+            waits.recheck(self.ctx, "p")
+            self.advance(minutes=30)
+            waits.recheck(self.ctx, "p")
+            self.assertEqual(self.led.item("p", 1)["state"], "waiting")
+            self.assertEqual(self.record()["cause"], "dependency_vetting")
+            self.advance(hours=72)
+            waits.recheck(self.ctx, "p")
+        self.assertEqual(self.led.item("p", 1)["state"], "waiting")
+        self.assertEqual(self.record()["cause"], "conductor_gap")
+        self.assertEqual(mahler_gh.create_issue.call_count, 1)
         self.assertEqual(self.pings, [])
 
     def test_evidence_wait_resumes_when_evidence_or_head_changes(self):
