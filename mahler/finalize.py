@@ -203,6 +203,7 @@ class Ending:
         self.verify_wait = False
         self.blocked_external = False   # prepared before the write lock
         self.blocked_check = (None, "")
+        self.plan_check = None
         self.ended_at = _resolve_ended_at(self.led, run)
         self.duration_mins = None
         started_at = row_get(run, "started_at")
@@ -590,7 +591,18 @@ def recheck_blocked(ctx, projects):
 
 
 def _sorted_ready(e):
-    e.set_state("ready", "sorted", sorted_at=iso(e.led.now()))
+    body, deps, note = e.plan_check
+    e.led.set_kv(f"plan-note:{e.project}#{e.number}", note)
+    e.led.set_kv(f"etag:{e.project}", None)
+    if body is not None:
+        for dep in json.loads(e.item["depends"] or "[]"):
+            if dep not in deps:
+                deps.append(dep)
+        e.led.upsert_item(e.project, e.number, issue_body=body, depends=json.dumps(deps))
+    if note:
+        e.set_state("inbox", note, sorted_at=None)
+    else:
+        e.set_state("ready", "sorted", sorted_at=iso(e.led.now()))
     return True
 
 
@@ -1572,7 +1584,15 @@ def finalize(ctx, run):
     # transaction below must recheck the epoch after these calls return.
     _mark_stale(ending)
     if not ending.stale and not ending.closed:
-        if run["role"] == "design" and verb == "DESIGNED":
+        if run["role"] == "sort" and verb == "READY":
+            from . import sync
+            try:
+                body = ctx.gh(project).issue_body(n)
+                ending.plan_check = sync.prepare_plan(ctx, project, n, body)
+            except GHError as exc:
+                ctx.say(f"{project}#{n}: plan admission failed — {exc}")
+                ending.plan_check = (None, [], "Plan admission failed; retry sorting after GitHub access recovers.")
+        elif run["role"] == "design" and verb == "DESIGNED":
             prepared_design = _prepare_design(ending)
         elif (run["role"] == "review" and verb in ("REVIEW-PASS", "REVIEW-FAIL")
                 and (item["pr"] or not no_change.read(led, project, n))):

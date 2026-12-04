@@ -236,6 +236,10 @@ def build(ctx, project, item, role, platform, prep, context=None):
     rendered_issue_context = (issue_context(ctx, project, item, pol.get("repo", ""))
                               if role in ("sort", "build", "fix", "review", "design")
                               else "")
+    if role == "sort":
+        note = ctx.led.get_kv(f"plan-note:{project}#{item['number']}")
+        if note:
+            rendered_issue_context += "\n\nSort note: " + note
     if role == "design":
         pr = row_get(item, "pr")
         if not pr or not prep.get("head_sha") or not context:

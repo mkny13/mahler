@@ -321,6 +321,13 @@ def file_followups(ctx, project, item):
                                 f"Source issue: https://github.com/{repo}/issues/{item['number']}\n"
                                 f"Source PR: https://github.com/{repo}/pull/{record['pr']}\n"
                                 f"Review run: {record['run_id']}; reviewed head: {record['sha']}\n\n{reason}\n")
+                        from .sync import plan_blockers
+                        prerequisites = plan_blockers(
+                            "## Done when\n" + "\n".join(
+                                f.get(field, "") for field in ("scenario", "consequence", "done_when")
+                                ))["dependencies"]
+                        if prerequisites:
+                            body += "\n" + "".join(f"Depends on: {ref}\n" for ref in prerequisites)
                         labels = ["mahler:inbox", "type:chore", "p2"]
                         if pol.get("scope") == "label":
                             labels.append(pol["scope_label"])
