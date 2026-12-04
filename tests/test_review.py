@@ -45,6 +45,23 @@ class SeverityNormalizationTests(unittest.TestCase):
 
 
 class TestMetadataFollowups(unittest.TestCase):
+    def test_followup_includes_issue_prerequisites(self):
+        led = Ledger(":memory:")
+        self.addCleanup(led.close)
+        gh = mock.Mock()
+        gh.issue_by_marker.return_value = None
+        gh.create_issue.return_value = "https://github.com/x/y/issues/99"
+        ctx = SimpleNamespace(led=led, dry_run=False, gh=lambda _: gh,
+                              policy=lambda _: {"repo": "x/y"})
+        finding = dict(location="integration", scenario="Wait until #233 and #239 are closed with merged PRs",
+                       consequence="Cannot finish before they land", severity="follow-up",
+                       category="scope", marker="<!-- finding:1 -->")
+        led.set_kv("reviewresults:x#5", json.dumps({"1": {
+            "pr": 854, "run_id": 1, "sha": "head", "findings": [finding]}}))
+        self.assertTrue(review.file_followups(ctx, "x", {"number": 5, "pr": 854}))
+        from mahler.gh import depends_of
+        self.assertEqual(depends_of(gh.create_issue.call_args.args[1]), [233, 239])
+
     def test_file_followups_skips_pr_metadata_findings(self):
         led = Ledger(":memory:")
         self.addCleanup(led.close)

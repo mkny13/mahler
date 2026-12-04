@@ -7,8 +7,52 @@ from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 from mahler import config, scheduler, sync
-from mahler.gh import GHError, parse_command
+from mahler.gh import GHError, depends_of, parse_command
 from mahler.ledger import Ledger, iso
+
+
+class PlanBlockerTests(unittest.TestCase):
+    def test_findings_and_clean_plan(self):
+        body = ("## Plan\n- Implement the change.\n## Done when\n"
+                "- [ ] #233 closed with merged PR\n- [ ] #239 closed with merged PR\n"
+                "- [ ] #240 closed with merged PR\n")
+        self.assertEqual(sync.plan_blockers(body)["dependencies"], ["#233", "#239", "#240"])
+        self.assertEqual(sync.plan_blockers(body + "\nDepends on: #233\n")["dependencies"],
+                         ["#239", "#240"])
+        forbidden = sync.plan_blockers(
+            "## Plan\n- Read comments on 27 other issues.\n"
+            "- Use ambient GitHub credentials to fetch evidence.\n")
+        self.assertEqual(len(forbidden["policy"]), 2)
+        self.assertEqual(sync.plan_blockers(
+            "## Plan\n- Do not fetch raw issue comments or use ambient credentials.\n"
+            "- Add credential validation tests.\n## Done when\n- [ ] Tests pass\n"),
+            {"dependencies": [], "policy": []})
+
+    def test_sync_repairs_open_dependencies_and_holds_for_policy(self):
+        led = Ledger(":memory:")
+        self.addCleanup(led.close)
+        cfg = copy.deepcopy(config.DEFAULTS)
+        cfg["projects"]["x"] = {"repo": "x/y", "path": ".", "scope": "all"}
+        ctx = scheduler.Ctx(cfg, led, dry_run=False)
+        gh = mock.Mock()
+        ctx._gh["x/y"] = gh
+        gh.issues_changed.return_value = (True, "etag")
+        gh.blocked_by_of.return_value = []
+        led.set_kv("release_baseline_checked:x", "1")
+        body = ("## Plan\n- Read issue comments.\n## Done when\n"
+                "- [ ] #233 closed with merged PR\n- [ ] #239 closed with merged PR\n")
+        def issue(n, b="", labels=()):
+            return {"number": n, "title": "Example", "body": b,
+                    "createdAt": iso(led.now()), "labels": list(labels),
+                    "authorAssociation": "OWNER", "comments": []}
+        gh.open_issues.return_value = [issue(1, body, ["mahler:ready"]), issue(233)]
+        sync.sync(ctx, "x")
+        edited = gh.edit_issue_body.call_args.args[1]
+        self.assertEqual(depends_of(edited), [233])
+        self.assertEqual(json.loads(led.item("x", 1)["depends"]), [233])
+        self.assertEqual(led.item("x", 1)["state"], "inbox")
+        self.assertIn("rewrite", led.get_kv("plan-note:x#1").lower())
+        self.assertTrue(gh.comment.called)
 
 
 class CapacityMigrationTests(unittest.TestCase):
