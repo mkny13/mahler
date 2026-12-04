@@ -75,6 +75,22 @@ class ShipCommandTests(unittest.TestCase):
         self.assertEqual((item["state"], item["pr"], item["branch"]),
                          ("verifying", None, "my-work"))
 
+    def test_base_branch_is_refused_and_names_the_single_matching_branch(self):
+        self.gh._git.return_value = "abc123\trefs/heads/mahler/7-the-work\n"
+        with mock.patch.object(cli, "_current_branch", return_value="main"):
+            rc, out = self.run_ship()
+        self.assertEqual(rc, 1)
+        self.assertIn("base branch", out)
+        self.assertIn("--branch mahler/7-the-work", out)
+        self.gh.pr_for_head.assert_not_called()
+        self.assertEqual(self.led.item("x", 7)["state"], "working")
+
+    def test_base_branch_refusal_without_a_unique_match_gives_no_guess(self):
+        self.gh._git.return_value = ("a\trefs/heads/mahler/7-a\nb\trefs/heads/mahler/7-b\n")
+        rc, out = self.run_ship(branch="main")
+        self.assertEqual(rc, 1)
+        self.assertNotIn("Likely branch", out)
+
     def test_unpushed_branch_is_refused(self):
         self.gh.pr_for_head.return_value = None
         with mock.patch.object(self.gh, "_git", side_effect=GHError("missing branch")):
