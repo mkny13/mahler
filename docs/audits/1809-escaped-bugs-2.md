@@ -750,8 +750,11 @@ missing body analysis, which remains unknown.
 ## Verification
 
 The initial inventory acceptance check failed: zero entries, expected 27.
-The completed document must pass the reproducible query/entry comparison above,
-verbatim-excerpt comparison against the 27 fetched bodies, current-test symbol
-checks, and unauthenticated resolution of every cited repository URL.
+Revalidated on 2026-12-04: the recorded paginated query matched all 27 entries
+exactly once; all 54 body sections matched their public issue bodies (including
+unknown sections); all 55 distinct cited repository URLs returned HTTP 200 to
+unauthenticated HEAD requests. Each entry's primary mechanical-check test symbol
+also exists on current `origin/main` (`9f0fb8c6d4eed4adaf9d77e6151e3a0a4e54c416`).
+The original inspected revision and line numbers above remain historical evidence.
 No gate-improvement issues were filed; missing comment analysis is an evidence
 limit, not a pending handoff or reason to wait.
