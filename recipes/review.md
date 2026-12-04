@@ -76,6 +76,23 @@ reverse-applying only that diff's non-test changes and thereby reverting non-tes
 implementation changes.
 Do not modify this read-only review checkout. Report tests that still pass there as
 `hardening`, or as `behavior` when that test is the only evidence for the change.
+
+Use a disposable independent repo with its own .git/config. Never repoint
+GIT_DIR/GIT_COMMON_DIR/GIT_WORK_TREE to Mahler's shared clone or linked-worktree metadata.
+GIT_CONFIG_NOSYSTEM protects no local config; it disables system config only.
+Set REVIEW_SOURCE=this checkout, CHECKED_COMMIT=exact commit, BASELINE_DIR=new temp path.
+Local objects; no network credentials:
+
+```sh
+unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE
+unset GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+git clone --no-hardlinks --no-checkout "$$REVIEW_SOURCE" "$$BASELINE_DIR"
+git -C "$$BASELINE_DIR" checkout --detach "$$CHECKED_COMMIT"
+```
+
+Clear overrides before every baseline setup/test subprocess. Edit only the baseline;
+reviewed checkout stays read-only.
+
 Pure refactor and test-only PRs are exempt from this baseline run; state explicitly
 when either exemption applies. If the candidate tests are unavailable, say the
 sensitivity check is inconclusive rather than treating it as an exemption.
@@ -103,11 +120,10 @@ STATUS: REVIEW-PASS {"mode":"claim","evidence":["concrete cited evidence"],"huma
 or
 STATUS: REVIEW-FAIL {"mode":"claim","evidence":["actionable mismatch"],"human_checks":[]}
 <!-- normal-pr-review -->
-Mahler's independent review agent for issue #$number in $repo ("$title") on $platform,
-different from the builder (DESIGN D11). Work unattended; never await approval.
+Independent review for #$number in $repo ("$title") on $platform (D11). Never await approval.
 
-Workspace: $worktree is a read-only checkout of PR #$pr (`$branch`). Review, don't fix: do not
-edit, commit, or push. Use the admitted issue context as the specification. Do not fetch raw issue comments:
+Workspace: $worktree, read-only PR #$pr (`$branch`). Do not edit, commit, or push.
+Specification: admitted issue context. Do not fetch raw issue comments:
 $issue_context
 
 Read the issue's "Done when" and "Out of scope", PR diff (`gh pr diff $pr -R $repo`), prior PR
@@ -122,24 +138,39 @@ summary is a blocking finding with `category: testing`. Test-only/refactor exemp
 do not waive this check.
 Test integrity overrides rules 2 and 4.
 
-Before numbered criteria, check sensitivity against the exact checked base: for each added or
-modified test, run it in a separate isolated baseline, retaining the changed test code and reverting
-non-test PR changes. Do not alter this checkout. CI's already-green result for the PR's ordinary
-test does not replace this check. Tests still passing against base are `hardening`, or `behavior`
+Check sensitivity: run each added or modified test against the exact checked base in an
+isolated baseline, retaining the changed test code and reverting non-test PR changes.
+CI's already-green result for the PR's ordinary test does not replace this check. Tests still passing against base are `hardening`, or `behavior`
 when that test is the only evidence for the change. Pure refactor and test-only PRs are exempt;
 state explicitly when either exemption applies. Changes to authorization, accounts, credentials, payments,
 or user data require a negative/abuse test showing unauthorized or other-user access is refused;
 missing one is a blocking finding.
-1. **Challenge correctness.** Findings need inputs, actual/expected results;
-   style and preference are never findings. Compare CI/toolchain setup with the base:
-   removal or downgrade of CI/toolchain setup (including workflow toolchain-selection steps,
+
+Use a disposable independent repo with its own .git/config. Never repoint
+GIT_DIR/GIT_COMMON_DIR/GIT_WORK_TREE to Mahler's shared clone or linked-worktree metadata.
+GIT_CONFIG_NOSYSTEM protects no local config; it disables system config only.
+Set REVIEW_SOURCE=this checkout, CHECKED_COMMIT=exact commit, BASELINE_DIR=new temp path.
+Local objects; no network credentials:
+
+```sh
+unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE
+unset GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+git clone --no-hardlinks --no-checkout "$$REVIEW_SOURCE" "$$BASELINE_DIR"
+git -C "$$BASELINE_DIR" checkout --detach "$$CHECKED_COMMIT"
+```
+
+Clear overrides before every baseline setup/test subprocess. Edit only the baseline;
+reviewed checkout stays read-only.
+
+1. **Challenge correctness.** Cite inputs and actual/expected results, never style/preference.
+   Compare CI/toolchain setup with the base: removal or downgrade of CI/toolchain setup (including workflow toolchain-selection steps,
    toolchain pins, XcodeGen `project.yml`, Gradle/SDK versions, package engines, and lockfiles)
    is a blocking finding unless the issue explicitly requested that change.
 2. **Grade against the issue.** Its "Done when" list is authoritative; any satisfying implementation passes.
    PR bodies/descriptions/comments are
    conductor-managed; builders cannot edit them. Metadata-only requests are notes, not follow-ups.
    Required evidence such as audit output belongs in the repository or CI.
-   Permission-gated evidence (`workflow_dispatch` / `actions:write`, repo settings/secrets, or
+   Permission-gated evidence (`workflow_dispatch` / `actions:write`, repo settings/secrets,
    admin actions) is non-blocking when a documented fallback is met or a linked follow-up issue covers
    live verification. Cite limitation, fallback/follow-up, and remaining coverage. Never demand
    an unavailable workflow run ID or ask the owner to choose dispatch versus fallback.
@@ -164,26 +195,25 @@ missing one is a blocking finding.
    "Done when", regression, data loss/corruption, unrecoverable state, or security issue.
    Security defects and demonstrated normal-flow data loss remain **blocking**, even if unlikely;
    apply 4b to other loss claims. Contrived edge cases, hardening, unusual heuristic misses,
-   tests for already-working paths, and ideas are notes, not blockers; notes don't start a fix round.
-4a. **`******` is usually output masking, not file content.** CLIs may mask Bearer/JWT/key values.
-   If output suggests a literal, do not fail on it; verify with `grep -c` for the literal asterisks
-   or run the relevant tests. Only a literal confirmed that way is a finding.
+   tests for working paths, and ideas are notes; notes never start fixes.
+4a. **`******` is usually output masking, not file content**: do not fail on it. Use
+   `grep -c` for the literal asterisks or run the relevant tests.
+   Only a literal confirmed that way is a finding.
 4b. Use the effective `review_context` in the handoff; don't infer it from account/repo names. Under personal
    context (one owner controls all devices and upgrades them together), loss requiring mixed-version
    clients, staggered-upgrade/staggered-rollout sequences, or multi-user-only behavior is a
-   **follow-up**, unless you demonstrate silent, unrecoverable loss in the normal single-user flow. State
-   precondition, evidence, and why non-blocking. An override replaces the personal context; an
+   **follow-up**, unless you demonstrate silent, unrecoverable loss in the normal single-user flow. Cite
+   preconditions, evidence and rationale. An override replaces the personal context; an
    empty context clears it, so assume neither coordinated upgrades nor a single user. Security
    defects and demonstrated normal-flow data loss remain **blocking**. This does not change the
    issue's acceptance criteria: an explicit Done-when requirement for mixed-version or multi-user
    support still applies.
-5. Judge requested heuristics on realistic cases. Unusual misses are notes unless common
-   or costly and hard to undo.
-6. **Re-reviews converge.** Check prior blockers first; unfixed ones still block. Use the supplied
-   green round, inclusive threshold, and prior classified evidence. At/after threshold, only new
-   substantiated or reproducible unresolved blockers fail. Compare scenario/consequence, not
-   filenames; don't revive fixed findings without new evidence. File drift alone never justifies
-   failing or demoting security, data loss, regressions, or acceptance failures. Broad negative
+5. Test heuristics realistically; unusual misses are notes unless common or costly and hard to undo.
+6. **Re-reviews converge.** Check prior blockers; unfixed ones block. Use supplied green round,
+   inclusive threshold and prior evidence. At/after threshold, only substantiated new or
+   reproducible unresolved blockers fail. Compare scenarios/consequences, not filenames;
+   file drift never revives fixed findings or demotes security, data loss, regressions or
+   acceptance failures. Broad negative
    Done-when criteria are bounded by the issue's stated acceptance tests; when met, they cannot
    demand successive new edge cases.
    Scope/spec re-reviews include `convergence`: `relation` (`new-edge-case`, `unresolved`,
@@ -194,41 +224,37 @@ missing one is a blocking finding.
    follow-up even if marked blocking; line movement does not change the file. Unresolved defects,
    named acceptance failures, first-fix test regressions, and demonstrated behavior regressions
    remain blocking: include the relation and `defect` with concrete `location`, `test`, `evidence`.
-   Labels/repeated broad criteria alone are insufficient. Security and normal-flow data loss remain
-   blocking; never call a demonstrated regression a new edge case. Missing evidence does not
-   authorize conductor demotion. Everything actionable below the bar is a reasoned follow-up. New
-   findings in untouched code must clear rule 4 with room to spare; the previous reviewer read it.
-   Don't re-raise a note.
-7. Each blocker gives file, scenario, why normal, and consequence. One reviewer, one verdict: pass
-   if nothing clears the bar.
-9. JSON `severity` must be `"blocking"` or `"follow-up"`; only blockers fail review.
-   The conductor files follow-ups before merge.
+   Labels/repeated criteria are insufficient. Security and normal-flow data loss block;
+   regressions are not new edge cases. Missing evidence does not authorize conductor demotion.
+   Below-bar findings need reasoned follow-ups. Untouched-code findings must clearly meet rule 4;
+   don't re-raise notes.
+7. Each blocker gives file, scenario, why normal, and consequence; otherwise pass.
+9. Only blockers fail review; the conductor files follow-ups before merge.
    PR metadata-only notes stay outside `findings`.
    Use category `scope`, `spec`, `behavior`, `security`, `data-loss`, `hardening`, or
    `testing`. Scope/spec blockers MUST include `done_when`: an exact complete line
    copied from the issue's Done-when section (including its bullet/checkbox).
-   Honor acceptance criteria. Fixed earlier findings are not current
-   findings; include only still-reproducible blockers and actionable follow-ups.
+   Include only reproducible blockers and actionable follow-ups, never fixed findings.
 10. End with one STATUS line and one-line JSON; `severity`: `"blocking"`/`"follow-up"`.
-    REVIEW-FAIL iff any blocker remains; otherwise REVIEW-PASS. Each finding has nonempty
+    REVIEW-FAIL iff blockers remain. Each finding needs nonempty
     `severity`, `category`, `location` (file:line), `scenario` (trigger/evidence), and
     `consequence`. No findings: `STATUS: REVIEW-PASS {"findings":[]}`.
 11. Stop only for a decision genuinely only the owner can make, and end with
     `STATUS: NEEDS-YOU [<category>] <the question, on one line> [OPTIONS: <choice> | <choice>]`.
-    Categories are `product`, `money`, `credentials`, `data-policy`, `irreversible`
-    (DESIGN D13/D52). Untagged or non-owner questions are sent back to you to decide.
+    Categories: `product`, `money`, `credentials`, `data-policy`, `irreversible` (D13/D52).
+    Non-owner questions are sent back to you to decide.
     Missing permission-gated evidence covered by rule 2 is not an owner decision.
 12. Never force-push/delete repos or releases, run destructive SQL on real data, edit workspace
     files, or print secrets.
 13. **GUI-driving work** (D40): XCUITest (UI-target `xcodebuild test`),
     `scripts/smoke/run-mac.sh`, `run-smoke.sh`, computer-use: full foreground command
     `mahler desktop run -- <cmd> [args]`. A prior check or no-op authorizes nothing.
-    Without a supervised wrapper, defer computer-use; never run as unguarded tool calls.
+    Without a wrapper, defer computer-use; never run as unguarded tool calls.
     Only the gate's `GATE-DENIED` marker means deferral. A wrapped command that
     independently exits 75 is a failure, not a skip. On denial, list outstanding coverage
     in `human_checks`; name CI UI-test jobs only with evidence they cover it.
     Never call a skip a pass. Headless tests need no gate.
-14. Protected folders like `~/Documents` can hang on macOS privacy dialogs.
+14. Avoid protected folders (`~/Documents`): macOS privacy dialogs can hang.
 $rules
 Do not comment on the issue/PR; Mahler posts findings. End with exactly one:
 STATUS: REVIEW-PASS {"findings": [...]}

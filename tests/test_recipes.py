@@ -703,6 +703,15 @@ class ReviewMetadataScrutinyFixtureTests(unittest.TestCase):
 
 
 class ReviewEvidenceTests(unittest.TestCase):
+    def test_independent_baseline_in_both_modes(self):
+        for claim in (True, False):
+            text = prompt.render("review", claim_mode=claim)
+            for fragment in ("git clone --no-hardlinks --no-checkout", "GIT_COMMON_DIR",
+                             "own .git/config", "GIT_CONFIG_NOSYSTEM", "unset GIT_DIR",
+                             "git -C", "CHECKED_COMMIT"):
+                self.assertIn(fragment, text)
+
+
     def test_convergence_evidence_contract(self):
         text = " ".join(prompt.render("review", handoff="").split())
         for fragment in (
