@@ -2253,3 +2253,113 @@ raise SystemExit(int(code))
         with self.assertRaisesRegex(ValueError, "symlink"):
             runner.run_env(self.ctx, "x", 1, "copilot", 123, 1)
         self.assertNotIn("foreign-secret", str(self.messages))
+
+    def prepared_state(self, kind="copilot", rid=123):
+        self.runs.mkdir(exist_ok=True)
+        env = runner.run_env(self.ctx, "x", 1, kind, rid, 1)
+        return Path(env["COPILOT_HOME"] if kind == "copilot" else env["XDG_DATA_HOME"])
+
+    def test_cleanup_refuses_wrong_run_manifest_and_escaping_symlinks(self):
+        import json
+        private = self.prepared_state()
+        owner = private.parent
+        manifest_path = self.runs / "123" / runner.CLI_STATE_MANIFEST
+        original = manifest_path.read_text()
+        manifest = json.loads(original)
+        manifest["run_id"] = 124
+        manifest_path.write_text(json.dumps(manifest))
+        self.assertFalse(runner.cleanup_cli_state(self.ctx, "x", 123))
+        self.assertTrue(private.exists())
+        manifest_path.write_text(original)
+        moved = owner.with_name("other-account")
+        owner.rename(moved)
+        owner.symlink_to(moved, target_is_directory=True)
+        self.assertFalse(runner.cleanup_cli_state(self.ctx, "x", 123))
+        self.assertTrue((moved / "copilot").exists())
+        owner.unlink()
+        moved.rename(owner)
+        outside = self.home / "interactive"
+        outside.mkdir()
+        (outside / "keep").write_text("sentinel")
+        (private / "escape").symlink_to(outside, target_is_directory=True)
+        self.assertTrue(runner.cleanup_cli_state(self.ctx, "x", 123))
+        self.assertEqual((outside / "keep").read_text(), "sentinel")
+
+    def test_cleanup_failure_is_observable_and_retryable(self):
+        private = self.prepared_state()
+        with mock.patch.object(runner.shutil, "rmtree", side_effect=OSError("fixture")):
+            self.assertFalse(runner.cleanup_cli_state(self.ctx, "x", 123))
+        self.assertTrue(private.exists())
+        self.assertTrue((private.parent / runner.CLI_STATE_MANIFEST).exists())
+        self.assertIn("cleanup deferred", self.messages[-1])
+        self.assertTrue(runner.cleanup_cli_state(self.ctx, "x", 123))
+        self.assertTrue(runner.cleanup_cli_state(self.ctx, "x", 123))
+        self.assertFalse(private.exists())
+
+    def test_cleanup_dry_run_and_live_writer_preserve_payload(self):
+        private = self.prepared_state()
+        self.ctx.dry_run = True
+        self.assertFalse(runner.cleanup_cli_state(self.ctx, "x", 123))
+        self.assertTrue(private.exists())
+        self.ctx.dry_run = False
+        with mock.patch.object(runner, "find_run_processes", return_value=[{"pid": 999}]):
+            self.assertFalse(runner.cleanup_cli_state(self.ctx, "x", 123))
+        self.assertTrue(private.exists())
+        self.assertTrue(runner.cleanup_cli_state(self.ctx, "x", 123))
+
+    def test_missing_root_fails_closed(self):
+        self.storage.rmdir()
+        with self.assertRaises(FileNotFoundError):
+            self.prepared_state()
+        self.assertFalse((self.home / ".copilot").exists())
+
+    def test_kilo_resume_rejects_even_when_shared_database_exists(self):
+        shared = self.home / ".local/share/kilo"
+        shared.mkdir(parents=True)
+        (shared / "kilo.db").write_bytes(b"interactive")
+        rid = self.led.create_run(project="x", number=1, role="build",
+                                  platform="kilo", epoch=1, status="ended",
+                                  session_id="session123")
+        with self.assertRaisesRegex(runner.ResumeUnsupported, "disposable"):
+            runner.resume_session(self.ctx, "x", {"number": 1}, "fix", "kilo",
+                                  rid, {"HOME": str(self.home)})
+        self.assertEqual((shared / "kilo.db").read_bytes(), b"interactive")
+
+    def test_two_accounts_bootstrap_only_selected_login(self):
+        import json
+        for kind in ("copilot", "kilo"):
+            for index, account in enumerate(("personal", "work")):
+                source = self.home / account
+                source.mkdir(exist_ok=True)
+                if kind == "copilot":
+                    data = source / "copilot"
+                    data.mkdir()
+                    login = data / "config.json"
+                    login.write_text(json.dumps({"logged_in_users": [account], "token": account + "-fake"}))
+                    variable, path = "COPILOT_HOME", data
+                else:
+                    data = source / "data/kilo"
+                    data.mkdir(parents=True)
+                    login = data / "auth.json"
+                    login.write_text(json.dumps({"kilo": {"type": "api", "key": account + "-fake"}}))
+                    variable, path = "XDG_DATA_HOME", data.parent
+                (data / "session-state").mkdir()
+                (data / "kilo.db").write_text("shared-database")
+                original = login.read_bytes()
+                platform = account + "-" + kind
+                self.ctx.cfg["platforms"][platform] = {"kind": kind, "account": account}
+                self.ctx.cfg.setdefault("accounts", {})[account] = {"env": {variable: str(path)}}
+                rid = 200 + index + (10 if kind == "kilo" else 0)
+                env = runner.run_env(self.ctx, "x", 1, platform, rid, 1)
+                dest = Path(env[variable]) / ("kilo" if kind == "kilo" else "")
+                self.assertEqual((dest / login.name).read_bytes(), original)
+                self.assertEqual((dest / login.name).stat().st_mode & 0o777, 0o600)
+                self.assertEqual(dest.stat().st_mode & 0o777, 0o700)
+                self.assertFalse((dest / "kilo.db").exists())
+                self.assertFalse((dest / "session-state").exists())
+                (dest / login.name).write_text("run update")
+                self.assertEqual(login.read_bytes(), original)
+                self.assertNotIn(account + "-fake", str(self.messages))
+            self.assertTrue(runner.cleanup_cli_state(self.ctx, "x", 200 + (10 if kind == "kilo" else 0)))
+            self.assertTrue(dest.exists())
+            self.assertTrue(runner.cleanup_cli_state(self.ctx, "x", 201 + (10 if kind == "kilo" else 0)))
