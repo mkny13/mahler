@@ -758,3 +758,10 @@ also exists on current `origin/main` (`9f0fb8c6d4eed4adaf9d77e6151e3a0a4e54c416`
 The original inspected revision and line numbers above remain historical evidence.
 No gate-improvement issues were filed; missing comment analysis is an evidence
 limit, not a pending handoff or reason to wait.
+
+Repository verification on 2026-12-04 passed: `python3 -m mahler.repo_guard`;
+`python3 -m unittest discover -s tests` (4,274 tests, two existing skips);
+`python3 tests/run_random.py` (seed `283280333`, 4,274 tests, two existing skips);
+`python3 -X dev tests/run_strict.py` (4,274 tests, two existing skips, plus
+five strict regression tests); and `/bin/sh scripts/verify_sdk_runner.sh`.
+No test files or production behavior were changed.
