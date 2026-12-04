@@ -31,8 +31,8 @@ backlog never holds an unclaimed stage for a builder to pick up.
 | # | Section (function range in ship.py) | New home | Status |
 |---|---|---|---|
 | 1 | Dependency and bot PRs: `_VERSION` … `_close_superseded_bot_prs` | `dependency_prs.py` | done (mahler#1902) |
-| 2 | CI-blocker detection: `unstick`, `_pr_fails_check` … `detect_ci_blocker` | `ci_blocker_detect.py` | mahler#1905 |
-| 3 | Dependency-vetting gate: `_unpack_vet_gate` … `_hold_dependency_vetting` | `vet_gate.py` | — |
+| 2 | CI-blocker detection: `unstick`, `_pr_fails_check` … `detect_ci_blocker` | `ci_blocker_detect.py` | done (mahler#1905) |
+| 3 | Dependency-vetting gate: `_unpack_vet_gate` … `_hold_dependency_vetting` | `vet_gate.py` | mahler#1911 |
 | 4 | Red CI and reruns: `_apply_run_pr_body` … `_rerun_pr_body_failure`, `_stale_red_behind_base` … `_post_fix_push_comment` | `ci_failures.py` | — |
 | 5 | Review gate, design follow-ups, review runs, stall waits, review-triggered fixes: `_review_required` … `_review_triggered_fix` (~1,500 lines) | two modules, e.g. `review_gate.py` (gate, routing, waits) and `review_fix.py` (findings, fixes, exhaustion) | — |
 | 6 | Optional, last: `_open_pr`, `_shipped` and the post-merge recorders | decide then | — |
