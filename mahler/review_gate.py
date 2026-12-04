@@ -4,7 +4,7 @@ Decides whether a PR needs the adversarial review and runs that gate: design
 follow-ups for protected blockers, review routing and preference, starting
 review runs, capacity waits, and stall pings for reviews and fixes that cannot
 start. Findings, convergence checks, review exhaustion and review-triggered
-fixes stay in ship.py for now (stage 5b). ship.py re-exports these names, so
+fixes live in review_fix.py (mahler#1939). ship.py re-exports these names, so
 callers and tests keep using ship.*.
 """
 
