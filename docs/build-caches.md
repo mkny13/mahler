@@ -81,3 +81,91 @@ The script is host configuration, maintained outside this repository. Changing t
 Xcode preferences does not move or delete old global caches; weekly maintenance
 complements cleanup when worktrees are removed. On a fresh machine, restore the
 maintenance script and its weekly schedule separately from the preferences above.
+
+## Copilot and Kilo run state
+
+Mahler gives each Copilot (including aliases) and Kilo run private storage at
+`<configured worktree_root>/.mahler-cli-state/<run-id>/`, outside the Git worktree
+and conductor snapshots. The couch-tour external worktree root maps this storage
+onto ExtSSD160; use the configured root, not a hardcoded volume path. A missing
+root fails the launch rather than falling back to the internal account store.
+Only the child environment changes: `COPILOT_HOME` points to `copilot/` and
+`XDG_DATA_HOME` to `data/` inside that run directory.
+
+Bootstrap copies only Copilot `config.json`, `settings.json`, `mcp-config.json`,
+or Kilo `auth.json` from the selected account. Files are private (0600), directories
+0700; symlinks, foreign-owned files and files over 4 MiB are refused. Session
+folders, snapshots and `kilo.db` are never copied. Non-personal accounts must
+explicitly configure `COPILOT_HOME` or `XDG_DATA_HOME` in their account environment;
+missing paths are rejected before bootstrap, never inferred from personal HOME
+or inherited XDG data. Personal runs retain their configured/default source.
+Account source files remain unchanged. Kilo's `XDG_CONFIG_HOME` and `KILO_CONFIG`
+remain authoritative, including `small_model` and free-model settings. Copilot's
+existing `keep_copilot_login` removes project GitHub token overlays without creating
+a hosts.yml fallback; account-supplied runtime tokens retain their existing policy.
+
+Ownership manifests in both the retained run directory and private store bind
+cleanup to the run, project, storage root and random nonce. Watchdog completion
+and launch-failure recovery dispose of bulk state only after writers exit and are
+reaped. The janitor retries ended-run cleanup every pass, even when ordinary log
+retention is not due. Failed deletion emits `CLI state cleanup deferred` and keeps
+ownership evidence for retry. Dry runs, live writers, mismatched manifests and
+symlink redirects preserve data. Logs, prompts, exit evidence and worktrees retain
+their existing lifecycle. Existing shared interactive stores are never pruned.
+
+Ended Kilo stores cannot support native resume. A requested resume raises
+`ResumeUnsupported`, is recorded as `resume_rejected`, and uses the conductor's
+existing fresh-run/handoff route. Same-run nudges may reuse their validated store
+while it still exists. Claude, Codex and Vibe resume behavior is unchanged.
+
+### CLI contract evidence (2026-12-04)
+
+Credential-free probes used temporary HOME, XDG data/config/cache directories and
+COPILOT_HOME, with no inference or account login. The installed executable reported
+Copilot **1.0.106-2** (the npm loader's package.json separately says 1.0.83) and Kilo
+**7.8.8**. Recheck executable versions when repeating these probes.
+
+- `copilot help environment` documents COPILOT_HOME as the configuration/state
+  root and token precedence (`COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`,
+  then stored credentials).
+- `copilot mcp --help` identifies user `mcp-config.json`; `copilot mcp list` with
+  a harmless fixture server in the temporary COPILOT_HOME listed that server.
+  This verifies MCP discovery without launching a server or making an inference.
+- `kilo debug paths` resolved data, logs and repos beneath temporary
+  `$XDG_DATA_HOME/kilo`, with configuration beneath `$XDG_CONFIG_HOME/kilo`.
+  `kilo auth list` identified `$XDG_DATA_HOME/kilo/auth.json` (zero credentials).
+- `kilo debug config` read fixture `model` and `small_model` values of
+  `kilo/auto-free` from `$XDG_CONFIG_HOME/kilo/kilo.json`, independently of the
+  redirected data directory. No real credential contents were inspected.
+
+The isolated fake-CLI regression in `tests/test_runner.py::CLIStateTests` writes
+16 MiB per launch, checks three sequential runs per kind and two concurrent runs,
+and verifies unchanged shared-store sentinels. It also exercises stop/timeout,
+spawn failure, janitor retry after restart, and rejected Kilo resume followed by a
+fresh launch. These checks establish the lifecycle contract, not the upstream
+reason Copilot copies a particular Swift build directory.
+
+### Conductor rollout measurement
+
+For the next conductor-launched couch-tour build/review on each kind:
+
+1. Record the run ID, executable version and configured worktree root. Before
+   launch, record `du -sk ~/.copilot/session-state` and
+   `du -sk ~/.local/share/kilo/snapshot ~/.local/share/kilo/kilo.db*` (use the
+   selected account's explicit source paths when different). Record active
+   interactive sessions so unrelated writes are not attributed to this run.
+2. During the run, inspect only paths and sizes: confirm its private directory is
+   under the external root and outside the worktree. Record `du -sk` for that
+   directory. Do not print copied configuration or credentials.
+3. After completion and writer reaping, repeat the shared-store measurements.
+   Copilot shared session-state growth must be at most **5 MiB**; Kilo shared
+   snapshot/database growth attributable to the run must be **zero**. Include
+   SQLite WAL/SHM files in the Kilo comparison.
+4. Confirm the run-owned directory is absent while agent.log, prompt and exit
+   evidence remain available. If cleanup was deferred, retain the logged reason
+   and verify removal on the next janitor pass; do not report an absent payload
+   until checked. Record before/after sizes with the conductor run evidence.
+
+Live couch-tour measurements remain rollout corroboration. Builder tests use
+fake credentials and temporary directories and do not mutate the real shared
+stores or run paid inference.

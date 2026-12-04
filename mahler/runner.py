@@ -651,6 +651,11 @@ def isolate_cli_state(ctx, project, platform, run_id, env, base_env, reuse=False
     kind = ctx.cfg["platforms"][platform]["kind"]
     if kind not in ("copilot", "kilo"):
         return
+    account = config.account_of(ctx.cfg["platforms"][platform])
+    account_env = (ctx.cfg.get("accounts", {}).get(account) or {}).get("env") or {}
+    source_var = "COPILOT_HOME" if kind == "copilot" else "XDG_DATA_HOME"
+    if account != config.DEFAULT_ACCOUNT and not account_env.get(source_var):
+        raise ValueError(f"{kind} requires explicit {source_var} in account {account!r}")
     root = Path(worktree_root(ctx.policy(project))).resolve(strict=True)
     if not root.is_dir():
         raise ValueError("CLI state worktree root unavailable")
@@ -704,7 +709,7 @@ def isolate_cli_state(ctx, project, platform, run_id, env, base_env, reuse=False
         source = account_path(base_env.get("COPILOT_HOME"), home / ".copilot")
         dest = target / "copilot"
         dest.mkdir(mode=0o700)
-        for name in ("config.json", "settings.json"):
+        for name in ("config.json", "settings.json", "mcp-config.json"):
             _copy_cli_config(source / name, dest / name)
         env["COPILOT_HOME"] = str(dest)
     else:

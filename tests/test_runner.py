@@ -2244,6 +2244,104 @@ raise SystemExit(int(code))
             after = {p.relative_to(shared): p.read_bytes() for p in shared.rglob("*") if p.is_file()}
             self.assertEqual(before, after)
 
+    def test_timeout_and_explicit_stop_dispose_after_writer_exit(self):
+        from mahler import watchdog
+        for kind in ("copilot", "kilo"):
+            for reason in ("timeout", "parked"):
+                with self.subTest(kind=kind, reason=reason):
+                    rid, wt, private = self.launch(kind, wait=True)
+                    self.assertTrue(private.exists())
+                    watchdog.stop(self.ctx, self.led.run(rid), reason)
+                    os.waitpid(self.led.run(rid)["pid"], 0)
+                    with mock.patch.object(watchdog, "finalize"):
+                        watchdog.watchdog(self.ctx)
+                    self.assertFalse(private.exists())
+                    self.assertEqual(self.led.run(rid)["stop_reason"], reason)
+                    self.led.update_run(rid, status="ended")
+
+    def test_restart_janitor_retries_disposal_without_pruning_logs(self):
+        from mahler import janitor
+        for kind in ("copilot", "kilo"):
+            rid, wt, private = self.launch(kind)
+            os.waitpid(self.led.run(rid)["pid"], 0)
+            self.led.update_run(rid, status="ended")
+            # Fresh context models a conductor restart, with retained run evidence.
+            restarted = type(self.ctx)(self.ctx.cfg, self.led, dry_run=False)
+            restarted.say = self.messages.append
+            self.led.set_kv(janitor.KV_KEY, janitor._local_now().date().isoformat())
+            with mock.patch.object(runner.shutil, "rmtree", side_effect=OSError("fixture")):
+                janitor.maybe_run(restarted)
+            self.assertTrue(private.exists())
+            self.assertIn("cleanup deferred", self.messages[-1])
+            janitor.maybe_run(restarted)
+            self.assertFalse(private.exists())
+            self.assertTrue((self.runs / str(rid) / "agent.log").exists())
+            self.assertTrue((self.runs / str(rid) / "prompt.md").exists())
+
+    def test_kilo_rejected_resume_routes_to_fresh_launch(self):
+        from mahler import tick, ship, platforms
+        self.led.upsert_item("x", 1, state="ready", branch="fixture")
+        source = self.led.create_run(project="x", number=1, role="build", platform="kilo",
+                                    epoch=1, status="ended", session_id="saved-session")
+        shared = self.home / ".local/share/kilo"
+        shared.mkdir(parents=True)
+        (shared / "kilo.db").write_bytes(b"interactive database")
+        def prepare(ctx, project, item, role, platform, rid):
+            d = self.runs / str(rid)
+            d.mkdir(parents=True)
+            return dict(worktree=str(self.storage), run_dir=str(d),
+                        branch="fixture", base_ref="main")
+        script = "import os; from pathlib import Path; p=Path(os.environ['XDG_DATA_HOME'])/'kilo'/'kilo.db'; p.write_bytes(b'fresh session')"
+        with mock.patch.object(runner, "prepare", side_effect=prepare), \
+                mock.patch.object(tick.prompt, "build", return_value="fresh handoff"), \
+                mock.patch.object(platforms, "argv_for", return_value=[sys.executable, "-c", script]), \
+                mock.patch.object(runner, "remove_worktree"), \
+                mock.patch.object(self.ctx, "gh"), \
+                mock.patch.object(self.ctx, "ping"), \
+                mock.patch.object(tick.launch_health, "failed") as failed:
+            self.assertFalse(tick.start(self.ctx, "x", self.led.item("x", 1), "fix", "kilo",
+                                        resume_from=source, resume_cycle="fixture-cycle"))
+            rejected = self.led.last_run("x", 1)
+            self.assertEqual(rejected["stop_reason"], "resume_rejected")
+            self.assertFalse((self.storage / ".mahler-cli-state" / str(rejected["id"])).exists())
+            failed.assert_not_called()
+            self.assertIsNone(ship._resume_source(self.ctx, "x", self.led.item("x", 1),
+                                                  "head", "fixture-cycle", set(), "m", 1))
+            self.assertTrue(tick.start(self.ctx, "x", self.led.item("x", 1), "fix", "kilo"))
+        fresh = self.led.last_run("x", 1)
+        self.addCleanup(self.stop_child, fresh["id"], fresh["pid"])
+        os.waitpid(fresh["pid"], 0)
+        private = self.storage / ".mahler-cli-state" / str(fresh["id"]) / "data/kilo"
+        self.assertEqual((private / "kilo.db").read_bytes(), b"fresh session")
+        self.finish(fresh["id"], self.storage)
+        self.assertFalse(private.exists())
+        self.assertEqual((shared / "kilo.db").read_bytes(), b"interactive database")
+
+    def test_tick_spawn_failure_disposes_bootstrapped_state(self):
+        from mahler import tick
+        for kind in ("copilot", "kilo"):
+            self.led.upsert_item("x", 1, state="ready")
+            def prepare(ctx, project, item, role, platform, rid):
+                d = self.runs / str(rid)
+                d.mkdir(parents=True)
+                return dict(worktree=str(self.storage), run_dir=str(d),
+                            branch="fixture", base_ref="main")
+            def fail_spawn(*args, **kwargs):
+                env = kwargs["env"]
+                private = Path(env["COPILOT_HOME"] if kind == "copilot" else env["XDG_DATA_HOME"])
+                (private / "payload").write_bytes(b"x" * (16 * 1024 * 1024))
+                raise OSError("fixture spawn failed")
+            with mock.patch.object(runner, "prepare", side_effect=prepare), \
+                    mock.patch.object(tick.prompt, "build", return_value="fixture prompt"), \
+                    mock.patch.object(runner, "spawn", side_effect=fail_spawn), \
+                    mock.patch.object(runner, "remove_worktree"), \
+                    mock.patch.object(tick.launch_health, "failed", return_value=True):
+                self.assertFalse(tick.start(self.ctx, "x", self.led.item("x", 1), "build", kind))
+            run = self.led.last_run("x", 1)
+            self.assertIn("fixture spawn failed", run["outcome"])
+            self.assertFalse((self.storage / ".mahler-cli-state" / str(run["id"])).exists())
+            self.assertTrue((self.runs / str(run["id"]) / "prompt.md").exists())
+
     def test_bootstrap_refuses_other_account_symlink(self):
         shared = self.home / ".copilot"
         shared.mkdir()
@@ -2253,6 +2351,30 @@ raise SystemExit(int(code))
         with self.assertRaisesRegex(ValueError, "symlink"):
             runner.run_env(self.ctx, "x", 1, "copilot", 123, 1)
         self.assertNotIn("foreign-secret", str(self.messages))
+
+    def test_work_account_refuses_ambient_personal_stores(self):
+        for index, kind in enumerate(("copilot", "kilo")):
+            with self.subTest(kind=kind):
+                source = self.home / (".copilot" if kind == "copilot" else "ambient/kilo")
+                source.mkdir(parents=True)
+                (source / ("config.json" if kind == "copilot" else "auth.json")).write_text(
+                    '{"token":"personal-secret"}')
+                self.ctx.cfg["platforms"]["work-" + kind] = {"kind": kind, "account": "work"}
+                self.ctx.cfg.setdefault("accounts", {})["work"] = {"env": {}}
+                with mock.patch.dict(os.environ, {"XDG_DATA_HOME": str(self.home / "ambient")}):
+                    with self.assertRaisesRegex(ValueError, "explicit.*account"):
+                        runner.run_env(self.ctx, "x", 1, "work-" + kind, 300 + index, 1)
+                self.assertNotIn("personal-secret", str(self.messages))
+
+    def test_copilot_bootstraps_mcp_configuration(self):
+        source = self.home / ".copilot"
+        source.mkdir()
+        content = '{"mcpServers":{"fixture":{"command":"fixture-tool"}}}'
+        (source / "mcp-config.json").write_text(content)
+        private = self.prepared_state()
+        self.assertEqual((private / "mcp-config.json").read_text(), content)
+        self.assertEqual((private / "mcp-config.json").stat().st_mode & 0o777, 0o600)
+        self.assertEqual((source / "mcp-config.json").read_text(), content)
 
     def prepared_state(self, kind="copilot", rid=123):
         self.runs.mkdir(exist_ok=True)
