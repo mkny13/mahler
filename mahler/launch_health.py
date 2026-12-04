@@ -8,7 +8,7 @@ import subprocess
 from datetime import timedelta
 from pathlib import Path
 
-from . import config, version
+from . import config, version, runner, waits
 from .ledger import iso, parse
 from .redact import redact
 
@@ -164,7 +164,13 @@ def failed(ctx, project, number, run_id, error):
     led = ctx.led
     sig = signature(error)
     failures = _read(led, "launch_failures", [])
-    failures.append(dict(signature=sig, project=project, number=number,
+    clone = isinstance(error, runner.ClonePreflightError) or (
+        isinstance(error, runner.GitError)
+        and str(error).startswith("git fetch ")
+        and any(message in str(error).lower() for message in
+                ("fatal: invalid path", "fatal: not a git repository",
+                 "fatal: bad config", "fatal: unable to read config")))
+    failures.append(dict(signature=sig, project=project, number=number, clone=clone,
                          at=iso(led.now()), run=run_id))
     failures = failures[-50:]
     led.set_kv("launch_failures", json.dumps(failures))
@@ -174,7 +180,27 @@ def failed(ctx, project, number, run_id, error):
     local_matches = [f for f in failures if f["signature"] == sig
                      and f["project"] == project
                      and f["run"] > successes.get(f"project:{project}", 0)]
-    if len({(f["project"], f["number"]) for f in global_matches}) >= 2:
+    incident = _read(led, _key(project), None)
+    clone_incident = clone and (
+        isinstance(error, runner.ClonePreflightError)
+        or (incident and incident.get("clone"))
+        or len({f["number"] for f in local_matches if f.get("clone")}) >= 2)
+    if clone_incident:
+        # Discount only provisional counts belonging to this matching incident.
+        for match in local_matches:
+            item_key = f"launch_fails:{project}#{match['number']}"
+            count = _read(led, item_key, None)
+            if count and count.get("sig") == sig:
+                led.set_kv(item_key, "")
+                waiting = waits.load(led, project, match["number"])
+                item = led.item(project, match["number"])
+                if waiting and waiting["cause"] == "launch" and item["state"] == "waiting":
+                    led.set_state(project, match["number"], waiting["resume"], "clone incident")
+                    waits.clear(led, project, match["number"])
+        scope, matches = project, local_matches
+    elif clone:
+        return False  # provisional item failure; never trip the global breaker
+    elif len({(f["project"], f["number"]) for f in global_matches if not f.get("clone")}) >= 2:
         scope, matches = None, global_matches
     elif len(local_matches) >= 3:
         scope, matches = project, local_matches
@@ -182,8 +208,8 @@ def failed(ctx, project, number, run_id, error):
         return
     key = _key(scope)
     if _read(led, key, None):
-        return  # failed canary: retain the incident and its notification dedupe
-    state = dict(signature=sig, since=matches[0]["at"],
+        return bool(clone_incident)  # failed canary retains incident and notification dedupe
+    state = dict(signature=sig, since=matches[0]["at"], clone=bool(clone_incident),
                  sha=version._short_head(config.REPO_ROOT),
                  retry_at=iso(led.now() + CANARY_INTERVAL))
     led.set_kv(key, json.dumps(state))
@@ -194,6 +220,7 @@ def failed(ctx, project, number, run_id, error):
              priority="high" if scope is None else "default")
     ctx.hold("launch_broken", project=project, number=number, signature=sig,
              until=state["retry_at"], scope="global" if scope is None else "project")
+    return bool(clone_incident)
 
 
 def succeeded(ctx, project, run_id):

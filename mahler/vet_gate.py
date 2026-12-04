@@ -8,7 +8,7 @@ ship.py re-exports these names, so callers and tests keep using ship.*.
 import json
 import re
 
-from . import dependency_vetting, waits
+from . import dependency_vetting, waits, runner
 from .gh import GHError
 from .ledger import CONDUCTOR
 
@@ -48,6 +48,7 @@ def _vet_gate(ctx, project, item, pr, gh, view):
     sha = view.get("headRefOid") or ""
     evidence_key = f"dependency-vetting-evidence:{project}#{n}:{pr}:{sha}"
     try:
+        runner.clone_preflight(ctx, project)
         before, after = gh.dependency_files(
             ctx.policy(project)["path"], view["baseRefName"], view["headRefOid"])
         if not dependency_vetting.changed_dependencies(before, after):
@@ -61,7 +62,7 @@ def _vet_gate(ctx, project, item, pr, gh, view):
         vet_result = dependency_vetting.vet(before, after)
         findings, blocked = vet_result[0], vet_result[1]
         eligible_at = getattr(vet_result, "eligible_at", None)
-    except (GHError, dependency_vetting.VettingError, KeyError, ValueError) as exc:
+    except (GHError, runner.ClonePreflightError, dependency_vetting.VettingError, KeyError, ValueError) as exc:
         ctx.say(f"{project}#{n}: PR #{pr} — dependency vetting failed; merge held: {exc}")
         return dependency_vetting.VettingDetail(
             str(exc), transient=dependency_vetting.is_transient_error(exc)), None

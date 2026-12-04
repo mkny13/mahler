@@ -1105,8 +1105,8 @@ def start(ctx, project, item, role, platform, handoff_from=None, size=None, cont
             # stalls and ping once on the second.
             _report_host_problem(ctx, project, n, e.operation, e.path)
         else:
-            launch_health.failed(ctx, project, n, run_id, e)
-            _item_launch_backoff(ctx, project, n, item, e)
+            if not launch_health.failed(ctx, project, n, run_id, e):
+                _item_launch_backoff(ctx, project, n, item, e)
         return False
     led.update_run(run_id, epoch=lease["epoch"], **meta)
     led.event("run_start", project, n, {"run": run_id, "role": role, "platform": platform})

@@ -7629,6 +7629,32 @@ class DependencyPRTests(unittest.TestCase):
         return [json.loads(r['value']) for r in self.led.q(
             "SELECT value FROM kv WHERE key LIKE 'dependency-rebase:x:%'")]
 
+    def test_vet_gate_repairs_clone_and_failed_repair_stays_closed(self):
+        from tests.test_runner import sh
+        from pathlib import Path
+        sh(self.tmp.name, "git", "init", "-q")
+        cfg = Path(self.tmp.name) / ".git/config"
+        sh(self.tmp.name, "git", "config", "example.preserve", "yes")
+        sh(self.tmp.name, "git", "config", "core.worktree", self.tmp.name + "-missing/head")
+        view = {"headRefOid": "abc", "baseRefName": "main"}
+        def files(*args):
+            sh(self.tmp.name, "git", "status", "--porcelain")
+            return {}, {}
+        self.gh.dependency_files.side_effect = files
+        lock = cfg.with_name("config.lock")
+        lock.write_text("held")
+        detail, _ = ship._vet_gate(self.ctx, "x", {"number": 10}, 88, self.gh, view)
+        self.assertIsNotNone(detail)
+        self.gh.dependency_files.assert_not_called()
+        self.assertFalse(self.led.get_kv('dependency-vetting-evidence:x#10:88:abc'))
+        lock.unlink()
+        self.assertEqual(ship._vet_gate(self.ctx, "x", {"number": 10}, 88, self.gh, view), (None, None))
+        before = cfg.read_bytes()
+        self.assertEqual(ship._vet_gate(self.ctx, "x", {"number": 10}, 88, self.gh, view), (None, None))
+        self.assertEqual(cfg.read_bytes(), before)
+        self.assertEqual(sh(self.tmp.name, "git", "config", "example.preserve"), "yes")
+        self.assertEqual(len(self.led.q("SELECT * FROM events WHERE kind='clone_config_repaired'")), 1)
+
     def test_vet_gate_preserves_structured_transient_classification(self):
         self.gh.dependency_files.return_value = ({}, {})
         with mock.patch.object(ship.dependency_vetting, "changed_dependencies",

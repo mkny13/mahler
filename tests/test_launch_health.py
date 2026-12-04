@@ -254,6 +254,78 @@ class LaunchHealthTests(unittest.TestCase):
         self.assertIsNone(self.state('launch_broken:a'))
         self.assertEqual(self.ctx.ping.call_count, 3)   # breaker, item park, recovery
 
+    def test_clone_incident_discounts_items_and_survives_canaries(self):
+        self.prep.side_effect = runner.GitError("git fetch --quiet --prune: fatal: Invalid path '/tmp/gone/head': No such file or directory")
+        self.assertFalse(self.start())
+        self.assertEqual(self.state('launch_fails:a#1')['count'], 1)
+        self.assertFalse(self.start('a', 2))
+        self.assertIsNone(self.state())
+        self.assertIsNotNone(self.state('launch_broken:a'))
+        self.assertFalse(self.led.get_kv('launch_fails:a#1'))
+        self.assertFalse(self.led.get_kv('launch_fails:a#2'))
+        self.led.close()
+        self.led = Ledger(self.path, clock=lambda: self.now)
+        self.ctx.led = self.led
+        self.prep.side_effect = None
+        self.assertTrue(self.start('b'))
+        self.assertIsNotNone(self.state('launch_broken:a'))
+        self.prep.side_effect = runner.GitError("git fetch --quiet --prune: fatal: Invalid path '/tmp/other/head': No such file or directory")
+        for _ in range(4):
+            self.now += timedelta(minutes=30)
+            before = self.prep.call_count
+            self.assertFalse(self.start('a', 2))
+            self.assertFalse(self.start('a', 3))
+            self.assertEqual(self.prep.call_count, before + 1)
+            self.assertNotEqual(self.led.item('a', 2)['state'], 'parked')
+            self.assertFalse(self.led.get_kv('launch_fails:a#2'))
+            self.assertIsNone(self.led.lease('a', 2))
+            self.assertEqual(self.led.item('a', 2)['attempts'], 0)
+        self.now += timedelta(minutes=30)
+        self.prep.side_effect = None
+        self.assertTrue(self.start('a', 2))
+        self.assertIsNone(self.state('launch_broken:a'))
+
+    def test_proven_clone_failure_preserves_pr_stage_without_charging(self):
+        self.prep.side_effect = runner.ClonePreflightError("cannot repair core.worktree")
+        self.led.set_state('a', 1, 'verifying', 'pr open')
+        self.assertFalse(tick.start(self.ctx, 'a', self.led.item('a', 1), 'fix', 'claude'))
+        self.assertIsNotNone(self.state('launch_broken:a'))
+        self.assertEqual(self.led.item('a', 1)['state'], 'verifying')
+        self.assertFalse(self.led.get_kv('launch_fails:a#1'))
+        self.assertIsNone(self.led.lease('a', 1))
+        for _ in range(3):
+            self.now += timedelta(minutes=30)
+            self.assertFalse(tick.start(self.ctx, 'a', self.led.item('a', 1), 'fix', 'claude'))
+            self.assertEqual(self.led.item('a', 1)['state'], 'verifying')
+            self.assertEqual(self.led.item('a', 1)['attempts'], 0)
+            self.assertFalse(self.led.get_kv('launch_fails:a#1'))
+        self.now += timedelta(minutes=30)
+        self.prep.side_effect = None
+        with patch('mahler.tick.prompt.build', return_value='fix prompt'):
+            self.assertTrue(tick.start(self.ctx, 'a', self.led.item('a', 1), 'fix', 'claude'))
+        self.assertEqual(self.led.item('a', 1)['state'], 'working')
+        self.assertIsNone(self.state('launch_broken:a'))
+
+    def test_unrelated_clone_fetch_failures_do_not_promote(self):
+        self.prep.side_effect = runner.GitError("git fetch --quiet: fatal: Invalid path '/tmp/gone': No such file or directory")
+        self.assertFalse(self.start())
+        self.prep.side_effect = runner.GitError("git fetch --quiet: fatal: bad config line 3 in file /tmp/config")
+        self.assertFalse(self.start('a', 2))
+        self.assertIsNone(self.state())
+        self.assertIsNone(self.state('launch_broken:a'))
+        self.assertEqual(self.state('launch_fails:a#1')['count'], 1)
+        self.assertEqual(self.state('launch_fails:a#2')['count'], 1)
+
+    def test_clone_promotion_restores_provisional_pr_wait(self):
+        self.prep.side_effect = runner.GitError("git fetch --quiet: fatal: Invalid path '/tmp/gone': No such file or directory")
+        self.led.set_state('a', 1, 'verifying', 'pr open')
+        self.assertFalse(tick.start(self.ctx, 'a', self.led.item('a', 1), 'fix', 'claude'))
+        self.assertEqual(self.state('wait:a#1')['resume'], 'verifying')
+        self.assertFalse(self.start('a', 2))
+        self.assertEqual(self.led.item('a', 1)['state'], 'verifying')
+        self.assertFalse(self.led.get_kv('wait:a#1'))
+        self.assertFalse(self.led.get_kv('launch_fails:a#1'))
+
     def test_launch_failure_cleans_prepared_worktree_and_run_branch(self):
         run_id = self.led.q1('SELECT MAX(id) AS id FROM runs')['id'] or 0
         prepared = {
