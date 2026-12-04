@@ -103,13 +103,41 @@ class VetResult(tuple):
         self.eligible_at = eligible_at
 
 
+# Single inventory extracted from the relevant-path regex. Pattern keys use
+# glob-style names for families; values preserve the original regex semantics.
+# The parity test requires a transitive fixture or explicit exemption per entry.
+RELEVANT_FORMATS = {
+    "package.json": r"package\.json",
+    "package-lock.json": r"package-lock\.json",
+    "npm-shrinkwrap.json": r"npm-shrinkwrap\.json",
+    "pyproject.toml": r"pyproject\.toml",
+    "uv.lock": r"uv\.lock",
+    "poetry.lock": r"poetry\.lock",
+    "requirements*.txt": r"requirements[^/]*\.txt",
+    "requirements*.in": r"requirements[^/]*\.in",
+    "constraints*.txt": r"constraints[^/]*\.txt",
+    "setup.py": r"setup\.py",
+    "setup.cfg": r"setup\.cfg",
+    "Package.swift": r"Package\.swift",
+    "Package.resolved": r"Package\.resolved",
+    "build.gradle": r"build\.gradle",
+    "build.gradle.kts": r"build\.gradle\.kts",
+    "settings.gradle": r"settings\.gradle",
+    "settings.gradle.kts": r"settings\.gradle\.kts",
+    "gradle.properties": r"gradle\.properties",
+    "libs.versions.toml": r"libs\.versions\.toml",
+    "gradle.lockfile": r"gradle\.lockfile",
+    "gradle-wrapper.properties": r"gradle-wrapper\.properties",
+    "gradle-wrapper.jar": r"gradle-wrapper\.jar",
+    "gradle/dependency-locks/*.lockfile": r"gradle/dependency-locks/[^/]+\.lockfile",
+    "pnpm-lock.yaml": r"pnpm-lock\.yaml",
+    "pnpm-workspace.yaml": r"pnpm-workspace\.yaml",
+    "yarn.lock": r"yarn\.lock",
+    "Pipfile": r"Pipfile",
+    "Pipfile.lock": r"Pipfile\.lock",
+}
 _RELEVANT = re.compile(
-    r"(?:^|/)(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|"
-    r"pyproject\.toml|uv\.lock|poetry\.lock|requirements[^/]*\.(?:txt|in)|"
-    r"constraints[^/]*\.txt|setup\.py|setup\.cfg|"
-    r"Package\.swift|Package\.resolved|build\.gradle(?:\.kts)?|"
-    r"settings\.gradle(?:\.kts)?|gradle\.properties|libs\.versions\.toml|"
-    r"gradle\.lockfile|gradle-wrapper\.(?:properties|jar)|gradle/dependency-locks/[^/]+\.lockfile|pnpm-lock\.yaml|pnpm-workspace\.yaml|yarn\.lock|Pipfile|Pipfile\.lock)$"
+    r"(?:^|/)(?:" + "|".join(RELEVANT_FORMATS.values()) + r")$"
 )
 _UNSUPPORTED_LOCKS = {
     "yarn.lock", "Pipfile", "Pipfile.lock",

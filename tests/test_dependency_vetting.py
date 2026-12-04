@@ -68,6 +68,70 @@ class DependencyVettingTests(unittest.TestCase):
 
         return open_request, calls
 
+    def test_transitive_lockfile_format_parity(self):
+        # Every relevant format must have a fixture or a deliberate exemption.
+        exemptions = {
+            "package.json",  # Direct dependency manifest.
+            "pyproject.toml",  # Direct dependency manifest.
+            "requirements*.txt",  # Parsed as direct requirements, not a lock graph.
+            "Package.swift",  # Swift source manifest, not resolved pins.
+            "build.gradle",  # Gradle source manifest.
+            "build.gradle.kts",  # Kotlin Gradle source manifest.
+            "settings.gradle",  # Gradle settings manifest.
+            "settings.gradle.kts",  # Kotlin Gradle settings manifest.
+            "libs.versions.toml",  # Direct version catalog.
+            "gradle.properties",  # Build properties, not resolved pins.
+            "gradle-wrapper.properties",  # Wrapper distribution, not a package graph.
+            "gradle-wrapper.jar",  # Wrapper binary, not a package graph.
+            "pnpm-workspace.yaml",  # Workspace manifest and overrides, not resolved pins.
+            "yarn.lock",  # Unsupported format: changes fail closed.
+            "Pipfile",  # Unsupported manifest: changes fail closed.
+            "Pipfile.lock",  # Unsupported format: changes fail closed.
+            "setup.py",  # Executable manifest: changes fail closed.
+            "setup.cfg",  # Unsupported manifest: changes fail closed.
+            "requirements*.in",  # Input requirements: changes fail closed.
+            "constraints*.txt",  # Constraints: changes fail closed.
+        }
+        npm = json.dumps({"lockfileVersion": 3, "packages": {
+            "": {"dependencies": {}},
+            "node_modules/child": {"version": "1.2.3"}}})
+        python = '[[package]]\nname = "child"\nversion = "1.2.3"\n'
+        pnpm = pnpm_transitive_files("1.2.3")
+        # Keep importer and workspace manifest unchanged; only resolved pins bump.
+        pnpm.pop("pnpm-workspace.yaml")
+        fixtures = {
+            "package-lock.json": ({"package-lock.json": npm}, "child"),
+            "npm-shrinkwrap.json": ({"npm-shrinkwrap.json": npm}, "child"),
+            "uv.lock": ({"uv.lock": python}, "child"),
+            "poetry.lock": ({"poetry.lock": python}, "child"),
+            "pnpm-lock.yaml": (pnpm, "cross-spawn"),
+            "Package.resolved": (swift_files(), "https://github.com/example/demo"),
+            "gradle.lockfile": (gradle_files(), "org.example:demo"),
+            "gradle/dependency-locks/*.lockfile": (
+                {"gradle/dependency-locks/runtime.lockfile":
+                 "org.example:demo:1.2.3=runtimeClasspath\n"}, "org.example:demo"),
+        }
+        registry = set(vetting.RELEVANT_FORMATS)
+        self.assertLessEqual(exemptions, registry, "stale format exemptions")
+        self.assertLessEqual(fixtures.keys(), registry, "unregistered fixtures")
+        self.assertFalse(exemptions & fixtures.keys(), "fixture format exempted")
+        for basename in sorted(registry - exemptions):
+            with self.subTest(basename=basename):
+                self.assertIn(basename, fixtures,
+                              f"{basename}: missing transitive-bump fixture")
+                after, name = fixtures[basename]
+                # The pnpm fixture also contains an unchanged scoped child pin.
+                before = {path: text.replace(
+                    "cross-spawn@1.2.3" if basename == "pnpm-lock.yaml" else "1.2.3",
+                    "cross-spawn@1.2.2" if basename == "pnpm-lock.yaml" else "1.2.2")
+                    for path, text in after.items()}
+                self.assertNotEqual(before, after)
+                for path in after:
+                    self.assertTrue(vetting.relevant_path(path), path)
+                changed = vetting.changed_dependencies(before, after)
+                self.assertEqual([(dep.name, dep.version) for dep in changed],
+                                 [(name, "1.2.3")])
+
     def test_transitive_npm_lock_changes_are_vetted(self):
         for lockname in ("package-lock.json", "npm-shrinkwrap.json"):
             for location in ("node_modules/safe-package",
