@@ -30,6 +30,12 @@ class TestGH(unittest.TestCase):
             with self.assertRaises(GHError):
                 self.gh.workflow_runs_for_commit(sha)
 
+    def test_pr_view_requests_base_ref_oid(self):
+        self.gh._gh.return_value = json.dumps({"baseRefOid": "b" * 40})
+        self.gh.pr_view(316)
+        fields = self.gh._gh.call_args.args[self.gh._gh.call_args.args.index("--json") + 1]
+        self.assertIn("baseRefOid", fields.split(","))
+
     def test_pr_view_enriches_duplicate_cli_check_rows_from_actions_metadata(self):
         sha = "a" * 40
         cancelled = {

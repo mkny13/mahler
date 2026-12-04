@@ -885,7 +885,7 @@ class GH:
     def pr_view(self, number):
         view = json.loads(self._gh("pr", "view", str(number), "-R", self.repo, "--json",
                                    "state,body,statusCheckRollup,mergeable,headRefName,"
-                                   "headRefOid,baseRefName,mergeCommit,title,mergedAt,mergeStateStatus"))
+                                   "headRefOid,baseRefName,baseRefOid,mergeCommit,title,mergedAt,mergeStateStatus"))
         rollup = view.get("statusCheckRollup")
         if isinstance(rollup, list) and view.get("headRefOid"):
             view["statusCheckRollup"] = self._enrich_check_runs(rollup, view["headRefOid"])
