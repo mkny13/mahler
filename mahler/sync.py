@@ -23,6 +23,95 @@ from .ship import (_shipped, mirror_shipped, pr_merged, record_uat_if_needed,
 from .watchdog import request_stop
 
 
+_PLAN_REF = re.compile(r"(?<![\w./#-])(?:[\w.-]+(?:/[\w.-]+)?)?#\d+(?!\w)")
+_PLAN_DEPENDENCY = re.compile(
+    r"\b(?:closed?|clos(?:es|ing)|merged?|merg(?:es|ing)|land(?:ed|s|ing)?)\b", re.I)
+_PLAN_ACTION = re.compile(r"\b(?:read|fetch|get|retrieve|inspect|access|use|load|open)\b", re.I)
+_PLAN_NEGATED = re.compile(r"\b(?:do not|don't|never|must not|cannot|can't|avoid)\b", re.I)
+
+
+def plan_blockers(body):
+    """Find explicit prerequisites and forbidden requests in actionable sections."""
+    dependencies, policy = [], []
+    declared = depends_of(body)
+    section = None
+    for line in (body or "").splitlines():
+        heading = re.match(r"^##\s+(.+?)\s*$", line)
+        if heading:
+            section = heading[1].casefold().replace("-", " ")
+            continue
+        if section not in ("plan", "done when") or line.lstrip().startswith((">", "Depends on:")):
+            continue
+        if not _PLAN_NEGATED.search(line) and _PLAN_DEPENDENCY.search(line):
+            for match in _PLAN_REF.finditer(line):
+                if re.search(r"\b(?:pr|pull request)\s*$", line[:match.start()], re.I):
+                    continue
+                ref = match.group()
+                parsed = depends_of("Depends on: " + ref)[0]
+                if parsed not in declared and ref not in dependencies:
+                    dependencies.append(ref)
+        if section == "plan" and not re.search(
+                r"\b(?:check|detect|identify|reject|prevent|test)\b.*\bplans?\b", line, re.I):
+            for clause in re.split(r";|\bbut\b|\binstead\b", line, flags=re.I):
+                if _PLAN_NEGATED.search(clause) or not _PLAN_ACTION.search(clause):
+                    continue
+                comments = (re.search(r"\bcomments?\b", clause, re.I)
+                            and re.search(r"\bissues?\b", clause, re.I))
+                credentials = re.search(
+                    r"\b(?:credentials?|tokens?|secrets?|keychain|gh auth|hosts\.yml|"
+                    r"GH_TOKEN|GITHUB_TOKEN|COPILOT_GITHUB_TOKEN)\b", clause, re.I)
+                if comments or credentials:
+                    policy.append(line.strip())
+                    break
+    return {"dependencies": dependencies, "policy": policy}
+
+
+def prepare_plan(ctx, project, number, body, open_nums=None):
+    """Repair known local open prerequisites; return body, dependencies and replan note."""
+    gh = ctx.gh(project)
+    findings = plan_blockers(body)
+    projects = config.enabled_projects(ctx.cfg)
+    parents = {item["number"]: item["parent"] for item in ctx.led.items(project)}
+    parent = part_of(body)
+    additions, unresolved = [], []
+    declared_targets = {dependency_target(dep, project, projects) for dep in depends_of(body)}
+    for ref in findings["dependencies"]:
+        dep = depends_of("Depends on: " + ref)[0]
+        target = dependency_target(dep, project, projects)
+        if target is not None and target in declared_targets:
+            continue
+        if target is None or target[0] != project:
+            unresolved.append(ref)
+            continue
+        n = target[1]
+        if not _satisfiable_depends(ctx, project, number, parent, [dep], parents):
+            unresolved.append(ref)
+            continue
+        if (n in open_nums if open_nums is not None else gh.issue_state(n) == "OPEN"):
+            if n not in additions:
+                additions.append(n)
+    if additions:
+        if ctx.dry_run:
+            return body, depends_of(body), "Rewrite the plan: dependency repair requires a GitHub write."
+        body = (body or "").rstrip() + "\n\n" + "".join(
+            f"Depends on: #{n}\n" for n in additions)
+        gh.edit_issue_body(number, body)
+        ctx.led.set_kv(f"plan-comment:{project}#{number}",
+                       json.dumps(additions))
+    pending = json.loads(ctx.led.get_kv(f"plan-comment:{project}#{number}") or "[]")
+    if pending and not ctx.dry_run:
+        gh.comment(number, "Added missing dependencies required by the plan: "
+                   + ", ".join(f"#{n}" for n in pending) + ".")
+        ctx.led.set_kv(f"plan-comment:{project}#{number}", None)
+    notes = []
+    if findings["policy"]:
+        notes.append("Rewrite the plan within run policy: do not fetch raw issue comments "
+                     "or use ambient credentials. Supply admitted evidence instead.")
+    if unresolved:
+        notes.append("Rewrite the plan or declare valid dependencies for: " + ", ".join(unresolved))
+    return body, depends_of(body), " ".join(notes)
+
+
 def missing_scope_counts(led, cfg, project=None):
     """Latest full-sync counts; None means this project has not been measured."""
     counts = {}
@@ -80,6 +169,10 @@ def sync(ctx, project):
     intake_trust_repair = (not intake_trust_current and any(
         led.get_kv(f"intake_hold:{project}#{item['number']}")
         for item in led.items(project)))
+    plan_key = f"plan_admission_format:{project}"
+    plan_repair = (led.get_kv(plan_key) != "1" and any(
+        item["state"] == "ready" and any(plan_blockers(item["issue_body"]).values())
+        for item in led.items(project)))
     # An active CI hold whose tracker issue Mahler never imported (filed without
     # the scope label) needs a full poll to admit and label it (mahler#1314).
     hold = ci_blockers.active(led, project, clear=False)
@@ -88,9 +181,11 @@ def sync(ctx, project):
         and led.item(project, hold["number"]) is None)
     if (not poll_changed and led.get_kv(depends_key) == "4"
             and led.get_kv(repair_key) == "1"
-            and not intake_trust_repair and not hold_unimported):
+            and not intake_trust_repair and not hold_unimported and not plan_repair):
         if not ctx.dry_run and not intake_trust_current:
             led.set_kv(intake_trust_key, "1")
+        if not ctx.dry_run:
+            led.set_kv(plan_key, "1")
         _record_backlog(ctx, project, None)
         reconcile_shipped(ctx, project)
         _resume_dependency_waits(ctx, project)
@@ -189,6 +284,7 @@ def sync(ctx, project):
 
     # Prefer this poll over cached ancestry, regardless of GitHub issue ordering.
     parents = {iss["number"]: part_of(iss.get("body")) for iss in admitted_issues}
+    plan_failed = False
     for iss in admitted_issues:
         n = iss["number"]
         labels = label_names(iss)
@@ -204,6 +300,19 @@ def sync(ctx, project):
         open_nums.add(n)
         ctx._labels[(project, n)] = labels
         parent = parents[n]
+        item = led.item(project, n)
+        plan_note = ""
+        if item is None or (item["state"] in ("inbox", "ready") and led.lease(project, n) is None):
+            try:
+                body, _, plan_note = prepare_plan(ctx, project, n, iss.get("body") or "", open_nums)
+                iss = {**iss, "body": body}
+            except GHError as exc:
+                plan_note = "Plan admission failed; retry sorting after GitHub access recovers."
+                ctx.say(f"{project}#{n}: plan admission failed — {exc}")
+                poll_etag = None
+                plan_failed = True
+                led.set_kv(etag_key, None)
+            led.set_kv(f"plan-note:{project}#{n}", plan_note)
         deps = depends_of(iss.get("body"))
         for blocker in ci_blockers.recorded(led, project, n):
             if blocker not in deps:
@@ -217,12 +326,13 @@ def sync(ctx, project):
                       depends=json.dumps(deps), pin=pin_of(labels),
                       parent=parent,
                       files=json.dumps(files_of(iss.get("body"))))
-        item = led.item(project, n)
         if item is None:
             state = _state_from_labels(labels)
-            planned = state is None and planned_child(iss, labels, led, project)
+            planned = not plan_note and state is None and planned_child(iss, labels, led, project)
             if state is None:
                 state = "ready" if planned else "inbox"
+            if plan_note and state == "ready":
+                state = "inbox"
             extra = {"sorted_at": iso(led.now())} if state == "ready" else {}
             led.upsert_item(project, n, created_at=iss["createdAt"], **fields, **extra)
             if planned:
@@ -236,15 +346,17 @@ def sync(ctx, project):
             hold_key = f"intake_hold:{project}#{n}"
             if led.get_kv(hold_key):
                 state = _state_from_labels(labels)
-                planned = state is None and planned_child(iss, labels, led, project)
+                planned = not plan_note and state is None and planned_child(iss, labels, led, project)
                 if state is None:
                     state = "ready" if planned else "inbox"
+                if plan_note and state == "ready":
+                    state = "inbox"
                 led.set_state(
                     project, n, state, "trusted issue intake resumed",
                     sorted_at=iso(led.now()) if state == "ready" else None)
                 led.set_kv(hold_key, "")
                 item = led.item(project, n)
-            if (item["state"] == "inbox" and led.lease(project, n) is None
+            if (not plan_note and item["state"] == "inbox" and led.lease(project, n) is None
                     and planned_child(iss, labels, led, project)):
                 _born_ready(led, project, n, iss)
                 item = led.item(project, n)
@@ -256,6 +368,8 @@ def sync(ctx, project):
             item = led.item(project, n)
             _note_source_reopen(ctx, project, item)
             _adopt_label_edits(ctx, project, item, labels)
+        if plan_note and led.item(project, n)["state"] == "ready":
+            led.set_state(project, n, "inbox", plan_note, sorted_at=None)
         _process_comments(ctx, project, led.item(project, n), iss.get("comments") or [])
         item_now = led.item(project, n)
         if item_now and item_now["pr"]:
@@ -312,6 +426,8 @@ def sync(ctx, project):
         led.set_kv(repair_key, "1")
         if not trust_resolution_failed:
             led.set_kv(intake_trust_key, "1")
+        if not plan_failed:
+            led.set_kv(plan_key, "1")
 
 
 def _reconcile_open_completion(ctx, project, item, issue):

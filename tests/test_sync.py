@@ -7,8 +7,93 @@ from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 from mahler import config, scheduler, sync
-from mahler.gh import GHError, parse_command
+from mahler.gh import GHError, depends_of, parse_command
 from mahler.ledger import Ledger, iso
+
+
+class PlanBlockerTests(unittest.TestCase):
+    def test_findings_and_clean_plan(self):
+        body = ("## Plan\n- Implement the change.\n## Done when\n"
+                "- [ ] #233 closed with merged PR\n- [ ] #239 closed with merged PR\n"
+                "- [ ] #240 closed with merged PR\n")
+        self.assertEqual(sync.plan_blockers(body)["dependencies"], ["#233", "#239", "#240"])
+        self.assertEqual(sync.plan_blockers(body + "\nDepends on: #233\n")["dependencies"],
+                         ["#239", "#240"])
+        forbidden = sync.plan_blockers(
+            "## Plan\n- Read comments on 27 other issues.\n"
+            "- Use ambient GitHub credentials to fetch evidence.\n")
+        self.assertEqual(len(forbidden["policy"]), 2)
+        self.assertEqual(sync.plan_blockers(
+            "## Plan\n- Do not fetch raw issue comments or use ambient credentials.\n"
+            "- Add credential validation tests.\n## Done when\n- [ ] Tests pass\n"),
+            {"dependencies": [], "policy": []})
+
+    def test_non_actions_and_quoted_history_do_not_block(self):
+        body = ("> Read issue comments.\n## Problem / goal\nFetch issue comments.\n"
+                "## Plan\n- Implement fetching issue comments in the application.\n"
+                "- Add a check for plans asking a run to read issue comments or use credentials.\n"
+                "- Do not read issue comments.\n## Done when\n- [ ] #233 is referenced.\n")
+        self.assertEqual(sync.plan_blockers(body), {"dependencies": [], "policy": []})
+
+    def test_comment_read_and_credential_access_are_rejected(self):
+        for line in ("Fetch the comments on all other issues.",
+                     "Use credentials to access GitHub.",
+                     "Read GH_TOKEN from the environment.",
+                     "Do not use the API, but read issue comments."):
+            with self.subTest(line=line):
+                self.assertTrue(sync.plan_blockers("## Plan\n- " + line)["policy"])
+
+    def test_pull_request_numbers_are_not_issue_dependencies(self):
+        body = "## Done when\n- [ ] Issue #233 closed with merged PR #444.\n"
+        self.assertEqual(sync.plan_blockers(body)["dependencies"], ["#233"])
+
+    def test_sync_repairs_open_dependencies_and_holds_for_policy(self):
+        led = Ledger(":memory:")
+        self.addCleanup(led.close)
+        cfg = copy.deepcopy(config.DEFAULTS)
+        cfg["projects"]["x"] = {"repo": "x/y", "path": ".", "scope": "all"}
+        ctx = scheduler.Ctx(cfg, led, dry_run=False)
+        gh = mock.Mock()
+        ctx._gh["x/y"] = gh
+        gh.issues_changed.return_value = (True, "etag")
+        gh.blocked_by_of.return_value = []
+        led.set_kv("release_baseline_checked:x", "1")
+        body = ("## Plan\n- Read issue comments.\n## Done when\n"
+                "- [ ] #233 closed with merged PR\n- [ ] #239 closed with merged PR\n")
+        def issue(n, b="", labels=()):
+            return {"number": n, "title": "Example", "body": b,
+                    "createdAt": iso(led.now()), "labels": list(labels),
+                    "authorAssociation": "OWNER", "comments": []}
+        gh.open_issues.return_value = [issue(1, body, ["mahler:ready"]), issue(233)]
+        sync.sync(ctx, "x")
+        edited = gh.edit_issue_body.call_args.args[1]
+        self.assertEqual(depends_of(edited), [233])
+        self.assertEqual(json.loads(led.item("x", 1)["depends"]), [233])
+        self.assertEqual(led.item("x", 1)["state"], "inbox")
+        self.assertIn("rewrite", led.get_kv("plan-note:x#1").lower())
+        self.assertTrue(gh.comment.called)
+
+    def test_existing_ready_is_checked_on_unchanged_poll(self):
+        led = Ledger(":memory:")
+        self.addCleanup(led.close)
+        cfg = copy.deepcopy(config.DEFAULTS)
+        cfg["projects"]["x"] = {"repo": "x/y", "path": ".", "scope": "all"}
+        ctx = scheduler.Ctx(cfg, led, dry_run=False)
+        gh = mock.Mock()
+        ctx._gh["x/y"] = gh
+        body = "## Plan\n- Fetch issue comments.\n"
+        issue = {"number": 1, "title": "Example", "body": body,
+                 "createdAt": iso(led.now()), "labels": ["mahler:ready"],
+                 "authorAssociation": "OWNER", "comments": []}
+        led.upsert_item("x", 1, state="ready", issue_body=body)
+        for key, value in (("release_baseline_checked:x", "1"), ("depends_format:x", "4"),
+                           ("unmerged_reconciled:x", "1"), ("intake_trust_format:x", "1")):
+            led.set_kv(key, value)
+        gh.issues_changed.return_value = (False, "etag")
+        gh.open_issues.return_value = [issue]
+        gh.blocked_by_of.return_value = []
+        sync.sync(ctx, "x")
+        self.assertEqual(led.item("x", 1)["state"], "inbox")
 
 
 class CapacityMigrationTests(unittest.TestCase):
