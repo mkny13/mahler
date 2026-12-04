@@ -55,11 +55,27 @@ def _read_pr_body_content(ctx, run):
 
 
 MANUAL_STEPS_HEADING = "## Manual steps for the owner"
+MANUAL_STEPS_UNREADABLE = ("The builder's manual-steps section could not be read "
+                           "\u2014 see the run log.")
 _TIME_ESTIMATE = re.compile(
     r"\b(?:\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten|"
     r"fifteen|twenty|thirty|sixty|a|an|half|couple|few|several)[\s-]*"
-    r"(?:[-–]\s*\d+\s*)?(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?)\b"
+    r"(?:[-\u2013]\s*\d+\s*)?(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?)\b"
     r"|\b(?:ETA|time estimate|estimated time)\b", re.I)
+_HEADER = re.compile(
+    r"^\s*(?:#{1,6}\s+)?(\*\*)?manual steps for the owner(:)?(?:\*\*)?(:)?\s*(.*)$", re.I)
+_NONE_SENTINEL = re.compile(r"(?:[-*+]\s+)?\**(?:none|n/a)\.?\**", re.I)
+
+
+def _has_time_estimate(text):
+    for m in _TIME_ESTIMATE.finditer(text):
+        # A hyphenated singular compound modifying a noun ("the 15-minute
+        # timer") states a fact; it is not an estimate for the owner.
+        compound = re.fullmatch(r"(?:\d+(?:\.\d+)?|[A-Za-z]+)-(?:second|sec|minute|min|hour|hr|day|week)", m[0], re.I)
+        if compound and re.match(r"\s+[A-Za-z]", text[m.end():]):
+            continue
+        return True
+    return False
 
 
 def parse_manual_steps(report):
@@ -69,11 +85,14 @@ def parse_manual_steps(report):
     Fenced examples are not handoffs.
     """
     lines = report.splitlines()
-    headings = [i for i, line in enumerate(lines)
-                if line.strip() == MANUAL_STEPS_HEADING]
+    headings = []
+    for i, line in enumerate(lines):
+        m = _HEADER.match(line)
+        if m and (not m[4] or m[2] or m[3]):
+            headings.append((i, m[4].strip()))
     if len(headings) != 1:
         raise ValueError("expected exactly one " + MANUAL_STEPS_HEADING)
-    start = headings[0]
+    start, inline = headings[0]
     fence = None
     for line in lines[:start]:
         marker = re.match(r"^\s*(`{3,}|~{3,})", line)
@@ -82,21 +101,32 @@ def parse_manual_steps(report):
             fence = None if fence == char else char
     if fence:
         raise ValueError("manual steps must not be fenced")
-    content = []
+    content = [inline] if inline else []
+    blank_before = False
     for line in lines[start + 1:]:
-        if re.match(r"^#{1,2}\s|^STATUS:", line):
+        if re.match(r"^#{1,6}\s|^STATUS:", line):
             break
+        if line.strip():
+            first = next((c for c in content if c.strip()), None)
+            step = re.match(r"\d+\.\s", line)
+            indented = line.startswith(("  ", "\t"))
+            if first is not None and not step and not indented:
+                if _NONE_SENTINEL.fullmatch(first.strip()):
+                    break
+                if blank_before or re.match(r"[A-Z][A-Z0-9_-]*:|END-[A-Z0-9_-]+", line):
+                    break
+        blank_before = not line.strip()
         content.append(line.rstrip())
     text = "\n".join(content).strip()
-    if text == "None":
-        return text
-    if not text or _TIME_ESTIMATE.search(text):
+    if _NONE_SENTINEL.fullmatch(text):
+        return "None"
+    if not text or _has_time_estimate(text):
         raise ValueError("manual steps must be None or a numbered list with no time estimates")
     steps = []
     for line in content:
         if not line.strip():
             continue
-        match = re.fullmatch(r"(\d+)\.\s+(\S.*)", line)
+        match = re.fullmatch(r"(\d+)\.\s+(\S.*)", line.strip() if not steps else line)
         if match:
             if int(match[1]) != len(steps) + 1:
                 raise ValueError("manual steps must be consecutively numbered from 1")
@@ -117,8 +147,10 @@ def _manual_steps_recorded(e):
     try:
         steps = parse_manual_steps(report + "\n\n" + (e.pr_body or ""))
     except ValueError as exc:
-        e.outcome = f"manual owner handoff unusable: {exc}"
-        return False
+        # The code is finished and verified; an unreadable handoff must not
+        # cost an attempt or escalate (mahler#1920). Ship with a sentinel.
+        e.ctx.say(f"{e.project}#{e.number}: manual owner handoff unreadable \u2014 {exc}")
+        steps = MANUAL_STEPS_UNREADABLE
     e.led.upsert_item(e.project, e.number, manual_steps=steps)
     return True
 
