@@ -31,7 +31,7 @@ the standard library only. It shells out to `git`, `gh` and the agent CLIs.
 |---|---|---|
 | Launcher | `launcher/` | Hand-installed. Runs one tick every 60 s under `launchd`, updates `~/.mahler/app` to a CI-green `origin/main`, and rolls back (D17). |
 | Scheduler | `mahler/scheduler.py` | The tick's entry: lock, `Ctx`, and the order of passes. |
-| Passes | `mahler/watchdog.py`, `mahler/sync.py`, `mahler/finalize.py`, `mahler/ship.py` (dependency and bot PRs in `mahler/dependency_prs.py`, CI-blocker detection in `mahler/ci_blocker_detect.py`; split plan in `docs/plans/ship-split.md`), `mahler/tick.py`, `mahler/usage.py`, `mahler/warmup.py`, `mahler/resets.py`, `mahler/platform_audit.py` | One module per pass. |
+| Passes | `mahler/watchdog.py`, `mahler/sync.py`, `mahler/finalize.py`, `mahler/ship.py` (dependency and bot PRs in `mahler/dependency_prs.py`, CI-blocker detection in `mahler/ci_blocker_detect.py`, the dependency-vetting gate in `mahler/vet_gate.py`; split plan in `docs/plans/ship-split.md`), `mahler/tick.py`, `mahler/usage.py`, `mahler/warmup.py`, `mahler/resets.py`, `mahler/platform_audit.py` | One module per pass. |
 | Ledger | `mahler/ledger.py` | SQLite (WAL): execution state and leases. |
 | Router | `mahler/router.py`, `mahler/platforms.py`, `mahler/config.py` | Quota-aware, deterministic platform and account choice. |
 | Runner | `mahler/runner.py`, `mahler/prompt.py`, `recipes/` | Worktrees, detached agent processes, snapshots, and the prompt each role is given. |
