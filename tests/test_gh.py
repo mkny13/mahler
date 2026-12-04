@@ -8,6 +8,12 @@ from mahler import gh as gh_module
 from mahler.gh import GH, GHError, GHRateLimit, is_missing_issue_error, project_client, pr_body, HELP_FOOTER, AGENT_NOTE
 
 class TestGH(unittest.TestCase):
+    def test_pr_view_requests_base_ref_oid(self):
+        self.gh._gh.return_value = json.dumps({"state": "OPEN"})
+        self.gh.pr_view(5)
+        args = self.gh._gh.call_args.args
+        self.assertIn("baseRefOid", args[args.index("--json") + 1].split(","))
+
     def test_pr_body_manual_steps(self):
         for steps in ("None", "1. Open https://example.com and tap Save."):
             body = pr_body(5, "Done", manual_steps=steps)
