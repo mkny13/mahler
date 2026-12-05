@@ -199,6 +199,34 @@ class DependencyVettingTests(unittest.TestCase):
                 self.assertEqual([(dep.name, dep.version) for dep in changed],
                                  [(name, "1.2.3")])
 
+    def test_transitive_lockfile_prerelease_parity(self):
+        # mahler#1922: semver prerelease and build metadata (gensync@1.0.0-beta.2,
+        # groundwork#534) are ordinary registry versions in every JS lock format.
+        js_formats = {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml"}
+        self.assertLessEqual(js_formats | {"yarn.lock"}, set(vetting.RELEVANT_FORMATS))
+        with self.assertRaisesRegex(vetting.VettingError, "unsupported dependency lockfile"):
+            vetting.changed_dependencies({}, {"yarn.lock": "gensync@1.0.0-beta.2"})
+        cases = (("1.0.0-beta.2", ""), ("2.0.0-rc.1", "(peer@1.2.3)"),
+                 ("1.2.3+build.1", ""), ("1.2.3-alpha.1+build.5", "(peer@1.2.3)"))
+        for basename in sorted(js_formats):
+            for schema in (("6.0", "9.0") if basename == "pnpm-lock.yaml" else (None,)):
+                for version, suffix in cases:
+                    with self.subTest(basename=basename, schema=schema, version=version):
+                        if basename == "pnpm-lock.yaml":
+                            before = pnpm_transitive_files("7.0.6", schema=schema)
+                            after = pnpm_transitive_files(version, schema=schema, suffix=suffix)
+                            before.pop("pnpm-workspace.yaml"), after.pop("pnpm-workspace.yaml")
+                            name = "cross-spawn"
+                        else:
+                            def lock(pin):
+                                return {basename: json.dumps({"lockfileVersion": 3, "packages": {
+                                    "": {"dependencies": {}},
+                                    "node_modules/gensync": {"version": pin}}})}
+                            before, after, name = lock("1.0.0"), lock(version), "gensync"
+                        changed = vetting.changed_dependencies(before, after)
+                        self.assertEqual([(dep.name, dep.version) for dep in changed],
+                                         [(name, version)])
+
     def test_transitive_npm_lock_changes_are_vetted(self):
         for lockname in ("package-lock.json", "npm-shrinkwrap.json"):
             for location in ("node_modules/safe-package",
@@ -526,6 +554,59 @@ class DependencyVettingTests(unittest.TestCase):
         with self.assertRaisesRegex(vetting.VettingError, "unsupported dependency lockfile"):
             vetting.changed_dependencies({}, {"yarn.lock": "# yarn lockfile v1"})
 
+    def test_npm_prerelease_ranges_follow_npm_semantics(self):
+        matches = vetting._npm_range_matches
+        for spec, version in (("1.0.0-beta.2", "1.0.0-beta.2"), ("^1.0.0-beta.1", "1.0.0-beta.2"),
+                              ("^2.0.0-rc.1", "2.0.0-rc.1"), ("~1.0.0-beta.2", "1.0.0-beta.10"),
+                              (">=1.0.0-alpha <2", "1.0.0-beta"), ("^1.2.3", "1.2.3+build.1"),
+                              ("1.2.3+build.1", "1.2.3"), ("^1.0.0-beta.1", "1.4.0")):
+            with self.subTest(spec=spec, version=version):
+                self.assertTrue(matches(spec, version))
+        for spec, version in (("^1.0.0", "1.1.0-beta.1"), ("*", "1.0.0-beta.2"),
+                              ("^1.0.0-beta.1", "1.0.1-beta.1"), ("1.0.0-beta.2", "1.0.0-beta.3"),
+                              ("^1.0.0-beta.2", "1.0.0-beta.1"), ("^1.0.0-beta.2", "1.0.0-alpha"),
+                              (">=1.0.0", "1.0.0-rc.1"), ("^1.0.0-rc.1", "2.0.0-rc.1")):
+            with self.subTest(spec=spec, version=version):
+                self.assertFalse(matches(spec, version))
+        for spec, version in (("^1.0.0", "1.0.0-"), ("^1.0.0", "1.0.0-beta..2"),
+                              ("^1.0.0-", "1.0.0"), ("^1.0.0+", "1.0.0")):
+            with self.subTest(spec=spec, version=version):
+                with self.assertRaises(vetting.VettingError):
+                    matches(spec, version)
+
+    def test_direct_prerelease_versions_reach_registry_and_osv_whole(self):
+        for version, declaration in (("1.0.0-beta.2", "^1.0.0-beta.2"),
+                                     ("2.0.0-rc.1", "2.0.0-rc.1"),
+                                     ("1.2.3+build.1", "^1.2.3")):
+            for layout in ("package-lock.json", "npm-shrinkwrap.json", "pnpm-6.0", "pnpm-9.0"):
+                with self.subTest(version=version, layout=layout):
+                    queried = []
+
+                    def opener(request, timeout):
+                        if request.full_url == "https://api.osv.dev/v1/query":
+                            queried.append(json.loads(request.data)["version"])
+                            return Response({})
+                        return Response({"versions": {version: {"_npmUser": {"name": "Publisher"}}},
+                                         "time": {"created": "2026-10-19T00:00:00Z",
+                                                  version: "2020-01-01T00:00:00Z"}})
+                    if layout.startswith("pnpm"):
+                        files = pnpm_files(version, schema=layout[5:], suffix=(
+                            "(peer@1.2.3)" if version == "2.0.0-rc.1" else ""))
+                        files = {path: text.replace("^" + version, declaration)
+                                 for path, text in files.items()}
+                        name = "web-push"
+                    else:
+                        files = {p: t.replace("package-lock.json", layout)
+                                 for p, t in npm_files(declaration, version).items()}
+                        files[layout] = files.pop("package-lock.json")
+                        name = "safe-package"
+                    result = vetting.vet({}, files, now=NOW, opener=opener)
+                    self.assertEqual([(f.dependency.name, f.dependency.version)
+                                      for f in result.findings], [(name, version)])
+                    self.assertEqual(queried, [version])
+                    # The selected release's own timestamp drives the age rule.
+                    self.assertIsNone(result.reason)
+
 
 
 
@@ -670,6 +751,55 @@ class PnpmTests(unittest.TestCase):
                     self.assertNotIn("advisory-fix window", finding.note)
                     self.assertEqual(finding.eligible_at, (published + timedelta(days=14)).isoformat())
                     self.assertIn("published less than 14 days ago: cross-spawn", result.reason)
+
+    def test_groundwork_534_gensync_prerelease_transitive(self):
+        # groundwork#534 shape: @babel/core pulls in gensync@1.0.0-beta.2 with an
+        # ordinary registry integrity resolution.
+        published = datetime(2026, 11, 29, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 3, tzinfo=timezone.utc)
+        for schema in ("6.0", "9.0"):
+            for suffix in ("", "(supports-color@7.2.0)"):
+                with self.subTest(schema=schema, suffix=suffix):
+                    before = pnpm_transitive_files(schema=schema)
+                    prefix = "/" if schema == "6.0" else ""
+                    after = dict(before)
+                    after["pnpm-lock.yaml"] = before["pnpm-lock.yaml"].replace(
+                        "packages:\n", f"packages:\n  {prefix}gensync@1.0.0-beta.2"
+                        f"{suffix if schema == '6.0' else ''}:\n"
+                        "    resolution: {integrity: sha512-abc+/=}\n"
+                        "    engines: {node: '>=6.9.0'}\n", 1)
+                    if schema == "9.0":
+                        after["pnpm-lock.yaml"] = after["pnpm-lock.yaml"].replace(
+                            "snapshots:\n", f"snapshots:\n  gensync@1.0.0-beta.2{suffix}: {{}}\n", 1)
+                    seen = []
+
+                    def opener(request, timeout):
+                        if request.full_url == "https://registry.npmjs.org/gensync":
+                            return Response({"versions": {"1.0.0-beta.2": {"version": "1.0.0-beta.2"}},
+                                             "time": {"created": "2014-01-01T00:00:00Z",
+                                                      "1.0.0-beta.1": "2014-01-01T00:00:00Z",
+                                                      "1.0.0-beta.2": published.isoformat()}})
+                        self.assertEqual(request.full_url, "https://api.osv.dev/v1/query")
+                        seen.append(json.loads(request.data)["version"])
+                        return Response({})
+
+                    result = vetting.vet(before, after, now=now, opener=opener)
+                    self.assertEqual([(f.dependency.name, f.dependency.version)
+                                      for f in result.findings], [("gensync", "1.0.0-beta.2")])
+                    self.assertEqual(seen, ["1.0.0-beta.2"])
+                    # Age comes from 1.0.0-beta.2's own timestamp, not beta.1 or 1.0.0.
+                    self.assertTrue(result.findings[0].recent)
+                    self.assertEqual(result.eligible_at, (published + timedelta(days=14)).isoformat())
+
+    def test_malformed_prerelease_keys_still_fail_closed(self):
+        for schema in ("6.0", "9.0"):
+            for bad in ("1.0.0-", "1.0.0-beta..2", "1.0.0+", "1.0.0-beta_2", "1.0.0-beta.2 x"):
+                with self.subTest(schema=schema, bad=bad):
+                    files = pnpm_transitive_files(schema=schema)
+                    files["pnpm-lock.yaml"] = files["pnpm-lock.yaml"].replace(
+                        "cross-spawn@7.1.2", "cross-spawn@" + bad)
+                    with self.assertRaises(vetting.VettingError):
+                        vetting.changed_dependencies({}, files)
 
     def test_transitive_bump_has_bounded_age_wait(self):
         def opener(request, timeout):
