@@ -45,6 +45,7 @@ class FakeGH:
         self.rollup = [{"state": "SUCCESS"}]
         self.mergeable = "MERGEABLE"
         self.head_sha = "abc123"
+        self.base_sha = "base0"
         self.pushed, self.created, self.merged, self.comments = [], [], [], []
         self.fail_view = set()
         self.queue = False    # simulate a merge queue: pr_merge only enqueues
@@ -110,7 +111,8 @@ class FakeGH:
         return {"state": self.view_state, "body": self.view_body,
                 "statusCheckRollup": self.rollup, "mergeable": self.mergeable,
                 "headRefName": "mahler/5-x", "headRefOid": self.head_sha,
-                "baseRefName": "main", "mergeStateStatus": self.merge_state,
+                "baseRefName": "main", "baseRefOid": self.base_sha,
+                "mergeStateStatus": self.merge_state,
                 "mergeCommit": {"oid": "4c1f0abfeed5"}}
 
     def pr_refresh_mergeability(self, number):
@@ -380,7 +382,8 @@ class ShipTests(unittest.TestCase):
         with mock.patch.object(ship, "_push_empty_commit_for_rerun") as push:
             self.ship()
             self.assertEqual(push.call_count, 1)
-        for changed in ({"headRefOid": "external"}, {"baseRefName": "other"}, {"state": "CLOSED"}):
+        for changed in ({"headRefOid": "external"}, {"baseRefName": "other"},
+                        {"baseRefOid": "advanced"}, {"state": "CLOSED"}):
             self.rearm_missing_ci()
             original = self.gh.pr_view
             with self.subTest(changed=changed), mock.patch.object(ship, "_push_empty_commit_for_rerun") as push:
