@@ -183,9 +183,6 @@ class AgentDocsContractTests(unittest.TestCase):
             self.assertIn(phrase, policy)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class TrelloHandoffDocsTests(unittest.TestCase):
     def test_setup_doc_names_every_field_and_rule_without_secrets(self):
@@ -197,3 +194,7 @@ class TrelloHandoffDocsTests(unittest.TestCase):
         self.assertNotIn("Mahler issue: http", rule)
         example = (REPO_ROOT / "config.example.toml").read_text()
         self.assertIn("# [trello.lists]", example)
+
+
+if __name__ == "__main__":
+    unittest.main()
