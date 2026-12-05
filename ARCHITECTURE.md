@@ -3,7 +3,7 @@
 A map of the system as shipped. It describes what the code does today and points to the
 records that explain why. It does not repeat them:
 
-- [DESIGN.md](DESIGN.md) is the decision record (D1–D56). It keeps history, so older
+- [DESIGN.md](DESIGN.md) is the decision record (D1–D57). It keeps history, so older
   sections may describe a target that later decisions amended.
 - [ROADMAP.md](ROADMAP.md) says what is done, in progress, and planned.
 - [README.md](README.md) covers setup and operation.
