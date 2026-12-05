@@ -72,7 +72,7 @@ class FakeGH:
         if self.fail_pr_view:
             raise gh_module.GHError("github down")
         return {"state": self.pr_state, "body": self.pr_body,
-                "mergeCommit": {"oid": self.merge_sha}}
+                "mergeCommit": {"oid": self.merge_sha}, "baseRefOid": "base"}
 
 
 class ClosedOnGitHubUATTests(unittest.TestCase):
