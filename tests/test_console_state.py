@@ -1036,6 +1036,7 @@ class WaitingStateTests(unittest.TestCase):
         led.event("state", "mahler", 1, "working -> failed (CI red)")
         led.event("state", "mahler", 2, "working -> done")
         led.event("state", "other", 3, "working -> done")
+        led.event("state", "mahler", 4, "working -> needs_you ([product] Pick?)")
         snap = state.build(make_cfg(), led)
         rate = snap["stuck_rate"]
         self.assertEqual((rate["stuck"], rate["done"], rate["percent"]), (1, 2, 50))
@@ -1047,6 +1048,8 @@ class WaitingStateTests(unittest.TestCase):
             self.assertIn("1 stuck / 2 done = 50%", html)
             self.assertIn("target &lt; 5%", html)
             self.assertIn("ci_failed 1", html)
+            self.assertIn("asks for you: 1", html)
+            self.assertIn("recovered: 0", html)
 
     def test_wait_retry_uses_existing_answer_path_and_rejects_other_text(self):
         from test_serve import make_cfg

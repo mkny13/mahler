@@ -14,7 +14,8 @@ from collections import Counter
 from datetime import timedelta
 
 from . import config, failures, notify, waits
-from .ledger import iso
+from .finalize import OWNER_CATEGORIES, parse_needs_you_category
+from .ledger import iso, parse
 from .sync import missing_scope_counts
 
 KV_KEY = "last_digest_date"
@@ -46,15 +47,12 @@ def conductor_waits(led):
 
 
 _STATE_TRANSITION = re.compile(r"^\w+ -> (needs_you|failed|done)(?: \((.*)\))?$", re.S)
-# Explicit D13 categories only; incidental words in a question are not evidence.
-_OWNER_CATEGORY = re.compile(
-    r"\[CATEGORY:\s*(product|credentials|payment|account|destructive-data)\s*\]", re.I)
 
 
 def stuck_rate(led, now, project=None):
     """Seven-day transition counts, not unique items; waits are a separate series."""
     causes, wait_causes = Counter(), Counter()
-    done = 0
+    done = asks = recovered = 0
     scope, args = ("", ()) if project is None else (" AND project=?", (project,))
     for ev in led.q("SELECT * FROM events WHERE kind IN ('state','wait') "
                     "AND at>=? AND at<=?" + scope + " ORDER BY id",
@@ -75,7 +73,15 @@ def stuck_rate(led, now, project=None):
         if state == "done":
             done += 1
         elif state == "failed":
-            causes[failures.failure_class(detail)] += 1
+            nxt = led.q1("SELECT at, detail FROM events WHERE kind='state' AND project=? "
+                         "AND number=? AND id>? ORDER BY id LIMIT 1",
+                         (ev["project"], ev["number"], ev["id"]))
+            back = (nxt["detail"] or "") if nxt else ""
+            if (nxt and nxt["at"] <= iso(parse(ev["at"]) + timedelta(hours=24))
+                    and re.match(r"failed -> (verifying|ready)(?: \((?!you\b)|$)", back)):
+                recovered += 1
+            else:
+                causes[failures.failure_class(detail)] += 1
         else:
             # Historical question lives in the transition detail. Current item
             # questions and latest runs can belong to a later attempt.
@@ -83,10 +89,14 @@ def stuck_rate(led, now, project=None):
                           "AND started_at<=? AND ended_at>=? AND outcome='NEEDS-YOU' "
                           "ORDER BY started_at DESC, id DESC LIMIT 1",
                           (ev["project"], ev["number"], ev["at"], ev["at"]))
-            owner = bool(_OWNER_CATEGORY.search(question or "")) or (run and run["role"] == "sort")
-            causes["owner" if owner else "other"] += 1
+            category, _ = parse_needs_you_category(question or "")
+            if category in OWNER_CATEGORIES or (run and run["role"] == "sort"):
+                asks += 1
+            else:
+                causes[failures.failure_class(detail)] += 1
     stuck = sum(causes.values())
     return {"stuck": stuck, "done": done, "percent": 100 * stuck / done if done else None,
+            "asks": asks, "recovered": recovered,
             "causes": dict(causes), "waits": dict(wait_causes)}
 
 
@@ -182,6 +192,8 @@ def format_digest(data):
         top = _cause_counts(rate["causes"], limit=3)
         lines.append(f"Stuck rate (7d): {rate['stuck']} stuck / {rate['done']} done = "
                      f"{percent} (target < 5%)" + (f"; {top}" if top else ""))
+        lines.append(f"asks for you: {rate.get('asks', 0)}")
+        lines.append(f"recovered: {rate.get('recovered', 0)}")
         lines.append(f"Conductor waits entered (7d): {sum(rate['waits'].values())}; "
                      f"{_cause_counts(rate['waits']) or 'none'}")
 

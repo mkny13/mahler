@@ -1943,6 +1943,10 @@ class RunTests(unittest.TestCase):
         item = self.led.item("x", 5)
         self.assertEqual(item["question"], "which licence key?")
         self.assertEqual(json.loads(item["options"]), [])
+        self.assertIn("-> needs_you ([product] which licence key?)", self.last_event())
+        from mahler import digest
+        rate = digest.stuck_rate(self.led, self.led.now())
+        self.assertEqual((rate["asks"], rate["stuck"]), (1, 0))
 
     def test_needs_you_options_split_from_the_question(self):
         with open(self.log, "w") as fh:
