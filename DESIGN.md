@@ -3344,3 +3344,18 @@ The default protects against hallucinated or hijacked packages. Holding a verifi
 security patch for two weeks also prolongs a known vulnerability, as groundwork#532
 showed for cross-spawn. Three days preserves a settling period for malicious
 releases while allowing existing packages' verified security fixes sooner.
+
+### D57 — Handoff board lifecycle and monthly Done clearing (mahler#1874, #1878, #1879)
+
+Each root ask has at most one Trello card, created from the ledger's durable mapping and
+moved only forward through `In flight`, `Stuck`, `Your move`, `Done`. Entering Stuck or
+Your move pings once; with a board configured the per-event pings are suppressed.
+Reconciliation of descriptions, checklists and lists applies only to mapped cards and never
+adopts a card created by a Claude session or the owner.
+
+The one exception is monthly Done clearing: on the first tick seen in each local calendar
+month, every card in the configured `Done` list is archived, external cards included. It is
+the sole operation allowed to affect non-Mahler cards. Work is bounded per tick, already
+gone cards are tolerated, and the `handoff_done_archived_month` key is set only after the
+list enumerates empty, so a missed first day or a partial failure retries. Dry runs neither
+mutate Trello nor advance the key. Setup is in docs/trello-handoff.md.

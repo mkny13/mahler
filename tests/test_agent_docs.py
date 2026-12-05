@@ -185,3 +185,15 @@ class AgentDocsContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TrelloHandoffDocsTests(unittest.TestCase):
+    def test_setup_doc_names_every_field_and_rule_without_secrets(self):
+        doc = (REPO_ROOT / "docs" / "trello-handoff.md").read_text()
+        for needle in ("board_id", "key", "token", "[trello.lists]", "In flight", "Stuck",
+                       "Your move", "Done", "chmod 600", "## Handoff board"):
+            self.assertIn(needle, doc)
+        rule = doc.split("```")[1]
+        self.assertNotIn("Mahler issue: http", rule)
+        example = (REPO_ROOT / "config.example.toml").read_text()
+        self.assertIn("# [trello.lists]", example)
