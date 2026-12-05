@@ -493,7 +493,7 @@ DEFAULTS["platforms"]["claude-api"] = {
     "reads_github": True,
     "api_credits": True, "metered": True, "windows": ["cycle"],
     "soft": {"cycle": 100}, "hard": {"cycle": 100},
-    "max_size": "m", "tier": 3, "cost_class": "paid",
+    "max_size": "l", "tier": 3, "cost_class": "paid",
     "quota_group": "claude-api", "stale_minutes": 15, "backoff_minutes": 60,
 }
 

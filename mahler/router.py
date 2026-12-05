@@ -558,7 +558,53 @@ def routing_for(cfg, account):
     return {role: expand_route(cfg, route) for role, route in table.items()}
 
 
-def candidates(cfg, role, pin=None, burst_lines=None, account=DEFAULT_ACCOUNT):
+def _credit_names(cfg, accounts):
+    """Enabled API-credits platforms on the pool's account, within `accounts`."""
+    from . import api_credits
+    pool = api_credits.policy(cfg).get("account")
+    return [n for n, pc in cfg["platforms"].items()
+            if pc.get("api_credits") and pc.get("enabled")
+            and account_of(pc) == pool and account_of(pc) in accounts]
+
+
+def _is_claude(cfg, name):
+    return cfg["platforms"].get(name, {}).get("kind") == "claude"
+
+
+def _with_credits(cfg, order, accounts):
+    """Insert missing credits candidates just before the first permitted Claude
+    subscription slot (D41). Routes without one gain nothing. Independent of
+    pool state, so capacity callers keep permanent candidates."""
+    accounts = set(accounts)
+    first = next((i for i, n in enumerate(order)
+                  if n in cfg["platforms"] and _is_claude(cfg, n)
+                  and cfg["platforms"][n].get("enabled")
+                  and account_of(cfg["platforms"][n]) in accounts), None)
+    if first is None:
+        return order
+    extra = [n for n in _credit_names(cfg, accounts) if n not in order]
+    return order[:first] + extra + order[first:]
+
+
+def spend_credits_first(cfg, led, order, project=None):
+    """Stable reorder: eligible credits with pool state `ok` move immediately
+    before the first Claude subscription candidate (D41)."""
+    first = next((i for i, n in enumerate(order) if _is_claude(cfg, n)), None)
+    if first is None:
+        return order
+    moved = []
+    for n in order[first:]:
+        pc = cfg["platforms"][n]
+        if (pc.get("api_credits") and pc.get("enabled") and not project_hold(led, project, n)
+                and _quota_usage_state(led, n, pc)[0] == "ok"):
+            moved.append(n)
+    if not moved:
+        return order
+    return order[:first] + moved + [n for n in order[first:] if n not in moved]
+
+
+def candidates(cfg, role, pin=None, burst_lines=None, account=DEFAULT_ACCOUNT,
+               _credits=True):
     role = route_role(role)
     # a fix run routes like a build (DESIGN D18): same platforms, same order
     routing = routing_for(cfg, account)
@@ -569,6 +615,8 @@ def candidates(cfg, role, pin=None, burst_lines=None, account=DEFAULT_ACCOUNT):
     if not pin and burst_lines and role == "build":
         bursting = [n for n in order if platform_burst(n, cfg["platforms"].get(n, {}), burst_lines)]
         order = bursting + [n for n in order if n not in bursting]
+    if not pin and _credits:
+        order = _with_credits(cfg, order, [account])
     # a project only ever spends its own account's logins, pins included (D25)
     return [n for n in order if n in cfg["platforms"] and cfg["platforms"][n].get("enabled")
             and account_of(cfg["platforms"][n]) == account]
@@ -588,11 +636,12 @@ def candidates_for_accounts(cfg, role, accounts, pin=None, burst_lines=None):
             if found:
                 return found
         return []
-    per_account = [candidates(cfg, role, None, burst_lines, account) for account in accounts]
+    per_account = [candidates(cfg, role, None, burst_lines, account, _credits=False)
+                   for account in accounts]
     merged = []
     for group in zip_longest(*per_account):
         merged.extend(name for name in group if name is not None)
-    return merged
+    return _with_credits(cfg, merged, accounts)
 
 
 def candidates_for_priority(cfg, role, accounts, routing, pin=None, burst_lines=None):
@@ -618,8 +667,11 @@ def candidates_for_priority(cfg, role, accounts, routing, pin=None, burst_lines=
                     if platform_burst(n, cfg["platforms"].get(n, {}), burst_lines)]
         order = bursting + [n for n in order if n not in bursting]
     allowed = set(accounts)
-    return [n for n in order if n in cfg["platforms"] and cfg["platforms"][n].get("enabled")
+    kept = [n for n in order if n in cfg["platforms"] and cfg["platforms"][n].get("enabled")
             and account_of(cfg["platforms"][n]) in allowed]
+    if not pin and route:
+        kept = _with_credits(cfg, kept, allowed)
+    return kept
 
 
 def tier_of(pconf):
@@ -787,10 +839,9 @@ def pick(cfg, led, role, pin=None, busy=(), size=None, burst_lines=None,
             if accounts is not None else candidates(cfg, role, pin, route_burst, account))
     if not pin and measured:
         cand = measured_order(cfg, cand, scorecard_rows or [], role, size, burst_lines)
-    if not pin and role == "build":
-        # D41: Team API credits about to expire go first, like a D23 burst.
-        from . import api_credits
-        cand = api_credits.promote(cfg, led, cand)
+    if not pin:
+        # D41: eligible Team API credits go before Claude subscriptions.
+        cand = spend_credits_first(cfg, led, cand, project)
     # Recovery stays inside the original base slot and configured variant order.
     recovery = {}
     expanded = []
@@ -1034,6 +1085,17 @@ def _pick_for_project(cfg, led, pol, role, pin=None, busy=(), size=None,
                     min_tier=min_tier, accounts=accts, candidate_order=order, exclude=exclude,
                     routing_mode="list", project=pol.get("name"), exclude_reason=exclude_reason,
                     allow_soft_quota=allow_soft_quota, item=item)
+    if len(accts) > 1 and not pin:
+        # Account order is kept, but eligible work credits beat a personal Claude.
+        order = _with_credits(
+            cfg, [n for account in accts
+                  for n in candidates(cfg, role, burst_lines=burst_lines,
+                                      account=account, _credits=False)], accts)
+        return pick(cfg, led, role, pin, busy, size=size, burst_lines=burst_lines,
+                    min_tier=min_tier, accounts=accts, candidate_order=order,
+                    exclude=exclude, routing_mode="list", project=pol.get("name"),
+                    exclude_reason=exclude_reason, allow_soft_quota=allow_soft_quota,
+                    item=item)
     reasons = []
     for account in accts:
         platform, why = pick(cfg, led, role, pin, busy, size=size, burst_lines=burst_lines,
