@@ -105,5 +105,29 @@ class TestSend(unittest.TestCase):
         self.assertFalse(notify.send(cfg, "Normal priority", "body", priority="default"))
 
 
+class TestCardBoundary(unittest.TestCase):
+    def test_card_pings_suppressed_only_when_trello_configured(self):
+        import copy
+        from mahler import config, redact, scheduler
+        from mahler.ledger import Ledger
+        cfg = copy.deepcopy(config.DEFAULTS)
+        cfg["projects"]["x"] = {"repo": "x/y", "path": "/unused"}
+        cfg["trello"] = {
+            "board_id": "b", "key": "synthetic-key", "token": "synthetic-token",
+            "lists": {"In flight": "l1", "Stuck": "l2", "Your move": "l3", "Done": "l4"},
+        }
+        led = Ledger(":memory:")
+        self.addCleanup(led.close)
+        ctx = scheduler.Ctx(cfg, led)
+        sent = []
+        with mock.patch.object(redact, "_REGISTERED", set()), \
+                mock.patch("mahler.notify.send", lambda c, title, *a, **k: sent.append(title) or True):
+            self.assertFalse(ctx.ping("Shipped — x #1", card=True))
+            self.assertTrue(ctx.ping("Backup failed — x"))
+            cfg.pop("trello")
+            self.assertTrue(ctx.ping("Shipped — x #1", card=True))
+        self.assertEqual(sent, ["Backup failed — x", "Shipped — x #1"])
+
+
 if __name__ == "__main__":
     unittest.main()

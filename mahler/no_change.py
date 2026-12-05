@@ -294,7 +294,7 @@ def advance(ctx, project, item):
                 save(led, project, n, record)
                 led.set_state(project, n, "needs_you", record["owner_question"],
                               question=record["owner_question"], options="[]")
-            ctx.ping(f"Decision needed — {project} #{n}", record["owner_question"], project, n)
+            ctx.ping(f"Decision needed — {project} #{n}", record["owner_question"], project, n, card=True)
             led.release(project, n, holder=CONDUCTOR)
         else:
             if gh.issue_state(n) != "CLOSED":

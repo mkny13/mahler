@@ -554,7 +554,7 @@ def _red_ci(ctx, project, item, pr, view, *, allow_exhausted=False):
             failures.report(ctx, project, n, "ci_failed", run=last, branch=head)
             ctx.ping(f"Stuck — {project} #{n}",
                      f"CI stayed red ({attempts} attempts). Comment `/mahler go` to retry.",
-                     project, n, priority="high", tags="warning")
+                     project, n, priority="high", tags="warning", card=True)
             led.release(project, n, holder=CONDUCTOR)
             return
 
@@ -562,7 +562,7 @@ def _red_ci(ctx, project, item, pr, view, *, allow_exhausted=False):
         cur_tier = new_tier
         ctx.ping(f"CI red — {project} #{n}",
                  f"PR #{pr} failed CI; the conductor starts a fix run on it",
-                 project, n, priority="high", tags="warning")
+                 project, n, priority="high", tags="warning", card=True)
 
     active = led.active_runs()
     effective_min_tier = max(cur_tier, router.risk_min_tier(row_get(item, "title", "")))

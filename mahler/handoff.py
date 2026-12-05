@@ -1,0 +1,277 @@
+"""Handoff board sync (mahler#1878): one forward-moving Trello card per root ask.
+
+GitHub stays authoritative; the ledger (`trello_cards` plus one KV row per root) is the
+synchronisation memory. Only cards whose ID is mapped in the ledger are ever read as
+Mahler state or edited; adoption of an uncertain create requires Mahler's exact issue
+marker. Every failure is contained here and reported without credentials.
+"""
+import json
+import re
+from datetime import timedelta
+
+from . import config, redact, trello
+from .ledger import iso, parse
+
+ORDER = ("In flight", "Stuck", "Your move", "Done")
+FINISHED = ("shipped", "done")
+IN_FLIGHT = ("inbox", "ready", "working", "verifying", "waiting", "parent")
+STUCK_STATES = ("needs_you", "failed")
+OWNER_WAIT_CAUSES = ("review_nonconvergent",)
+PING_LISTS = ("Stuck", "Your move")
+CHECKLIST = "Your steps"
+RECENT = timedelta(hours=48)
+MAX_FAILURES = 3
+
+
+def _key(project, n):
+    return f"handoff:{project}#{n}"
+
+
+def _load(led, project, n):
+    try:
+        rec = json.loads(led.get_kv(_key(project, n)) or "null")
+    except ValueError:
+        rec = None
+    return rec if isinstance(rec, dict) else {}
+
+
+def _save(led, project, n, rec):
+    led.set_kv(_key(project, n), json.dumps(rec))
+
+
+def marker(url):
+    return f"Mahler issue: {url}"
+
+
+def _descendants(items, root):
+    kids = {}
+    for it in items:
+        if it["parent"] is not None:
+            kids.setdefault(it["parent"], []).append(it)
+    out, seen, todo = [], {root}, [root]
+    while todo:
+        for kid in kids.get(todo.pop(), []):
+            if kid["number"] not in seen:
+                seen.add(kid["number"])
+                out.append(kid)
+                todo.append(kid["number"])
+    return sorted(out, key=lambda it: it["number"])
+
+
+def steps_of(item):
+    text = item["manual_steps"] or ""
+    return [m[1].strip() for line in text.splitlines()
+            if (m := re.fullmatch(r"\d+\.\s+(\S.*)", line.strip()))]
+
+
+def combined_steps(root, descendants):
+    out = []
+    for it in sorted([root, *descendants], key=lambda i: i["number"]):
+        if it["state"] in FINISHED:
+            out += [f"#{it['number']}: {s}" for s in steps_of(it)]
+    return out
+
+
+def _one_line(text, limit=200):
+    return redact.redact(re.sub(r"\s+", " ", text or "").strip())[:limit]
+
+
+def _owner_wait(led, item):
+    try:
+        rec = json.loads(led.get_kv(f"wait:{item['project']}#{item['number']}") or "null")
+    except ValueError:
+        rec = None
+    return isinstance(rec, dict) and (rec.get("owner") or rec.get("cause") in OWNER_WAIT_CAUSES)
+
+
+def _need(item):
+    return _one_line(item["question"] or item["summary"] or item["title"]
+                     or f"{item['project']}#{item['number']} needs you")
+
+
+def desired(led, root, descendants):
+    """Return (list_name, need_line_or_None, checklist_steps) for one root."""
+    state = root["state"]
+    if state in FINISHED:
+        steps = combined_steps(root, descendants)
+        return ("Your move" if steps else "Done"), None, steps
+    if state in STUCK_STATES or (state == "waiting" and _owner_wait(led, root)):
+        return "Stuck", _need(root), []
+    if state == "parent":
+        for kid in descendants:
+            if kid["state"] in STUCK_STATES or (kid["state"] == "waiting" and _owner_wait(led, kid)):
+                return "Stuck", f"#{kid['number']}: {_need(kid)}", []
+    return "In flight", None, []
+
+
+def render(ctx, root, descendants, need):
+    url = ctx.url(root["project"], root["number"])
+    lines = []
+    if need:
+        lines.append(f"Needs you: {need}")
+    if descendants:
+        done = sum(1 for d in descendants if d["state"] in FINISHED)
+        lines.append(f"Progress: {done}/{len(descendants)}")
+    lines.append(marker(url))
+    name = _one_line(root["title"] or f"#{root['number']}", 150)
+    return f"{name} ({root['project']}#{root['number']})", "\n".join(lines)
+
+
+def _eligible(ctx, root, descendants, now):
+    if root["state"] == "parked":
+        return False
+    if root["state"] not in FINISHED:
+        return True
+    if combined_steps(root, descendants):
+        return True
+    changed = parse(root["state_changed_at"]) if root["state_changed_at"] else None
+    return bool(changed and now - changed <= RECENT)
+
+
+def _adopt_or_create(ctx, client, root, want, name, desc):
+    led, project, n = ctx.led, root["project"], root["number"]
+    pending = f"handoff_create:{project}#{n}"
+    if led.get_kv(pending):
+        found = None
+        for list_name in ORDER:
+            for card in client.list_cards(list_name):
+                if marker(ctx.url(project, n)) in (card.get("desc") or "").splitlines():
+                    found = found or card
+        if found:
+            led.set_kv(pending, "")
+            return led.remember_trello_card(project, n, found["id"]), None
+    led.set_kv(pending, iso(led.now()))
+    card = client.create_card(want, name, desc)
+    card_id = led.remember_trello_card(project, n, card["id"])
+    led.set_kv(pending, "")
+    return card_id, want
+
+
+def _ping(ctx, root, want, need):
+    project, n = root["project"], root["number"]
+    if want == "Stuck":
+        ctx.ping(f"Stuck — {project} #{n}", need or root["title"] or "", project, n,
+                 priority="high", tags="warning", console=True)
+    else:
+        ctx.ping(f"Your move — {project} #{n}", root["title"] or "", project, n,
+                 priority="high", tags="bell", console=True)
+
+
+def _sync_checklist(client, card_id, steps):
+    existing = [c for c in client.get_checklists(card_id) if c.get("name") == CHECKLIST]
+    have = [[i.get("name") for i in c.get("checkItems") or []] for c in existing]
+    if len(existing) == 1 and have[0] == steps:
+        return
+    for checklist in existing:
+        client.delete_checklist(card_id, checklist["id"])
+    checklist = client.create_checklist(card_id, CHECKLIST)
+    for step in steps:
+        client.add_check_item(card_id, checklist["id"], step)
+
+
+def _owner_moved_back(ctx, root, current):
+    """A backward card move is the owner saying something is wrong: raise it as needs-you."""
+    if root["state"] == "needs_you":
+        return
+    question = (f"The Handoff card was moved back to {current} by hand. "
+                "What is wrong, and what should happen next?")
+    ctx.led.set_state(root["project"], root["number"], "needs_you",
+                      "owner moved the Handoff card backward",
+                      question=question, options="[]")
+
+
+def reconcile_root(ctx, client, root, items):
+    led, project, n = ctx.led, root["project"], root["number"]
+    descendants = _descendants(items, n)
+    want, need, steps = desired(led, root, descendants)
+    name, desc = render(ctx, root, descendants, need)
+    card_id = led.trello_card(project, n)
+    rec = _load(led, project, n)
+    if card_id is None:
+        if not _eligible(ctx, root, descendants, led.now()):
+            return
+        card_id, created = _adopt_or_create(ctx, client, root, want, name, desc)
+        if created:
+            rec = {"list": want}
+            _save(led, project, n, rec)
+            if want in PING_LISTS:
+                _ping(ctx, root, want, need)
+            if steps:
+                _sync_checklist(client, card_id, steps)
+            return
+        rec = {"list": None, "expect": None}
+    card = client.get_card(card_id)
+    if card.get("closed"):
+        return                                   # archived: leave it alone
+    names = {v: k for k, v in client.lists.items()}
+    current = names.get(card.get("idList"))
+    if current is None:
+        return
+    last, pin = rec.get("list"), rec.get("pin")
+    if last is not None and current != last:
+        if current == rec.get("expect"):
+            rec["list"] = last = current          # our own move whose bookkeeping was lost
+            if current in PING_LISTS:
+                _save(led, project, n, rec)
+                _ping(ctx, root, current, need)
+        else:                                     # owner moved it
+            if ORDER.index(current) < ORDER.index(last):
+                _owner_moved_back(ctx, root, current)
+            rec["list"], rec["pin"] = current, current
+            rec.pop("expect", None)
+            _save(led, project, n, rec)
+            return
+    pin = rec.get("pin")
+    if pin and ORDER.index(want) <= ORDER.index(pin):
+        want = current                            # stay where the owner put it
+    elif pin:
+        rec.pop("pin", None)
+    if ORDER.index(want) < ORDER.index(current):
+        want = current                            # Mahler never moves a card backward
+    if card.get("name") != name or card.get("desc") != desc:
+        client.update_card(card_id, name=name, desc=desc)
+    if want != current:
+        rec.update(list=last or current, expect=want)
+        _save(led, project, n, rec)
+        client.move_card(card_id, want)
+        rec.update(list=want)
+        rec.pop("expect", None)
+        _save(led, project, n, rec)
+        if want in PING_LISTS:
+            _ping(ctx, root, want, need)
+    else:
+        rec.update(list=current)
+        _save(led, project, n, rec)
+    if want == "Your move" and steps:
+        _sync_checklist(client, card_id, steps)
+
+
+def reconcile(ctx, projects):
+    """Tick pass: never raises, never touches an unmapped card."""
+    if ctx.dry_run:
+        return
+    try:
+        policy = config.trello_policy(ctx.cfg)
+        if policy is None:
+            return
+        client = getattr(ctx, "trello_client", None) or trello.Client(policy)
+    except Exception as err:
+        ctx.say(f"handoff: Trello unavailable — {_one_line(str(err))}")
+        return
+    failures = 0
+    for project in projects:
+        name = project["name"]
+        items = ctx.led.items(name)
+        for root in items:
+            if root["parent"] is not None:
+                continue
+            try:
+                reconcile_root(ctx, client, root, items)
+                failures = 0
+            except Exception as err:
+                failures += 1
+                ctx.say(f"handoff: {name}#{root['number']} not synced — "
+                        f"{_one_line(str(err))}")
+                if failures >= MAX_FAILURES:
+                    ctx.say("handoff: stopping this pass after repeated Trello failures")
+                    return

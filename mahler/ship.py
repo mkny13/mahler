@@ -431,7 +431,7 @@ def _ship_lease(ctx, project, item):
                       f"handed to {info['held_by']['holder']} — {pr} stays open, unmerged")
         ctx.ping(f"Handoff to you — {project} #{n}",
                  "you hold this item now; the conductor won't merge " + pr,
-                 project, n, priority="low")
+                 project, n, priority="low", card=True)
     return False
 
 
@@ -449,7 +449,7 @@ def _rebuild_on_base(ctx, project, item, pr, base, *, stale=False):
     led.release(project, n, holder=CONDUCTOR)
     ctx.ping(f"Rebuilding — {project} #{n}",
              f"PR #{pr} {reason}; the next build starts on current {base}",
-             project, n, priority="low")
+             project, n, priority="low", card=True)
 
 
 def _update_reviewed_pr(ctx, project, item, pr, view):
@@ -988,7 +988,7 @@ def _open_pr(ctx, project, item, gh, pol, unconfirmed=False):
                 ctx.ping(f"Rebuilding — {project} #{n}",
                          f"The saved branch `{ref}` is missing; a clean rebuild from current "
                          "base is queued.",
-                         project, n, priority="low")
+                         project, n, priority="low", card=True)
             led.release(project, n, holder=CONDUCTOR)
             return
         ctx.say(f"{project}#{n}: opening PR failed — {e}")
@@ -1081,7 +1081,7 @@ def _shipped(ctx, project, n, pr, item, view, merged=True):
         ctx.gh(project).comment(n, "\n".join(lines))
     except GHError as e:
         ctx.say(f"{project}#{n}: couldn't post the shipped comment — {e}")
-    ctx.ping(f"Shipped — {project} #{n}", item["title"], project, n, tags="rocket")
+    ctx.ping(f"Shipped — {project} #{n}", item["title"], project, n, tags="rocket", card=True)
     parent = led.get_kv(f"parent-ship:{project}#{n}") == str(pr)
     led.set_state(project, n, "parent" if parent else "shipped", f"shipped via PR #{pr}")
     led.set_kv(f"rebuild-context:{project}#{n}", "")

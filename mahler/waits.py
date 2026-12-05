@@ -438,7 +438,7 @@ def _backstop(ctx, project, item, record, hours):
     led.set_state(project, n, "needs_you", f"wait backstop ({record['cause']})",
                   question=question, options=json.dumps(["retry now", "park"]))
     clear(led, project, n)
-    ctx.ping(f"{project}#{n} waited too long", question, project=project, number=n)
+    ctx.ping(f"{project}#{n} waited too long", question, project=project, number=n, card=True)
     ctx.say(f"{project}#{n}: waited {hours}h on {record['cause']} — asking")
 
 
