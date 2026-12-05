@@ -78,7 +78,7 @@ def stuck_rate(led, now, project=None):
                          (ev["project"], ev["number"], ev["id"]))
             back = (nxt["detail"] or "") if nxt else ""
             if (nxt and nxt["at"] <= iso(parse(ev["at"]) + timedelta(hours=24))
-                    and re.match(r"failed -> (verifying|ready)(?: \((?!you\b)|$)", back)):
+                    and re.match(r"failed -> (verifying|ready)(?: \((?!you\b|handed to the conductor by\b)|$)", back)):
                 recovered += 1
             else:
                 causes[failures.failure_class(detail)] += 1

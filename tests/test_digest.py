@@ -194,6 +194,17 @@ class WaitMetricsTests(unittest.TestCase):
         self.assertEqual(rate["recovered"], 1)
         self.assertEqual(rate["causes"], {"ci_failed": 2, "crashed": 1})
 
+    def test_manual_ship_handoff_is_not_conductor_recovery(self):
+        led = self.led
+        def at(n, hours, detail):
+            led.q("INSERT INTO events(at,project,number,kind,detail) VALUES(?,?,?,?,?)",
+                  (iso(self.clock.t + timedelta(hours=hours)), "p", n, "state", detail))
+        at(1, 0, "working -> failed (CI red)")
+        at(1, 2, "failed -> verifying (handed to the conductor by mike)")
+        rate = self.data()["stuck_rate"]
+        self.assertEqual(rate["recovered"], 0)
+        self.assertEqual(rate["causes"], {"ci_failed": 1})
+
     def test_finalize_tagged_needs_you_is_an_ask(self):
         from mahler import finalize
         self.led.event("state", "p", 1, "working -> needs_you ([product] Pick one?)")
