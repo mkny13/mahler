@@ -1067,7 +1067,10 @@ def _pick_for_project(cfg, led, pol, role, pin=None, busy=(), size=None,
         elif mode == "equal":
             order = candidates_for_accounts(cfg, role, accts, pin)
         else:
-            order = [n for account in accts for n in candidates(cfg, role, pin, account=account)]
+            order = [n for account in accts
+                     for n in candidates(cfg, role, pin, account=account, _credits=False)]
+            if not pin:
+                order = _with_credits(cfg, order, accts)
         return pick(cfg, led, role, pin, busy, size=size, burst_lines=burst_lines,
                     min_tier=min_tier, accounts=accts, candidate_order=order,
                     exclude=exclude, scorecard_rows=scorecard_rows, routing_mode="measured",

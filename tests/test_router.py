@@ -493,6 +493,15 @@ class CreditsFirstRoutingTests(unittest.TestCase):
         cands = router.candidates_for_accounts(self.cfg, 'build', ['personal', 'work'])
         self.assertEqual(cands, ['agy-gemini', self.CREDITS, 'claude'])
 
+    def test_measured_order_inserts_credits_from_allowed_account_without_own_route(self):
+        self.cfg['accounts']['work']['routing'] = {}
+        self.cfg['routing']['build'] = ['claude', 'claude-low']
+
+        self.assertEqual(self.pick('build', 'order', 'measured'), self.CREDITS)
+        self.assertEqual(
+            self.pick('build', 'order', 'measured', pol=self.pol(accounts=('personal',))),
+            'claude')
+
     def test_no_insertion_cases(self):
         self.assertNotIn(self.CREDITS, router.candidates(self.cfg, 'build'))  # personal only
         self.assertNotIn(self.CREDITS, router.candidates(self.cfg, 'build', pin='claude'))
