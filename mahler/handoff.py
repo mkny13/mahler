@@ -265,6 +265,7 @@ def archive_done(ctx, client):
     month = _today().strftime("%Y-%m")
     if ctx.led.get_kv(ARCHIVE_KEY) == month:
         return
+    client.resolve()
     skipped = set()
     transient = False
     for _ in range(ARCHIVE_ROUNDS):
@@ -305,6 +306,7 @@ def reconcile(ctx, projects):
         if policy is None:
             return
         client = getattr(ctx, "trello_client", None) or trello.Client(policy)
+        client.resolve()
     except Exception as err:
         ctx.say(f"handoff: Trello unavailable — {_one_line(str(err))}")
         return

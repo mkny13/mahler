@@ -20,11 +20,17 @@ class Fake:
         self.checklists = {}
         self.archive_fail = None
         self.archive_errors = {}
+        self.resolve_error = None
 
     def _go(self, what):
         self.calls.append(what)
         if self.fail:
             raise trello.TrelloError("Trello transport failed or timed out")
+
+    def resolve(self):
+        self._go("resolve")
+        if self.resolve_error is not None:
+            raise self.resolve_error
 
     def create_card(self, list_name, name, desc=""):
         self._go("create")
@@ -238,11 +244,24 @@ class Notifications(Base):
 
 
 class Outage(Base):
+    def test_resolve_failure_refuses_entire_reconcile(self):
+        self.item(1)
+        self.fake.cards["external"] = {"id": "external", "idList": LISTS["Done"],
+                                        "name": "external", "desc": "external"}
+        self.fake.resolve_error = trello.TrelloError("Trello configured list mismatch")
+
+        self.tick()
+
+        self.assertEqual(self.fake.calls, ["resolve"])
+        self.assertIsNone(self.led.get_kv(handoff.ARCHIVE_KEY))
+        self.assertFalse(self.fake.cards["external"].get("closed"))
+        self.assertTrue(any("Trello unavailable" in line for line in self.ctx.lines))
+
     def test_failures_isolated_and_redacted(self):
         self.item(1)
         self.fake.fail = True
         self.tick()
-        self.assertTrue(any("not synced" in l for l in self.ctx.lines))
+        self.assertTrue(any("Trello unavailable" in l for l in self.ctx.lines))
         self.assertFalse(any("synthetic" in l for l in self.ctx.lines))
         self.fake.fail = False
         self.tick()
@@ -274,6 +293,16 @@ class MonthlyDoneArchive(Base):
 
     def closed(self):
         return sorted(k for k, c in self.fake.cards.items() if c.get("closed"))
+
+    def test_resolve_failure_aborts_before_done_enumeration(self):
+        self.fake.resolve_error = trello.TrelloError("Trello configured list mismatch")
+
+        with self.assertRaises(trello.TrelloError):
+            handoff.archive_done(self.ctx, self.fake)
+
+        self.assertEqual(self.fake.calls, ["resolve"])
+        self.assertEqual(self.closed(), [])
+        self.assertIsNone(self.led.get_kv(handoff.ARCHIVE_KEY))
 
     def test_first_day_archives_all_done_once_including_external(self):
         self.tick()
