@@ -303,7 +303,7 @@ def _review_exhausted(ctx, project, item, pr, view, findings, size):
                 "follow-ups, or rethink the issue?")
     options = ["merge with follow-ups", "rethink issue"]
     led.set_state(project, n, "needs_you", question, question=question, options=json.dumps(options))
-    ctx.ping(f"Needs you — {project} #{n}", question, project, n, priority="high", tags="warning")
+    ctx.ping(f"Needs you — {project} #{n}", question, project, n, priority="high", tags="warning", card=True)
     led.release(project, n, holder=CONDUCTOR)
     return True
 
@@ -461,7 +461,7 @@ def _review_triggered_fix(ctx, project, item, pr, view, findings, *, base_confli
                  (f"PR #{pr}: conflicts with its target; " if base_conflict else
                   f"PR #{pr}: the independent review found blocking issues; ") +
                  "the conductor starts a fix run on it",
-                 project, n, priority="high", tags="warning")
+                 project, n, priority="high", tags="warning", card=True)
 
     active = led.active_runs()
     effective_min_tier = max(cur_tier, router.risk_min_tier(row_get(item, "title", "")))

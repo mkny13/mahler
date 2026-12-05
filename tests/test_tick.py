@@ -127,3 +127,43 @@ class PassBudgetTests(unittest.TestCase):
                     self.assertEqual(led.run(run)['exit_code'], 0)
                     self.assertEqual(led.item('x', n)['state'], 'ready')
                 self.assertTrue(any('sync:x' in line or 'sync failed' in line for line in ctx.lines))
+
+
+class TestTickHandoffIsolation(unittest.TestCase):
+    def test_trello_failure_does_not_stop_sync_ship_or_digest(self):
+        import copy
+        from contextlib import ExitStack
+        from unittest.mock import patch
+        from mahler import config, redact, trello
+        cfg = copy.deepcopy(config.DEFAULTS)
+        cfg["trello"] = {
+            "board_id": "b", "key": "secret-key-val", "token": "secret-tok-val",
+            "lists": {"In flight": "l1", "Stuck": "l2", "Your move": "l3", "Done": "l4"},
+        }
+        cfg["projects"] = {"x": {"repo": "x/y", "path": "/unused", "enabled": True}}
+        led = Ledger(":memory:")
+        self.addCleanup(led.close)
+        led.upsert_item("x", 1, state="ready", title="T1")
+        ctx = scheduler.Ctx(cfg, led)
+        ran = []
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(redact, "_REGISTERED", set()))
+            for name in ('reconcile_priority_boost', 'outbox.drain', 'compute_burst',
+                         'watchdog', 'failures.backfill', 'ensure_needs_you_comments',
+                         'expire', 'recheck_blocked', 'close_finished_parents',
+                         'refresh_usage', 'resets.spend_banked', 'warmup_pass',
+                         'queue_maintenance', 'platform_audit.queue', 'practices_audit.queue',
+                         'schedule', 'record_holds', 'review_stall.refresh',
+                         'post_merge.advance', 'mirror_labels', 'backup.run_ledger',
+                         'atlas.maybe_scan', 'janitor.maybe_run', 'capacity.Observer.flush'):
+                stack.enter_context(patch('mahler.scheduler.' + name))
+            stack.enter_context(patch('mahler.scheduler.relearn_due', return_value=False))
+            stack.enter_context(patch('mahler.scheduler._project_ok', return_value=True))
+            stack.enter_context(patch('mahler.scheduler.sync', side_effect=lambda *a: ran.append('sync')))
+            stack.enter_context(patch('mahler.scheduler.ship', side_effect=lambda *a: ran.append('ship')))
+            stack.enter_context(patch('mahler.scheduler.digest.maybe_send', side_effect=lambda *a: ran.append('digest')))
+            stack.enter_context(patch('mahler.trello.Client', side_effect=trello.TrelloError("secret-tok-val failed")))
+            scheduler.tick(ctx)
+        self.assertEqual(ran, ['sync', 'ship', 'digest'])
+        self.assertTrue(any('Trello unavailable' in line for line in ctx.lines))
+        self.assertFalse(any('secret-tok-val' in line for line in ctx.lines))

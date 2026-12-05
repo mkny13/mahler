@@ -42,7 +42,7 @@ class StubCtx:
         self.lines.append(msg)
 
     def ping(self, title, message="", project=None, number=None,
-             priority="default", tags=""):
+             priority="default", tags="", card=False):
         self.pings.append((title, message, priority))
 
 

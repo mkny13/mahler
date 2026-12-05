@@ -146,11 +146,15 @@ class TrelloHTTPTests(unittest.TestCase):
                 self.send_response(200)
                 self.end_headers()
                 try:
-                    self.wfile.write(b'{"id":"card1","idBoard":"board1","idCard":"card1"}')
+                    if self.path.endswith('/cards'):
+                        self.wfile.write(b'[{"id":"card1","idBoard":"board1"}]')
+                    else:
+                        self.wfile.write(b'{"id":"card1","idBoard":"board1","idCard":"card1"}')
                 except (BrokenPipeError, ConnectionResetError):
                     pass
             do_POST = do_GET
             do_PUT = do_GET
+            do_DELETE = do_GET
 
         server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         server.daemon_threads = False
@@ -171,11 +175,14 @@ class TrelloHTTPTests(unittest.TestCase):
                 client.add_check_item('card1', 'check1', 'Step')
                 client.update_check_item('card1', 'item1', complete=True)
                 client.archive_card('card1')
+                self.assertEqual(client.lists, settings()['lists'])
+                self.assertEqual(client.list_cards('In flight')[0]['id'], 'card1')
+                client.delete_checklist('card1', 'check1')
                 for mode in ('redirect', 'denied', 'slow'):
                     server.mode = mode
                     with self.assertRaises(trello.TrelloError):
                         client.get_card('card1')
-                self.assertEqual(len(requests), 20)
+                self.assertEqual(len(requests), 24)
                 for path, auth in requests:
                     self.assertNotIn('synthetic', path)
                     self.assertIn('oauth_token="synthetic-token"', auth)

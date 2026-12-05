@@ -17,7 +17,7 @@ import signal
 import time
 import uuid
 
-from . import atlas, backup, capacity, config, digest, failures, janitor, notify, platform_audit, practices_audit, review_stall
+from . import atlas, backup, capacity, config, digest, failures, handoff, janitor, notify, platform_audit, practices_audit, review_stall
 from .console import outbox
 from .gh import project_client, GHError
 from .ledger import iso
@@ -83,10 +83,19 @@ class Ctx:
             return f"{base.rstrip('/')}/#needs/{project}/{number}"
         return self.url(project, number)
 
+    def card_boundary(self):
+        """True when item transitions are announced by the Handoff board instead."""
+        try:
+            return config.trello_policy(self.cfg) is not None
+        except Exception:  # noqa: BLE001 — a bad Trello table must not silence nothing else
+            return False
+
     def ping(self, title, message="", project=None, number=None, priority="default",
-             tags="", console=False):
+             tags="", console=False, card=False):
         if self.dry_run:
             return False
+        if card and self.card_boundary():
+            return False      # #1878: the Handoff pass pings on entry to Stuck / Your move
         click = self._console_url(project, number) if (console and project) else \
             (self.url(project, number) if project else None)
         return notify.send(self.cfg, title, message,
@@ -229,6 +238,7 @@ def tick(ctx):
     if not ctx.led.paused():
         run_pass(ctx, "ship", lambda: ship(ctx, projects))
         run_pass(ctx, "post_merge.advance", lambda: post_merge.advance(ctx, projects))
+    run_pass(ctx, "handoff.reconcile", lambda: handoff.reconcile(ctx, projects))
     capacity.of(ctx).flush()
     from . import github_wait_status
     for p in projects:

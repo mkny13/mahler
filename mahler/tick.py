@@ -369,7 +369,7 @@ def _raw_post_merge_blocked(ctx, project, item, enabled, done):
 
 def _parked_ping(ctx, key, title, message, project, number):
     if not ctx.dry_run and not ctx.led.get_kv(key):
-        ctx.ping(title, message, project=project, number=number, tags="warning")
+        ctx.ping(title, message, project=project, number=number, tags="warning", card=True)
         ctx.led.set_kv(key, iso(ctx.led.now()))
 
 
@@ -983,7 +983,7 @@ def _item_launch_backoff(ctx, project, n, item, error):
         led.set_state(project, n, "parked", reason)
         led.event("launch_parked", project, n, reason)
         ctx.ping(f"Launch failed — {project} #{n}", reason, project=project, number=n,
-                 tags="warning")
+                 tags="warning", card=True)
         return
     # PR-stage launches (verifying/working) wait too, and resume where they were.
     resume = "verifying" if cur["state"] == "verifying" or cur["state"] == "working" and cur["pr"] else "ready"
