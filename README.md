@@ -27,6 +27,7 @@ separate optional console process.
   live logs, stop-and-handoff, quota controls, merge reverts, What changed, and optional failure reports.
   Shipments complete on automated evidence or after 14 quiet days; adverse evidence
   within that window reopens early automated completions and creates fix work.
+- Optional Handoff board on Trello (cards per ask, monthly Done clearing): see [docs/trello-handoff.md](docs/trello-handoff.md).
 - Phone notifications via ntfy for questions, handoffs, shipped work, and
   quota exhaustion alerts.
 - A small local MCP server for queue and lease operations, plus operator-started

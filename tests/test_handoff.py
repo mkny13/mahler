@@ -1,5 +1,6 @@
 """Handoff board reconciliation against a fake Trello client (mahler#1878)."""
 import copy
+import datetime
 import json
 import unittest
 from unittest.mock import patch
@@ -17,6 +18,7 @@ class Fake:
     def __init__(self):
         self.cards, self.calls, self.fail = {}, [], False
         self.checklists = {}
+        self.archive_fail = None
 
     def _go(self, what):
         self.calls.append(what)
@@ -43,7 +45,15 @@ class Fake:
 
     def list_cards(self, list_name):
         self._go("list")
-        return [c for c in self.cards.values() if c["idList"] == LISTS[list_name]]
+        return [c for c in self.cards.values()
+                if c["idList"] == LISTS[list_name] and not c.get("closed")]
+
+    def archive_card(self, cid):
+        self._go("archive")
+        if self.archive_fail and cid == self.archive_fail:
+            self.archive_fail = None
+            raise trello.TrelloError("Trello transport failed or timed out")
+        self.cards[cid]["closed"] = True
 
     def get_checklists(self, cid):
         self._go("checklists")
@@ -246,3 +256,68 @@ class Outage(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MonthlyDoneArchive(Base):
+    def setUp(self):
+        super().setUp()
+        self.day = datetime.date(2026, 12, 1)
+        p = patch("mahler.handoff._today", lambda: self.day)
+        p.start()
+        self.addCleanup(p.stop)
+        for i, lst in enumerate(["Done", "Done", "Done", "Stuck"]):
+            self.fake.cards[f"d{i}"] = {"id": f"d{i}", "idList": LISTS[lst], "name": "x",
+                                         "desc": "external" if i == 1 else MARK + "1"}
+
+    def closed(self):
+        return sorted(k for k, c in self.fake.cards.items() if c.get("closed"))
+
+    def test_first_day_archives_all_done_once_including_external(self):
+        self.tick()
+        self.assertEqual(self.closed(), ["d0", "d1", "d2"])
+        self.fake.calls.clear()
+        self.tick()
+        self.assertNotIn("archive", self.fake.calls)
+        self.assertNotIn("list", self.fake.calls)
+
+    def test_missed_first_day_then_rollover(self):
+        self.day = datetime.date(2026, 12, 17)
+        self.tick()
+        self.assertEqual(len(self.closed()), 3)
+        self.fake.cards["n"] = {"id": "n", "idList": LISTS["Done"], "name": "n", "desc": ""}
+        self.tick()
+        self.assertNotIn("n", self.closed())
+        self.day = datetime.date(2027, 1, 2)
+        self.tick()
+        self.assertIn("n", self.closed())
+
+    def test_empty_list_completes(self):
+        for c in self.fake.cards.values():
+            c["idList"] = LISTS["Stuck"]
+        self.tick()
+        self.assertEqual(self.led.get_kv(handoff.ARCHIVE_KEY), "2026-12")
+
+    def test_partial_failure_retries_without_touching_other_lists(self):
+        self.fake.archive_fail = "d1"
+        self.tick()
+        self.assertIsNone(self.led.get_kv(handoff.ARCHIVE_KEY))
+        self.assertEqual(self.closed(), ["d0"])
+        self.tick()
+        self.assertEqual(self.closed(), ["d0", "d1", "d2"])
+        self.assertEqual(self.led.get_kv(handoff.ARCHIVE_KEY), "2026-12")
+        self.assertNotIn("closed", self.fake.cards["d3"])
+
+    def test_bounded_work_per_tick(self):
+        for i in range(400):
+            self.fake.cards[f"m{i}"] = {"id": f"m{i}", "idList": LISTS["Done"], "name": "", "desc": ""}
+        self.tick()
+        self.assertIsNone(self.led.get_kv(handoff.ARCHIVE_KEY))
+        self.assertLessEqual(self.fake.calls.count("archive"), handoff.ARCHIVE_ROUNDS * handoff.ARCHIVE_BATCH)
+        self.tick()
+        self.assertEqual(self.led.get_kv(handoff.ARCHIVE_KEY), "2026-12")
+
+    def test_dry_run_mutates_nothing(self):
+        self.ctx.dry_run = True
+        self.tick()
+        self.assertEqual(self.closed(), [])
+        self.assertIsNone(self.led.get_kv(handoff.ARCHIVE_KEY))

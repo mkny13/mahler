@@ -5,6 +5,7 @@ synchronisation memory. Only cards whose ID is mapped in the ledger are ever rea
 Mahler state or edited; adoption of an uncertain create requires Mahler's exact issue
 marker. Every failure is contained here and reported without credentials.
 """
+import datetime
 import json
 import re
 from datetime import timedelta
@@ -246,6 +247,38 @@ def reconcile_root(ctx, client, root, items):
         _sync_checklist(client, card_id, steps)
 
 
+ARCHIVE_KEY = "handoff_done_archived_month"
+ARCHIVE_ROUNDS = 5          # list-then-archive rounds per tick
+ARCHIVE_BATCH = 50          # cards archived per round
+
+
+def _today():
+    return datetime.date.today()      # local calendar; tests patch this
+
+
+def archive_done(ctx, client):
+    """Monthly Done clearing (#1879): the only operation that touches non-Mahler cards.
+
+    Runs on the first tick seen in each local month. The month is recorded only after
+    the Done list enumerates empty, so a failure or a bounded partial sweep retries.
+    """
+    month = _today().strftime("%Y-%m")
+    if ctx.led.get_kv(ARCHIVE_KEY) == month:
+        return
+    for _ in range(ARCHIVE_ROUNDS):
+        cards = client.list_cards("Done")
+        if not cards:
+            ctx.led.set_kv(ARCHIVE_KEY, month)
+            return
+        for card in cards[:ARCHIVE_BATCH]:
+            try:
+                client.archive_card(card["id"])
+            except trello.TrelloError as err:
+                if "HTTP 404" not in str(err):     # already gone: nothing to archive
+                    raise
+    ctx.say("handoff: Done archival continues next tick")
+
+
 def reconcile(ctx, projects):
     """Tick pass: never raises, never touches an unmapped card."""
     if ctx.dry_run:
@@ -258,6 +291,10 @@ def reconcile(ctx, projects):
     except Exception as err:
         ctx.say(f"handoff: Trello unavailable — {_one_line(str(err))}")
         return
+    try:
+        archive_done(ctx, client)
+    except Exception as err:
+        ctx.say(f"handoff: Done archival will retry — {_one_line(str(err))}")
     failures = 0
     for project in projects:
         name = project["name"]
