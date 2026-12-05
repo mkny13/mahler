@@ -1861,6 +1861,8 @@ evidence settles.
 
 ### D23 — Use it or lose it: burst before a Claude window resets
 
+**Amended 2026-12 (mahler#1927): credits first.** D23's burst order is otherwise unchanged. Eligible Team API credits (`api_credits` platforms on the pool's account, within the project's allowed accounts, pool state `ok`) now go immediately before the first Claude subscription (`kind == "claude"`, any account) for every role (build, fix, review, sort, plan) after measured ranking, D23 promotion and escalation filtering, whenever the pool is `ok`, not only near expiry. This is an authorized exception to route-list opt-in: an unpinned route containing a permitted Claude slot gains missing credits candidates just before it (also across a project's merged accounts). Routes with no Claude slot, pins, and omitted priority roles gain nothing; non-Claude candidates ahead of the first Claude stay ahead. Allowance, grant, credential, tier, hold and size gates remain authoritative; `claude-api` `max_size` is now `l`. Pool enablement and spending limits are unchanged.
+
 Decided 2026-09-13 (your call). The reserve (D8) keeps Claude quota back for you. In the last
 hours before a window resets, whatever is still in reserve expires unused. On 2026-09-13 the
 weekly window stood at 81%, over the 70% soft line, so Claude sat idle until the reset on
@@ -1998,6 +2000,8 @@ a personal project must never spend a work login.
   second account usually wants the total raised by one.
 
 ### D26 — Accounts: a project may span more than one account
+
+**Amended 2026-12 (mahler#1927): credits first.** Account order is kept except for this credits-before-Claude preference. Eligible Team API credits (`api_credits` platforms on the pool's account, within the project's allowed accounts, pool state `ok`) now go immediately before the first Claude subscription (`kind == "claude"`, any account) for every role (build, fix, review, sort, plan) after measured ranking, D23 promotion and escalation filtering, whenever the pool is `ok`, not only near expiry. This is an authorized exception to route-list opt-in: an unpinned route containing a permitted Claude slot gains missing credits candidates just before it (also across a project's merged accounts). Routes with no Claude slot, pins, and omitted priority roles gain nothing; non-Claude candidates ahead of the first Claude stay ahead. Allowance, grant, credential, tier, hold and size gates remain authoritative; `claude-api` `max_size` is now `l`. Pool enablement and spending limits are unchanged.
 
 Decided 2026-09-13. Mahler-the-project is worked by Mahler-the-daemon, and Mike wants it built
 with both his personal and his work Claude logins — work projects will depend on it too, so it
@@ -2283,6 +2287,8 @@ Decided 2026-09-17 (mahler#358). Managed apps consume release notes via an HTTP 
 
 
 ### D33 — The cheapest variant that does the job, measured on our own work
+
+**Amended 2026-12 (mahler#1927): credits first.** Measured ranking is unchanged but credits are spent first. Eligible Team API credits (`api_credits` platforms on the pool's account, within the project's allowed accounts, pool state `ok`) now go immediately before the first Claude subscription (`kind == "claude"`, any account) for every role (build, fix, review, sort, plan) after measured ranking, D23 promotion and escalation filtering, whenever the pool is `ok`, not only near expiry. This is an authorized exception to route-list opt-in: an unpinned route containing a permitted Claude slot gains missing credits candidates just before it (also across a project's merged accounts). Routes with no Claude slot, pins, and omitted priority roles gain nothing; non-Claude candidates ahead of the first Claude stay ahead. Allowance, grant, credential, tier, hold and size gates remain authoritative; `claude-api` `max_size` is now `l`. Pool enablement and spending limits are unchanged.
 
 Decided 2026-09-23 (your call). Amends D8's fixed build order, D21's "planning waits for Opus", and the Claude slots' use of model aliases.
 
@@ -2708,6 +2714,8 @@ in the risks list): agents may now drive the GUI, but only through the gate.
 - Scheduling a weekly smoke inside the window (using `--scheduled`) stays in couch-tour#358.
 
 ### D41 — Team-plan API credits: a $20 allowance, then the pool's rest before it expires (mahler#903)
+
+**Amended 2026-12 (mahler#1927): credits first.** The credits-first rule replaces the build-only burst promotion in the router. Eligible Team API credits (`api_credits` platforms on the pool's account, within the project's allowed accounts, pool state `ok`) now go immediately before the first Claude subscription (`kind == "claude"`, any account) for every role (build, fix, review, sort, plan) after measured ranking, D23 promotion and escalation filtering, whenever the pool is `ok`, not only near expiry. This is an authorized exception to route-list opt-in: an unpinned route containing a permitted Claude slot gains missing credits candidates just before it (also across a project's merged accounts). Routes with no Claude slot, pins, and omitted priority roles gain nothing; non-Claude candidates ahead of the first Claude stay ahead. Allowance, grant, credential, tier, hold and size gates remain authoritative; `claude-api` `max_size` is now `l`. Pool enablement and spending limits are unchanged.
 
 Decided 2026-10-09 (owner policy in mahler#903); confirmed 2026-10-10 as D41 against the
 shared counter (`mahler next-id mahler D` → 42, i.e. 41 was already spent on this decision).
