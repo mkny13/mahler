@@ -344,6 +344,12 @@ def _pnpm_mapping(text, path):
     return result
 
 
+# Full semver: release plus optional prerelease and build metadata. Keep the
+# whole string; registry age and advisory lookups key on the exact version.
+_SEMVER_IDS = r"[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*"
+_SEMVER = r"\d+\.\d+\.\d+(?:-" + _SEMVER_IDS + r")?(?:\+" + _SEMVER_IDS + r")?"
+
+
 def _pnpm_packages(text, path, *, direct_only=False):
     data = _pnpm_mapping(text, path)
     schema = _pnpm_scalar(data.get("lockfileVersion", ""), path)
@@ -381,7 +387,7 @@ def _pnpm_packages(text, path, *, direct_only=False):
         for name, raw in _pnpm_mapping(root.get(group, ""), path).items():
             entry = _pnpm_mapping(raw, path)
             resolved = _pnpm_scalar(entry.get("version", ""), path)
-            match = re.fullmatch(r"(\d+\.\d+\.\d+)(?:\([^\s]+\))*", resolved)
+            match = re.fullmatch("(" + _SEMVER + r")(?:\([^\s]+\))*", resolved)
             if not match:
                 raise VettingError(f"non-registry or unresolved pnpm dependency {name} in {path}")
             version = match[1]
@@ -408,7 +414,7 @@ def _pnpm_packages(text, path, *, direct_only=False):
             match = re.fullmatch(
                 (r"/" if schema == "6.0" else "")
                 + r"((?:@[A-Za-z0-9_.-]+/)?[A-Za-z0-9_.-]+)@"
-                r"(\d+\.\d+\.\d+)(?:\([^\s]+\))*", key)
+                "(" + _SEMVER + r")(?:\([^\s]+\))*", key)
             if not match:
                 raise VettingError(f"non-registry or unresolved pnpm package {key} in {path}")
             name, version = match.groups()
@@ -571,31 +577,66 @@ def _pep_spec_matches(spec, version):
     return True
 
 
+def _npm_version(text):
+    """Split an npm version into (release tuple, prerelease ids); drop build."""
+    match = re.fullmatch(r"v?(\d+(?:\.\d+)*)(?:-(" + _SEMVER_IDS + r"))?(?:\+"
+                         + _SEMVER_IDS + ")?", text, re.IGNORECASE)
+    if not match:
+        return None
+    release = tuple(map(int, match[1].split(".")))
+    return release, tuple(match[2].split(".")) if match[2] else ()
+
+
+def _compare_npm(left, right):
+    comparison = _compare_releases(left[0], right[0])
+    if comparison or left[1] == right[1]:
+        return comparison
+    if not left[1] or not right[1]:
+        return 1 if not left[1] else -1  # A release outranks its prereleases.
+    for a, b in zip(left[1], right[1]):
+        if a != b:
+            if a.isdigit() and b.isdigit():
+                return (int(a) > int(b)) - (int(a) < int(b))
+            if a.isdigit() or b.isdigit():
+                return -1 if a.isdigit() else 1
+            return (a > b) - (a < b)
+    return (len(left[1]) > len(right[1])) - (len(left[1]) < len(right[1]))
+
+
 def _npm_range_matches(spec, version):
-    candidate = _release_tuple(version)
+    candidate = _npm_version(version)
     if candidate is None:
         raise VettingError(f"ambiguous locked npm version: {version}")
+    pad = candidate[0] + (0,) * (3 - len(candidate[0]))
     for alternative in spec.split("||"):
         tokens = alternative.strip().split()
         if not tokens:
             raise VettingError(f"ambiguous npm version declaration: {spec}")
         matches = True
+        # npm only lets a prerelease satisfy a range when one comparator names a
+        # prerelease of the same major.minor.patch.
+        prerelease_allowed = not candidate[1]
         for token in tokens:
             if token in ("*", "x", "X"):
                 continue
-            match = re.fullmatch(r"(\^|~|>=|<=|>|<|=)?(v?\d+(?:\.\d+)*|v?\d+(?:\.\d+)*\.[xX*])", token)
+            match = re.fullmatch(r"(\^|~|>=|<=|>|<|=)?(v?\d+(?:\.\d+)*(?:-" + _SEMVER_IDS
+                                 + r")?(?:\+" + _SEMVER_IDS + r")?|v?\d+(?:\.\d+)*\.[xX*])",
+                                 token)
             if not match:
                 raise VettingError(f"ambiguous npm version declaration: {spec}")
             operator, bound_text = match.groups()
             wildcard = bound_text.lower().endswith((".x", ".*"))
-            bound = _release_tuple(bound_text[:-2] if wildcard else bound_text)
-            if bound is None:
+            parsed = _npm_version(bound_text[:-2] if wildcard else bound_text)
+            if parsed is None:
                 raise VettingError(f"ambiguous npm version declaration: {spec}")
+            bound = parsed[0]
+            if parsed[1] and parsed[0] + (0,) * (3 - len(parsed[0])) == pad:
+                prerelease_allowed = True
             if wildcard:
-                matches &= (len(candidate) >= len(bound)
-                            and candidate[:len(bound)] == bound)
+                matches &= (len(candidate[0]) >= len(bound)
+                            and candidate[0][:len(bound)] == bound)
                 continue
-            comparison = _compare_releases(candidate, bound)
+            comparison = _compare_npm(candidate, parsed)
             if operator in (None, "="):
                 matches &= comparison == 0
             elif operator == ">=":
@@ -608,7 +649,7 @@ def _npm_range_matches(spec, version):
                 matches &= comparison < 0
             elif operator == "~":
                 upper = bound[:1] + (bound[1] + 1,) if len(bound) > 1 else (bound[0] + 1,)
-                matches &= comparison >= 0 and _compare_releases(candidate, upper) < 0
+                matches &= comparison >= 0 and _compare_releases(candidate[0], upper) < 0
             elif operator == "^":
                 if bound[0] > 0:
                     upper = (bound[0] + 1,)
@@ -616,8 +657,8 @@ def _npm_range_matches(spec, version):
                     upper = (0, bound[1] + 1)
                 else:
                     upper = bound[:2] + (bound[2] + 1,) if len(bound) > 2 else bound + (1,)
-                matches &= comparison >= 0 and _compare_releases(candidate, upper) < 0
-        if matches:
+                matches &= comparison >= 0 and _compare_releases(candidate[0], upper) < 0
+        if matches and prerelease_allowed:
             return True
     return False
 
