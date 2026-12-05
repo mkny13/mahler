@@ -233,6 +233,30 @@ class LaunchHealthTests(unittest.TestCase):
         self.assertIn('recovered', self.ctx.ping.call_args.args[0])
         self.assertTrue(self.start('b'))
 
+    def test_project_recovery_resumes_every_item_parked_by_same_signature(self):
+        item(self.led, 'a', 4)
+        item(self.led, 'b', 2)
+        same = runner.GitError("git fetch --quiet --prune: fatal: Invalid path '/private/tmp/x-37d0'")
+        other = runner.GitError('git fetch: Permission denied (publickey)')
+        for number, err in [(1, same), (2, same), (3, same), (4, other)]:
+            for _ in range(tick.LAUNCH_FAIL_LIMIT):
+                tick._item_launch_backoff(self.ctx, 'a', number, self.led.item('a', number), err)
+        tick._item_launch_backoff(self.ctx, 'b', 1, self.led.item('b', 1), same)
+        for number in (1, 2, 3, 4):
+            self.assertEqual(self.led.item('a', number)['state'], 'parked')
+        self.led.set_kv('launch_broken:a', json.dumps(dict(signature=launch_health.signature(same))))
+        launch_health.succeeded(self.ctx, 'a', 99)
+        for number in (1, 2, 3):
+            self.assertEqual(self.led.item('a', number)['state'], 'ready')
+            self.assertIsNone(self.led.q1(
+                "SELECT 1 FROM items WHERE project='a' AND number=? AND state='parked'", (number,)))
+            self.assertIsNone(self.state(f'wait:a#{number}'))
+            row = self.led.q1("SELECT detail FROM events WHERE kind='launch_item_recovered' "
+                              "AND project='a' AND number=?", (number,))
+            self.assertIn(launch_health.signature(same), row['detail'])
+        self.assertEqual(self.led.item('a', 4)['state'], 'parked')
+        self.assertEqual(self.led.item('b', 1)['state'], 'waiting')
+
     def test_project_failure_does_not_block_or_recover_from_other_project(self):
         error = subprocess.CalledProcessError(128, ['git', 'fetch', '/tmp/repo'])
         for attempt in range(3):
