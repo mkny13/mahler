@@ -265,17 +265,34 @@ def archive_done(ctx, client):
     month = _today().strftime("%Y-%m")
     if ctx.led.get_kv(ARCHIVE_KEY) == month:
         return
+    skipped = set()
+    transient = False
     for _ in range(ARCHIVE_ROUNDS):
         cards = client.list_cards("Done")
         if not cards:
             ctx.led.set_kv(ARCHIVE_KEY, month)
             return
-        for card in cards[:ARCHIVE_BATCH]:
+        pending = [card for card in cards if card["id"] not in skipped]
+        if not pending:
+            if transient:
+                ctx.say("handoff: Done archival continues next tick")
+            else:
+                ctx.led.set_kv(ARCHIVE_KEY, month)
+                ctx.say("handoff: Done archival completed with skipped cards")
+            return
+        for card in pending[:ARCHIVE_BATCH]:
             try:
                 client.archive_card(card["id"])
             except trello.TrelloError as err:
                 if "HTTP 404" not in str(err):     # already gone: nothing to archive
-                    raise
+                    skipped.add(card["id"])
+                    message = str(err)
+                    transient = (transient or "transport failed or timed out" in message
+                                 or "HTTP 429" in message
+                                 or re.search(r"HTTP 5\d\d", message) is not None
+                                 or "Trello response" in message)
+                    ctx.say(f"handoff: Done card {card['id']} archival failed — "
+                            f"{_one_line(message)}")
     ctx.say("handoff: Done archival continues next tick")
 
 

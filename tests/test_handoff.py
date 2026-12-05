@@ -19,6 +19,7 @@ class Fake:
         self.cards, self.calls, self.fail = {}, [], False
         self.checklists = {}
         self.archive_fail = None
+        self.archive_errors = {}
 
     def _go(self, what):
         self.calls.append(what)
@@ -50,6 +51,8 @@ class Fake:
 
     def archive_card(self, cid):
         self._go("archive")
+        if cid in self.archive_errors:
+            raise trello.TrelloError(self.archive_errors[cid])
         if self.archive_fail and cid == self.archive_fail:
             self.archive_fail = None
             raise trello.TrelloError("Trello transport failed or timed out")
@@ -301,11 +304,23 @@ class MonthlyDoneArchive(Base):
         self.fake.archive_fail = "d1"
         self.tick()
         self.assertIsNone(self.led.get_kv(handoff.ARCHIVE_KEY))
-        self.assertEqual(self.closed(), ["d0"])
+        self.assertEqual(self.closed(), ["d0", "d2"])
         self.tick()
         self.assertEqual(self.closed(), ["d0", "d1", "d2"])
         self.assertEqual(self.led.get_kv(handoff.ARCHIVE_KEY), "2026-12")
         self.assertNotIn("closed", self.fake.cards["d3"])
+
+    def test_persistent_failure_skips_card_and_completes_month(self):
+        self.fake.archive_errors["d1"] = "Trello HTTP 403"
+        self.tick()
+        self.assertEqual(self.closed(), ["d0", "d2"])
+        self.assertEqual(self.led.get_kv(handoff.ARCHIVE_KEY), "2026-12")
+        self.assertTrue(any("d1" in line and "HTTP 403" in line
+                            for line in self.ctx.lines))
+        self.fake.calls.clear()
+        self.tick()
+        self.assertNotIn("archive", self.fake.calls)
+        self.assertNotIn("list", self.fake.calls)
 
     def test_bounded_work_per_tick(self):
         for i in range(400):
