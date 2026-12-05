@@ -422,3 +422,144 @@ class AgyInactiveWindowTests(unittest.TestCase):
         state, detail = router.usage_state(self.led, 'agy-claude', self.pconf)
         self.assertEqual(state, 'stale')
         self.assertIn('sample older than', detail)
+
+
+class CreditsFirstRoutingTests(unittest.TestCase):
+    """mahler#1927: eligible Team API credits go before Claude subscriptions."""
+    ROLES = ('build', 'fix', 'review', 'sort', 'plan')
+    CREDITS = 'work-claude-api'
+
+    def setUp(self):
+        self.now = datetime(2026, 9, 12, 12, tzinfo=timezone.utc)
+        self.cfg = copy.deepcopy(config.DEFAULTS)
+        self.cfg['accounts'] = {'work': {'env': {'CLAUDE_CONFIG_DIR': '/tmp/work'}}}
+        plats = self.cfg['platforms']
+        plats['work-claude'] = copy.deepcopy(plats['claude'])
+        plats['work-claude']['account'] = 'work'
+        plats['work-claude']['quota_group'] = 'claude@work'
+        plats[self.CREDITS] = copy.deepcopy(plats['claude-api'])
+        plats[self.CREDITS].update(enabled=True, account='work')
+        self.personal = ['claude', 'claude-low']
+        for role in ('build', 'review', 'sort', 'plan'):
+            self.cfg['routing'][role] = list(self.personal)
+        self.cfg['accounts']['work']['routing'] = {
+            r: ['work-claude'] for r in ('build', 'review', 'sort', 'plan')}
+        self.led = Ledger(':memory:', clock=lambda: self.now)
+        self.addCleanup(self.led.close)
+        self.pool = 'ok'
+        for name in ('claude', 'claude-low', 'work-claude', 'agy-gemini'):
+            for window in ('5h', 'weekly'):
+                self.led.record_usage(name, window, 10, iso(self.now + timedelta(days=3)))
+        patches = (mock.patch.object(platforms, 'available', return_value=True),
+                   mock.patch('mahler.api_credits.usage_state',
+                              side_effect=lambda *a: (self.pool, 'x')))
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def pol(self, mode='order', accounts=('personal', 'work'), **extra):
+        pol = {'name': 'p', 'accounts': list(accounts), 'account_mode': mode}
+        if mode == 'priority':
+            pol['routing'] = {r: ['claude', 'work-claude', 'claude-low']
+                              for r in ('build', 'review', 'sort', 'plan')}
+        pol.update(extra)
+        return pol
+
+    def pick(self, role, mode='order', routing='list', pol=None, **kw):
+        self.cfg['routing_mode'] = routing
+        return router.pick_for_project(self.cfg, self.led, pol or self.pol(mode), role, **kw)[0]
+
+    def test_credits_beat_subscriptions_everywhere(self):
+        burst = {'5h': (100, 100), 'weekly': (100, 100)}
+        for role in self.ROLES:
+            for routing in ('list', 'measured'):
+                for mode in ('order', 'equal', 'priority'):
+                    for bl in (None, burst):
+                        with self.subTest(role=role, routing=routing, mode=mode, burst=bool(bl)):
+                            self.assertEqual(
+                                self.pick(role, mode, routing, burst_lines=bl), self.CREDITS)
+
+    def test_direct_merged_pick_and_candidates(self):
+        names, _ = router.pick(self.cfg, self.led, 'build', accounts=['personal', 'work'],
+                               candidate_order=None)
+        self.assertEqual(names, self.CREDITS)
+        cands = router.candidates_for_accounts(self.cfg, 'build', ['personal', 'work'])
+        self.assertEqual(cands.index(self.CREDITS), 0)
+        self.assertEqual(cands.count(self.CREDITS), 1)
+
+    def test_dual_account_route_with_only_personal_claude(self):
+        self.cfg['accounts']['work']['routing'] = {}
+        self.cfg['routing']['build'] = ['agy-gemini', 'claude']
+        cands = router.candidates_for_accounts(self.cfg, 'build', ['personal', 'work'])
+        self.assertEqual(cands, ['agy-gemini', self.CREDITS, 'claude'])
+
+    def test_no_insertion_cases(self):
+        self.assertNotIn(self.CREDITS, router.candidates(self.cfg, 'build'))  # personal only
+        self.assertNotIn(self.CREDITS, router.candidates(self.cfg, 'build', pin='claude'))
+        self.cfg['routing']['build'] = ['agy-gemini', 'kilo']             # no Claude slot
+        self.cfg['accounts']['work']['routing']['build'] = ['work-claude']
+        self.assertNotIn(self.CREDITS, router.candidates_for_accounts(
+            self.cfg, 'build', ['personal']))
+        self.assertEqual(router.candidates_for_priority(
+            self.cfg, 'build', ['personal', 'work'], {'build': ['agy-gemini']}), ['agy-gemini'])
+        self.assertEqual(router.candidates_for_priority(
+            self.cfg, 'sort', ['personal', 'work'], {'build': ['claude']}), [])
+        self.assertNotIn(self.CREDITS, router.candidates_for_priority(
+            self.cfg, 'build', ['personal', 'work'], {'build': ['claude']}, pin='agy-gemini'))
+        self.cfg['platforms'][self.CREDITS]['enabled'] = False
+        self.assertNotIn(self.CREDITS, router.candidates_for_accounts(
+            self.cfg, 'build', ['personal', 'work']))
+
+    def test_dedup_and_stable_order(self):
+        second = copy.deepcopy(self.cfg['platforms'][self.CREDITS])
+        self.cfg['platforms']['work-claude-api2'] = second
+        self.cfg['routing']['build'] = ['agy-gemini', 'claude', self.CREDITS]
+        cands = router.candidates_for_priority(
+            self.cfg, 'build', ['personal', 'work'],
+            {'build': ['agy-gemini', 'claude', self.CREDITS]})
+        self.assertEqual(cands, ['agy-gemini', 'work-claude-api2', 'claude', self.CREDITS])
+        pol = self.pol('priority')
+        pol['routing']['build'] = ['agy-gemini', 'claude']
+        self.assertEqual(self.pick('build', 'priority', pol=pol), 'agy-gemini')
+        self.assertEqual(self.pick('sort', 'equal', 'measured'), self.CREDITS)
+
+    def test_non_claude_ahead_of_claude_stays_first(self):
+        self.cfg['routing']['build'] = ['agy-gemini', 'claude']
+        self.assertEqual(self.pick('build', 'equal'), 'agy-gemini')
+
+    def test_unavailable_credits_fall_back(self):
+        self.pool = 'hard'
+        self.assertEqual(self.pick('build'), 'claude')
+        self.pool = 'ok'
+        self.assertEqual(self.pick('build', busy=(self.CREDITS,)), 'claude')
+        self.assertEqual(self.pick('review', exclude=(self.CREDITS,)), 'claude')
+        self.assertEqual(self.pick('build', min_tier=4), None)   # floor above every tier
+        self.assertEqual(self.pick('build', min_tier=3), self.CREDITS)
+        self.cfg['platforms'][self.CREDITS]['max_size'] = 's'
+        self.assertNotEqual(self.pick('build', size='l'), self.CREDITS)
+        self.assertEqual(self.pick('sort', size='m'), 'claude')
+        self.cfg['platforms'][self.CREDITS]['enabled'] = False
+        self.assertEqual(self.pick('build'), 'claude')
+
+    def test_project_hold_blocks_credits(self):
+        with mock.patch.object(router, 'project_hold',
+                               side_effect=lambda led, proj, name: self.now if name == self.CREDITS else None):
+            self.assertEqual(self.pick('build'), 'claude')
+
+    def test_personal_only_cannot_use_work_credits_even_pinned(self):
+        pol = self.pol(accounts=('personal',))
+        self.assertEqual(self.pick('build', pol=pol), 'claude')
+        self.assertIsNone(self.pick('build', pol=pol, pin=self.CREDITS))
+
+    def test_pin_preserved(self):
+        self.assertEqual(self.pick('build', pin='claude'), 'claude')
+
+    def test_preferred_subset_not_broadened(self):
+        got = router.preferred_for_project(self.cfg, self.led, self.pol(), 'build', 'claude')
+        self.assertEqual(got, 'claude')
+
+    def test_default_claude_api_takes_size_l(self):
+        self.assertEqual(config.DEFAULTS['platforms']['claude-api']['max_size'], 'l')
+        self.assertFalse(config.DEFAULTS['platforms']['claude-api']['enabled'])
+        for role in ('build', 'fix'):
+            self.assertEqual(self.pick(role, size='l'), self.CREDITS)
