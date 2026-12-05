@@ -276,9 +276,6 @@ class Outage(Base):
         self.assertTrue(any("Trello unavailable" in l for l in self.ctx.lines))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class MonthlyDoneArchive(Base):
     def setUp(self):
@@ -365,3 +362,7 @@ class MonthlyDoneArchive(Base):
         self.tick()
         self.assertEqual(self.closed(), [])
         self.assertIsNone(self.led.get_kv(handoff.ARCHIVE_KEY))
+
+
+if __name__ == "__main__":
+    unittest.main()
