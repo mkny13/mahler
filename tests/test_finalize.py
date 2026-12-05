@@ -55,7 +55,7 @@ class FakeGH:
         self.comments.append(body)
 
     def pr_view(self, number):
-        return {"state": self.pr_state, "headRefOid": self.head}
+        return {"state": self.pr_state, "headRefOid": self.head, "baseRefOid": "base"}
 
     def issue_body(self, number):
         return self.body
@@ -945,7 +945,7 @@ class RunTests(unittest.TestCase):
     def test_blocked_stop_gate_text_parks_without_attempt_or_escalation(self):
         reason = "a beta must be cut after #609 merges"
         self.led.upsert_item("x", 5, issue_body=f"stop with `STATUS: BLOCKED {reason}`")
-        self.gh.pr_view = lambda n: {"state": "OPEN"}
+        self.gh.pr_view = lambda n: {"state": "OPEN", "baseRefOid": "base"}
         ping = self.blocked_done(reason)
         item = self.led.item("x", 5)
         self.assertEqual(item["state"], "parked")
@@ -1039,10 +1039,10 @@ class RunTests(unittest.TestCase):
     def test_blocked_condition_met_goes_ready_and_recheck_resumes(self):
         reason = "needs PR #609 merged"
         self.led.upsert_item("x", 5, issue_body=reason)
-        self.gh.pr_view = lambda n: {"state": "OPEN"}
+        self.gh.pr_view = lambda n: {"state": "OPEN", "baseRefOid": "base"}
         self.blocked_done(reason)
         self.assertEqual(self.led.item("x", 5)["state"], "parked")
-        self.gh.pr_view = lambda n: {"state": "MERGED", "mergedAt": "2026-10-12T00:00:00Z"}
+        self.gh.pr_view = lambda n: {"state": "MERGED", "mergedAt": "2026-10-12T00:00:00Z", "baseRefOid": "base"}
         with mock.patch.object(self.ctx, "gh", return_value=self.gh):
             finalize.recheck_blocked(self.ctx, [{"name": "x"}])
         self.assertEqual(self.led.item("x", 5)["state"], "ready")
@@ -1136,7 +1136,7 @@ class RunTests(unittest.TestCase):
     def test_blocked_condition_already_met_moves_straight_to_ready(self):
         reason = "needs PR #609 merged"
         self.led.upsert_item("x", 5, issue_body=reason)
-        self.gh.pr_view = lambda n: {"state": "MERGED", "mergedAt": "2026-10-12T00:00:00Z"}
+        self.gh.pr_view = lambda n: {"state": "MERGED", "mergedAt": "2026-10-12T00:00:00Z", "baseRefOid": "base"}
         self.blocked_done(reason)
         self.assertEqual(self.led.item("x", 5)["state"], "ready")
         self.assertEqual(self.led.item("x", 5)["attempts"], 0)

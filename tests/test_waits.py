@@ -40,7 +40,8 @@ class WaitTests(unittest.TestCase):
         self.led.upsert_item("p", 1, pr=88)
         remote = mock.Mock()
         remote.pr_view.return_value = {"state": "OPEN", "headRefOid": "a",
-                                       "baseRefName": "main", "statusCheckRollup": []}
+                                       "baseRefName": "main", "baseRefOid": "base",
+                                       "statusCheckRollup": []}
         remote.required_status_checks.return_value = set()
         self.ctx.gh = lambda project: remote
         self.hold("ci_missing", wake={"pr": 88, "sha": "a"})
@@ -60,7 +61,8 @@ class WaitTests(unittest.TestCase):
             with self.subTest(state=state, sha=sha, rollup=rollup):
                 self.hold("ci_missing", wake={"pr": 88, "sha": "a"})
                 since = self.record()["since"]
-                remote.pr_view.return_value = {"state": state, "headRefOid": sha, "statusCheckRollup": rollup}
+                remote.pr_view.return_value = {"state": state, "headRefOid": sha,
+                                               "baseRefOid": "base", "statusCheckRollup": rollup}
                 self.advance(minutes=16)
                 waits.recheck(self.ctx, "p")
                 self.assertEqual(self.led.item("p", 1)["state"], "verifying" if wakes else "waiting")
@@ -149,7 +151,7 @@ class WaitTests(unittest.TestCase):
             return issues[marker]
         mahler_gh.create_issue.side_effect = create_issue
         mahler_gh.issue_state.return_value = "OPEN"
-        view = {"state": "OPEN", "headRefOid": "abc", "baseRefName": "main"}
+        view = {"state": "OPEN", "headRefOid": "abc", "baseRefName": "main", "baseRefOid": "base"}
         gh.pr_view.return_value = view
         self.ctx.gh = lambda project: mahler_gh if project == "mahler" else gh
         evidence_key = "dependency-vetting-evidence:p#1:88:abc"
@@ -190,7 +192,7 @@ class WaitTests(unittest.TestCase):
     def test_conductor_gap_creation_failure_retries_and_reuses_marker(self):
         self.led.upsert_item("p", 1, pr=88)
         gh, mahler_gh = mock.Mock(), mock.Mock()
-        gh.pr_view.return_value = {"state": "OPEN", "headRefOid": "abc"}
+        gh.pr_view.return_value = {"state": "OPEN", "headRefOid": "abc", "baseRefOid": "base"}
         self.ctx.gh = lambda project: mahler_gh if project == "mahler" else gh
         mahler_gh.issue_by_marker.side_effect = [
             None, "https://github.com/mkny13/mahler/issues/99"]
@@ -499,7 +501,7 @@ class SiteGH:
         return set()
 
     def pr_view(self, pr):
-        return {"state": "OPEN", "headRefOid": "abc", "headRefName": "b",
+        return {"state": "OPEN", "headRefOid": "abc", "baseRefOid": "base", "headRefName": "b",
                 "baseRefName": "main", "statusCheckRollup": self.pr_rollup}
 
     def failed_run_log(self, branch, tail=150):

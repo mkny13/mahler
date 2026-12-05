@@ -22,7 +22,7 @@ class FakeGH:
         self.existing = None
 
     def pr_view(self, pr):
-        return {"headRefOid": self.head}
+        return {"headRefOid": self.head, "baseRefOid": "base"}
 
     def publish_artifacts(self, branch, directory, files, message):
         if self.fail_publish:

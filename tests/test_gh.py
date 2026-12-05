@@ -18,6 +18,12 @@ class TestGH(unittest.TestCase):
         self.gh = GH("mkny13/mahler")
         self.gh._gh = MagicMock()
 
+    def test_pr_view_requests_base_ref_oid(self):
+        self.gh._gh.return_value = json.dumps({"baseRefOid": "b" * 40})
+        self.gh.pr_view(316)
+        fields = self.gh._gh.call_args.args[self.gh._gh.call_args.args.index("--json") + 1]
+        self.assertIn("baseRefOid", fields.split(","))
+
     def test_workflow_runs_for_commit_paginates_and_rejects_incomplete_results(self):
         sha = "a" * 40
         with patch.object(self.gh, "_api_json") as api:
@@ -1547,4 +1553,3 @@ class ProjectClientNamedProviderTests(unittest.TestCase):
             conductor_file.write_text(json.dumps({"token": "ghs_conductor", "expires_at": now}))
             self.assertTrue(conductor_file.exists())
             self.assertFalse(inst._usable({"token": "ghs_conductor", "expires_at": now}, repository="google-chat-nav"))
-
