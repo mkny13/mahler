@@ -223,6 +223,26 @@ def failed(ctx, project, number, run_id, error):
     return bool(clone_incident)
 
 
+def _resume_parked(ctx, project, sig):
+    """Resume items this project's launch incident parked (same signature), by ledger state."""
+    from . import sync
+    led = ctx.led
+    for row in led.items(project, ["parked"]):
+        number = row["number"]
+        try:
+            rec = json.loads(led.get_kv(f"launch_fails:{project}#{number}") or "null")
+        except ValueError:
+            rec = None
+        last = led.q1("SELECT detail FROM events WHERE project=? AND number=? AND kind='state' "
+                      "ORDER BY id DESC LIMIT 1", (project, number))
+        if not (isinstance(rec, dict) and rec.get("sig") == sig
+                and "launch failed" in ((last and last["detail"]) or "")):
+            continue
+        sync.resume_item(led, project, number, f"launch recovered: {sig}"[:200])
+        led.event("launch_item_recovered", project, number,
+                  json.dumps(dict(project=project, number=number, signature=sig)))
+
+
 def succeeded(ctx, project, run_id):
     _record_launch_ok(ctx)
     led = ctx.led
@@ -235,5 +255,7 @@ def succeeded(ctx, project, run_id):
         if state:
             led.set_kv(key, "null")
             led.event("launch_recovered", scope, detail=state)
+            if scope is not None and state.get("signature"):
+                _resume_parked(ctx, project, state["signature"])
             ctx.ping("Mahler launches recovered" if scope is None else
                      f"Mahler launches recovered in {project}", state["signature"])
