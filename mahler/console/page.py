@@ -1010,6 +1010,8 @@ def _stuck_rate(s):
     return (f'<section class="sect"><h3 class="lbl">Stuck rate · 7 days</h3><div class="rows">'
             f'<div class="row"><div class="body">{rate["stuck"]} stuck / {rate["done"]} done = '
             f'{e(pct)} (target &lt; 5%)<div class="meta">by cause: {e(causes)}</div></div></div>'
+            f'<div class="row"><div class="body">asks for you: {rate.get("asks", 0)}'
+            f'<div class="meta">recovered: {rate.get("recovered", 0)}</div></div></div>'
             '</div></section>')
 
 

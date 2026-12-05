@@ -269,6 +269,7 @@ def _needs_you(e):
     if e.run["role"] in ("sort", "build", "fix", "review"):
         if category in OWNER_CATEGORIES:
             e.rest = rest
+            e.owner_category = category
         else:
             question, _ = split_needs_you(rest)
             key = _decide_key(e.project, e.number)
@@ -287,12 +288,17 @@ def _needs_you(e):
             e.rest = rest
     else:
         e.rest = rest
+        if category in OWNER_CATEGORIES:
+            e.owner_category = category
     return _park_needs_you(e)
 
 
 def _park_needs_you(e):
     question, options = split_needs_you(e.rest)
-    e.set_state("needs_you", question, question=question, options=json.dumps(options))
+    category = getattr(e, "owner_category", None)
+    # The tag rides on the transition detail only; items.question and pings stay clean.
+    why = f"[{category}] {question}" if category in OWNER_CATEGORIES else question
+    e.set_state("needs_you", why, question=question, options=json.dumps(options))
     e.ping(f"Mahler needs you — {e.project} #{e.number}", question or e.item["title"],
            priority="high", tags="question", console=True, card=True)
     return True

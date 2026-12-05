@@ -31,7 +31,10 @@ def failure_class(reason):
                         ("review", "review_rejected"), ("closed without merging", "pr_closed"),
                         ("setup", "setup_failed"), ("hung", "hung"),
                         ("timeout", "timeout"), ("silent", "silent"),
-                        ("exit", "crashed"), ("no status", "silent")):
+                        ("exit", "crashed"), ("no status", "silent"),
+                        ("crashed", "crashed"), ("blocked", "blocked"),
+                        ("yielded", "yielded"), ("push", "push_failed"),
+                        ("dependency", "dependency")):
         if re.search(r"\b" + re.escape(words) + r"(?:\b|_)", text):
             return kind
     return "unknown"

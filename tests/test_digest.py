@@ -158,7 +158,7 @@ class WaitMetricsTests(unittest.TestCase):
     def test_weekly_arithmetic_and_structural_causes(self):
         led = self.led
         for n, detail in enumerate(("working -> failed (CI red)",
-                                  "working -> needs_you ([CATEGORY: product] Choose?)",
+                                  "working -> needs_you ([product] Choose?)",
                                   "working -> needs_you (capacity mentioned)",
                                   "sorting -> needs_you (Which scope?)",
                                   "working -> done", "working -> done"), 1):
@@ -172,12 +172,34 @@ class WaitMetricsTests(unittest.TestCase):
                   (iso(self.clock.t-timedelta(days=days)), "p", 10, "state", detail))
         led.event("state", "p", 11, "ready -> ready (text -> failed)")
         rate = self.data()["stuck_rate"]
-        self.assertEqual((rate["stuck"], rate["done"], rate["percent"]), (4, 2, 200))
-        self.assertEqual(rate["causes"], {"ci_failed": 1, "owner": 2, "other": 1})
+        self.assertEqual((rate["stuck"], rate["done"], rate["percent"]), (2, 2, 100))
+        self.assertEqual(rate["causes"], {"ci_failed": 1, "unknown": 1})
+        self.assertEqual((rate["asks"], rate["recovered"]), (2, 0))
         self.assertEqual(rate["waits"], {"capacity": 1})
         text = digest.format_digest(self.data())
-        self.assertIn("Stuck rate (7d): 4 stuck / 2 done = 200% (target < 5%)", text)
-        self.assertIn("owner 2", text)
+        self.assertIn("Stuck rate (7d): 2 stuck / 2 done = 100% (target < 5%)", text)
+        self.assertIn("\nasks for you: 2\n", text)
+        self.assertIn("\nrecovered: 0\n", text)
+
+    def test_failed_recovery_within_24h(self):
+        led = self.led
+        def at(n, hours, detail):
+            led.q("INSERT INTO events(at,project,number,kind,detail) VALUES(?,?,?,?,?)",
+                  (iso(self.clock.t + timedelta(hours=hours)), "p", n, "state", detail))
+        at(1, 0, "working -> failed (CI red)"); at(1, 2, "failed -> verifying (CI cleared)")
+        at(2, 0, "working -> failed (CI red)"); at(2, 2, "failed -> ready (you said go)")
+        at(3, 0, "working -> failed (CI red)"); at(3, 30, "failed -> ready (retry)")
+        at(4, 0, "working -> failed (crashed)")
+        rate = self.data()["stuck_rate"]
+        self.assertEqual(rate["recovered"], 1)
+        self.assertEqual(rate["causes"], {"ci_failed": 2, "crashed": 1})
+
+    def test_finalize_tagged_needs_you_is_an_ask(self):
+        from mahler import finalize
+        self.led.event("state", "p", 1, "working -> needs_you ([product] Pick one?)")
+        self.assertEqual(finalize.parse_needs_you_category("[product] x")[0], "product")
+        rate = self.data()["stuck_rate"]
+        self.assertEqual((rate["asks"], rate["stuck"]), (1, 0))
 
     def test_zero_completions(self):
         self.assertIn("0 stuck / 0 done = n/a", digest.format_digest(self.data()))
