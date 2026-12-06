@@ -483,6 +483,129 @@ class FairnessTests(unittest.TestCase):
         self.assertEqual(plan(ctx, led), ["p1#2: would build on agy-claude"])
 
 
+class BackgroundScheduleTests(unittest.TestCase):
+    """#1955: background projects use only spare slots and quota."""
+
+    def setUp(self):
+        self.addCleanup(lambda: led.close() if (led := getattr(self, "led", None)) else None)
+
+    def mk(self, total=3, **fg):
+        projects = {"fg": proj(max_parallel=3), "bg": proj(background=True, max_parallel=3)}
+        ctx, led = mk_ctx(projects, total=total, max_runs=3)
+        self.led = led
+        return ctx, led
+
+    def hold_rules(self, ctx):
+        return [(h["project"], h["rule"], h.get("group")) for h in ctx.holds
+                if h["kind"] == "background_yield"]
+
+    def test_ordering_background_after_foreground_unless_boosted(self):
+        ctx, led = self.mk()
+        seed(led, **{"agy-claude": (10, 10)})
+        item(led, "bg", 1, priority=1)
+        item(led, "fg", 2, priority=3)
+        projects = list(config.enabled_projects(ctx.cfg))
+        st = {}
+        work = tick._candidates(ctx, projects)
+        with mock.patch.object(platforms, "available", return_value=True):
+            tick._order_candidates(ctx, work, tick._init_schedule_state(ctx, projects), projects)
+        self.assertEqual([c[0]["name"] for c in work], ["fg", "bg"])
+        led.start_priority_boost("bg", "1h")
+        with mock.patch.object(platforms, "available", return_value=True):
+            tick._order_candidates(ctx, work, tick._init_schedule_state(ctx, projects), projects)
+        self.assertEqual([c[0]["name"] for c in work], ["bg", "fg"])
+
+    def test_slot_reserve_gate(self):
+        ctx, led = self.mk(total=3)
+        seed(led, **{"agy-claude": (10, 10)})
+        item(led, "bg", 1)
+        self.assertEqual(plan(ctx, led), ["bg#1: would build on agy-claude"])
+        ctx, led = self.mk(total=2)
+        seed(led, **{"agy-claude": (10, 10)})
+        item(led, "bg", 1)
+        self.assertEqual(plan(ctx, led), [])
+        self.assertEqual(self.hold_rules(ctx), [("bg", "slot_reserve", None)])
+
+    def test_same_quota_group_yields_even_when_foreground_start_fails(self):
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                ctx, led = self.mk(total=4)
+                seed(led, **{p: (10, 10) for p in ("agy-claude", "agy-gemini")})
+                item(led, "fg", 1)
+                item(led, "bg", 2)
+                if fail:
+                    ctx.dry_run = False
+                    with mock.patch.object(tick, "start", return_value=False) as st:
+                        with mock.patch.object(platforms, "available", return_value=True):
+                            tick.schedule(ctx, list(config.enabled_projects(ctx.cfg)))
+                    self.assertEqual([c.args[1] for c in st.call_args_list], ["fg"])
+                    lines = []
+                else:
+                    lines = plan(ctx, led)
+                    self.assertEqual(lines, ["fg#1: would build on agy-claude"])
+                self.assertEqual(self.hold_rules(ctx), [("bg", "quota_group", "agy-claude")])
+
+    def test_background_gets_no_round_robin_turn(self):
+        ctx, led = self.mk(total=6)
+        ctx.cfg["scheduling"]["background_reserve_slots"] = 0
+        seed(led, **{p: (10, 10) for p in ("claude", "agy-claude", "agy-gemini")})
+        for n in (1, 2):
+            item(led, "fg", n, age_minutes=30 - n)
+        item(led, "bg", 3, age_minutes=100)
+        lines = plan(ctx, led)
+        # bg (oldest, so it would lead a shared round-robin) is attempted only
+        # after both foreground items: it yields to the group they filled.
+        self.assertEqual([l.split(":")[0] for l in lines], ["fg#1", "fg#2"])
+        self.assertEqual(self.hold_rules(ctx), [("bg", "quota_group", "agy-claude")])
+
+    def test_no_background_key_keeps_round_robin(self):
+        ctx, led = mk_ctx({"a": proj(max_parallel=3), "b": proj(max_parallel=3)},
+                          total=3, max_runs=3)
+        self.led = led
+        seed(led, **{p: (10, 10) for p in ("claude", "agy-claude", "agy-gemini")})
+        item(led, "a", 1, age_minutes=30)
+        item(led, "b", 7, age_minutes=25)
+        item(led, "a", 2, age_minutes=20)
+        self.assertEqual([l.split(":")[0] for l in plan(ctx, led)], ["a#1", "b#7", "a#2"])
+        self.assertEqual(self.hold_rules(ctx), [])
+
+    def margin_ctx(self, weekly):
+        ctx, led = mk_ctx({"bg": proj(background=True)}, total=3, max_runs=3)
+        self.led = led
+        ctx.cfg["routing"]["build"] = ["claude"]
+        ctx.cfg["platforms"]["claude"]["soft"] = {"5h": 70, "weekly": 70}
+        ctx.cfg["platforms"]["claude"]["hard"] = {"5h": 90, "weekly": 90}
+        seed(led, claude=(10, weekly))
+        item(led, "bg", 1)
+        return ctx, led
+
+    def test_quota_margin_boundary(self):
+        ctx, led = self.margin_ctx(49)
+        self.assertEqual(plan(ctx, led), ["bg#1: would build on claude"])
+        ctx, led = self.margin_ctx(50)
+        self.assertEqual(plan(ctx, led), [])
+        self.assertEqual(self.hold_rules(ctx), [("bg", "quota_margin", None)])
+
+    def test_burst_soft_line_skips_margin(self):
+        ctx, led = self.margin_ctx(50)
+        st = {"burst_lines": {"5h": (70, 90), "weekly": (70, 90)}}
+        self.assertTrue(tick._background_margin_ok(ctx, "claude", st))
+        st["burst_lines"] = None
+        self.assertFalse(tick._background_margin_ok(ctx, "claude", st))
+
+    def test_free_route_has_no_margin_gate_but_router_gates_apply(self):
+        ctx, led = mk_ctx({"bg": proj(background=True)}, total=3, max_runs=3)
+        self.led = led
+        ctx.cfg["routing"]["build"] = ["agy-claude"]
+        item(led, "bg", 1)
+        seed(led, **{"agy-claude": (84, 84)})
+        self.assertEqual(plan(ctx, led), ["bg#1: would build on agy-claude"])
+        led.record_usage("agy-claude", "5h", 95, iso(NOW + timedelta(hours=6)))
+        ctx.lines.clear()
+        self.assertEqual(plan(ctx, led), [])
+        self.assertEqual(self.hold_rules(ctx), [])
+
+
 class SchedulerPriorityBoostExpiryTests(unittest.TestCase):
     def test_tick_expires_boost_with_no_candidates_and_ignores_corruption(self):
         ctx, led = mk_ctx({})

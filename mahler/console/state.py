@@ -1293,6 +1293,9 @@ def _projects(cfg, led, now):
                                 if i["ref"]]
             row["repo"] = (config.project_policy(cfg, r["project"]).get("repo")
                            if r.get("managed") and r.get("project") else None)
+            row["background"] = bool(
+                r.get("managed") and r.get("project") in enabled
+                and config.project_policy(cfg, r["project"]).get("background") is True)
             row["owner_state"] = (owner.get(r.get("key")) or {}).get("state") or ""
             row["pending_state"] = queued.get(r.get("key"))
             if row["owner_state"] != "archived" and row.get("phase") in counts:
@@ -2097,6 +2100,14 @@ def _hold_reasons(cfg, holds, pending, hot, now, led=None):
                 settling.setdefault(minutes, []).append(until)
         elif kind == "deps":
             deps.append(h)
+        elif kind == "background_yield":
+            ref = _ref(project, h.get("number"))
+            rule = h.get("rule")
+            why = {"slot_reserve": f"it must leave {h.get('reserve')} run slot(s) free",
+                   "quota_group": f"foreground work is using the {h.get('group')} quota",
+                   "quota_margin": "its quota is too close to the soft line"}.get(
+                       rule, "other projects have first claim on capacity")
+            out.append({"text": f"{ref} waits as a background project — {why}."})
         elif kind in ("area", "files"):
             overlap = f"area:{h['area']}" if kind == "area" else ", ".join(h["files"])
             ref = _ref(project, h.get("number"))
@@ -2892,6 +2903,7 @@ def _project_overview_state(cfg, led, project, s, now):
             "mahler_total": cfg["concurrency"]["total"],
         },
         "project_paused": project_paused,
+        "background": pol.get("background") is True,
         "kpis": {
             "open": open_count,
             "open_delta_7d": delta_7d,

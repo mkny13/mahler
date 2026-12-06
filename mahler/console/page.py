@@ -495,7 +495,7 @@ def _project_desktop_head(s, view):
                f'<span class="meta wide">{e(_wide_text(ov))}</span>')
     return (f'<div class="dhead"><span class="dtitle">{e(project)}</span>'
             f'<span class="chip {ov.get("status_tone", "")}">{e(ov.get("status_label", ""))}</span>'
-            f'{ver_chip}{repo_link}<span style="flex:1"></span>'
+            f'{_bg_badge(ov.get("background"))}{ver_chip}{repo_link}<span style="flex:1"></span>'
             f'{threads}{_project_pause_button(ov)}{_pause_button(s)}'
             f'<button class="btn btn-pri" data-open-capture>+ Add issue</button>'
             f'{_stale_note()}</div>')
@@ -672,6 +672,7 @@ def _phone_overview(s):
                   if kpis.get("open_delta_text") else "")
     open_block = (
         f'<div class="ph-open"><span class="n">{kpis.get("open", 0)} open</span> {delta_span}'
+        f'{_bg_badge(ov.get("background"))}'
         f'<div class="meta" style="margin-top:2px">'
         f'<span class="t-acc">{kpis.get("active", 0)} active</span> · '
         f'{kpis.get("queued", 0)} queued · '
@@ -1305,7 +1306,7 @@ def _proj_cards(a):
         step = r["next_step"]
         cards.append(
             f'<article class="pcard" data-card-key="{e(r["key"])}" data-card-phase="{e(r["phase"])}">'
-            f'<div class="l1">{_proj_dot(r)}<span class="nm">{e(r["name"])}</span>{_proj_chip(r)}</div>'
+            f'<div class="l1">{_proj_dot(r)}<span class="nm">{e(r["name"])}</span>{_bg_badge(r.get("background"))}{_proj_chip(r)}</div>'
             f'<ol class="ladder">{ladder}</ol>'
             f'<p class="pdesc t-mut">{e(r["desc"])}</p>'
             f'<div class="l2 mono t-mut">Last touched {e(r["last_touched_txt"])}</div>'
@@ -1317,6 +1318,11 @@ def _proj_cards(a):
 
 def _proj_empty(a):
     return f'<div class="t-mut proj-empty">{e(a["message"])}</div>'
+
+
+def _bg_badge(on):
+    return (' <span class="pchip mono bg-badge" title="Runs only on spare slots and quota">'
+            'background</span>' if on else "")
 
 
 def _proj_dot(r):
@@ -1340,7 +1346,7 @@ def _proj_board(a):
                     else f'not in Mahler · {e(r["sessions"])} sessions')
             cards.append(
                 f'<button class="pcard" data-open-project="{e(r["key"])}">'
-                f'<span class="l1">{_proj_dot(r)}<span class="nm">{e(r["name"])}</span></span>'
+                f'<span class="l1">{_proj_dot(r)}<span class="nm">{e(r["name"])}</span>{_bg_badge(r.get("background"))}</span>'
                 f'<span class="pcdesc t-mut">{e(r["desc"])}</span>'
                 f'<span class="l2 mono t-mut">{meta}</span></button>')
         cols.append(f'<div class="pcol{" early" if early else ""}" data-col="{k}">'
@@ -1356,7 +1362,7 @@ def _d_projects(s):
     sort_btn = lambda k, label: f'<button class="proj-sort" data-proj-sort="{k}">{label}</button>'
     rows = []
     for r in a["rows"]:
-        work = ' <span class="worktag mono">work</span>' if r["work"] else ""
+        work = (' <span class="worktag mono">work</span>' if r["work"] else "") + _bg_badge(r.get("background"))
         rows.append(
             f'<tr class="prow" {_proj_attrs(r)} data-open-project="{e(r["key"])}">'
             f'<td class="pname">{_proj_dot(r)}<button class="nm" data-open-project="{e(r["key"])}">'
@@ -1388,7 +1394,7 @@ def _p_projects(s):
         rows.append(
             f'<button class="pproj" {_proj_attrs(r)} data-open-project="{e(r["key"])}">'
             f'<span class="l1">{_proj_dot(r)}<span class="nm">{e(r["name"])}</span>'
-            f'{_proj_chip(r)}</span>'
+            f'{_bg_badge(r.get("background"))}{_proj_chip(r)}</span>'
             f'<span class="l2 mono t-mut">{meta}{e(r["last_touched_txt"])}</span>'
             f'<span class="l2 t-mut">{e(r["desc"])}</span></button>')
     return (f'<div class="psect projects" data-projects data-mode="list" style="gap:10px"><span class="lbl">'

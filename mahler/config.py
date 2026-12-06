@@ -225,6 +225,7 @@ DEFAULTS = {
         "size_target": None,           # "" (no preference) or "s" (decompose to small PRs); default depends on accounts
         "maintenance": DEFAULT_MAINTENANCE,
         "require_scoped_identity": False,
+        "background": False,           # run only on spare slots and quota (#1955)
     },
     # `total` is the hard overall ceiling (blast radius). `by_tier` (optional,
     # mahler#200) layers a finer cap under it, keyed by the same `tier` field
@@ -238,7 +239,9 @@ DEFAULTS = {
     #   total = 4
     #   by_tier = { 1 = 3, 2 = 2 }   # tiers 3 and 4 stay unrestricted (still <= total)
     "concurrency": {"total": 2},
-    "scheduling": {"priority_projects": ["mahler"]},
+    "scheduling": {"priority_projects": ["mahler"],
+                   "background_reserve_slots": 2,
+                   "background_quota_margin": 20},
     "ntfy": {"server": "https://ntfy.sh", "topic": "", "topic_high": ""},
     # the operator console (`mahler serve`, DESIGN D10, D27)
     "serve": {"host": "127.0.0.1", "port": 8787, "public_url": "",
@@ -893,6 +896,7 @@ def load(path=None):
     cfg = resolve_platforms(_merge(DEFAULTS, user))
     trello_policy(cfg)
     validate_review_stall_hours(cfg)
+    validate_background(cfg)
     validate_accounts(cfg)
     validate_post_merge(cfg)
     validate_github_app(cfg)
@@ -914,6 +918,23 @@ def validate_review_stall_hours(cfg):
         if (isinstance(value, bool) or not isinstance(value, (int, float))
                 or not math.isfinite(value) or value <= 0):
             raise ValueError(f"{scope}: review_stall_hours must be finite and strictly positive")
+
+
+def validate_background(cfg):
+    """Validate per-project `background` and the [scheduling] background knobs."""
+    for scope, value in [("defaults", cfg.get("defaults", {}).get("background", False))] + [
+            (f"project {name!r}", project_policy(cfg, name).get("background", False))
+            for name in cfg.get("projects", {})]:
+        if type(value) is not bool:
+            raise ValueError(f"{scope}: background must be a boolean")
+    sched = cfg.get("scheduling", {})
+    reserve = sched.get("background_reserve_slots", 2)
+    if type(reserve) is not int or reserve < 0:
+        raise ValueError("scheduling.background_reserve_slots must be a non-negative integer")
+    margin = sched.get("background_quota_margin", 20)
+    if (isinstance(margin, bool) or not isinstance(margin, (int, float))
+            or not math.isfinite(margin) or not 0 <= margin <= 100):
+        raise ValueError("scheduling.background_quota_margin must be a number from 0 to 100")
 
 
 ATLAS_PHASES = ("idea", "prototype", "onboarded", "building", "steady")

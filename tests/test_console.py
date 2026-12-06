@@ -3632,6 +3632,29 @@ class ProjectOverviewPageTests(unittest.TestCase):
         self.assertNotIn("Mahler item should not leak", html)
         self.assertNotIn("mahler#999", html)
 
+    def test_background_badge_on_overviews_follows_effective_policy(self):
+        for tab in ("desktop", "phone"):
+            kw = {"view": "overview"} if tab == "desktop" else {"tab": "overview"}
+            plain = page.app(state.build(self.cfg, self.led, project_scope="groundwork"), tab, **kw)
+            self.assertNotIn("bg-badge", plain)
+        self.cfg["projects"]["groundwork"]["background"] = True
+        for tab in ("desktop", "phone"):
+            kw = {"view": "overview"} if tab == "desktop" else {"tab": "overview"}
+            html = page.app(state.build(self.cfg, self.led, project_scope="groundwork"), tab, **kw)
+            self.assertIn(">background</span>", html)
+        other = page.app(state.build(self.cfg, self.led, project_scope="mahler"), "desktop",
+                         view="overview")
+        self.assertNotIn("bg-badge", other)
+
+    def test_background_yield_hold_reason_is_plain_capacity_text(self):
+        pending = {"mahler": [{"number": 5, "state": "ready"}]}
+        holds = [{"kind": "background_yield", "project": "mahler", "number": 5,
+                  "rule": "quota_group", "group": "claude"}]
+        reasons = state._hold_reasons(self.cfg, holds, pending, [], self.led.now(), self.led)
+        self.assertEqual(len(reasons), 1)
+        self.assertIn("background", reasons[0]["text"])
+        self.assertIn("claude quota", reasons[0]["text"])
+
     def test_phone_overview_condensed_tab(self):
         scoped = state.build(self.cfg, self.led, project_scope="groundwork")
         html = page.app(scoped, "phone", tab="overview")
@@ -4072,6 +4095,18 @@ class ProjectsPageTests(unittest.TestCase):
         self.assertIn("Open thing", managed)
         self.assertIn("last ~30 days", managed)
         self.assertIn('href="https://github.com/mkny13/mahler"', managed)
+
+    def test_background_badge_only_for_managed_background_project(self):
+        self.assertNotIn("bg-badge", page.app(self.s, "desktop", view="projects"))
+        self.assertNotIn("bg-badge", page.app(self.s, "phone", tab="browse"))
+        self.cfg["projects"]["mahler"]["background"] = True
+        s = state.build(self.cfg, self.led)
+        desktop = page.app(s, "desktop", view="projects")
+        # 3 managed list rows + 3 managed board cards + 1 incubator card; unmanaged never
+        self.assertEqual(desktop.count(">background</span>"), 3 + 3 + 1)
+        self.assertEqual(page.app(s, "phone", tab="browse").count(">background</span>"), 3 + 1)
+        for row in s["projects_atlas"]["rows"]:
+            self.assertEqual(row["background"], bool(row["managed"]))
 
     def test_incubator_state_order_and_next_steps(self):
         inc = self.s["projects_atlas"]["incubator"]
