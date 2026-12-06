@@ -38,6 +38,25 @@ class TestHooks(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
         
+    def test_no_cwd_relative_hook_commands(self):
+        """mahler#1978: a `cd` must not break hooks, so none may use a bare .claude/ path."""
+        class Args:
+            project = "testproj"
+        cli.cmd_hooks(Args(), self.cfg, self.led)
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for path in (os.path.join(self.repo_dir, ".claude", "settings.json"),
+                     os.path.join(root, ".claude", "settings.json")):
+            with open(path) as f:
+                d = json.load(f)
+            found = 0
+            for entries in d["hooks"].values():
+                for grp in entries:
+                    for h in grp.get("hooks", []):
+                        found += 1
+                        self.assertIn('"$CLAUDE_PROJECT_DIR"/.claude/hooks/', h["command"], path)
+                        self.assertNotRegex(h["command"], r'(^|\s)\.claude/')
+            self.assertGreater(found, 0)
+
     def test_hooks_command(self):
         class Args:
             project = "testproj"
@@ -62,14 +81,14 @@ class TestHooks(unittest.TestCase):
             return [h["command"] for grp in entries for h in grp.get("hooks", [])
                     if h.get("type") == "command"]
         self.assertEqual(cmds(d["hooks"]["SessionStart"]),
-                         ["python3 .claude/hooks/session_start.py"])
+                         ['python3 "$CLAUDE_PROJECT_DIR"/.claude/hooks/session_start.py'])
         pt = d["hooks"]["PreToolUse"]
         self.assertEqual([grp.get("matcher") for grp in pt], ["Edit|Write|Bash"])
-        self.assertEqual(cmds(pt), ["python3 .claude/hooks/pre_tool_use.py"])
+        self.assertEqual(cmds(pt), ['python3 "$CLAUDE_PROJECT_DIR"/.claude/hooks/pre_tool_use.py'])
         self.assertEqual(cmds(d["hooks"]["PostToolUse"]),
-                         ["python3 .claude/hooks/heartbeat.py"])
+                         ['python3 "$CLAUDE_PROJECT_DIR"/.claude/hooks/heartbeat.py'])
         self.assertEqual(cmds(d["hooks"]["UserPromptSubmit"]),
-                         ["python3 .claude/hooks/heartbeat.py"])
+                         ['python3 "$CLAUDE_PROJECT_DIR"/.claude/hooks/heartbeat.py'])
         
         # The yield check must honor MAHLER_RUNS_DIR so tests can keep
         # their hands off the real ~/.mahler state (mahler#93).
