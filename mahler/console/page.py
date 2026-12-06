@@ -2350,17 +2350,32 @@ def _release_preview_overlays(s):
 
 def _model_rows(s):
     data = s["models"]
-    groups = []
+    scored_groups = []
+    no_scored_rows = []
     for group in data["groups"]:
-        rows = "".join(
-            f'<tr><td class="t-{e(r["tone"])}">{e(r["text"])}'
-            f'<details><summary>{e(r["details_label"])}</summary>'
-            + "".join(f'<p>{e(detail)}</p>' for detail in r["details"])
-            + '</details></td></tr>' for r in group["rows"])
-        groups.append(f'<table><caption>{e(group["title"])}</caption><tbody>{rows}</tbody></table>')
-    return f'<p class="t-mut">{e(data["note"])}</p>' + (
-        "".join(groups) or f'<p>{e(data["empty"])}</p>')
+        rows = ""
+        for r in group["rows"]:
+            # Check if this row has n > 0 (scored) or n == 0 (no scored runs)
+            # We need to determine this from the row text or data
+            # For now, check if the row text contains "No scored runs" indicator
+            # Actually, we'll separate at a higher level - the groups already
+            # have rows from the models function which separated n > 0 and n == 0
+            rows += f'<tr><td class="t-{e(r["tone"])}">{e(r["text"])}'
+            rows += f'<details><summary>{e(r["details_label"])}</summary>'
+            rows += "".join(f'<p>{e(detail)}</p>' for detail in r["details"])
+            rows += '</details></td></tr>'
+        scored_groups.append(f'<table><caption>{e(group["title"])}</caption><tbody>{rows}</tbody></table>')
 
+    # Collect n == 0 rows from no_scored into a single disclosure
+    no_scored_html = ""
+    if data.get("no_scored"):
+        details_items = ""
+        for r in data["no_scored"]:
+            details_items += f'<p>{e(r["text"])}</p>'
+        no_scored_html = f'<details><summary>No scored runs</summary>{details_items}</details>'
+
+    return f'<p class="t-mut">{e(data["note"])}</p>' + (
+        "".join(scored_groups) or f'<p>{e(data["empty"])}</p>') + no_scored_html
 
 def _d_models(s):
     return f'<section class="view view-models">{_model_rows(s)}</section>'

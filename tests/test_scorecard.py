@@ -21,7 +21,7 @@ class AttemptTests(unittest.TestCase):
         args = dict(project=project, number=number, role=role, platform='slot',
                     model='model', effort='medium', size='s', epoch=1,
                     status='ended', outcome=outcome, exit_code=0,
-                    ended_at=iso(self.now))
+                    ended_at=iso(self.now), pid=123)
         args.update(cols)
         return self.led.create_run(**args)
 
@@ -538,7 +538,7 @@ class TableTests(unittest.TestCase):
                         outcome='DONE' if i < successes else 'no status line',
                         exit_code=0, cost_usd=.04, tokens_in=100,
                         tokens_cached=20, tokens_out=30, tokens_reasoning=10,
-                        actual_mins=6)
+                        actual_mins=6, pid=123)
             args.update(cols)
             self.led.create_run(**args)
 
