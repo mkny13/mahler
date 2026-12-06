@@ -28,6 +28,8 @@ _PLAN_DEPENDENCY = re.compile(
     r"\b(?:closed?|clos(?:es|ing)|merged?|merg(?:es|ing)|land(?:ed|s|ing)?)\b", re.I)
 _PLAN_ACTION = re.compile(r"\b(?:read|fetch|get|retrieve|inspect|access|use|load|open)\b", re.I)
 _PLAN_NEGATED = re.compile(r"\b(?:do not|don't|never|must not|cannot|can't|avoid)\b", re.I)
+_PLAN_MOCKED = re.compile(r"\b(?:mock(?:s|ed|ing)?|stub(?:s|bed|bing)?|fak(?:e|es|ed|ing))\b", re.I)
+POLICY_NOTE_PREFIX = "Rewrite the plan within run policy"
 
 
 def plan_blockers(body):
@@ -53,7 +55,8 @@ def plan_blockers(body):
         if section == "plan" and not re.search(
                 r"\b(?:check|detect|identify|reject|prevent|test)\b.*\bplans?\b", line, re.I):
             for clause in re.split(r";|\bbut\b|\binstead\b", line, flags=re.I):
-                if _PLAN_NEGATED.search(clause) or not _PLAN_ACTION.search(clause):
+                if (_PLAN_NEGATED.search(clause) or _PLAN_MOCKED.search(clause)
+                        or not _PLAN_ACTION.search(clause)):
                     continue
                 comments = (re.search(r"\bcomments?\b", clause, re.I)
                             and re.search(r"\bissues?\b", clause, re.I))
@@ -105,8 +108,10 @@ def prepare_plan(ctx, project, number, body, open_nums=None):
         ctx.led.set_kv(f"plan-comment:{project}#{number}", None)
     notes = []
     if findings["policy"]:
-        notes.append("Rewrite the plan within run policy: do not fetch raw issue comments "
-                     "or use ambient credentials. Supply admitted evidence instead.")
+        notes.append(POLICY_NOTE_PREFIX + ": do not fetch raw issue comments "
+                     "or use ambient credentials. Supply admitted evidence instead. "
+                     "Offending plan line(s): "
+                     + " | ".join(f'"{line}"' for line in findings["policy"]))
     if unresolved:
         notes.append("Rewrite the plan or declare valid dependencies for: " + ", ".join(unresolved))
     return body, depends_of(body), " ".join(notes)

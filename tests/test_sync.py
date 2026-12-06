@@ -12,6 +12,21 @@ from mahler.ledger import Ledger, iso
 
 
 class PlanBlockerTests(unittest.TestCase):
+    def test_mocked_credential_clauses_allowed(self):
+        for line in ("Keep external API/keychain calls mocked and use temporary ledgers.",
+                     "Use a stub keychain.", "Use a fake token in tests.",
+                     "Use mock credentials."):
+            self.assertEqual(sync.plan_blockers("## Plan\n- " + line + "\n")["policy"], [], line)
+        self.assertEqual(len(sync.plan_blockers("## Plan\n- Use the keychain token.\n")["policy"]), 1)
+
+    def test_prepare_plan_quotes_offending_line(self):
+        ctx = mock.MagicMock()
+        ctx.cfg = {"projects": {}}
+        ctx.led.items.return_value = []
+        ctx.led.get_kv.return_value = None
+        _, _, note = sync.prepare_plan(ctx, "x", 1, "## Plan\n- Use the keychain token.\n")
+        self.assertIn("- Use the keychain token.", note)
+
     def test_findings_and_clean_plan(self):
         body = ("## Plan\n- Implement the change.\n## Done when\n"
                 "- [ ] #233 closed with merged PR\n- [ ] #239 closed with merged PR\n"
