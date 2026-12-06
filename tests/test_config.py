@@ -1199,3 +1199,32 @@ class TrelloConfigTests(unittest.TestCase):
                 config.trello_policy({"trello": bad})
             self.assertNotIn('synthetic-key', str(caught.exception))
             self.assertNotIn('synthetic-token', str(caught.exception))
+
+
+    def test_board_url_form(self):
+        url = "https://trello.com/b/8duQzPiI/builds"
+        base = {"board": url, "key": "synthetic-key", "token": "synthetic-token"}
+        self.assertEqual(config.trello_policy({"trello": base}), base)
+        self.assertEqual(config.trello_policy({"trello": {**base, "board": url.rsplit("/", 1)[0]}})["key"],
+                         "synthetic-key")
+        from tests.test_trello import settings
+        with_lists = {**base, "lists": settings()["lists"]}
+        self.assertEqual(config.trello_policy({"trello": with_lists}), with_lists)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'config.toml'
+            path.write_text(f'[trello]\nboard="{url}"\nkey="synthetic-key"\ntoken="synthetic-token"\n')
+            self.assertEqual(config.load(path)["trello"], base)
+
+    def test_board_url_rejections_do_not_leak(self):
+        base = {"key": "synthetic-key", "token": "synthetic-token"}
+        bads = [{**base, "board": b} for b in (
+            "", 42, "http://trello.com/b/abc", "https://evil.example/b/abc",
+            "https://trello.com/b/", "https://trello.com/c/abc",
+            "https://trello.com/b/abc?x=synthetic-key", "https://trello.com.evil/b/abc")]
+        bads.append({**base, "board": "https://trello.com/b/abc", "board_id": "board1"})
+        bads.append({"board": "https://trello.com/b/abc", "key": "synthetic-key"})
+        for bad in bads:
+            with self.subTest(bad=bad.get("board")), self.assertRaises(ValueError) as caught:
+                config.trello_policy({"trello": bad})
+            self.assertNotIn('synthetic-key', str(caught.exception))
+            self.assertNotIn('synthetic-token', str(caught.exception))

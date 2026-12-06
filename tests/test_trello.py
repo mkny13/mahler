@@ -190,3 +190,57 @@ class TrelloHTTPTests(unittest.TestCase):
             server.shutdown()
             thread.join()
             server.server_close()
+
+
+class BoardUrlTests(unittest.TestCase):
+    NAMES = ("In flight", "Stuck", "Your move", "Done")
+
+    def setUp(self):
+        registry = patch.object(redact, "_REGISTERED", set())
+        registry.start()
+        self.addCleanup(registry.stop)
+        self.open = Mock()
+        self.client = trello.Client(
+            {"board": "https://trello.com/b/8duQzPiI/builds", "key": "synthetic-key",
+             "token": "synthetic-token"}, opener=self.open)
+
+    def queue(self, *payloads):
+        self.open.open.side_effect = [io.BytesIO(json.dumps(x).encode()) for x in payloads]
+
+    def lists(self, **over):
+        items = [{"id": "l" + str(i), "name": n, "closed": False}
+                 for i, n in enumerate(self.NAMES)]
+        return items + [{"id": "old", "name": "Done", "closed": True}] + over.get("extra", [])
+
+    def test_resolve_by_name(self):
+        self.queue({"id": "fullboardid"}, self.lists())
+        self.assertEqual(self.client.resolve(), {"board_id": "fullboardid", "lists": {
+            "In flight": "l0", "Stuck": "l1", "Your move": "l2", "Done": "l3"}})
+        urls = [c.args[0].full_url for c in self.open.open.call_args_list]
+        self.assertTrue(urls[0].endswith("/boards/8duQzPiI"))
+        self.assertIn("/boards/fullboardid/lists", urls[1])
+
+    def test_lazy_resolution_once(self):
+        self.queue({"id": "fullboardid"}, self.lists(), {"id": "c1", "idBoard": "fullboardid"},
+                   {"id": "c1"}, {"id": "c1", "idBoard": "fullboardid"}, {"id": "c1"})
+        self.client.move_card("c1", "Done")
+        self.assertEqual(self.open.open.call_count, 4)
+        self.assertEqual(parse_qs(self.open.open.call_args.args[0].data.decode()),
+                         {"idList": ["l3"]})
+        self.assertEqual(self.client.lists["Stuck"], "l1")
+        self.assertEqual(self.open.open.call_count, 4)
+
+    def test_lazy_lists_property(self):
+        self.queue({"id": "fullboardid"}, self.lists())
+        self.assertEqual(self.client.lists["Your move"], "l2")
+
+    def test_missing_closed_or_duplicate_lists_refused(self):
+        items = self.lists()
+        cases = {"missing": [i for i in items if i["name"] != "Stuck"],
+                 "closed": [{**i, "closed": True} if i["name"] == "Stuck" else i for i in items],
+                 "duplicate": self.lists(extra=[{"id": "dup", "name": "Stuck", "closed": False}])}
+        for label, found in cases.items():
+            with self.subTest(label):
+                self.queue({"id": "fullboardid"}, found)
+                with self.assertRaises(trello.TrelloError):
+                    self.client.resolve()
