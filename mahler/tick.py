@@ -412,6 +412,11 @@ def _candidates(ctx, projects):
                                  f"{name}: queue held behind parked CI blocker #{parked}",
                                  "Held items: " + ", ".join(held), name, parked)
                 continue
+            kids = led.open_children(name, it["number"])
+            if kids:
+                ctx.hold("open_children", project=name, number=it["number"], on=kids)
+                _observe(ctx, p, "build", it, "open_children")
+                continue
             sorted_at = parse(it["sorted_at"])
             if sorted_at and led.now() - sorted_at < timedelta(minutes=p["settle_minutes"]):
                 ctx.hold("settling", project=name, number=it["number"],

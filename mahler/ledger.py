@@ -1649,6 +1649,12 @@ class Ledger:
             args.extend(states)
         return self.q(sql + " ORDER BY priority, number", args)
 
+    def open_children(self, project, number):
+        """Numbers of unfinished sub-issues (parent == number, not shipped/done)."""
+        return [r["number"] for r in self.q(
+            "SELECT number FROM items WHERE project=? AND parent=? "
+            "AND state NOT IN ('shipped','done') ORDER BY number", (project, number))]
+
     def upsert_item(self, project, number, **fields):
         if "state" in fields and fields["state"] not in STATES:
             raise ValueError(f"invalid item state: {fields['state']}")
