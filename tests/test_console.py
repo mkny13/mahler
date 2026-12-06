@@ -4104,7 +4104,7 @@ class ProjectsPageTests(unittest.TestCase):
         desktop = page.app(s, "desktop", view="projects")
         # 3 managed list rows + 3 managed board cards + 1 incubator card; unmanaged never
         self.assertEqual(desktop.count(">background</span>"), 3 + 3 + 1)
-        self.assertEqual(page.app(s, "phone", tab="browse").count(">background</span>"), 3)
+        self.assertEqual(page.app(s, "phone", tab="browse").count(">background</span>"), 3 + 1)
         for row in s["projects_atlas"]["rows"]:
             self.assertEqual(row["background"], bool(row["managed"]))
 
