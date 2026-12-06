@@ -34,6 +34,25 @@ class CIHoldTests(unittest.TestCase):
             self.assertIn({"kind": "ci_blocker", "project": "x", "number": 1, "on": [292]}, ctx.holds)
 
 
+class OpenChildrenTests(unittest.TestCase):
+    def test_ready_parent_with_open_children_is_not_built(self):
+        cfg = copy.deepcopy(config.DEFAULTS)
+        cfg["projects"]["x"] = {"repo": "x/y", "path": "/unused"}
+        with closing(Ledger(":memory:")) as led:
+            ctx = scheduler.Ctx(cfg, led, dry_run=False)
+            led.upsert_item("x", 1, state="ready")
+            led.upsert_item("x", 2, state="ready", parent=1)
+            led.upsert_item("x", 3, state="shipped", parent=1)
+            nums = [it["number"] for _, _, it in tick._candidates(ctx, [ctx.policy("x")])]
+            self.assertEqual(nums, [2])
+            self.assertIn({"kind": "open_children", "project": "x", "number": 1, "on": [2]}, ctx.holds)
+            led.set_state("x", 2, "done")
+            ctx.holds.clear()
+            nums = [it["number"] for _, _, it in tick._candidates(ctx, [ctx.policy("x")])]
+            self.assertEqual(nums, [1])
+            self.assertFalse([h for h in ctx.holds if h["kind"] == "open_children"])
+
+
 class PassBudgetTests(unittest.TestCase):
     def test_stalled_pass_yields_and_reaps_exited_run(self):
         import time

@@ -690,6 +690,11 @@ def _sorted_ready(e):
         e.led.set_kv(key, json.dumps(record))
         e.set_state("ready", "re-sorted after repeated build blocker", sorted_at=iso(e.led.now()),
                     attempts=0, esc_tier=0, esc_fails=0)
+    elif (e.led.open_children(e.project, e.number)
+          and not re.search(r"<!-- mahler:parent-verify(?:-followup)?:\d+:",
+                            (e.led.item(e.project, e.number)["issue_body"] or ""))):
+        # A goal with unfinished sub-issues is never built (mahler#1970).
+        e.set_state("parent", "has open sub-issues", sorted_at=None)
     else:
         e.set_state("ready", "sorted", sorted_at=iso(e.led.now()))
     return True
