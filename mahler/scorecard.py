@@ -42,6 +42,23 @@ def _exclusion(run):
     return None
 
 
+def _never_started(run, run_start_ids):
+    """Classify a run as 'launch failed' if it never started (pid is None, no run_start event)."""
+    if run['pid'] is not None:
+        return False
+    # Check if there's a run_start event for this run's id
+    key = run['project'], run['number']
+    run_id = run['id']
+    # run_start_ids stores sets of run ids that had a run_start event per (project, number)
+    if key in run_start_ids and run_id in run_start_ids[key]:
+        return False
+    # Also check outcome - if outcome is not '' or 'no status line', it may have started
+    outcome = run['outcome'] or ''
+    if outcome not in ('', 'no status line'):
+        return False
+    return True
+
+
 DEFECT_WINDOW = timedelta(days=14)
 
 
@@ -108,10 +125,50 @@ def attempts(led, since, until=None):
             children[item['project'], item['parent']].append(key)
         if 'type:bug' in _json(item['labels'], []):
             bugs[item['project']].append(item)
+    run_start_ids = {}
     for row in led.q('SELECT * FROM events ORDER BY at, id'):
         event = dict(row)
         event['detail'] = _json(event['detail'], {})
         events[event['project'], event['number']].append(event)
+        # Track run_start events per (project, number) for never-started detection
+        if event['kind'] == 'run_start':
+            run_start_ids.setdefault((event['project'], event['number']), set()).add(event.get('run_id', event['id']))
+    # Pre-process: identify consecutive inbox -> inbox bounces for sort/plan READY runs
+    bounced_run_ids = set()
+    for key, item_runs in by_item.items():
+        # Sort runs by started_at chronologically
+        sorted_runs = sorted(item_runs, key=lambda r: _time(r.get('started_at')) or datetime.min.replace(tzinfo=timezone.utc))
+        # Filter to sort/plan READY runs
+        ready_runs = [r for r in sorted_runs if r['role'] in {'sort', 'plan'} and r['outcome'] == 'READY']
+        # Check consecutive pairs for inbox -> inbox bounces
+        for i in range(len(ready_runs) - 1):
+            run_a = ready_runs[i]
+            run_b = ready_runs[i + 1]
+            # Check if there's a state event showing inbox between run_a and run_b
+            time_a = _time(run_a.get('ended_at') or run_a.get('started_at'))
+            time_b = _time(run_b.get('started_at'))
+            if time_a is None or time_b is None:
+                continue
+            # Look for state events between time_a and time_b
+            has_inbox_bounce = False
+            for e in events.get(key, []):
+                e_time = _time(e.get('at'))
+                if e_time is None:
+                    continue
+                if time_a < e_time < time_b:
+                    detail = e.get('detail', {})
+                    if isinstance(detail, dict):
+                        state = detail.get('state', '')
+                    else:
+                        state = detail if isinstance(detail, str) else ''
+                    if state == 'inbox':
+                        has_inbox_bounce = True
+                        break
+            if has_inbox_bounce:
+                # Mark run_b and all subsequent consecutive bounces as bounced
+                # (only the first run in a streak is scored normally)
+                bounced_run_ids.add(run_b['id'])
+                # Continue checking - more runs may be part of the same streak
     # Older console reverts predate revert_requested; completed outbox rows
     # retain their item and completion time. Merely queued/cancelled actions do
     # not establish a defect.
@@ -220,8 +277,13 @@ def attempts(led, since, until=None):
         excluded = _exclusion(run)
         if excluded:
             return 'excluded', excluded
-        if run['status'] != 'ended':
-            return 'pending', 'build running'
+        # Check for never-started runs (pid is None, no run_start event)
+        if _never_started(run, run_start_ids):
+            return 'excluded', 'launch failed'
+        # Check for consecutive inbox -> inbox bounces on sort/plan READY runs
+        if run['role'] in {'sort', 'plan'} and run['outcome'] == 'READY':
+            if run['id'] in bounced_run_ids:
+                return 'excluded', 'repeated rejection'
         if run['exit_code'] not in (None, 0):
             return 'failure', 'nonzero exit'
         outcome = run['outcome'] or ''
@@ -318,13 +380,16 @@ def table(led, cfg, project=None, since=None):
                                         for k in ("in", "cached", "out", "reasoning"))]
         mins = [a["actual_mins"] for a in sample if a["actual_mins"] is not None]
         bar = measure["bars"].get(row["role"], measure["bars"]["build"])
+        # Compute distinct items count for this row
+        items = len({(a["project"], a["number"]) for a in sample}) if sample else 0
         row.update(n=n, successes=successes, rate=rate, lower=lower,
                    avg_tokens=sum(totals)/len(totals) if totals else None,
                    avg_cost=avg_cost,
                    cost_per_success=(avg_cost/rate if rate else math.inf)
                    if avg_cost is not None else None,
                    avg_mins=sum(mins)/len(mins) if mins else None,
-                   status="unproven" if n < measure["min_attempts"] else
+                   items=items,
+                   status="unproven" if n < measure["min_attempts"] or items < measure["min_attempts"] else
                           "good" if lower >= bar else "below",
                    priced=all(a["cost_usd"] is not None for a in raw),
                    attempts=raw, dominated=False)
@@ -354,14 +419,18 @@ def summary(row):
     cps = row["cost_per_success"]
     success = ("cost per success unknown" if cps is None else
                "no successes yet" if math.isinf(cps) else f'${cps:.2f} per success')
-    mins = "time unknown" if row["avg_mins"] is None else f'{row["avg_mins"]:.0f} min'
-    tokens = "tokens unknown" if row["avg_tokens"] is None else f'{row["avg_tokens"]:,.0f} tokens'
-    flags = row["status"] + (" · dominated" if row["dominated"] else "")
-    if not row["priced"]:
+    mins = "time unknown" if row.get("avg_mins") is None else f'{row.get("avg_mins", 0):.0f} min'
+    tokens = "tokens unknown" if row.get("avg_tokens") is None else f'{row.get("avg_tokens", 0):,.0f} tokens'
+    flags = row.get("status", "") + (" · dominated" if row.get("dominated", False) else "")
+    if not row.get("priced", False):
         flags += " · unpriced"
+    # Distinct item coverage (e.g. "8 runs on 1 item"); fall back gracefully
+    n = row.get("n", 0)
+    items = row.get("items", 0)
+    item_text = f'({items} runs on {n} item{"s" if n != 1 else ""}' if items else ''
     return (f'{row["model"] or "Unknown model"} · {row["effort"] or "default effort"} '
-            f'({row["platform"]}) — {row["successes"]} of {row["n"]} done first try · '
-            f'{cost} · {success} · {mins} · {tokens} · {flags}')
+            f'({row["platform"]}) — {row["successes"]} of {n} done first try · '
+            f'{cost} · {success} · {mins} · {tokens} · {flags} {item_text}'.strip())
 
 
 def review_precision(led, cfg=None, project=None, since=None, until=None):
