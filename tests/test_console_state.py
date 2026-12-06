@@ -417,11 +417,11 @@ account = "work"
         self.assertIn("grant ends", row["detail"])
         self.assertNotIn("sk-ant", row["detail"])
 
-    def test_row_flags_no_confirmed_grant(self):
+    def test_row_flags_a_presumed_grant(self):    # uncovered period: synthesized (mahler#1928)
         self.now = datetime(2026, 12, 1, tzinfo=timezone.utc)
         row = state._quota_row(self.cfg, self.led, {}, "work-claude-api",
                                ["work-claude-api"], {"work-claude-api"}, {})
-        self.assertIn("no confirmed grant", row["detail"])
+        self.assertIn("presumed grant", row["detail"])
 
 
 class NetBacklogStateTests(unittest.TestCase):
