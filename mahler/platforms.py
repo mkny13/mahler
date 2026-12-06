@@ -532,13 +532,26 @@ def kilo_argv(pconf, prompt, worktree, role, timeout_minutes=60):
     return argv
 
 
+PLAN_ROLES = ("plan", "design")
+
+
+def credit_model(pconf, role=None):
+    """The model an API-credits platform runs for `role`: its planning model
+    for plan/design, else its general model."""
+    model = pconf.get("model") or "claude-sonnet-5-5"
+    if role in PLAN_ROLES:
+        return pconf.get("plan_model") or model
+    return model
+
+
 def agent_sdk_argv(pconf, prompt, worktree, role, timeout_minutes=60, run_dir=None):
     # The Agent SDK runner (sdk_runner/, DESIGN D41) reads its prompt from a
     # file: runner.launch writes `prompt.md` in the run's dir before spawning.
     # Claude Code's own Bash(<stem>:*) deny syntax is what the SDK takes.
     prompt_file = os.path.join(run_dir, "prompt.md") if run_dir else "prompt.md"
     argv = [sdk_run_exe(), "--prompt-file", prompt_file, "--cwd", worktree,
-            "--model", pconf["model"], "--project-settings"]
+            "--model", credit_model(pconf, role) if pconf.get("api_credits") else pconf["model"],
+            "--project-settings"]
     max_out = (pconf.get("credit_pool") or {}).get("max_output_tokens")
     if max_out:
         argv += ["--max-output-tokens", str(max_out)]
