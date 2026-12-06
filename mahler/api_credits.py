@@ -75,7 +75,12 @@ DEFAULT_API_CREDITS = {
     "enabled": False,
     "account": "work",               # D25: the pool belongs to this account only
     "pool_usd": 260.0,               # the org's grant per cycle (changes with seats)
-    "allowance_usd": 20.0,           # Mahler may spend this much per cycle at will
+    # None = automatic: the active grant's whole pool. A number is a lower cap
+    # (clamped to the pool); 0 stops spending.
+    "allowance_usd": None,
+    # With no hand-entered grant covering now, a presumed grant of at least this
+    # much runs on the cycle_anchor_day/time cycle (mahler#1928).
+    "presumed_monthly_usd": 300.0,
     # The cycle ends (and the next starts) on this day of the month at this
     # UTC time; a day past a month's end clamps to its last day. Observed
     # 2026-10-09: grant expires 2026-10-15 (UTC).
@@ -96,16 +101,15 @@ DEFAULT_API_CREDITS = {
     "admin_key_service": "mahler-anthropic-admin",
     "api_key_expires": "",           # YYYY-MM-DD; warn 14 days out, daily from 3
     "admin_key_expires": "",
-    # Confirmed grants only (D41 step 3): [{"granted_at": "2026-10-09",
-    # "expires_at": "2026-10-15T00:00:00Z", "pool_usd": 260.0}, ...]. Spending
-    # is authorized only while `now` falls inside one of these windows — never
-    # inferred from cycle_anchor_day, which is forecast-only (see below).
+    # Hand-entered grants: [{"granted_at": "2026-10-09",
+    # "expires_at": "2026-10-15T00:00:00Z", "pool_usd": 260.0}, ...]. One that
+    # covers now wins; otherwise a presumed monthly grant is synthesized.
     "grants": [],
     # The harness's enforceable hook (D41 step 2): a standard-library gateway
     # between the runner and api.anthropic.com. Only these models and this
     # output-token ceiling are approved; anything else is refused before any
     # request is forwarded.
-    "allowed_models": ["claude-sonnet-5-5"],
+    "allowed_models": ["claude-sonnet-5-5", "claude-opus-5-5"],
     "max_output_tokens": 8192,
     "gateway_host": "127.0.0.1",     # loopback only — validate() refuses anything else
     "base_url_env": "ANTHROPIC_BASE_URL",   # the harness's base-URL override
@@ -241,22 +245,30 @@ def _bounds(pool, now):
     """(start, end) for whatever's active: a confirmed grant, or — with
     none — the forecast window, for display and cache-keying only."""
     grant = current_grant(pool, now)
-    if grant:
-        return grant["start"], grant["end"]
-    return cycle_bounds(now, pool["cycle_anchor_day"], pool["cycle_anchor_time"])
+    return grant["start"], grant["end"]
 
 
 def current_grant(pol, now):
-    """The confirmed grant covering `now`, or None. Never inferred from
-    cycle_anchor_day/time — those are forecast-only (D41 step 3): spending
-    is refused with no confirmed grant, however plausible a recurring
-    monthly anchor looks."""
-    for g in pol.get("grants") or []:
+    """The grant in force at `now`: a hand-entered one covering it (source
+    "hand-entered"), else a presumed monthly grant on the anchor cycle
+    (source "synthesized", id = cycle start date) whose pool is the larger of
+    presumed_monthly_usd and the latest already-started hand-entered amount."""
+    grants = pol.get("grants") or []
+    legacy = float(pol.get("pool_usd", 0.0))
+    latest = None
+    for g in grants:
         start, end = parse_grant_dt(g["granted_at"]), parse_grant_dt(g["expires_at"])
         if start <= now < end:
-            return {"id": grant_id(g), "start": start, "end": end,
-                    "pool_usd": float(g.get("pool_usd", pol["pool_usd"]))}
-    return None
+            return {"id": grant_id(g), "start": start, "end": end, "source": "hand-entered",
+                    "pool_usd": float(g.get("pool_usd", legacy))}
+        if start <= now and (latest is None or start > latest[0]):
+            latest = (start, float(g.get("pool_usd", legacy)))
+    presumed = float(pol.get("presumed_monthly_usd", 300.0))
+    start, end = cycle_bounds(now, pol.get("cycle_anchor_day", 15),
+                              pol.get("cycle_anchor_time", "00:00"))
+    return {"id": start.date().isoformat(), "start": start, "end": end,
+            "source": "synthesized",
+            "pool_usd": max(presumed, latest[1]) if latest else presumed}
 
 
 def validate(cfg):
@@ -275,10 +287,13 @@ def validate(cfg):
     if not isinstance(account, str) or not account or account == DEFAULT_ACCOUNT:
         raise ValueError("api_credits.account must name a non-personal account "
                          "(the credits belong to the work Team plan, DESIGN D25/D41)")
-    for key in ("pool_usd", "allowance_usd", "safety_margin_usd", "run_reserve_usd"):
+    for key in ("pool_usd", "safety_margin_usd", "run_reserve_usd", "presumed_monthly_usd"):
         if not _finite(pol[key]) or pol[key] < 0:
             raise ValueError(f"api_credits.{key} must be a non-negative number")
-    if pol["allowance_usd"] > pol["pool_usd"]:
+    if pol["allowance_usd"] is not None and (
+            not _finite(pol["allowance_usd"]) or pol["allowance_usd"] < 0):
+        raise ValueError("api_credits.allowance_usd must be a non-negative number")
+    if pol["allowance_usd"] is not None and pol["allowance_usd"] > pol["pool_usd"]:
         raise ValueError("api_credits.allowance_usd must not exceed pool_usd")
     if pol["safety_margin_usd"] >= pol["pool_usd"] and pol["pool_usd"] > 0:
         raise ValueError("api_credits.safety_margin_usd must be below pool_usd")
@@ -559,11 +574,7 @@ def snapshot(led, name, pconf):
     group, peers = pool["group"], pool["peers"]
     reserve = float(pool["run_reserve_usd"])
     grant = current_grant(pool, now)
-    forecast_start, forecast_end = cycle_bounds(now, pool["cycle_anchor_day"], pool["cycle_anchor_time"])
-    if grant:
-        start, end, pool_usd, gid = grant["start"], grant["end"], grant["pool_usd"], grant["id"]
-    else:
-        start, end, pool_usd, gid = forecast_start, forecast_end, float(pool["pool_usd"]), None
+    start, end, pool_usd, gid = grant["start"], grant["end"], grant["pool_usd"], grant["id"]
     settled, unpriced = own_spend(led, peers, start, reserve)
     exposure = led.credit_exposure(group, gid) if gid else 0.0
     active = sum(1 for r in led.active_runs() if r["platform"] in peers)
@@ -581,24 +592,22 @@ def snapshot(led, name, pconf):
     # the atomic per-request check (ledger.credit_exposure + the new
     # estimate <= reservation_ceiling_usd) agrees with this display figure.
     mahler = max(settled, exposure, ws or 0.0)
-    external_only = max(0.0, max(settled, ws or 0.0) - exposure)
-    allowance = float(pool["allowance_usd"])
+    explicit = pool["allowance_usd"]
+    allowance = pool_usd if explicit is None else min(float(explicit), pool_usd)
     margin = float(pool["safety_margin_usd"])
-    in_window = bool(grant) and now >= end - timedelta(hours=pool["burst_lead_hours"])
+    in_window = now >= end - timedelta(hours=pool["burst_lead_hours"])
     burst = in_window and org is not None
-    allowance_left = allowance - mahler
-    pool_left = pool_usd - org - margin if org is not None else None
-    if burst:
-        remaining = pool_left
-    elif pool_left is not None:
-        remaining = min(allowance_left, pool_left)
-    else:
-        remaining = allowance_left
-    line = (pool_usd - margin) if burst else allowance
+    # Headroom: the cap against Mahler's own spend, and the pool against the
+    # org's (fresh) or else Mahler's own spend, less the safety margin.
+    pool_left = pool_usd - (org if org is not None else mahler) - margin
+    remaining = min(allowance - mahler, pool_left)
+    line = min(allowance, pool_usd - margin)
     unresolved_other = led.unresolved_credit_reservations(group, exclude_grant_id=gid)
     snap = {
         "configured": True, "enabled": bool(pool["enabled"]), "account": pool["account"],
-        "group": group, "grant_confirmed": bool(grant), "grant_id": gid,
+        "group": group, "grant_confirmed": grant["source"] == "hand-entered",
+        "grant_source": grant["source"], "grant_id": gid,
+        "allowance_automatic": explicit is None,
         "cycle_start": iso(start), "cycle_end": iso(end),
         "pool_usd": pool_usd, "allowance_usd": allowance, "safety_margin_usd": margin,
         "mahler_spend_usd": round(mahler, 4), "ledger_spend_usd": round(settled, 4),
@@ -608,7 +617,7 @@ def snapshot(led, name, pconf):
         "org_sampled_at": cost.get("fetched_at"), "org_fresh": fresh,
         "org_error": cost.get("error") if not fresh else None,
         "burst_window": in_window, "burst": burst,
-        "line_usd": line, "reservation_ceiling_usd": round(line - external_only, 4),
+        "line_usd": line, "reservation_ceiling_usd": round(exposure + remaining, 4),
         "remaining_usd": round(remaining, 4), "active_runs": active,
         "run_reserve_usd": reserve,
         "keys": key_expiries(pool, now.date()),
@@ -624,8 +633,6 @@ def snapshot(led, name, pconf):
         state, why = "stale", "API key not checked yet"
     elif parked.get("since"):
         state, why = "hard", f"API key rejected (expired or revoked) since {parked['since']} — parked"
-    elif not grant:
-        state, why = "hard", "no confirmed grant covers now — spending refused (DESIGN D41)"
     elif exhausted.get("grant_id") == gid:
         state, why = "no_credit", "credit balance too low — exhausted until the grant resets"
     elif remaining <= 0:
@@ -660,10 +667,8 @@ def describe(snap, now):
             parts.append(f"org ${snap['org_spend_usd']:.2f} of ${snap['pool_usd']:.0f}")
         if snap["burst_window"]:
             parts.append("org reading stale or unknown — no burst")
-    if snap["grant_confirmed"]:
-        parts.append(f"grant ends {end:%m-%d %H:%M} UTC (in {_countdown(end - now)})")
-    else:
-        parts.append(f"no confirmed grant — next forecast around {end:%m-%d} UTC, unconfirmed")
+    kind = "grant" if snap["grant_confirmed"] else "presumed grant"
+    parts.append(f"{kind} ends {end:%m-%d %H:%M} UTC (in {_countdown(end - now)})")
     if snap.get("unresolved_other_grants"):
         parts.append(f"{snap['unresolved_other_grants']} reservation(s) from a past grant "
                      "never resolved")
@@ -676,12 +681,23 @@ def describe(snap, now):
     return " · ".join(parts)
 
 
-def usage_state(led, name, pconf):
-    """router.usage_state for a credits platform -> (state, detail)."""
+def usage_state(led, name, pconf, role=None):
+    """router.usage_state for a credits platform -> (state, detail). The
+    role picks the model: plan/design run the planning model, which must be
+    allowed and completely priced or only those roles are refused."""
     snap = snapshot(led, name, pconf)
     if not snap.get("configured"):
         return "hard", "API credits not configured"
-    return snap["state"], describe(snap, led.now())
+    state, detail = snap["state"], describe(snap, led.now())
+    if state in ("ok", "soft") and role:
+        pool = pconf["credit_pool"]
+        model = platforms.credit_model(pconf, role)
+        if model not in pool["allowed_models"]:
+            return "hard", f"{model} is not in api_credits.allowed_models ({role} role)"
+        if not is_priced(model_pricing(pool), model):
+            return "hard", (f"{model} has no complete pricing (input, output, cache_write, "
+                            f"cache_read) — {role} refused; set [api_credits.model_pricing]")
+    return state, detail
 
 
 def bursting(led, name, pconf):
@@ -983,12 +999,25 @@ def model_pricing(pool):
     """The effective price table: built-ins plus config overrides."""
     out = {m: dict(rates) for m, rates in MODEL_PRICING.items()}
     for model, rates in (pool.get("model_pricing") or {}).items():
-        out[model] = {**out.get(model, DEFAULT_PRICING), **rates}
+        merged = {**out.get(model, {}), **rates}
+        if all(f in merged for f in PRICE_FIELDS):    # a partial new model is unpriced
+            out[model] = merged
     return out
 
 
+PRICE_FIELDS = ("input", "output", "cache_write", "cache_read")
+
+
+def is_priced(pricing, model):
+    rates = pricing.get(model)
+    return isinstance(rates, dict) and all(_finite(rates.get(f)) for f in PRICE_FIELDS)
+
+
 def _price_for(pricing, model):
-    return pricing.get(model, DEFAULT_PRICING)
+    """Complete explicit rates for `model`, never a stand-in from another one."""
+    if not is_priced(pricing, model):
+        raise ValueError(f"model {model!r} has no complete pricing")
+    return pricing[model]
 
 
 def estimate_request_cost(body, pricing, max_output_tokens):
@@ -1410,7 +1439,7 @@ def _build_gateway(led, name, pconf, ping, now=None):
 
     def grant_fn(led=led, name=name, pconf=pconf):
         snap = snapshot(led, name, pconf)
-        if not snap.get("grant_confirmed") or snap["state"] in ("hard", "no_credit"):
+        if snap["state"] in ("hard", "no_credit"):
             return None
         return {"id": snap["grant_id"], "ceiling_usd": snap["reservation_ceiling_usd"],
                "end": parse(snap["cycle_end"])}

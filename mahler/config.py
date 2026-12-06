@@ -489,7 +489,8 @@ DEFAULTS["platforms"]["jetstream"] = {
 # burst settings live in `[api_credits]` (api_credits.DEFAULT_API_CREDITS).
 DEFAULTS["platforms"]["claude-api"] = {
     "enabled": False, "kind": "agent-sdk",
-    "model": "claude-sonnet-5-5", "plan": "Team plan API credits",
+    "model": "claude-sonnet-5-5", "plan_model": "claude-opus-5-5",
+    "plan": "Team plan API credits",
     "reads_github": True,
     "api_credits": True, "metered": True, "windows": ["cycle"],
     "soft": {"cycle": 100}, "hard": {"cycle": 100},
