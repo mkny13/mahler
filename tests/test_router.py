@@ -493,6 +493,12 @@ class CreditsFirstRoutingTests(unittest.TestCase):
         cands = router.candidates_for_accounts(self.cfg, 'build', ['personal', 'work'])
         self.assertEqual(cands, ['agy-gemini', self.CREDITS, 'claude'])
 
+    def test_diagnose_dual_account_route_with_only_personal_claude(self):
+        self.cfg['accounts']['work']['routing'] = {}
+        self.cfg['routing']['build'] = ['agy-gemini', 'claude']
+        diag = router.diagnose(self.cfg, self.led, self.pol('equal'), 'build')
+        self.assertEqual(diag[self.CREDITS], ['eligible'])
+
     def test_measured_order_inserts_credits_from_allowed_account_without_own_route(self):
         self.cfg['accounts']['work']['routing'] = {}
         self.cfg['routing']['build'] = ['claude', 'claude-low']
