@@ -29,7 +29,7 @@ _PLAN_DEPENDENCY = re.compile(
 _PLAN_ACTION = re.compile(r"\b(?:read|fetch|get|retrieve|inspect|access|use|load|open)\b", re.I)
 _PLAN_COMMENT_READ_ACTION = re.compile(
     r"\b(?:read|fetch|get|retrieve|inspect|access|load)\b", re.I)
-_PLAN_NEGATED = re.compile(r"\b(?:do not|don't|never|must not|cannot|can't|avoid)\b", re.I)
+_PLAN_NEGATED = re.compile(r"\b(?:do not|don't|never|must not|cannot|can't|avoid|no)\b", re.I)
 _PLAN_MOCKED = re.compile(r"\b(?:mock(?:s|ed|ing)?|stub(?:s|bed|bing)?|fak(?:e|es|ed|ing))\b", re.I)
 POLICY_NOTE_PREFIX = "Rewrite the plan within run policy"
 

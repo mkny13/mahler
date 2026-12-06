@@ -19,6 +19,13 @@ class PlanBlockerTests(unittest.TestCase):
             self.assertEqual(sync.plan_blockers("## Plan\n- " + line + "\n")["policy"], [], line)
         self.assertEqual(len(sync.plan_blockers("## Plan\n- Use the keychain token.\n")["policy"]), 1)
 
+    def test_no_negated_clauses_allowed(self):
+        for line in ("Use no ambient credentials.", "Fetch no issue comments.",
+                     "Read no raw issue comments."):
+            self.assertEqual(sync.plan_blockers("## Plan\n- " + line + "\n")["policy"], [], line)
+        for line in ("Use the keychain token.", "Fetch the comments on all other issues."):
+            self.assertEqual(len(sync.plan_blockers("## Plan\n- " + line + "\n")["policy"]), 1, line)
+
     def test_write_only_issue_comment_lines_allowed(self):
         for line in ("Add a script that will open or comment on rolling issue X --label mahler.",
                      "Use gh to post a comment on the issue.",
