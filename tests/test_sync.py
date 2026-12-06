@@ -19,6 +19,16 @@ class PlanBlockerTests(unittest.TestCase):
             self.assertEqual(sync.plan_blockers("## Plan\n- " + line + "\n")["policy"], [], line)
         self.assertEqual(len(sync.plan_blockers("## Plan\n- Use the keychain token.\n")["policy"]), 1)
 
+    def test_write_only_issue_comment_lines_allowed(self):
+        for line in ("Add a script that will open or comment on rolling issue X --label mahler.",
+                     "Use gh to post a comment on the issue.",
+                     "Post a comment on the PR issue thread."):
+            self.assertEqual(sync.plan_blockers("## Plan\n- " + line + "\n")["policy"], [], line)
+        for line in ("Read comments on the issue and open a new issue.",
+                     "Load raw issue comments, then post a summary comment on the issue.",
+                     "Get the comments from issue 5."):
+            self.assertEqual(len(sync.plan_blockers("## Plan\n- " + line + "\n")["policy"]), 1, line)
+
     def test_prepare_plan_quotes_offending_line(self):
         ctx = mock.MagicMock()
         ctx.cfg = {"projects": {}}
