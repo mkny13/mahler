@@ -191,9 +191,16 @@ class TrelloHandoffDocsTests(unittest.TestCase):
     def test_setup_doc_names_every_field_and_rule_without_secrets(self):
         doc = (REPO_ROOT / "docs" / "trello-handoff.md").read_text()
         for needle in ("board_id", "key", "token", "[trello.lists]", "In flight", "Stuck",
-                       "Your move", "Done", "chmod 600", "## Handoff board"):
+                       "Your move", "Done", "chmod 600", "## Builds board", "Builds",
+                       "https://trello.com/b/8duQzPiI/builds", "mahler board", "ssh",
+                       "active-items-pending.md"):
             self.assertIn(needle, doc)
+        self.assertNotIn("Handoff board", doc)
+        self.assertIn("Never use a Trello connector", doc.split("```")[1])
+        self.assertIn("Never archive cards", doc.split("```")[1])
         rule = doc.split("```")[1]
         self.assertNotIn("Mahler issue: http", rule)
+        self.assertNotIn("trello.com/1/", rule)
+        self.assertNotRegex(rule, r"(?i)(key|token)\s*=")
         example = (REPO_ROOT / "config.example.toml").read_text()
         self.assertIn("# [trello.lists]", example)

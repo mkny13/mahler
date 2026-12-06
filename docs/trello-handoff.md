@@ -1,16 +1,19 @@
-# Handoff board setup (mahler#1874, #1879)
+# Builds board setup (mahler#1874, #1879)
 
 Mahler keeps one card per root ask on a private Trello board. It is optional: with no
 `[trello]` table, nothing happens.
 
 ## 1. Create the board
 
-Create a **private** board named `Handoff` with exactly these lists, in this order:
+Create a **private** board named `Builds` (https://trello.com/b/8duQzPiI/builds) with exactly these lists, in this order:
 `In flight`, `Stuck`, `Your move`, `Done`. List names must match exactly; Mahler
 refuses to run against a board whose configured lists differ.
 
 ## 2. Get the IDs, key and token
 
+- Today `config.py` requires explicit `board_id`, `key`, `token` and list IDs; it does not
+  look the board up by URL or name. The URL (short id `8duQzPiI`) or board name is only how
+  you find those values, so you can locate the board without hunting by hand.
 - Board ID and list IDs: open the board, append `.json` to its URL, and read `id` plus each
   list's `id` under `lists`. Or call `GET /1/boards/<board>/lists`.
 - API key and token: create a Trello Power-Up at trello.com/power-ups/admin, copy its API
@@ -38,12 +41,24 @@ on the next tick. Dry runs change nothing.
 ## 5. Rule for external Claude sessions
 
 Mahler recognises its own cards by the `Mahler issue: <url>` line in the description and
-never edits other cards. Add this to the applicable CLAUDE.md files:
+never edits other cards. Interactive sessions manage their own card with `mahler board`,
+run on the Mac mini (over `ssh` to the mini when the session is not on it), never through a
+Trello connector.
+
+**Status:** the `mahler board` command is not in the CLI yet (no `board` subcommand exists
+in `mahler/`). It is delivered by the board-command work under #1874. Until it lands, or if
+the mini is unreachable, append the card (title, source, repo, target list, steps) to
+`~/.claude/active-items-pending.md` under a "Builds board" heading.
+
+Add this to the applicable CLAUDE.md files:
 
 ```
-## Handoff board
-The private Trello board "Handoff" (lists: In flight, Stuck, Your move, Done) has one card
-per thing Mike asked for. Add or move your own card through the Trello connector. Never
-touch cards that contain a "Mahler issue:" link, and never write that phrase in a card
-description. Done is cleared monthly.
+## Builds board
+The private Trello board "Builds" (https://trello.com/b/8duQzPiI/builds; lists: In flight,
+Stuck, Your move, Done) has one card per thing Mike asked for. Handle your own card with
+`mahler board find "<text>"`, `mahler board add "<outcome>" --source ... --repo ...` and
+`mahler board move <id> stuck|your-move|done`, over ssh to the mini when you are not on it.
+Never use a Trello connector. Never touch cards that contain a "Mahler issue:" link, and
+never write that phrase in a card description. Never archive cards: Mahler clears Done
+monthly.
 ```
