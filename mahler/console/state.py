@@ -2446,10 +2446,13 @@ def measured_routes(cfg, led, projects, rows):
 def models(led, cfg, rows=None):
     from .. import scorecard
     rows = scorecard.table(led, cfg) if rows is None else rows
+    # Separate rows with n > 0 (scored) from n == 0 (no scored runs)
+    scored = [r for r in rows if r.get("n", 0) > 0]
+    no_scored = [r for r in rows if r.get("n", 0) == 0]
     groups = []
-    for role, size in sorted({(r["role"], r["size"]) for r in rows},
+    for role, size in sorted({(r["role"], r["size"]) for r in scored},
                              key=lambda pair: (pair[0], pair[1] or "", pair[1] is not None)):
-        entries = scorecard.ranked(rows, role, size)
+        entries = scorecard.ranked(scored, role, size)
         groups.append({"title": f"{role.title()} · {size or 'unknown size'}",
                        "rows": [{"text": scorecard.summary(r),
                                  "tone": {"good": "acc", "below": "bad", "unproven": "mut"}[r["status"]],
@@ -2457,12 +2460,22 @@ def models(led, cfg, rows=None):
                                  "details": [f'Run {a["run"]} · {a["project"]}#{a["number"]} · '
                                              f'{a["result"]}: {a["why"]}' for a in reversed(r["attempts"][-20:])]
                                             + ([f'…and {len(r["attempts"]) - 20} earlier runs']
-                                               if len(r["attempts"]) > 20 else [])}
+                                               if len(r["attempts"]) > 20 else [])]
                                 for r in entries]})
+    no_scored_rows = []
+    for r in no_scored:
+        no_scored_rows.append({"text": scorecard.summary(r),
+                               "tone": {"good": "acc", "below": "bad", "unproven": "mut"}[r["status"]],
+                               "details_label": "Run outcomes",
+                               "details": [f'Run {a["run"]} · {a["project"]}#{a["number"]} · '
+                                           f'{a["result"]}: {a["why"]}' for a in reversed(r["attempts"][-20:])]
+                               + ([f'…and {len(r["attempts"]) - 20} earlier runs']
+                                  if len(r["attempts"]) > 20 else [])})
     return {"groups": groups, "empty": "No attempts in this window.",
             "note": f'Last {scorecard.policy(cfg)["window_days"]} days · API-equivalent dollars '
                     '(weighted). Pending and excluded runs do not count. '
-                    'Unpriced rows have incomplete cost data. Outcomes can change with later evidence.'}
+                    'Unpriced rows have incomplete cost data. Outcomes can change with later evidence.',
+            "no_scored": no_scored_rows}
 
 
 # ---------- project overview ----------
