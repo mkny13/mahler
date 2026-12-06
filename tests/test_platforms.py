@@ -1072,3 +1072,99 @@ class CodexOfferedModelsTests(unittest.TestCase):
             picked, reasons = router.pick(cfg, led, "build", pin="codex-low/gpt-6-luna/low")
             self.assertIsNone(picked)
             self.assertTrue(any("not in login's models_cache.json" in r for r in reasons))
+
+class CodexDefaultModelTests(unittest.TestCase):
+    """Tests for platforms.codex_default_model (mahler#1972)."""
+
+    def codex_default_model(self, account=None, cfg=None, env=None, home=None):
+        from mahler import platforms
+        return platforms.codex_default_model(account=account, cfg=cfg, env=env, home=home)
+
+    def test_top_level_model_when_no_profile(self):
+        # config.toml with top-level model set
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = {}
+            cfg_path = os.path.join(tmp, "config.toml")
+            with open(cfg_path, "w") as f:
+                f.write('model = "gpt-5.6-sol"\n')
+            result = self.codex_default_model(home=tmp, cfg=cfg)
+            self.assertEqual(result, "gpt-5.6-sol")
+
+    def test_profile_model_takes_precedence(self):
+        # config.toml with profile.model set
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = {}
+            cfg_path = os.path.join(tmp, "config.toml")
+            with open(cfg_path, "w") as f:
+                f.write('profile = "personal"\n[profiles.personal]\nmodel = "gpt-5.6-luna"\n')
+            result = self.codex_default_model(home=tmp, cfg=cfg)
+            self.assertEqual(result, "gpt-5.6-luna")
+
+    def test_missing_config_toml_returns_none(self):
+        # No config.toml exists - use temp dir as home (no .codex subdir)
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = {}
+            result = self.codex_default_model(home=tmp, cfg=cfg)
+            self.assertIsNone(result)
+
+    def test_invalid_toml_returns_none(self):
+        # config.toml with invalid TOML
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = {}
+            cfg_path = os.path.join(tmp, "config.toml")
+            with open(cfg_path, "w") as f:
+                f.write("this is not valid toml {{{" + "\n")
+            result = self.codex_default_model(home=tmp, cfg=cfg)
+            self.assertIsNone(result)
+
+    def test_no_model_returns_none(self):
+        # config.toml with no model field - use home param so codex_home uses this dir
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = {}
+            cfg_path = os.path.join(tmp, "config.toml")
+            with open(cfg_path, "w") as f:
+                f.write("active = true" + "\n")
+            result = self.codex_default_model(home=tmp, cfg=cfg)
+            self.assertIsNone(result)
+
+    def test_empty_model_returns_none(self):
+        # config.toml with empty model - use home param
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = {}
+            cfg_path = os.path.join(tmp, "config.toml")
+            with open(cfg_path, "w") as f:
+                f.write('model = ""' + "\n")
+            result = self.codex_default_model(home=tmp, cfg=cfg)
+            self.assertIsNone(result)
+
+    def test_per_account_codex_home(self):
+        # Per-account CODEX_HOME via cfg accounts env
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = {"accounts": {"myacct": {"env": {"CODEX_HOME": tmp}}}}
+            cfg_path = os.path.join(tmp, "config.toml")
+            with open(cfg_path, "w") as f:
+                f.write('model = "gpt-4o"' + "\n")
+            result = self.codex_default_model(cfg=cfg, account="myacct")
+            self.assertEqual(result, "gpt-4o")
+
+    def test_env_codex_home(self):
+        # CODEX_HOME from env
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = {}
+            cfg_path = os.path.join(tmp, "config.toml")
+            with open(cfg_path, "w") as f:
+                f.write('model = "gpt-5.6-mini"\n')
+            env = {"CODEX_HOME": tmp}
+            result = self.codex_default_model(env=env, cfg=cfg)
+            self.assertEqual(result, "gpt-5.6-mini")
+
+    def test_home_parameter(self):
+        # home parameter directly
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = {}
+            cfg_path = os.path.join(tmp, "config.toml")
+            with open(cfg_path, "w") as f:
+                f.write('model = "gpt-5.6-sonnet"\n')
+            result = self.codex_default_model(home=tmp, cfg=cfg)
+            self.assertEqual(result, "gpt-5.6-sonnet")
+

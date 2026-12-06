@@ -1630,3 +1630,48 @@ class ProjectPauseTests(unittest.TestCase):
         item(led, "a", 2)
         led.set_kv(config.project_pause_key("a"), "0")
         self.assertEqual(plan(ctx, led), ["a#2: would build on agy-claude"])
+
+class CodexDefaultRunTests(unittest.TestCase):
+    """Hermetic tests for default-model Codex runs (mahler#1972)."""
+
+    def test_default_model_codex_run_records_model_and_configures_empty(self):
+        """Verify that a default-model codex run records the model and keeps configured_model empty."""
+        import tempfile
+        import os
+
+        from mahler import tick, config, platforms
+        from mahler.ledger import Ledger
+        from datetime import datetime, timezone
+        from unittest import mock
+        from tests.test_schedule import NOW, item, proj
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Create a config.toml with a default model
+            cfg_path = os.path.join(tmp, "config.toml")
+            with open(cfg_path, "w") as f:
+                f.write('model = "gpt-5.6-sol"\n')
+
+            projects = {"a": proj()}
+            cfg = {"projects": {"a": proj()}}
+            cfg["platforms"] = {"codex": {"enabled": True, "kind": "codex", "model": "", "plan": "free tier"}}
+            cfg["accounts"] = {"personal": {"env": {"CODEX_HOME": tmp}}}
+            cfg["routing"] = {"build": ["codex"]}
+
+            led = Ledger(":memory:", clock=lambda: NOW)
+            ctx = scheduler.Ctx(cfg, led, dry_run=True)
+
+            item(led, "a", 1, age_minutes=0)
+
+            with mock.patch.object(platforms, "available", return_value=True):
+                tick.schedule(ctx, ["a#1"])
+
+            run_started = tick.start(ctx, "a", {"project": "a", "number": 1}, "build", "codex", context="test")
+            self.assertTrue(run_started, "Run should start")
+
+            run = led.last_run("a", 1)
+            self.assertIsNotNone(run, "Run should exist")
+            self.assertEqual(run["model"], "gpt-5.6-sol",
+                             f"Run model should be gpt-5.6-sol, got {run.get('model')}")
+            self.assertEqual(run["configured_model"], "",
+                             f"Run configured_model should be empty, got {run.get('configured_model')}")
+

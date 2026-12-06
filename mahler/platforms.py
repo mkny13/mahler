@@ -1146,6 +1146,47 @@ def codex_offered_models(account=None, cfg=None, env=None, home=None):
             slugs.add(m.strip())
     return slugs
 
+def codex_default_model(account=None, cfg=None, env=None, home=None):
+    """Read the account's configured default Codex model from $CODEX_HOME/config.toml.
+
+    If `profile` is set and `profiles.<profile>.model` is a non-empty string, return it.
+    Otherwise return top-level `model` if it is a non-empty string.
+    Return None if the file is missing, invalid TOML, or has no configured model
+    (never guess).
+
+    The `home`, `env`, and `cfg` parameters are routed through `codex_home` so that
+    per-account CODEX_HOME settings are respected.
+    """
+    import tomllib
+
+    h = codex_home(account=account, cfg=cfg, env=env, home=home)
+    config_path = os.path.join(h, "config.toml")
+    if not os.path.isfile(config_path):
+        return None
+    try:
+        with open(config_path, "rb") as f:
+            data = tomllib.load(f)
+    except (OSError, ValueError):
+        return None
+
+    # Check profile-specific model first
+    profile = data.get("profile")
+    if profile and isinstance(profile, str) and "profiles" in data:
+        prof = data["profiles"].get(profile)
+        if isinstance(prof, dict):
+            pm = prof.get("model")
+            if isinstance(pm, str) and pm:
+                return pm
+
+    # Fall back to top-level model
+    model = data.get("model")
+    if isinstance(model, str) and model:
+        return model
+
+    return None
+
+
+
 
 codex_models = codex_offered_models
 
