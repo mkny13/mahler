@@ -420,7 +420,7 @@ def cmd_hooks(a, cfg, led):
     # "command": ...}]} entries. A bare {"command": ...} entry never fires.
     # 1. SessionStart (D6 layer 2: held-items nudge, claim prompt, other-session note)
     hooks["SessionStart"] = [{
-        "hooks": [{"type": "command", "command": f"python3 {os.path.join('.claude', 'hooks', 'session_start.py')}"}]
+        "hooks": [{"type": "command", "command": 'python3 "$CLAUDE_PROJECT_DIR"/.claude/hooks/session_start.py'}]
     }]
     with open(os.path.join(hooks_dir, "session_start.py"), "w") as f:
         f.write(f"""#!/usr/bin/env python3
@@ -465,7 +465,7 @@ if __name__ == "__main__":
     # checked for `gh pr create|merge`), plus the one-time unclaimed nudge.
     hooks["PreToolUse"] = [{
         "matcher": "Edit|Write|Bash",
-        "hooks": [{"type": "command", "command": f"python3 {os.path.join('.claude', 'hooks', 'pre_tool_use.py')}"}]
+        "hooks": [{"type": "command", "command": 'python3 "$CLAUDE_PROJECT_DIR"/.claude/hooks/pre_tool_use.py'}]
     }]
     with open(os.path.join(hooks_dir, "pre_tool_use.py"), "w") as f:
         f.write(f"""#!/usr/bin/env python3
@@ -530,7 +530,7 @@ if __name__ == "__main__":
 
     # 3. PostToolUse / UserPromptSubmit (interactive heartbeats, D6 layer 1)
     heartbeat_entry = {"hooks": [{"type": "command",
-                                  "command": f"python3 {os.path.join('.claude', 'hooks', 'heartbeat.py')}"}]}
+                                  "command": 'python3 "$CLAUDE_PROJECT_DIR"/.claude/hooks/heartbeat.py'}]}
     hooks["PostToolUse"] = [heartbeat_entry]
     hooks["UserPromptSubmit"] = [heartbeat_entry]
     
