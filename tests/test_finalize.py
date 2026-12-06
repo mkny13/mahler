@@ -1050,6 +1050,22 @@ class RunTests(unittest.TestCase):
             else:
                 self.assertEqual((item["state"], item["attempts"]), ("failed", 3))
 
+    def _sort_ready(self, body=None):
+        self.led.upsert_item("x", 77, state="ready", parent=5)
+        if body is not None:
+            self.led.upsert_item("x", 5, issue_body=body)
+        item = self.led.item("x", 5)
+        ending = finalize.Ending(self.ctx, {**self.run, "role": "sort"}, item,
+                                 self.ctx.policy("x"), {}, "cline", "READY", "", None, "READY")
+        finalize._sorted_ready(ending)
+        return self.led.item("x", 5)["state"]
+
+    def test_ready_sort_with_open_children_stays_parent(self):
+        self.assertEqual(self._sort_ready(), "parent")
+
+    def test_ready_sort_parent_verify_with_open_children_becomes_ready(self):
+        self.assertEqual(self._sort_ready("<!-- mahler:parent-verify:9:abc123 -->"), "ready")
+
     def test_three_identical_plan_policy_rejections_park_needs_you(self):
         note = sync.POLICY_NOTE_PREFIX + ': x. Offending plan line(s): "- Use keychain."'
         pings = []
