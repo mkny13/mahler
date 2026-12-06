@@ -27,6 +27,8 @@ _PLAN_REF = re.compile(r"(?<![\w./#-])(?:[\w.-]+(?:/[\w.-]+)?)?#\d+(?!\w)")
 _PLAN_DEPENDENCY = re.compile(
     r"\b(?:closed?|clos(?:es|ing)|merged?|merg(?:es|ing)|land(?:ed|s|ing)?)\b", re.I)
 _PLAN_ACTION = re.compile(r"\b(?:read|fetch|get|retrieve|inspect|access|use|load|open)\b", re.I)
+_PLAN_COMMENT_READ_ACTION = re.compile(
+    r"\b(?:read|fetch|get|retrieve|inspect|access|load)\b", re.I)
 _PLAN_NEGATED = re.compile(r"\b(?:do not|don't|never|must not|cannot|can't|avoid)\b", re.I)
 _PLAN_MOCKED = re.compile(r"\b(?:mock(?:s|ed|ing)?|stub(?:s|bed|bing)?|fak(?:e|es|ed|ing))\b", re.I)
 POLICY_NOTE_PREFIX = "Rewrite the plan within run policy"
@@ -58,7 +60,8 @@ def plan_blockers(body):
                 if (_PLAN_NEGATED.search(clause) or _PLAN_MOCKED.search(clause)
                         or not _PLAN_ACTION.search(clause)):
                     continue
-                comments = (re.search(r"\bcomments?\b", clause, re.I)
+                comments = (_PLAN_COMMENT_READ_ACTION.search(clause)
+                            and re.search(r"\bcomments?\b", clause, re.I)
                             and re.search(r"\bissues?\b", clause, re.I))
                 credentials = re.search(
                     r"\b(?:credentials?|tokens?|secrets?|keychain|gh auth|hosts\.yml|"
