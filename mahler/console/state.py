@@ -1293,6 +1293,9 @@ def _projects(cfg, led, now):
                                 if i["ref"]]
             row["repo"] = (config.project_policy(cfg, r["project"]).get("repo")
                            if r.get("managed") and r.get("project") else None)
+            row["background"] = bool(
+                r.get("managed") and r.get("project") in enabled
+                and config.project_policy(cfg, r["project"]).get("background") is True)
             row["owner_state"] = (owner.get(r.get("key")) or {}).get("state") or ""
             row["pending_state"] = queued.get(r.get("key"))
             if row["owner_state"] != "archived" and row.get("phase") in counts:
@@ -2900,6 +2903,7 @@ def _project_overview_state(cfg, led, project, s, now):
             "mahler_total": cfg["concurrency"]["total"],
         },
         "project_paused": project_paused,
+        "background": pol.get("background") is True,
         "kpis": {
             "open": open_count,
             "open_delta_7d": delta_7d,
