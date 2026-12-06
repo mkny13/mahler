@@ -599,8 +599,16 @@ explore_share = { build = 0.15, fix = 0.15, sort = 0.15, plan = 0.05 }
 # [quota_groups.claude]
 # cost_weight = 1.0
 
-# Optional private Trello integration. Absent means disabled; if enabled, all
-# fields are required. Install real credentials only in ~/.mahler/config.toml.
+# Optional private Trello integration. Absent means disabled; if enabled,
+# key, token and a board (URL or ID) are required. Install real credentials only in ~/.mahler/config.toml.
+# Primary form: the board URL; Mahler finds the board ID and the lists named
+# In flight, Stuck, Your move and Done itself.
+# [trello]
+# board = "https://trello.com/b/SHORT_LINK/builds"
+# key = "API_KEY"
+# token = "API_TOKEN"
+#
+# Alternative: explicit IDs (use board_id instead of board, never both).
 # [trello]
 # board_id = "BOARD_ID"
 # key = "API_KEY"

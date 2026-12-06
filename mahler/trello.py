@@ -12,7 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .config import trello_policy
+from .config import TRELLO_LISTS, trello_board_ref, trello_policy
 
 
 class TrelloError(RuntimeError):
@@ -41,6 +41,7 @@ class Client:
                 or not math.isfinite(timeout) or not 0 < timeout <= 60):
             raise ValueError('trello.timeout must be finite and between 0 and 60 seconds')
         self._timeout = timeout
+        self._resolved = 'board_id' in self._settings
         self._opener = opener or urllib.request.build_opener(_NoRedirect())
 
     def _request(self, method, path, data=None):
@@ -73,7 +74,9 @@ class Client:
         raise TrelloError(error)
 
     def resolve(self):
-        """Verify the configured board and exactly the four configured lists."""
+        """Verify (board_id form) or look up by name (board URL form) the board and lists."""
+        if 'board' in self._settings:
+            return self._resolve_by_name()
         board = self._request('GET', '/boards/' + self._settings['board_id'])
         if not isinstance(board, dict) or board.get('id') != self._settings['board_id']:
             raise TrelloError('Trello board mismatch')
@@ -85,7 +88,34 @@ class Client:
                 raise TrelloError('Trello configured list mismatch')
         return {'board_id': board['id'], 'lists': dict(self._settings['lists'])}
 
+    def _resolve_by_name(self):
+        board = self._request('GET', '/boards/' + trello_board_ref(self._settings['board']))
+        board_id = board.get('id') if isinstance(board, dict) else None
+        if not isinstance(board_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', board_id):
+            raise TrelloError('Trello board mismatch')
+        found = self._request('GET', '/boards/' + board_id + '/lists?filter=all')
+        if not isinstance(found, list):
+            raise TrelloError('Trello response is invalid')
+        lists = {}
+        for name in TRELLO_LISTS:
+            ids = [i.get('id') for i in found if isinstance(i, dict)
+                   and i.get('name') == name and not i.get('closed')]
+            if len(ids) != 1 or not isinstance(ids[0], str) or not re.fullmatch(r'[A-Za-z0-9_-]+', ids[0]):
+                raise TrelloError('Trello configured list mismatch')
+            lists[name] = ids[0]
+        if len(set(lists.values())) != 4:
+            raise TrelloError('Trello configured list mismatch')
+        self._settings = {**self._settings, 'board_id': board_id, 'lists': lists}
+        self._settings.pop('board')
+        self._resolved = True
+        return {'board_id': board_id, 'lists': dict(lists)}
+
+    def _ensure(self):
+        if not self._resolved:
+            self.resolve()
+
     def _list(self, name):
+        self._ensure()
         if name not in self._settings['lists']:
             raise ValueError('trello: unknown list name')
         return self._settings['lists'][name]
@@ -93,6 +123,7 @@ class Client:
     @property
     def lists(self):
         """Configured list name -> ID (read-only copy)."""
+        self._ensure()
         return dict(self._settings['lists'])
 
     def list_cards(self, list_name):
@@ -107,6 +138,7 @@ class Client:
                              {'idList': self._list(list_name), 'name': name, 'desc': desc})
 
     def get_card(self, card_id):
+        self._ensure()
         card = self._request('GET', '/cards/' + _id(card_id))
         if not isinstance(card, dict) or card.get('idBoard') != self._settings['board_id']:
             raise TrelloError('Trello card outside configured board')
