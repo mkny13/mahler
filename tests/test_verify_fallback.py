@@ -214,6 +214,29 @@ class VerifyFallbackTests(unittest.TestCase):
                 self.assertEqual(item["state"], "waiting")
                 self.assertEqual(item["attempts"], 2)
 
+    def test_verification_in_progress_catches_1957_log_tails(self):
+        """mahler#1957: runs 16939/16931/16924/16916 last words must not burn an attempt."""
+        for words in (
+                "Running `python3 -m mahler.repo_guard` and `python3 -m unittest discover -s tests` "
+                "on the existing branch commit; waiting for completion.",
+                "Running `mahler.repo_guard` and the full `unittest` suite; waiting for completion.",
+                "All pass. Commit, then run the full verification suite.",
+                "I'm still working on this. The full-suite run shows one failure\u2026 I'm re-running "
+                "with the failure names saved to a file.",
+        ):
+            with self.subTest(words=words):
+                self.led.upsert_item("x", 5, state="working", attempts=2)
+                with open(self.log, "w") as fh:
+                    fh.write(json.dumps({"event": "result", "result": {
+                        "status": "SUCCESS", "response": words}}) + "\n")
+                with open(self.run["status_path"], "w") as fh:
+                    fh.write("1")
+                self.cfg["projects"]["x"]["verify"] = ""
+                self.finalize(commits=0, saved_ahead=2)
+                item = self.led.item("x", 5)
+                self.assertEqual(item["state"], "waiting")
+                self.assertEqual(item["attempts"], 2)
+
     def test_waiting_without_saved_work_still_costs_attempt(self):
         self._waiting_log()
         self.finalize(commits=0)

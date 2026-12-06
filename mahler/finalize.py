@@ -1889,13 +1889,15 @@ def _hold_model_unavailable(ctx, run, log=None):
 def _verification_in_progress(log):
     """Use the agent's final words, not earlier tool output or the issue prompt."""
     text = ((log or {}).get("final") or (log or {}).get("last_text") or "")[-2000:]
+    clause = r"(?:[^.!?\n]|\.(?=\S))"  # dots inside names like mahler.repo_guard don't end it
     return bool(re.search(
-        r"(?:wait(?:ing)?|re-?runn?(?:ing)?|running|executing)[^.!?\n]{0,180}"
-        r"(?:verif\w*|tests?|runners?|background tasks?)"
-        r"|(?:tests?|verif\w*|runners?)[^.!?\n]{0,100}"
+        r"(?:wait(?:ing)?|\brun\b|re-?runn?(?:ing)?|running|executing)" + clause + r"{0,180}"
+        r"(?:verif\w*|tests?|unittest|runners?|background tasks?|full[- ]suite)"
+        r"|(?:tests?|verif\w*|runners?|full[- ]suite(?: run)?)" + clause + r"{0,100}"
         r"(?:still (?:running|active)|in the background|(?:are|is) (?:still )?(?:running|executing|active))"
-        r"|(?:remaining|rest of the) work is[^.!?\n]{0,40}verif\w*"
-        r"|inspect(?:ing)? the (?:test |verif\w+ )?failures?",
+        r"|(?:remaining|rest of the) work is" + clause + r"{0,40}verif\w*"
+        r"|inspect(?:ing)? the (?:test |verif\w+ )?failures?"
+        r"|re-?runn?(?:ing)?" + clause + r"{0,80}failures?",
         text, re.IGNORECASE))
 
 
