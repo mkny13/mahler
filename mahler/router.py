@@ -958,8 +958,7 @@ def diagnose(cfg, led, pol, role, pin=None, busy=(), size=None, burst_lines=None
     if account_mode_of(pol) == "priority":
         route.update(candidates_for_priority(cfg, role, accts, pol.get("routing") or {}))
     else:
-        for account in accts:
-            route.update(candidates(cfg, role, account=account))
+        route.update(candidates_for_accounts(cfg, role, accts))
     peak_active, _ = peak_state(cfg, led)
     excluded_slots = {platform_slot(cfg, name) for name in exclude}
     from . import platforms
