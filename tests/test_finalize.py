@@ -1050,6 +1050,21 @@ class RunTests(unittest.TestCase):
             else:
                 self.assertEqual((item["state"], item["attempts"]), ("failed", 3))
 
+    def test_three_identical_plan_policy_rejections_park_needs_you(self):
+        note = sync.POLICY_NOTE_PREFIX + ': x. Offending plan line(s): "- Use keychain."'
+        pings = []
+        states = []
+        for _ in range(3):
+            item = self.led.item("x", 5)
+            ending = finalize.Ending(self.ctx, {**self.run, "role": "sort"}, item,
+                                     self.ctx.policy("x"), {}, "cline", "READY", "", None, "READY")
+            ending.plan_check = (None, [], note)
+            with mock.patch.object(ending, "ping", side_effect=lambda *a, **k: pings.append(a)):
+                finalize._sorted_ready(ending)
+            states.append(self.led.item("x", 5)["state"])
+        self.assertEqual(states, ["inbox", "inbox", "needs_you"])
+        self.assertEqual(len(pings), 1)
+
     def test_intervening_delivered_yield_breaks_blocker_sequence(self):
         reason = "Awaiting source evidence"
         Path(self.log).write_text(f"STATUS: YIELDED {reason}\n")

@@ -661,6 +661,7 @@ def recheck_blocked(ctx, projects):
 
 
 def _sorted_ready(e):
+    from . import sync
     key = f"blocker-replan:{e.project}#{e.number}"
     record = json.loads(e.led.get_kv(key) or "{}")
     body, deps, note = e.plan_check or (None, [], "")
@@ -671,6 +672,17 @@ def _sorted_ready(e):
             if dep not in deps:
                 deps.append(dep)
         e.led.upsert_item(e.project, e.number, issue_body=body, depends=json.dumps(deps))
+    rej_key = f"plan-policy-rejects:{e.project}#{e.number}"
+    if note and note.startswith(sync.POLICY_NOTE_PREFIX):
+        rej = json.loads(e.led.get_kv(rej_key) or "{}")
+        count = rej.get("count", 0) + 1 if rej.get("note") == note else 1
+        e.led.set_kv(rej_key, json.dumps({"note": note, "count": count}))
+        if count >= 3:
+            e.led.set_kv(rej_key, None)
+            e.rest = note
+            return _park_needs_you(e)
+    else:
+        e.led.set_kv(rej_key, None)
     if note:
         e.set_state("inbox", note, sorted_at=None)
     elif record.get("pending"):
