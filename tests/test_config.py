@@ -311,6 +311,26 @@ class SmokePolicyTests(unittest.TestCase):
                         ValueError, "review_stall_hours"):
                     config.validate_review_stall_hours(cfg)
 
+    def test_background_defaults_and_validation(self):
+        cfg = self.load({"projects": {"bg": {"background": True}, "fg": {}}})
+        self.assertTrue(config.project_policy(cfg, "bg")["background"])
+        self.assertIs(config.project_policy(cfg, "fg")["background"], False)
+        self.assertEqual(cfg["scheduling"]["background_reserve_slots"], 2)
+        self.assertEqual(cfg["scheduling"]["background_quota_margin"], 20)
+        bad = [{"projects": {"a": {"background": "true"}}},
+               {"scheduling": {"background_reserve_slots": True}},
+               {"scheduling": {"background_reserve_slots": -1}},
+               {"scheduling": {"background_quota_margin": 101}},
+               {"scheduling": {"background_quota_margin": -1}}]
+        for user in bad:
+            with self.subTest(user=user), self.assertRaisesRegex(ValueError, "background"):
+                self.load(user)
+        for value in (float("inf"), float("nan")):
+            cfg = self.load({})
+            cfg["scheduling"]["background_quota_margin"] = value
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "background"):
+                config.validate_background(cfg)
+
     def test_capacity_gap_seconds_default_and_override(self):
         cfg = self.load({})
         self.assertEqual(cfg["capacity"]["gap_seconds"], 900)

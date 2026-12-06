@@ -2097,6 +2097,14 @@ def _hold_reasons(cfg, holds, pending, hot, now, led=None):
                 settling.setdefault(minutes, []).append(until)
         elif kind == "deps":
             deps.append(h)
+        elif kind == "background_yield":
+            ref = _ref(project, h.get("number"))
+            rule = h.get("rule")
+            why = {"slot_reserve": f"it must leave {h.get('reserve')} run slot(s) free",
+                   "quota_group": f"foreground work is using the {h.get('group')} quota",
+                   "quota_margin": "its quota is too close to the soft line"}.get(
+                       rule, "other projects have first claim on capacity")
+            out.append({"text": f"{ref} waits as a background project — {why}."})
         elif kind in ("area", "files"):
             overlap = f"area:{h['area']}" if kind == "area" else ", ".join(h["files"])
             ref = _ref(project, h.get("number"))

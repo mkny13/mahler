@@ -30,7 +30,8 @@ Schema (`capacity_intervals`, one row per interval)
 
 Item blockers: settling, deps, paused, project_slots (project at max_parallel),
 in_flight (finished change not merged), hot_hold, area, files, lease_host,
-launch_breaker, global_slots (concurrency.total reached), no_platform (routing
+launch_breaker, background_yield (a background project yielded, #1955),
+global_slots (concurrency.total reached), no_platform (routing
 found none), start_failed (launch was attempted and failed), shipping_wait
 (a persisted fix/review wait in the shipping pass).
 

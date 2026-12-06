@@ -569,7 +569,7 @@ def _init_schedule_state(ctx, projects):
 
 
 def _order_candidates(ctx, work, st, projects):
-    """Deterministic sort: timed project boost → priority → scarcity →
+    """Deterministic sort: timed project boost → background (last) → priority → scarcity →
     configured priority projects → oldest state_changed_at."""
     cfg = ctx.cfg
     # each account has its own builders, so "a sort must not eat the last
@@ -597,6 +597,7 @@ def _order_candidates(ctx, work, st, projects):
                     if p["name"] in priority_projects
                     else len(priority_projects))
         return (0 if p["name"] == boosted_project else 1,
+                1 if p.get("background") else 0,
                 it["priority"],
                 1 if (role == "sort" and all(sorts_wait[a] for a in
                                              config.accounts_of(p))) else 0,
@@ -895,6 +896,70 @@ def _observe_pin_block(ctx, p, it, st):
             ctx.say(f"{name}#{n}: pinned-platform ping failed — {e}")
 
 
+def _background_yield(ctx, p, role, it, rule, **data):
+    """Record a background project's capacity hold (#1955): telemetry only."""
+    ctx.hold("background_yield", project=p["name"], number=it["number"], rule=rule, **data)
+    _observe(ctx, p, role, it, "background_yield")
+
+
+def _background_margin_ok(ctx, platform, st):
+    """True unless a fresh percentage window is within the background margin of
+    its soft line. Free-cost routes are exempt; a D23 burst uses its soft line
+    as-is. Stale/unknown readings are left to the router's own gates."""
+    pconf = ctx.cfg["platforms"][platform]
+    if router.cost_class(pconf) == "free":
+        return True
+    led = ctx.led
+    margin = ctx.cfg.get("scheduling", {}).get("background_quota_margin", 20)
+    burst = router.platform_burst(platform, pconf, st["burst_lines"])
+    usage = led.usage(platform)
+    for w in router.target_windows(led, platform, pconf):
+        u = usage.get(w)
+        if not u or "used_pct" not in u:
+            continue
+        soft, _hard = router.effective_lines(led, platform, pconf, w, st["burst_lines"])
+        if u["used_pct"] >= (soft if burst and w in burst else soft - margin):
+            return False
+    return True
+
+
+def _schedule_background(ctx, background, st):
+    """Try each background candidate once, after every foreground one (#1955)."""
+    cfg = ctx.cfg
+    reserve = cfg.get("scheduling", {}).get("background_reserve_slots", 2)
+    for p, role, it in background:
+        name, n = p["name"], it["number"]
+        if st["total"] >= cfg["concurrency"]["total"]:
+            return
+        if not launch_health.allowed(ctx, name, n):
+            _observe(ctx, p, role, it, "launch_breaker")
+            continue
+        if st["total"] + 1 + reserve > cfg["concurrency"]["total"]:
+            _background_yield(ctx, p, role, it, "slot_reserve", reserve=reserve)
+            continue
+        eligible, area, item_files = _check_eligible(ctx, p, role, it, st)
+        if not eligible:
+            continue
+        platform, explore, effective_size = _route(ctx, p, role, it, st)
+        if not platform:
+            continue
+        group = cfg["platforms"][platform].get("quota_group", platform)
+        if group in st["foreground_groups"]:
+            _background_yield(ctx, p, role, it, "quota_group", group=group)
+            continue
+        if not _background_margin_ok(ctx, platform, st):
+            _background_yield(ctx, p, role, it, "quota_margin", platform=platform)
+            continue
+        if ctx.dry_run:
+            ctx.say(f"{name}#{n}: would {role} on {platform}")
+        elif not start(ctx, name, it, role, platform, size=effective_size,
+                       **({"explore": True} if explore else {})):
+            capacity.of(ctx).add_blocker(name, n, role, "start_failed",
+                                         unknown_platform=platform)
+            continue
+        _account_start(cfg, platform, name, area, item_files, st)
+
+
 def schedule(ctx, projects):
     """Hand out run slots across every project at once (mahler#9).
 
@@ -915,7 +980,11 @@ def schedule(ctx, projects):
         _observe_pin_block(ctx, p, it, st)
 
     st["said"] = set()       # projects already told they're at capacity
+    st["foreground_groups"] = set()   # quota groups foreground routing selected
     candidates = list(work)
+    # Background projects (#1955) only get what the finite foreground set leaves.
+    background = [c for c in work if c[0].get("background")]
+    work = [c for c in work if not c[0].get("background")]
     while work and st["total"] < cfg["concurrency"]["total"]:
         started = set()      # projects that took a slot this pass
         for cand in list(work):
@@ -937,6 +1006,8 @@ def schedule(ctx, projects):
             platform, explore, effective_size = _route(ctx, p, role, it, st)
             if not platform:
                 continue
+            st["foreground_groups"].add(
+                cfg["platforms"][platform].get("quota_group", platform))
             if ctx.dry_run:
                 ctx.say(f"{name}#{n}: would {role} on {platform}")
             elif not start(ctx, name, it, role, platform, size=effective_size,
@@ -946,6 +1017,8 @@ def schedule(ctx, projects):
                 continue
             _account_start(cfg, platform, name, area, item_files, st)
             started.add(name)
+    if background:
+        _schedule_background(ctx, background, st)
     if st["total"] >= cfg["concurrency"]["total"]:
         # The global ceiling stopped the loop: still record who was waiting on it.
         for p, role, it in candidates:
