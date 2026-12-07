@@ -2309,7 +2309,7 @@ Decided 2026-09-23 (your call). Amends D8's fixed build order, D21's "planning w
 - **Measured routing is opt-in per project** (`routing_mode = "measured"`). The default stays today's list order, but free-first precedence makes measured mode safe to enable for personal projects before every candidate has data.
 - **The scorecard** shows every variant by role and size: attempts, first-attempt success, tokens, cost per attempt, cost per success, minutes, and whether it's dominated (costlier and less successful than another proven variant). It lives in the console and the weekly digest.
 
-### D33 amendment (mahler#1971, 2026-12):
+#### Amendment (mahler#1971, 2026-12)
 - **Never-started runs classified as `launch failed`:** A run with `pid` NULL, no `run_start` event, and outcome `''` or `'no status line'` is classified `excluded: launch failed` retroactively by `attempts()`, while started runs (`pid` set or `run_start` present) with `'no status line'` still classify as `failure: no status line`.
 - **Consecutive `inbox -> inbox` rejections counted as one attempt:** For `sort`/`plan` `READY` runs on the same item and variant, consecutive `inbox -> inbox` bounces (detected via state events between runs) count as one attempt: the first run in a streak is scored normally; subsequent bounces in the streak are classified `excluded: repeated rejection`. This prevents a single looping item from inflating failure or pending counts.
 - **`status` stays `unproven` until distinct items cover `min_attempts`:** Row `status` is `"unproven"` whenever `n < measure["min_attempts"]` or distinct `items < measure["min_attempts"]`; the `summary()` function displays distinct item coverage (e.g. `"8 runs on 1 item"`).
