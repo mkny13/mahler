@@ -3,22 +3,28 @@
 `mahler desktop` is an advisory check; `mahler desktop run -- <cmd>` is the
 authoritative launch path. The wrapper takes one host-wide flock, then makes a
 single fresh idle, console-session (unlocked) and, with --scheduled,
-preferred-window check, then runs the command in the foreground. The child inherits the lock descriptor, so a killed
-wrapper cannot free the lock while the command still drives the desktop.
+preferred-window check, then runs the command in the foreground. The wrapper
+holds the lock itself and never passes the descriptor to the child (close_fds),
+so a daemon the command leaves behind (adb) cannot keep the lock after the
+wrapper exits. A busy lock with no live wrapper holder is reported by PID and
+command and pinged once.
 """
 
 import argparse
 import fcntl
+import glob
+import hashlib
 import os
 import plistlib
 import re
+import shutil
 import signal
 import subprocess
 import sys
 import time
 from datetime import datetime, time as dtime
 
-from . import config
+from . import config, notify
 
 EX_OK = 0
 EX_INVALID = 2
@@ -230,37 +236,167 @@ def _open_lock():
     except OSError:
         os.close(fd)
         return None
+    # Record the wrapper's PID so a busy lock can be attributed: a holder whose
+    # PID differs is a stray process that inherited the fd.
+    try:
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{os.getpid()}\n".encode())
+    except OSError:
+        pass
     return fd
 
 
-def _lock_busy():
+def _lock_busy(holder_pid=None, holder_cmd=None):
+    """Deferred for lock contention; names a non-wrapper holder when known."""
+    if holder_pid is not None:
+        return Deferred(f"busy: PID {holder_pid} ({holder_cmd}) holds the desktop lock "
+                        "but is not a `mahler desktop run` wrapper")
     return Deferred("busy: another GUI run holds the desktop lock")
 
 
-def run_check(minutes, window, scheduled=False, probe=None, now=None):
+def _lock_holders_lsof(path):
+    """Return [(pid, cmd), ...] holding `path` via lsof, or None if lsof failed/missing."""
+    lsof = shutil.which("lsof") or ("/usr/sbin/lsof" if os.path.exists("/usr/sbin/lsof") else None)
+    if not lsof:
+        return None
+    try:
+        proc = subprocess.run([lsof, "-F", "pc", "--", path],
+                              capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode not in (0, 1):
+        return None
+    holders, pid = [], None
+    for line in proc.stdout.splitlines():
+        if line.startswith("p") and line[1:].isdigit():
+            pid = int(line[1:])
+            holders.append([pid, ""])
+        elif line.startswith("c") and holders:
+            holders[-1][1] = line[1:]
+    return [(hpid, cmd) for hpid, cmd in holders]
+
+
+def _lock_holders_proc(path, proc_root="/proc"):
+    """Linux /proc fallback returning [(pid, cmd), ...] with `path` open."""
+    if not os.path.isdir(proc_root):
+        return []
+    target = os.path.realpath(path)
+    holders = []
+    try:
+        entries = os.listdir(proc_root)
+    except OSError:
+        return []
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        fd_dir = os.path.join(proc_root, entry, "fd")
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                if os.path.realpath(os.path.join(fd_dir, fd)) == target:
+                    try:
+                        with open(os.path.join(proc_root, entry, "comm")) as cf:
+                            cmd = cf.read().strip()
+                    except OSError:
+                        cmd = ""
+                    holders.append((pid, cmd))
+                    break
+            except OSError:
+                continue
+    return holders
+
+
+def _who_holds_lock():
+    """(pid, cmd) of a holder that is NOT a live `mahler desktop run` wrapper,
+    else (None, None). Uses `lsof -F pc` on the lock file, or /proc on Linux."""
+    path = lock_path()
+    holders = _lock_holders_lsof(path)
+    if not holders:
+        proc_holders = _lock_holders_proc(path)
+        if proc_holders:
+            holders = proc_holders
+    if not holders:
+        return None, None
+    try:
+        with open(path) as lf:
+            wrapper_pid = int(lf.read().strip())
+    except (OSError, ValueError):
+        wrapper_pid = None
+    for hpid, cmd in holders:
+        if hpid != wrapper_pid and hpid != os.getpid():
+            return hpid, cmd
+    return None, None
+
+
+def _alert_marker(pid, cmd):
+    key = hashlib.sha256(f"{pid}:{cmd}".encode()).hexdigest()[:16]
+    return os.path.join(config.STATE, f"desktop.lock.alert.{key}")
+
+
+def _send_lock_alert(cfg, pid, cmd):
+    """Ping once per stray holder; a marker file dedupes until the lock frees."""
+    marker = _alert_marker(pid, cmd)
+    if os.path.exists(marker):
+        return
+    try:
+        sent = notify.send(cfg, f"Desktop lock held by PID {pid}",
+                           message=f"{cmd} (PID {pid}) holds the desktop lock and is not a "
+                                   "GUI run wrapper; GUI runs are denied until it exits.",
+                           priority="high")
+        if sent is not False:
+            with open(marker, "w") as mf:
+                mf.write(f"{pid} {cmd}\n")
+    except Exception:
+        pass
+
+
+def _clear_lock_alert_markers():
+    for mf in glob.glob(os.path.join(config.STATE, "desktop.lock.alert.*")):
+        try:
+            os.unlink(mf)
+        except OSError:
+            pass
+
+
+def _busy(cfg):
+    pid, cmd = _who_holds_lock()
+    if pid is None:
+        return _lock_busy()
+    _send_lock_alert(cfg if cfg is not None else config.load(), pid, cmd)
+    return _lock_busy(pid, cmd)
+
+
+def run_check(minutes, window, scheduled=False, probe=None, now=None, cfg=None):
     """Advisory: lock available + gate open; reserves nothing."""
     fd = _open_lock()
     if fd is None:
-        raise _lock_busy()
+        raise _busy(cfg)
     os.close(fd)
+    _clear_lock_alert_markers()
     return check(minutes, window, scheduled, probe, now)
 
 
-def run_command(argv, minutes, window, scheduled=False, probe=None, now=None):
+def run_command(argv, minutes, window, scheduled=False, probe=None, now=None, cfg=None):
     """Lock, check once, run `argv` in the foreground, return its exit status."""
     fd = _open_lock()
     if fd is None:
-        raise _lock_busy()
+        raise _busy(cfg)
     try:
+        _clear_lock_alert_markers()
         _, shielded = _check(minutes, window, scheduled, probe, now, None, None)
         wake_display()
         if shielded:
             time.sleep(WAKE_SETTLE)
             if probe_session():
                 raise Deferred("locked: the screen stayed locked after waking the display")
-        os.set_inheritable(fd, True)
+        # The wrapper alone holds the lock; the child gets no copy of the fd, so
+        # a daemon it starts (adb) cannot keep the lock after we exit.
         try:
-            child = subprocess.Popen(argv, pass_fds=(fd,))
+            child = subprocess.Popen(argv, close_fds=True)
         except OSError as e:
             code = 127 if isinstance(e, FileNotFoundError) else 126
             print(f"mahler desktop: failed to launch {argv[0]!r}: {e.strerror or e}",
@@ -318,8 +454,8 @@ def main(argv, cfg=None, probe=None, now=None):
         return EX_INVALID
     try:
         if a.mode == "run":
-            return run_command(command, minutes, window, a.scheduled, probe, now)
-        print(run_check(minutes, window, a.scheduled, probe, now))
+            return run_command(command, minutes, window, a.scheduled, probe, now, cfg)
+        print(run_check(minutes, window, a.scheduled, probe, now, cfg))
         return EX_OK
     except Deferred as e:
         print(f"mahler desktop: {DENIED_MARKER} {e}", file=sys.stderr)
