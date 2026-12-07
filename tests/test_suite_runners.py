@@ -39,12 +39,14 @@ class RunnerIsolationGuardTests(unittest.TestCase):
             with mock.patch.object(config, "DEFAULT_RUNS_DIR", str(default_runs)), \
                     mock.patch.object(runner, "_process_snapshot", return_value={}), \
                     mock.patch.object(Path, "glob", return_value=iter(())):
-                for path in paths:
-                    for call in calls:
-                        with self.subTest(path=path, call=call), \
-                                mock.patch.object(config, "RUNS_DIR", str(path)), \
-                                self.assertRaisesRegex(AssertionError, "RUNS_DIR"):
-                            call()
+                for platform in ("linux", "darwin"):
+                    with mock.patch.object(runner.sys, "platform", platform):
+                        for path in paths:
+                            for call in calls:
+                                with self.subTest(platform=platform, path=path, call=call), \
+                                        mock.patch.object(config, "RUNS_DIR", str(path)), \
+                                        self.assertRaisesRegex(AssertionError, "RUNS_DIR"):
+                                    call()
 
 
 def run_runner(runner, suite_dir, *args, dev_mode=False, extra_env=None):
