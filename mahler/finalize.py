@@ -1196,7 +1196,28 @@ def _ended_unconfirmed(e):
     may still be done — both when the run exited cleanly without STATUS and
     when it timed out with green tests on committed or uncommitted work
     (mahler#145). A Cline run gets one resume before we give up (mahler#17).
-    -> False when that nudge restarted it, so finalize leaves it alone."""
+    -> False when that nudge restarted it, so finalize leaves it alone.
+    """
+    # Track consecutive verify_wait endings per item so we can cap retries.
+    # Key format: verify-wait-count:{project}#{number}
+    wait_key = f"verify-wait-count:{e.project}#{e.number}"
+    wait_count_raw = e.ctx.led.get_kv(wait_key)
+    wait_count = int(wait_count_raw) if wait_count_raw is not None else 0
+
+    if e.verify_wait:
+        wait_count += 1
+        e.ctx.led.set_kv(wait_key, str(wait_count))
+
+    if e.verify_wait and wait_count >= 2:
+        # Second consecutive verify_wait: clear counter and fall through to _retry
+        # so it consumes an attempt and escalates via retry_or_fail.
+        e.ctx.led.set_kv(wait_key, None)
+        if e.ctx.led.get_kv(f"verify_failed:{e.run['id']}"):
+            e.reason = "verify_failed"
+        else:
+            e.reason = "verify_wait_exhausted"
+        return _retry(e)
+
     if e.verify_green:
         if not _manual_steps_recorded(e):
             return _retry(e)
@@ -1211,6 +1232,7 @@ def _ended_unconfirmed(e):
     if e.ctx.led.get_kv(f"verify_failed:{e.run['id']}"):
         e.reason = "verify_failed"
     return _retry(e)
+
 
 
 # Tried in order: the first rule that matches decides the ending. The order is
@@ -1945,7 +1967,8 @@ def _try_verify_fallback(ctx, run, pol, saved, item, log=None, code=0):
     """D18 verify-green fallback: no STATUS line, but if the branch has commits
     ahead of base (or uncommitted changes in saved snapshot) *and* the project's
     verify command passes in the worktree, treat as DONE. Returns True if the
-    fallback can be applied after rechecking the epoch; None while pending."""
+    fallback can be applied after rechecking the epoch; None while pending.
+    """
     led = ctx.led
     project, n = run["project"], run["number"]
     key = f"fallback_verify:{run['id']}"
@@ -1966,6 +1989,29 @@ def _try_verify_fallback(ctx, run, pol, saved, item, log=None, code=0):
     verify_cmd = pol.get("verify")
     if not verify_cmd:
         return False
+
+    # Resolve verify_timeout: per-project config.toml override > project.toml [verify].timeout > default 300
+    timeout = None
+    # First, check if ctx.cfg is a dict with per-project verify_timeout
+    if isinstance(ctx.cfg, dict) and project in ctx.cfg:
+        project_cfg = ctx.cfg[project]
+        if project_cfg.get("verify_timeout") is not None:
+            timeout = project_cfg["verify_timeout"]
+    # If not set in config.toml, check .mahler/project.toml [verify].timeout
+    if timeout is None:
+        import tomllib, os
+        project_toml = os.path.join(os.path.dirname(run.get("worktree", ".")), ".mahler", "project.toml")
+        try:
+            with open(project_toml, "rb") as pf:
+                pt = tomllib.load(pf)
+            if pt.get("verify") and pt["verify"].get("timeout") is not None:
+                timeout = pt["verify"]["timeout"]
+        except (FileNotFoundError, tomllib.TOMLDecodeError):
+            pass
+    # Fall back to policy or default
+    if timeout is None:
+        timeout = pol.get("verify_timeout", 300)
+
     ahead = _saved_work_ahead(run, pol, saved)
     if _did_no_work(ctx, run, log, code,
                     verifying_saved_work=ahead > 0 and _verification_in_progress(log)):
@@ -1975,7 +2021,7 @@ def _try_verify_fallback(ctx, run, pol, saved, item, log=None, code=0):
         ctx.say(f"{project}#{n}: no STATUS line, no commits ahead of {base} — failed attempt")
         return False
     ctx.say(f"{project}#{n}: no STATUS line but {ahead} commit(s) ahead — starting verify")
-    timeout = pol.get("verify_timeout", 300)
+    # Reserve before launching. An interrupted launch is failed, never retried.
     record = {"deadline": led.now().timestamp() + timeout,
               "status": dict(run).get("status"),
               "yield_at": dict(run).get("yield_at"),
@@ -1994,6 +2040,7 @@ def _try_verify_fallback(ctx, run, pol, saved, item, log=None, code=0):
             raise
         return False
     return None
+
 
 
 def cancel_fallback_verify(ctx, run, record=None):

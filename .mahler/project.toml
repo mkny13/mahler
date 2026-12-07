@@ -1,6 +1,7 @@
 # Mahler's own verify/release contract (DESIGN D11). Agents read this.
 
 [verify]
+timeout = 1200
 fast = "python3 -m unittest discover -s tests"
 full = "python3 -m unittest discover -s tests -v && /bin/sh scripts/verify_sdk_runner.sh"
 
