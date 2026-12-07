@@ -349,12 +349,17 @@ def _wake_dependency_vetting(ctx, project, item, record):
         return True, "PR is no longer open"
     sha = view.get("headRefOid") or ""
     previous = wake.get("evidence", vetting_evidence(led, project, n, pr, sha))
+    if view.get("mergeable") == "CONFLICTING":
+        # Only a rebase clears a conflicted head; shipping updates or rebuilds it.
+        return True, "PR conflicts with base"
     try:
         res = ship._vet_gate(ctx, project, item, pr, gh, view)
     except dependency_vetting.VettingError as exc:
         res = (dependency_vetting.VettingDetail(
             str(exc), transient=dependency_vetting.is_transient_error(exc)), None)
     detail, eligible_at = ship._unpack_vet_gate(res)
+    if detail is not None and ship.is_fixable_block(detail, eligible_at):
+        return True, f"advisory needs a fix run: {detail}"
     if detail is not None:
         transient = dependency_vetting.is_transient_error(detail)
         if transient:

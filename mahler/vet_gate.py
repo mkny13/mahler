@@ -37,8 +37,28 @@ def _vet_pr_dependencies(ctx, project, item, pr, gh, view):
     detail, eligible_at = _unpack_vet_gate(_ship()._vet_gate(ctx, project, item, pr, gh, view))
     if detail is None:
         return True
+    if is_fixable_block(detail, eligible_at):
+        # Time cannot clear an advisory: only a code change can (mahler#1979).
+        # Start a fix run under the normal attempt budget instead of waiting.
+        waits.clear(ctx.led, project, item["number"])
+        ctx.say(f"{project}#{item['number']}: PR #{pr} — {detail}; starting a fix run")
+        _ship()._review_triggered_fix(
+            ctx, project, item, pr, view,
+            f"Dependency vetting blocked this PR: {detail}. Bump the affected dependency "
+            "to a patched version (or replace it) and update the lockfile; resolve any "
+            "merge conflicts with the base branch.")
+        return False
     _hold_dependency_vetting(ctx, project, item, pr, gh, view, detail, eligible_at=eligible_at)
     return False
+
+
+def is_fixable_block(detail, eligible_at=None):
+    """A gate block only a code change clears: a high/critical advisory with no age
+    clock. Age waits, unsupported lockfiles and transient lookup errors are excluded."""
+    text = str(detail or "")
+    return (bool(text) and not eligible_at and "high/critical advisory" in text.lower()
+            and not _UNSUPPORTED_LOCKFILE.search(text)
+            and not dependency_vetting.is_transient_error(detail))
 
 
 def _vet_gate(ctx, project, item, pr, gh, view):

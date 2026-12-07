@@ -317,6 +317,7 @@ def _dependency_prs(ctx, project):
         return
     gh = ctx.gh(project)
     _dependency_rebase_waits(ctx, project, gh)
+    _close_superseded_dependency_groups(ctx, project, gh)
     key = f"dependency-pending:{project}"
     pending = _ship()._kv_json(led, key)
     # A single durable outstanding request reserves the project until resolved.
@@ -506,3 +507,58 @@ def _close_superseded_bot_prs(ctx, project):
             ctx.say(f"{project}: closed superseded bot PR #{bot} (shipped via #{item['pr']})")
         except Exception as exc:  # isolate per-PR API failures; retried next tick
             ctx.say(f"{project}: closing bot PR #{bot} failed — {exc}")
+
+
+_GROUP_OPENING = re.compile(r"Bumps the (.+?) group\b")
+
+
+def _dependabot_group(view):
+    """(ecosystem, base, group name) of an open Dependabot group PR, else None."""
+    branch = view.get("headRefName", "")
+    if not branch.startswith("dependabot/") or not _is_bot_pr(view):
+        return None
+    for line in (view.get("body") or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith("<!--") or line.startswith("[//]:"):
+            continue
+        m = _GROUP_OPENING.match(line)
+        parts = branch.split("/")
+        return (parts[1] if len(parts) > 2 else "", view.get("baseRefName"), m.group(1)) if m else None
+    return None
+
+
+def _close_superseded_dependency_groups(ctx, project, gh):
+    """When a newer Dependabot group PR exists for the same ecosystem and group, close
+    the older one and its unshipped tracking issue (mahler#1979)."""
+    led = ctx.led
+    try:
+        groups = {}
+        for pr in gh.open_prs():
+            if not (pr.get("headRefName") or "").startswith("dependabot/"):
+                continue
+            view = gh.dependency_pr_view(pr["number"])
+            if view.get("state") != "OPEN":
+                continue
+            group = _dependabot_group(view)
+            if group:
+                groups.setdefault(group, []).append(pr["number"])
+        for numbers in groups.values():
+            newest = max(numbers)
+            for old in sorted(numbers):
+                if old == newest:
+                    continue
+                gh.pr_close(old, f"Superseded by #{newest}, a newer Dependabot PR for the "
+                                 "same group. Closing this one.")
+                issue_url = led.get_kv(f"dependency-issue:{project}:{old}")
+                led.event("dependency_pr_closed", project, None, {"bot_pr": old, "pr": newest})
+                ctx.say(f"{project}: closed superseded bot PR #{old} (newer group PR #{newest})")
+                if not issue_url:
+                    continue
+                issue = int(str(issue_url).rstrip("/").rsplit("/", 1)[-1])
+                item = led.item(project, issue)
+                if item and item["state"] in ("shipped", "done"):
+                    continue
+                gh.close_issue(issue, f"Superseded by #{newest}; the older Dependabot PR #{old} was closed.")
+                led.set_kv(f"dependency-issue:{project}:{old}", None)
+    except Exception as exc:  # isolate API failures; retried next tick
+        ctx.say(f"{project}: superseded dependency group check failed — {exc}")

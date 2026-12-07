@@ -31,6 +31,7 @@ from .ci_blocker_detect import (  # noqa: F401 — re-exported (mahler#1905)
 )
 from .vet_gate import (  # noqa: F401 — re-exported (mahler#1911)
     _unpack_vet_gate,
+    is_fixable_block,
     _vet_pr_dependencies,
     _vet_gate,
     _UNSUPPORTED_LOCKFILE,
@@ -128,6 +129,7 @@ from .dependency_prs import (  # noqa: F401 — re-exported (mahler#1902)
     _adopt_ambiguous_dependency,
     _note_ambiguous_dependency,
     _dependency_prs,
+    _close_superseded_dependency_groups,
     _close_superseded_bot_prs,
     _BOT_BRANCHES,
 )

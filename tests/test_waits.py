@@ -112,6 +112,38 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(waits.vetting_carry(self.led, "p", 1, 88, "gate"),
                          (iso(T0), 1))
 
+    def _vetting_wait(self, view_extra=None):
+        self.led.upsert_item("p", 1, pr=88)
+        gh = SiteGH()
+        if view_extra:
+            orig = gh.pr_view
+            gh.pr_view = lambda pr: {**orig(pr), **view_extra}
+        self.ctx.gh = lambda project: gh
+        self.hold("dependency_vetting", since=iso(T0),
+                  wake={"pr": 88, "kind": "gate", "sha": "abc"})
+        waits.save_vetting_carry(self.led, "p", 1, 88, "gate", iso(T0), 0)
+        self.advance(minutes=15)
+
+    def test_dependency_vetting_conflicting_pr_wakes_to_verifying(self):
+        self._vetting_wait({"mergeable": "CONFLICTING"})
+        with mock.patch("mahler.ship._vet_gate", return_value="published less than 14 days ago: ws") as gate:
+            waits.recheck(self.ctx, "p")
+        self.assertEqual(self.led.item("p", 1)["state"], "verifying")
+        gate.assert_not_called()
+
+    def test_dependency_vetting_advisory_block_wakes_to_verifying(self):
+        self._vetting_wait()
+        with mock.patch("mahler.ship._vet_gate", return_value=("high/critical advisory: ws", None)):
+            waits.recheck(self.ctx, "p")
+        self.assertEqual(self.led.item("p", 1)["state"], "verifying")
+
+    def test_dependency_vetting_age_block_keeps_waiting(self):
+        self._vetting_wait({"mergeable": "MERGEABLE"})
+        eligible = iso(T0 + timedelta(days=5))
+        with mock.patch("mahler.ship._vet_gate", return_value=("published less than 14 days ago: ws", eligible)):
+            waits.recheck(self.ctx, "p")
+        self.assertEqual(self.led.item("p", 1)["state"], "waiting")
+
     def test_dependency_vetting_evidence_kind_failed_wake_keeps_concrete_cause(self):
         self.led.upsert_item("p", 1, pr=88)
         gh = SiteGH()
@@ -350,7 +382,7 @@ class WaitTests(unittest.TestCase):
 
         # A real blocker replaces the transient failure and starts its own backstop clock.
         self.advance(minutes=30)
-        blocker = "high/critical advisory: safe-package"
+        blocker = "unsupported dependency lockfile change: pnpm-lock.yaml"
         with mock.patch("mahler.ship._vet_gate", return_value=(blocker, None)):
             waits.recheck(self.ctx, "p")
         blocker_since = self.record()["since"]
@@ -378,9 +410,9 @@ class WaitTests(unittest.TestCase):
                   wake={"pr": 88, "kind": "gate", "sha": "abc", "eligible_at": eligible_at})
         waits.save_vetting_carry(self.led, "p", 1, 88, "gate", iso(T0), 0)
 
-        # Gate produces a permanent non-age blocker (e.g. high/critical advisory) at eligible_at + margin
+        # Gate produces a permanent non-age blocker (e.g. an unsupported lockfile) at eligible_at + margin
         self.advance(days=8, minutes=10)
-        detail = "high/critical advisory: safe-package"
+        detail = "unsupported dependency lockfile change: pnpm-lock.yaml"
         with mock.patch("mahler.ship._vet_gate", return_value=(detail, None)):
             waits.recheck(self.ctx, "p")
 

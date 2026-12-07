@@ -4742,6 +4742,41 @@ class ShipTests(unittest.TestCase):
             ship._vet_pr_dependencies(self.ctx, "x", self.item(), 88, self.gh, self.gh.pr_view(88))
         self.assertEqual(len(self.gh.comments), comment_count)
 
+    def test_dependency_vetting_advisory_block_starts_fix_run_not_wait(self):
+        self.led.upsert_item("x", 5, pr=88, labels=json.dumps(["size:m"]))
+        before = {"package.json": '{"dependencies": {}}'}
+        after = {"package.json": '{"dependencies": {"ws": "8.0.0"}}'}
+        from mahler.dependency_vetting import VetResult
+        vet_res = VetResult((), "high/critical advisory: ws")
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                mock.patch.object(self.gh, "dependency_files", return_value=(before, after)), \
+                mock.patch.object(ship.dependency_vetting, "vet", return_value=vet_res), \
+                mock.patch.object(ship, "_review_triggered_fix") as fix:
+            allowed = ship._vet_pr_dependencies(self.ctx, "x", self.item(), 88, self.gh, self.gh.pr_view(88))
+        self.assertFalse(allowed)
+        fix.assert_called_once()
+        self.assertIn("high/critical advisory: ws", fix.call_args.args[5])
+        self.assertFalse(self.led.get_kv("wait:x#5"))
+        self.assertNotEqual(self.item()["state"], "waiting")
+
+    def test_dependency_vetting_age_block_still_waits_not_fix(self):
+        self.led.upsert_item("x", 5, pr=88, labels=json.dumps(["size:m"]))
+        from mahler.ledger import iso
+        eligible_str = iso(self.led.now() + timedelta(days=8))
+        from mahler.dependency_vetting import VetResult
+        vet_res = VetResult((), "published less than 14 days ago: ws", eligible_at=eligible_str)
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                mock.patch.object(self.gh, "dependency_files", return_value=(
+                    {"package.json": '{"dependencies": {}}'},
+                    {"package.json": '{"dependencies": {"ws": "8.0.0"}}'})), \
+                mock.patch.object(ship.dependency_vetting, "vet", return_value=vet_res), \
+                mock.patch.object(ship, "_review_triggered_fix") as fix:
+            allowed = ship._vet_pr_dependencies(self.ctx, "x", self.item(), 88, self.gh, self.gh.pr_view(88))
+        self.assertFalse(allowed)
+        fix.assert_not_called()
+        self.assertEqual(self.item()["state"], "waiting")
+        self.assertEqual(self.wait_record()["cause"], "dependency_vetting")
+
     def test_dependency_vetting_age_block_sets_next_at_to_eligible_time(self):
         self.led.upsert_item("x", 5, pr=88, labels=json.dumps(["size:m"]))
         before = {"package.json": '{"dependencies": {}}'}
@@ -8822,3 +8857,49 @@ class ManualStepsShippingTests(unittest.TestCase):
                                  "1. Open https://example.com and tap Save.")
             finally:
                 led.close()
+
+
+class SupersededDependabotGroupTests(unittest.TestCase):
+    def setUp(self):
+        self.led = Ledger(':memory:', clock=lambda: NOW)
+        self.addCleanup(self.led.close)
+        self.cfg = copy.deepcopy(config.DEFAULTS)
+        self.cfg['projects']['x'] = {'path': '/tmp', 'repo': 'x/y'}
+        self.ctx = scheduler.Ctx(self.cfg, self.led, dry_run=False)
+        self.gh = mock.Mock()
+        self.views = {}
+        self.gh.dependency_pr_view.side_effect = lambda n: self.views[n]
+
+    def bot(self, n, group, eco="gradle", **kw):
+        return {"number": n, "state": "OPEN", "isDraft": False, "isCrossRepository": False,
+                "headRefName": f"dependabot/{eco}/{group}-{n}",
+                "author": {"login": "dependabot[bot]"}, "url": f"https://x/pull/{n}",
+                "body": f"Bumps the {group} group with 2 updates in the / directory.\n", **kw}
+
+    def run_pass(self, *views):
+        self.views = {v["number"]: v for v in views}
+        self.gh.open_prs.return_value = [{"number": v["number"], "headRefName": v["headRefName"]}
+                                         for v in views]
+        ship._close_superseded_dependency_groups(self.ctx, 'x', self.gh)
+
+    def test_older_group_pr_closed_with_tracking_issue(self):
+        self.led.set_kv('dependency-issue:x:853', 'https://github.com/x/y/issues/851')
+        self.led.upsert_item('x', 851, state='waiting')
+        self.run_pass(self.bot(853, "android"), self.bot(900, "android"))
+        self.gh.pr_close.assert_called_once()
+        self.assertEqual(self.gh.pr_close.call_args.args[0], 853)
+        self.assertIn("#900", self.gh.pr_close.call_args.args[1])
+        self.gh.close_issue.assert_called_once()
+        self.assertEqual(self.gh.close_issue.call_args.args[0], 851)
+
+    def test_different_group_or_ecosystem_is_left_alone(self):
+        self.run_pass(self.bot(853, "android"), self.bot(900, "ios"), self.bot(901, "android", eco="npm"))
+        self.gh.pr_close.assert_not_called()
+        self.gh.close_issue.assert_not_called()
+
+    def test_shipped_tracking_item_issue_not_closed(self):
+        self.led.set_kv('dependency-issue:x:853', 'https://github.com/x/y/issues/851')
+        self.led.upsert_item('x', 851, state='shipped')
+        self.run_pass(self.bot(853, "android"), self.bot(900, "android"))
+        self.gh.pr_close.assert_called_once()
+        self.gh.close_issue.assert_not_called()
