@@ -202,6 +202,7 @@ class VerifyFallbackTests(unittest.TestCase):
                 "I'll inspect the failure in the test run and fix it.",
         ):
             with self.subTest(words=words):
+                self.led.set_kv("verify-wait-count:x#5", None)
                 self.led.upsert_item("x", 5, state="working", attempts=2)
                 with open(self.log, "w") as fh:
                     fh.write(json.dumps({"event": "result", "result": {
@@ -225,6 +226,7 @@ class VerifyFallbackTests(unittest.TestCase):
                 "with the failure names saved to a file.",
         ):
             with self.subTest(words=words):
+                self.led.set_kv("verify-wait-count:x#5", None)
                 self.led.upsert_item("x", 5, state="working", attempts=2)
                 with open(self.log, "w") as fh:
                     fh.write(json.dumps({"event": "result", "result": {
@@ -249,7 +251,12 @@ class VerifyFallbackTests(unittest.TestCase):
         self.finalize(commits=0, saved_ahead=2)
 
     def _next_run(self):
-        """Wake the item (waits.clear drops wait:x#5) and start another run."""
+        """Wake the item (waits.clear drops wait:x#5) and start another run.
+
+        claim() bumps the item epoch, so sync the run's epoch to match —
+        the same way tick.py does after launch (tick.py:1196). Otherwise
+        _fenced_out treats the new run as stale and skips the dispatch.
+        """
         self.led.set_kv("wait:x#5", None)
         self.led.upsert_item("x", 5, state="working")
         self.run_id = self.led.create_run(project="x", number=5, role="build",
@@ -257,7 +264,9 @@ class VerifyFallbackTests(unittest.TestCase):
         self.led.claim("x", 5, f"run:{self.run_id}", "auto",
                        self.cfg["defaults"]["auto_lease_minutes"],
                        platform="agy-claude", run_id=self.run_id)
-        self.run = dict(self.run, id=self.run_id)
+        lease = self.led.lease("x", 5)
+        self.led.update_run(self.run_id, epoch=lease["epoch"])
+        self.run = dict(self.run, id=self.run_id, epoch=lease["epoch"])
 
     def test_second_consecutive_verify_wait_counts_attempt(self):
         """mahler#1976: verify-wait twice in a row on one item -> no third identical retry."""
