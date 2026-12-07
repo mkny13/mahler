@@ -11,18 +11,19 @@ refuses to run against a board whose configured lists differ.
 
 ## 2. Get the IDs, key and token
 
-- Today `config.py` requires explicit `board_id`, `key`, `token` and list IDs; it does not
-  look the board up by URL or name. The URL (short id `8duQzPiI`) or board name is only how
-  you find those values, so you can locate the board without hunting by hand.
-- Board ID and list IDs: open the board, append `.json` to its URL, and read `id` plus each
-  list's `id` under `lists`. Or call `GET /1/boards/<board>/lists`.
+- Board URL (preferred): use the board's URL, e.g. `https://trello.com/b/8duQzPiI/builds`.
+  Mahler looks up the board ID and the four lists by exact name, and refuses to run if a
+  list is missing, closed or duplicated. Nothing else to copy.
+- Explicit IDs (alternative): open the board, append `.json` to its URL, and read `id` plus
+  each list's `id` under `lists`. Or call `GET /1/boards/<board>/lists`.
 - API key and token: create a Trello Power-Up at trello.com/power-ups/admin, copy its API
   key, and generate a token with read/write scope.
 
 ## 3. Install in `~/.mahler/config.toml`
 
-Fields of `[trello]` (all required): `board_id`, `key`, `token`, and the table
-`[trello.lists]` with `"In flight"`, `"Stuck"`, `"Your move"`, `"Done"` (each a list ID).
+Fields of `[trello]`: `key`, `token`, and either `board = "<URL>"` (Mahler resolves the
+lists by name) or `board_id` plus the table `[trello.lists]` with `"In flight"`, `"Stuck"`,
+`"Your move"`, `"Done"` (each a list ID). Give `board` or `board_id`, never both.
 See `config.example.toml` for the shape; it holds placeholders only.
 
 Cautions: put real values only in the private `~/.mahler/config.toml`, keep it

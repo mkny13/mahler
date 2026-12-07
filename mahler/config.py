@@ -1905,21 +1905,39 @@ def trello_policy(cfg):
     for field in ("key", "token"):
         if isinstance(raw.get(field), str):
             redact.register(raw[field], min_length=1)
-    if set(raw) - {"board_id", "key", "token", "lists"}:
+    if set(raw) - {"board", "board_id", "key", "token", "lists"}:
         raise ValueError("trello: unexpected fields")
-    for field in ("board_id", "key", "token"):
-        value = raw.get(field)
-        if (not isinstance(value, str) or not value or not value.isascii()
-                or not all(c.isalnum() or c in "_-" for c in value)):
+    if "board" in raw and "board_id" in raw:
+        raise ValueError("trello: specify board or board_id, not both")
+
+    def ident(value):
+        return (isinstance(value, str) and value and value.isascii()
+                and all(c.isalnum() or c in "_-" for c in value))
+    for field in ("key", "token"):
+        if not ident(raw.get(field)):
             raise ValueError(f"trello.{field} must be a non-empty identifier")
+    if "board" in raw:
+        trello_board_ref(raw["board"])
+    elif not ident(raw.get("board_id")):
+        raise ValueError("trello.board_id must be a non-empty identifier")
+    if "lists" not in raw and "board" in raw:
+        return dict(raw)
     lists = raw.get("lists")
     if not isinstance(lists, dict) or set(lists) != set(TRELLO_LISTS):
         raise ValueError("trello.lists requires In flight, Stuck, Your move, Done")
     for name in TRELLO_LISTS:
-        value = lists[name]
-        if (not isinstance(value, str) or not value or not value.isascii()
-                or not all(c.isalnum() or c in "_-" for c in value)):
+        if not ident(lists[name]):
             raise ValueError(f"trello.lists.{name} must be a non-empty identifier")
     if len(set(lists.values())) != 4:
         raise ValueError("trello.lists must contain four distinct IDs")
     return {**raw, "lists": dict(lists)}
+
+
+def trello_board_ref(url):
+    """Board ID or shortLink from https://trello.com/b/<ref>[/<slug>]; never echoes input."""
+    import re
+    m = (re.fullmatch(r"https://trello\.com/b/([A-Za-z0-9_-]+)(?:/[A-Za-z0-9_.~%-]*)?/?", url)
+         if isinstance(url, str) else None)
+    if not m:
+        raise ValueError("trello.board must be a https://trello.com/b/<id>[/<slug>] URL")
+    return m.group(1)
