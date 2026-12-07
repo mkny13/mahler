@@ -46,14 +46,6 @@ never edits other cards. Interactive sessions manage their own card with `mahler
 run on the Mac mini (over `ssh` to the mini when the session is not on it), never through a
 Trello connector.
 
-```
-mahler board add "<outcome>" --source "Session · work MBP" --repo <owner/name> [--link URL]   # prints the card id
-mahler board move <card-id> stuck --note "<what is needed>"
-mahler board move <card-id> your-move --steps "step one" --steps "step two"
-mahler board move <card-id> done
-mahler board find "<text>"      # open and archived cards
-```
-
 Lists and labels are looked up by name on the board (`--source` picks the label, e.g.
 `Session · mini`). Session cards carry a `Mahler session card` line; the reconciler never
 reads or edits them, and `move` refuses cards without that line. Entering `stuck` or
@@ -73,3 +65,14 @@ Never use a Trello connector. Never touch cards that contain a "Mahler issue:" l
 never write that phrase in a card description. Never archive cards: Mahler clears Done
 monthly.
 ```
+
+Commands:
+
+```
+mahler board add "<outcome>" --source "Session · work MBP" --repo <owner/name> [--link URL]   # prints the card id
+mahler board move <card-id> stuck --note "<what is needed>"
+mahler board move <card-id> your-move --steps "step one" --steps "step two"
+mahler board move <card-id> done
+mahler board find "<text>"      # open and archived cards
+```
+
