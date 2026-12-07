@@ -728,6 +728,27 @@ class PostMergeTests(unittest.TestCase):
         self.assertEqual(self.row(sha=merge_sha)["status"], "PASS")
 
     @mock.patch("mahler.notify.send")
+    def test_awaiting_self_update_failure_names_unproven_checkout(self, ping):
+        # #1993: app checkout advanced to the merge but no launch rewrote
+        # launch_ok; the failure must say so, and still grant no live proof.
+        self.mahler_smoke(SHA)
+        state = Path(config.STATE)
+        (state / "app").mkdir(parents=True)
+        old = "b" * 40
+        (state / "launch_ok").write_text(old + "\n")
+        with mock.patch("mahler.launch_health.exact_live",
+                        return_value=launch_health.AWAITING_SELF_UPDATE), \
+                mock.patch("mahler.launch_health.subprocess.run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout=SHA + "\n")
+            self.now = NOW + 2 * launch_health.CANARY_INTERVAL
+            self.tick()
+        row = self.row()
+        self.assertEqual((row["status"], row["failure_code"]), ("FAIL", "awaiting_self_update"))
+        self.assertIn("no launch has proven the new checkout", row["summary"])
+        self.assertIn("launch_ok bbbbbbb", row["summary"])
+        self.assertNotEqual(row["status"], "PASS")
+
+    @mock.patch("mahler.notify.send")
     def test_mahler_smoke_self_update_has_fixed_hard_ceiling(self, ping):
         self.mahler_smoke(SHA)
         with mock.patch("mahler.launch_health.exact_live",

@@ -89,7 +89,8 @@ def _remediate(ctx, row, policy):
 def _fail(ctx, row, code, policy=None):
     _change(ctx, row, status="FAIL", failure_code=code,
             summary=f"Post-merge {row['phase']}: {code}"
-                    + (f" ({row['summary']})" if row["phase"] == "live" and row["summary"] else ""))
+                    + (f" ({row['summary']})" if row["summary"] and (row["phase"] == "live" or code == "awaiting_self_update")
+                    else ""))
     policy = policy or (ctx.policy(row["project"]) if hasattr(ctx, "policy") else None)
     if policy:
         try:
@@ -362,7 +363,12 @@ def _pass_on_live_proof(ctx, row, policy):
         reason = f"exact live check failed: {type(exc).__name__}"
     if artifact is launch_health.AWAITING_SELF_UPDATE:
         if ctx.led.now() >= self_update_deadline:
-            _fail(ctx, row, "awaiting_self_update")
+            try:
+                why = launch_health.self_update_blocker(ctx.led, row["merge_sha"])
+            except Exception:
+                why = "daemon not yet updated"
+            _record_smoke_diagnostic(ctx, row, why)
+            _fail(ctx, {**dict(row), "summary": why}, "awaiting_self_update")
         else:
             _change(ctx, row, summary="awaiting daemon self-update")
         return

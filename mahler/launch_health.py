@@ -81,6 +81,50 @@ def exact_live(sha, *, timeout=5, env=None):
     return None
 
 
+def self_update_blocker(led, sha, *, timeout=5):
+    """Short, secret-free reason the daemon has not yet proven launch at `sha`.
+
+    Diagnostic only: names which state keeps exact_live at AWAITING_SELF_UPDATE
+    (installed checkout not yet proven by a launch, skipped bad_sha, open launch
+    breaker). It never grants live proof.
+    """
+    home = Path(config.STATE)
+
+    def short(v):
+        return (v or "unknown")[:7]
+
+    def read(name):
+        try:
+            v = (home / name).read_text().strip()
+            return v if re.fullmatch(r"[0-9a-f]{40}", v) else None
+        except OSError:
+            return None
+    head = None
+    try:
+        r = subprocess.run(["git", "rev-parse", "HEAD"], cwd=home / "app",
+                           capture_output=True, text=True, timeout=timeout)
+        head = r.stdout.strip() if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        pass
+    proven, bad = read("launch_ok"), read("bad_sha")
+    parts = []
+    if bad == sha:
+        parts.append("merge SHA is in bad_sha; self-update skips it")
+    if head and head != proven:
+        parts.append(f"installed {short(head)} but launch_ok {short(proven)}: "
+                     "no launch has proven the new checkout")
+    elif head and head != sha:
+        parts.append(f"installed {short(head)} has not advanced to the merge")
+    try:
+        rows = led.con.execute("SELECT key, value FROM kv WHERE key LIKE 'launch_broken%'").fetchall()
+        open_keys = [r[0] for r in rows if r[1] and r[1] != "null"]
+    except Exception:
+        open_keys = []
+    if open_keys:
+        parts.append("launch breaker open: " + ", ".join(sorted(open_keys)))
+    return "; ".join(parts) or "daemon not yet updated"
+
+
 def _head():
     ok, sha = version._git(["rev-parse", "HEAD"], config.REPO_ROOT)
     if not ok or not re.fullmatch(r"[0-9a-f]{40}", sha):
