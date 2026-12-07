@@ -1630,3 +1630,37 @@ class ProjectPauseTests(unittest.TestCase):
         item(led, "a", 2)
         led.set_kv(config.project_pause_key("a"), "0")
         self.assertEqual(plan(ctx, led), ["a#2: would build on agy-claude"])
+
+class CodexDefaultRunTests(unittest.TestCase):
+    """Default-model Codex runs record the account's configured model (mahler#1972)."""
+
+    def test_default_model_codex_run_records_model_and_configures_empty(self):
+        import tempfile
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "config.toml"), "w") as f:
+                f.write('model = "gpt-5.6-sol"\n')
+            ctx, led = mk_ctx({"a": proj(routing={"build": ["codex"]})})
+            self.addCleanup(led.close)
+            ctx.cfg["platforms"]["codex"] = {"enabled": True, "kind": "codex", "model": "",
+                                             "env": {"CODEX_HOME": tmp}}
+            ctx.cfg.setdefault("prices", {})["gpt-5.6-sol"] = {"in": 1.0, "out": 2.0}
+            item(led, "a", 1)
+            prep = {"run_dir": "/tmp/r", "worktree": "/tmp/w", "branch": "b",
+                    "base_ref": "origin/main", "replayed": False, "kept": None,
+                    "head_sha": "a" * 40}
+            launched = {"pid": 1, "worktree": "/tmp/w", "branch": "b", "base_ref": "origin/main",
+                        "log_path": "/tmp/l", "status_path": "/tmp/e"}
+            with mock.patch.object(tick.runner, "prepare", return_value=prep), \
+                    mock.patch.object(tick.runner, "launch", return_value=launched), \
+                    mock.patch.dict(os.environ, {"CODEX_HOME": tmp}):
+                ok = tick.start(ctx, "a", {"project": "a", "number": 1, "title": "t",
+                                           "labels": "[]", "attempts": 0}, "build", "codex")
+                self.assertTrue(ok, "codex run should launch")
+            run = led.last_run("a", 1)
+            self.assertEqual(run["model"], "gpt-5.6-sol")
+            self.assertEqual(run["configured_model"], "")
+            from mahler import run_usage
+            cols = run_usage.columns({"tokens": {"in": 1000000, "out": 1000000}}, run, ctx.cfg)
+            self.assertEqual(cols["model"], "gpt-5.6-sol")
+            self.assertAlmostEqual(cols["cost_usd"], 3.0)

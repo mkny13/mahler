@@ -1093,9 +1093,12 @@ def start(ctx, project, item, role, platform, handoff_from=None, size=None, cont
                    else "no free model left")
             ctx.say(f"{project}#{n}: {platform} has {why} — not launching")
             return False
+    configured_model = model or ""
+    if pconf.get("kind") == "codex" and not model:
+        model = platforms.codex_default_model(account=config.account_of(pconf), cfg=ctx.cfg)
     routing_role = "plan" if role == "design" or role == "sort" and needs_plan(row_get(item, "labels")) else role
     run_id = led.create_run(project=project, number=n, role=role, platform=platform,
-                            size=size or "m", model=model, configured_model=model or "", effort=effort,
+                            size=size or "m", model=model, configured_model=configured_model, effort=effort,
                             explore=int(explore), routing_role=routing_role,
                             epoch=0, status="running", est_mins=round(est, 2))
     lease, info = led.claim(project, n, f"run:{run_id}", "auto", pol["auto_lease_minutes"],
