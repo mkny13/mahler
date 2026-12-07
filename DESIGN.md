@@ -2694,11 +2694,15 @@ in the risks list): agents may now drive the GUI, but only through the gate.
   keep the idle check. Both settings are global `[defaults]` with per-project overrides.
 - **Mechanism.** `mahler desktop` is advisory and reserves nothing; `mahler desktop run -- cmd`
   is authoritative: take one nonblocking `flock` (`desktop.lock` in the state dir, independent
-  of project, account and worktree), make one fresh check, run `cmd` (no shell) in the
-  foreground. The child inherits the lock descriptor, so killing the wrapper does not free the
-  lock while the command still runs. The wrapper has no wait loop; a deferred deliverable
-  waits in the ledger instead (D50). Exit 75 with a `GATE-DENIED <reason>` line = deferred,
-  nothing launched; 2 = invalid; otherwise the child's status.
+  of project, account and worktree), make one fresh check, run `cmd` (no shell) in the foreground.
+  The wrapper holds the lock fd itself and does NOT pass it to the child process.
+  close_fds=True ensures no inherited fds leak, so the lock is released when the wrapper exits.
+  The wrapper has no wait loop; a deferred deliverable waits in the ledger instead (D50).
+  Exit 75 with a `GATE-DENIED <reason>` line = deferred, nothing launched; 2 = invalid;
+  otherwise the child's status.
+  When the lock is busy and no live `mahler desktop run` wrapper holds it, the gate reports
+  the holding process's PID and command (via `lsof` inspection), and a single ntfy alert is
+  sent per holder until the lock is released (deduplicated via a marker file in `config.STATE`).
 - **Fail closed.** A missing, malformed, negative, ambiguous, failed or timed-out (5 s) probe,
   an unsupported host, bad config or an unknown project denies.
 - **Launch-only.** The idle reading is taken once at launch: synthetic test input may reset
