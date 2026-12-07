@@ -75,11 +75,20 @@ Public GitHub issue searches, with no state restriction, were attempted on
 `"agy" "contract"`, `"1698-upstream-contracts"`, `"1701" "fixture"`, and
 `"scheduled" "decoder"`. They returned [#1701](https://github.com/mkny13/mahler/issues/1701)
 and its parent audit, plus source fixes, but no clearly adequate implementation
-proposal among the inspected local evidence. Search results are not exhaustive:
-the API rate-limited the subsequent queries, and source-issue link deduplication
-was not completed. No issue was filed or reused; do not treat this draft as a
-filed issue. The conductor must complete deduplication and, if no adequate
-issue exists, file exactly one proposal with the following content:
+proposal among the inspected local evidence. Search results are not exhaustive.
+
+**Deduplication follow-up (2026-12-06, #1982):** the title search
+`"Detect Antigravity quota output contract drift"` (all states) returned no
+issues. Further all-state searches for `agy quota drift`, `quota schema contract`
+and `agy usage contract` returned only [#1788](https://github.com/mkny13/mahler/issues/1788),
+[#1789](https://github.com/mkny13/mahler/issues/1789) (source fixes, closed),
+[#1701](https://github.com/mkny13/mahler/issues/1701) and
+[#1698](https://github.com/mkny13/mahler/issues/1698) (audits, closed), and
+unrelated issues. None proposes a scheduled live-contract check, so there is
+nothing to reuse and the proposal below is **new**. This run holds no GitHub
+write token, so it did not file it; the conductor must file exactly one issue
+with the content below (`mahler add mahler`, then labels) and link it from
+#1982. Until then the proposal link is pending, not filed.
 
 **Title:** Detect Antigravity quota output contract drift before routing
 
