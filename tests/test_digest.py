@@ -306,7 +306,7 @@ class WeeklyModelsTests(unittest.TestCase):
         self.led.create_run(
             project="p", number=self.number, role=role, size=size, platform="slot",
             model=model, effort="low", epoch=1, status="ended",
-            ended_at=iso(self.now), outcome=outcome, exit_code=0, cost_usd=cost)
+            ended_at=iso(self.now), outcome=outcome, exit_code=0, cost_usd=cost, pid=123)
 
     def test_all_unknown_size_representations_deliver(self):
         for size in ("", None, "s"):
