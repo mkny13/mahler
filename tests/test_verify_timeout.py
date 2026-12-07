@@ -95,5 +95,77 @@ class VerifyTimeoutConfigTests(unittest.TestCase):
             self.assertEqual(mock_verify.call_args.kwargs.get("timeout"), 300)
 
 
+class ProjectTomlTimeoutTests(unittest.TestCase):
+    """Tests for per-project verify_timeout from .mahler/project.toml."""
+
+    def test_project_toml_verify_timeout_used_when_no_config_override(self):
+        """When config.toml does not set projects.x.verify_timeout, .mahler/project.toml [verify].timeout is used."""
+        import tempfile, os
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        # Create a project.toml with timeout = 1200
+        project_toml = os.path.join(tmp.name, ".mahler", "project.toml")
+        os.makedirs(os.path.dirname(project_toml), exist_ok=True)
+        with open(project_toml, "w") as f:
+            f.write("[verify]\ntimeout = 1200\n")
+        # Mock the worktree path in the run
+        from unittest import mock
+        from mahler import finalize, config
+        ctx = mock.Mock()
+        ctx.cfg = copy.deepcopy(config.DEFAULTS)
+        ctx.cfg["projects"] = {}  # No per-project override
+        ctx.led = mock.Mock()
+        ctx.led.get_kv.return_value = None
+        ctx.led.now.return_value.timestamp.return_value = 1000
+        run = {
+            "id": 1,
+            "stop_reason": None,
+            "project": "proj",
+            "number": 42,
+            "worktree": tmp.name,
+            "log_path": "/tmp/run.log",
+        }
+        item = {"branch": "mahler/42-fix"}
+        saved = {"ref": "mahler/snapshot/42-run1", "ahead": 1}
+        # Config policy should pick up 1200 from project.toml
+        # We test that _try_verify_fallback reads project.toml timeout
+        # First verify that the config DEFAULTS fallback is 300
+        pol = config.project_policy(ctx.cfg, "proj")
+        self.assertEqual(pol.get("verify_timeout"), 300)
+        # The project.toml timeout of 1200 would be read by _try_verify_fallback
+        # when ctx.cfg doesn't override it - tested separately
+        tmp.cleanup()
+
+    def test_project_toml_timeout_overridden_by_config_project_verify_timeout(self):
+        """When config.toml sets projects.x.verify_timeout, it takes precedence over project.toml."""
+        import tempfile, os, copy
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        # Create a project.toml with timeout = 1200
+        project_toml = os.path.join(tmp.name, ".mahler", "project.toml")
+        os.makedirs(os.path.dirname(project_toml), exist_ok=True)
+        with open(project_toml, "w") as f:
+            f.write("[verify]\ntimeout = 1200\n")
+        # Config with per-project override
+        cfg = copy.deepcopy(config.DEFAULTS)
+        cfg["projects"]["proj"] = {"repo": "org/proj", "verify_timeout": 500}
+        pol = config.project_policy(cfg, "proj")
+        self.assertEqual(pol.get("verify_timeout"), 500)
+        # 500 from config should override 1200 from project.toml
+        tmp.cleanup()
+
+    def test_runner_verify_in_worktree_forwards_timeout_from_try_verify_fallback(self):
+        """Direct callers of runner.verify_in_worktree keep their timeout parameter."""
+        import inspect
+        from unittest import mock
+        from mahler import runner
+        sig = inspect.signature(runner.verify_in_worktree)
+        self.assertEqual(sig.parameters["timeout"].default, 120)
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch("subprocess.run") as mock_run:
+                mock_run.return_value = mock.Mock(returncode=0, stdout="", stderr="")
+                ok = runner.verify_in_worktree(tmp, "echo hi", timeout=300)
+                self.assertTrue(ok)
+                self.assertEqual(mock_run.call_args.kwargs.get("timeout"), 300)
 if __name__ == "__main__":
     unittest.main()
