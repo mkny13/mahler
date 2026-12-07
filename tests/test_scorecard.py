@@ -384,6 +384,31 @@ class AttemptTests(unittest.TestCase):
         self.run_attempt()
         self.assert_result(rid, 'failure')
 
+    def test_never_started_run_is_launch_failed_but_started_is_failure(self):
+        for outcome in (None, '', 'no status line'):
+            with self.subTest(outcome=outcome):
+                rid = self.run_attempt(outcome=outcome, pid=None, exit_code=None)
+                self.assert_result(rid, 'excluded', 'launch failed')
+        started = self.run_attempt(outcome='no status line', pid=None, exit_code=None)
+        self.led.event('run_start', 'p', 1, {'run': started, 'role': 'build'})
+        self.assert_result(started, 'failure', 'no status line')
+        with_pid = self.run_attempt(outcome='no status line')
+        self.assert_result(with_pid, 'failure', 'no status line')
+
+    def test_consecutive_inbox_bounces_count_as_one_attempt(self):
+        runs = []
+        for _ in range(3):
+            self.advance()
+            runs.append(self.run_attempt(role='sort', outcome='READY',
+                                         started_at=iso(self.now)))
+            self.led.event('state', 'p', 1, 'inbox -> inbox (plan check failed)')
+            self.now += timedelta(hours=1)
+        self.assert_result(runs[0], 'pending')
+        self.assert_result(runs[1], 'excluded', 'repeated rejection')
+        self.assert_result(runs[2], 'excluded', 'repeated rejection')
+        other = self.run_attempt(number=2, role='sort', outcome='READY')
+        self.assert_result(other, 'pending')
+
     def test_ready_escalated_or_split(self):
         rid = self.run_attempt(role='sort', outcome='READY')
         self.advance()
@@ -565,6 +590,21 @@ class TableTests(unittest.TestCase):
         self.assertEqual(row['avg_mins'], 6)
         self.assertEqual(row['status'], 'good')
         self.assertTrue(row['priced'])
+
+    def test_items_gate_status_and_summary_shows_coverage(self):
+        for i in range(8):
+            self.led.create_run(project='p', number=1, role='build', size='s',
+                                platform='slot', model='loop', effort='low',
+                                epoch=1, status='ended', ended_at=iso(self.now),
+                                outcome='no status line', exit_code=0, pid=123)
+        self.led.upsert_item('p', 1)
+        row, = self.rows()
+        self.assertEqual((row['n'], row['items'], row['status']), (8, 1, 'unproven'))
+        self.assertIn('0 of 8 done first try (8 runs on 1 item)',
+                      self.scorecard.summary(row))
+        self.seed('wide')
+        wide = next(r for r in self.rows() if r['model'] == 'wide')
+        self.assertEqual((wide['items'], wide['status']), (10, 'good'))
 
     def test_status_minimum_and_role_bars(self):
         self.seed('small', successes=7, n=7)
