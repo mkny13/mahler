@@ -1632,46 +1632,35 @@ class ProjectPauseTests(unittest.TestCase):
         self.assertEqual(plan(ctx, led), ["a#2: would build on agy-claude"])
 
 class CodexDefaultRunTests(unittest.TestCase):
-    """Hermetic tests for default-model Codex runs (mahler#1972)."""
+    """Default-model Codex runs record the account's configured model (mahler#1972)."""
 
     def test_default_model_codex_run_records_model_and_configures_empty(self):
-        """Verify that a default-model codex run records the model and keeps configured_model empty."""
         import tempfile
         import os
-
-        from mahler import tick, config, platforms
-        from mahler.ledger import Ledger
-        from datetime import datetime, timezone
-        from unittest import mock
-        from tests.test_schedule import NOW, item, proj
-
         with tempfile.TemporaryDirectory() as tmp:
-            # Create a config.toml with a default model
-            cfg_path = os.path.join(tmp, "config.toml")
-            with open(cfg_path, "w") as f:
+            with open(os.path.join(tmp, "config.toml"), "w") as f:
                 f.write('model = "gpt-5.6-sol"\n')
-
-            projects = {"a": proj()}
-            cfg = {"projects": {"a": proj()}}
-            cfg["platforms"] = {"codex": {"enabled": True, "kind": "codex", "model": "", "plan": "free tier"}}
-            cfg["accounts"] = {"personal": {"env": {"CODEX_HOME": tmp}}}
-            cfg["routing"] = {"build": ["codex"]}
-
-            led = Ledger(":memory:", clock=lambda: NOW)
-            ctx = scheduler.Ctx(cfg, led, dry_run=True)
-
-            item(led, "a", 1, age_minutes=0)
-
-            with mock.patch.object(platforms, "available", return_value=True):
-                tick.schedule(ctx, ["a#1"])
-
-            run_started = tick.start(ctx, "a", {"project": "a", "number": 1}, "build", "codex", context="test")
-            self.assertTrue(run_started, "Run should start")
-
+            ctx, led = mk_ctx({"a": proj(routing={"build": ["codex"]})})
+            self.addCleanup(led.close)
+            ctx.cfg["platforms"]["codex"] = {"enabled": True, "kind": "codex", "model": "",
+                                             "env": {"CODEX_HOME": tmp}}
+            ctx.cfg.setdefault("prices", {})["gpt-5.6-sol"] = {"in": 1.0, "out": 2.0}
+            item(led, "a", 1)
+            prep = {"run_dir": "/tmp/r", "worktree": "/tmp/w", "branch": "b",
+                    "base_ref": "origin/main", "replayed": False, "kept": None,
+                    "head_sha": "a" * 40}
+            launched = {"pid": 1, "worktree": "/tmp/w", "branch": "b", "base_ref": "origin/main",
+                        "log_path": "/tmp/l", "status_path": "/tmp/e"}
+            with mock.patch.object(tick.runner, "prepare", return_value=prep), \
+                    mock.patch.object(tick.runner, "launch", return_value=launched), \
+                    mock.patch.dict(os.environ, {"CODEX_HOME": tmp}):
+                ok = tick.start(ctx, "a", {"project": "a", "number": 1, "title": "t",
+                                           "labels": "[]", "attempts": 0}, "build", "codex")
+                self.assertTrue(ok, "codex run should launch")
             run = led.last_run("a", 1)
-            self.assertIsNotNone(run, "Run should exist")
-            self.assertEqual(run["model"], "gpt-5.6-sol",
-                             f"Run model should be gpt-5.6-sol, got {run.get('model')}")
-            self.assertEqual(run["configured_model"], "",
-                             f"Run configured_model should be empty, got {run.get('configured_model')}")
-
+            self.assertEqual(run["model"], "gpt-5.6-sol")
+            self.assertEqual(run["configured_model"], "")
+            from mahler import run_usage
+            cols = run_usage.columns({"tokens": {"in": 1000000, "out": 1000000}}, run, ctx.cfg)
+            self.assertEqual(cols["model"], "gpt-5.6-sol")
+            self.assertAlmostEqual(cols["cost_usd"], 3.0)
