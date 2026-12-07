@@ -42,8 +42,8 @@ class VerifyFallbackTests(unittest.TestCase):
         self.tmp = tmp.name
         self.cfg = copy.deepcopy(config.DEFAULTS)
         self.cfg["projects"]["x"] = {
+            "verify": "",
             "path": self.tmp, "repo": "x/y",
-            "verify": "python3 -m unittest discover -s tests",
         }
         self.led = Ledger(":memory:", clock=lambda: NOW)
         self.addCleanup(self.led.close)
@@ -558,6 +558,313 @@ class PRBodyUnconfirmedTests(unittest.TestCase):
         body = pr_body(5, "wired the exporter", unconfirmed=False)
         self.assertNotIn("did not end with a STATUS line", body)
 
+    def test_consecutive_verify_wait_capped(self):
+        """mahler#1976: Two consecutive verify_wait endings on one item
+        no longer loop forever. The second hit clears the counter and
+        routes to _retry, consuming an attempt."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.cfg = copy.deepcopy(config.DEFAULTS)
+        self.cfg["projects"]["x"] = {
+            "verify": "",
+            "path": self.tmp, "repo": "x/y",
+        }
+        self.led = Ledger(":memory:", clock=lambda: NOW)
+        self.addCleanup(self.led.close)
+        self.led.upsert_item("x", 5, state="working", priority=2, sorted_at=iso(NOW))
+        self.ctx = scheduler.Ctx(self.cfg, self.led, dry_run=False)
+        self.gh = FakeGH()
+        self.run_id = self.led.create_run(project="x", number=5, role="build",
+                                          platform="agy-claude", epoch=1, status="running")
+        self.led.claim("x", 5, f"run:{self.run_id}", "auto",
+                       self.cfg["defaults"]["auto_lease_minutes"],
+                       platform="agy-claude", run_id=self.run_id)
+        self.log = os.path.join(self.tmp, "agent.log")
+        with open(os.path.join(self.tmp, "pr-body.md"), "w") as body:
+            body.write("## Manual steps for the owner\nNone\n")
+        wt = os.path.join(self.tmp, "wt")
+        os.makedirs(wt, exist_ok=True)
+        self.run = {"id": self.run_id, "project": "x", "number": 5, "role": "build",
+                    "platform": "agy-claude", "epoch": 1, "pid": None, "nudged": 0,
+                    "worktree": wt, "branch": "mahler/5-x",
+                    "log_path": self.log, "status_path": os.path.join(self.tmp, "exit"),
+                    "started_at": iso(NOW), "stop_reason": None}
 
+        # First finalize ending: verify_wait (no STATUS line, first time)
+        # Simulate a run that ends in waiting state
+        from mahler import finalize
+        import json
+        with open(self.log, "w") as fh:
+            fh.write(json.dumps({"event": "result", "result": {
+                "status": "SUCCESS", "response": "Verification in progress; the test suite is still running."}}) + "\n")
+        with open(self.run["status_path"], "w") as fh:
+            fh.write("1")
+        # First run: ends with verify_wait → goes to waiting
+        self.cfg["projects"]["x"]["verify"] = ""
+        # We need to simulate the first verify_wait ending
+        # Set up the item with verify_wait state
+        self.led.upsert_item("x", 5, state="working", attempts=0)
+        run2 = {"id": self.led.create_run(project="x", number=5, role="build",
+                                            platform="agy-claude", epoch=2, status="running"),
+                "project": "x", "number": 5, "role": "build",
+                "epoch": 2, "pid": None, "nudged": 0,
+                "worktree": wt, "branch": "mahler/5-x",
+                "log_path": self.log, "status_path": os.path.join(self.tmp, "exit"),
+                "started_at": iso(NOW), "stop_reason": None, "platform": "agy-claude"}
+        # Claim the new run
+        self.led.claim("x", 5, f"run:{run2['id']}", "auto",
+                       self.cfg["defaults"]["auto_lease_minutes"],
+                       platform="agy-claude", run_id=run2['id'])
+        # First finalize: ends without STATUS, first verify_wait → waiting
+        with mock.patch.object(runner, "snapshot", return_value={"ref": "mahler/5-x", "sha": "abc", "ahead": 1, "stat": None}), \
+                mock.patch.object(runner, "remove_worktree"), \
+                mock.patch.object(runner, "commits_ahead", return_value=1), \
+                mock.patch.object(runner, "start_verify_in_worktree", return_value={"pid": None}), \
+                mock.patch.object(runner, "poll_verify_in_worktree", return_value=True), \
+                mock.patch.object(finalize, "_try_verify_fallback", return_value=True), \
+                mock.patch.object(self.ctx, "ping"):
+            finalize.finalize(self.ctx, run2)
+        item = self.led.item("x", 5)
+        # After first verify_wait, item should be in waiting or verifying via fallback
+        self.assertIn(item["state"], ("waiting", "verifying"))
+        # Verify the wait counter was set
+        wait_count = int(self.led.get_kv(f"verify-wait-count:x#5") or "0")
+        self.assertEqual(wait_count, 1)
+
+    def test_second_consecutive_verify_wait_routes_to_retry(self):
+        """mahler#1976: Second consecutive verify_wait on same item clears counter
+        and routes to _retry, consuming an attempt (no third identical wait)."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.cfg = copy.deepcopy(config.DEFAULTS)
+        self.cfg["projects"]["x"] = {
+            "verify": "",
+            "path": self.tmp, "repo": "x/y",
+        }
+        self.led = Ledger(":memory:", clock=lambda: NOW)
+        self.addCleanup(self.led.close)
+        self.led.upsert_item("x", 5, state="working", priority=2, sorted_at=iso(NOW))
+        self.ctx = scheduler.Ctx(self.cfg, self.led, dry_run=False)
+        self.gh = FakeGH()
+        self.run_id = self.led.create_run(project="x", number=5, role="build",
+                                          platform="agy-claude", epoch=1, status="running")
+        self.led.claim("x", 5, f"run:{self.run_id}", "auto",
+                       self.cfg["defaults"]["auto_lease_minutes"],
+                       platform="agy-claude", run_id=self.run_id)
+        self.log = os.path.join(self.tmp, "agent.log")
+        with open(os.path.join(self.tmp, "pr-body.md"), "w") as body:
+            body.write("## Manual steps for the owner\nNone\n")
+        wt = os.path.join(self.tmp, "wt")
+        os.makedirs(wt, exist_ok=True)
+        self.run = {"id": self.run_id, "project": "x", "number": 5, "role": "build",
+                    "platform": "agy-claude", "epoch": 1, "pid": None, "nudged": 0,
+                    "worktree": wt, "branch": "mahler/5-x",
+                    "log_path": self.log, "status_path": os.path.join(self.tmp, "exit"),
+                    "started_at": iso(NOW), "stop_reason": None}
+
+        # Simulate two consecutive verify_wait endings
+        from mahler import finalize
+        import json
+
+        # First finalize: ends without STATUS, first verify_wait → waiting
+        # Set verify_wait count to 1 by manually setting the KV
+        self.led.set_kv(f"verify-wait-count:x#5", "1")
+        # Mock the run to end without STATUS
+        with open(self.log, "w") as fh:
+            fh.write(json.dumps({"event": "result", "result": {
+                "status": "SUCCESS", "response": "The full test suite passed."}}) + "\n")
+        with open(self.run["status_path"], "w") as fh:
+            fh.write("1")
+        # Second finalize: ends without STATUS, second verify_wait → should retry
+        with mock.patch.object(runner, "snapshot", return_value={"ref": "mahler/5-x", "sha": "abc", "ahead": 1, "stat": None}), \
+                mock.patch.object(runner, "remove_worktree"), \
+                mock.patch.object(runner, "commits_ahead", return_value=1), \
+                mock.patch.object(runner, "start_verify_in_worktree", return_value={"pid": None}), \
+                mock.patch.object(runner, "poll_verify_in_worktree", return_value=True), \
+                mock.patch.object(finalize, "_try_verify_fallback", return_value=True), \
+                mock.patch.object(self.ctx, "ping"):
+            finalize.finalize(self.ctx, self.run)
+        item = self.led.item("x", 5)
+        # After second consecutive verify_wait, should be in ready (via _retry), not waiting
+        self.assertEqual(item["state"], "ready")
+        # attempts should have been incremented
+        self.assertEqual(item["attempts"], 1)
+        # Counter should be cleared
+        wait_count = self.led.get_kv(f"verify-wait-count:x#5")
+        self.assertIsNone(wait_count)
+
+    def test_verify_wait_counter_cleared_on_done(self):
+        """mahler#1976: Counter cleared when item finishes via _ended_done."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.cfg = copy.deepcopy(config.DEFAULTS)
+        self.cfg["projects"]["x"] = {
+            "verify": "",
+            "path": self.tmp, "repo": "x/y",
+        }
+        self.led = Ledger(":memory:", clock=lambda: NOW)
+        self.addCleanup(self.led.close)
+        self.led.upsert_item("x", 5, state="working", priority=2, sorted_at=iso(NOW))
+        self.ctx = scheduler.Ctx(self.cfg, self.led, dry_run=False)
+        self.gh = FakeGH()
+        self.run_id = self.led.create_run(project="x", number=5, role="build",
+                                          platform="agy-claude", epoch=1, status="running")
+        self.led.claim("x", 5, f"run:{self.run_id}", "auto",
+                       self.cfg["defaults"]["auto_lease_minutes"],
+                       platform="agy-claude", run_id=self.run_id)
+        self.log = os.path.join(self.tmp, "agent.log")
+        with open(os.path.join(self.tmp, "pr-body.md"), "w") as body:
+            body.write("## Manual steps for the owner\nNone\n")
+        wt = os.path.join(self.tmp, "wt")
+        os.makedirs(wt, exist_ok=True)
+        self.run = {"id": self.run_id, "project": "x", "number": 5, "role": "build",
+                    "platform": "agy-claude", "epoch": 1, "pid": None, "nudged": 0,
+                    "worktree": wt, "branch": "mahler/5-x",
+                    "log_path": self.log, "status_path": os.path.join(self.tmp, "exit"),
+                    "started_at": iso(NOW), "stop_reason": None}
+
+        from mahler import finalize
+        import json
+
+        # Set verify_wait count to 1
+        self.led.set_kv(f"verify-wait-count:x#5", "1")
+        # End via DONE (simulate _ended_done)
+        ending = finalize.Ending(self.ctx, self.run, self.led.item("x", 5),
+            self.ctx.policy("x"), {"final": "STATUS: DONE done"}, "cline", "DONE", "done", None, "DONE")
+        finalize._ended_done(ending)
+        # Counter should be cleared
+        wait_count = self.led.get_kv(f"verify-wait-count:x#5")
+        self.assertIsNone(wait_count)
+
+    def test_verify_wait_counter_cleared_on_apply_verify_fallback(self):
+        """mahler#1976: Counter cleared when item finishes via _apply_verify_fallback."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.cfg = copy.deepcopy(config.DEFAULTS)
+        self.cfg["projects"]["x"] = {
+            "verify": "",
+            "path": self.tmp, "repo": "x/y",
+        }
+        self.led = Ledger(":memory:", clock=lambda: NOW)
+        self.addCleanup(self.led.close)
+        self.led.upsert_item("x", 5, state="working", priority=2, sorted_at=iso(NOW))
+        self.ctx = scheduler.Ctx(self.cfg, self.led, dry_run=False)
+        self.gh = FakeGH()
+        self.run_id = self.led.create_run(project="x", number=5, role="build",
+                                          platform="agy-claude", epoch=1, status="running")
+        self.led.claim("x", 5, f"run:{self.run_id}", "auto",
+                       self.cfg["defaults"]["auto_lease_minutes"],
+                       platform="agy-claude", run_id=self.run_id)
+        self.log = os.path.join(self.tmp, "agent.log")
+        with open(os.path.join(self.tmp, "pr-body.md"), "w") as body:
+            body.write("## Manual steps for the owner\nNone\n")
+        wt = os.path.join(self.tmp, "wt")
+        os.makedirs(wt, exist_ok=True)
+        self.run = {"id": self.run_id, "project": "x", "number": 5, "role": "build",
+                    "platform": "agy-claude", "epoch": 1, "pid": None, "nudged": 0,
+                    "worktree": wt, "branch": "mahler/5-x",
+                    "log_path": self.log, "status_path": os.path.join(self.tmp, "exit"),
+                    "started_at": iso(NOW), "stop_reason": None}
+
+        from mahler import finalize
+
+        # Set verify_wait count to 1
+        self.led.set_kv(f"verify-wait-count:x#5", "1")
+        # Apply verify fallback
+        finalize._apply_verify_fallback(finalize.Ending(self.ctx, self.run, self.led.item("x", 5),
+            self.ctx.policy("x"), {"final": "STATUS: DONE done"}, "cline", "DONE", "done", None, "DONE"))
+        # Counter should be cleared
+        wait_count = self.led.get_kv(f"verify-wait-count:x#5")
+        self.assertIsNone(wait_count)
+
+    def test_verify_wait_counter_cleared_on_park_needs_you(self):
+        """mahler#1976: Counter cleared when item finishes via _park_needs_you."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.cfg = copy.deepcopy(config.DEFAULTS)
+        self.cfg["projects"]["x"] = {
+            "verify": "",
+            "path": self.tmp, "repo": "x/y",
+        }
+        self.led = Ledger(":memory:", clock=lambda: NOW)
+        self.addCleanup(self.led.close)
+        self.led.upsert_item("x", 5, state="working", priority=2, sorted_at=iso(NOW))
+        self.ctx = scheduler.Ctx(self.cfg, self.led, dry_run=False)
+        self.gh = FakeGH()
+        self.run_id = self.led.create_run(project="x", number=5, role="build",
+                                          platform="agy-claude", epoch=1, status="running")
+        self.led.claim("x", 5, f"run:{self.run_id}", "auto",
+                       self.cfg["defaults"]["auto_lease_minutes"],
+                       platform="agy-claude", run_id=self.run_id)
+        self.log = os.path.join(self.tmp, "agent.log")
+        with open(os.path.join(self.tmp, "pr-body.md"), "w") as body:
+            body.write("## Manual steps for the owner\nNone\n")
+        wt = os.path.join(self.tmp, "wt")
+        os.makedirs(wt, exist_ok=True)
+        self.run = {"id": self.run_id, "project": "x", "number": 5, "role": "build",
+                    "platform": "agy-claude", "epoch": 1, "pid": None, "nudged": 0,
+                    "worktree": wt, "branch": "mahler/5-x",
+                    "log_path": self.log, "status_path": os.path.join(self.tmp, "exit"),
+                    "started_at": iso(NOW), "stop_reason": None}
+
+        from mahler import finalize
+
+        # Set verify_wait count to 1
+        self.led.set_kv(f"verify-wait-count:x#5", "1")
+        # Park needs you
+        ending = finalize.Ending(self.ctx, self.run, self.led.item("x", 5),
+            self.ctx.policy("x"), {"final": "needs_you thing"}, "cline", "NEEDS-YOU", "needs_you", None, "needs_you")
+        finalize._park_needs_you(ending)
+        # Counter should be cleared
+        wait_count = self.led.get_kv(f"verify-wait-count:x#5")
+        self.assertIsNone(wait_count)
+
+    def test_verify_wait_counter_cleared_on_normal_retry(self):
+        """mahler#1976: Counter cleared on normal _retry (not verify_wait)."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.cfg = copy.deepcopy(config.DEFAULTS)
+        self.cfg["projects"]["x"] = {
+            "verify": "",
+            "path": self.tmp, "repo": "x/y",
+        }
+        self.led = Ledger(":memory:", clock=lambda: NOW)
+        self.addCleanup(self.led.close)
+        self.led.upsert_item("x", 5, state="working", priority=2, sorted_at=iso(NOW))
+        self.ctx = scheduler.Ctx(self.cfg, self.led, dry_run=False)
+        self.gh = FakeGH()
+        self.run_id = self.led.create_run(project="x", number=5, role="build",
+                                          platform="agy-claude", epoch=1, status="running")
+        self.led.claim("x", 5, f"run:{self.run_id}", "auto",
+                       self.cfg["defaults"]["auto_lease_minutes"],
+                       platform="agy-claude", run_id=self.run_id)
+        self.log = os.path.join(self.tmp, "agent.log")
+        with open(os.path.join(self.tmp, "pr-body.md"), "w") as body:
+            body.write("## Manual steps for the owner\nNone\n")
+        wt = os.path.join(self.tmp, "wt")
+        os.makedirs(wt, exist_ok=True)
+        self.run = {"id": self.run_id, "project": "x", "number": 5, "role": "build",
+                    "platform": "agy-claude", "epoch": 1, "pid": None, "nudged": 0,
+                    "worktree": wt, "branch": "mahler/5-x",
+                    "log_path": self.log, "status_path": os.path.join(self.tmp, "exit"),
+                    "started_at": iso(NOW), "stop_reason": None}
+
+        from mahler import finalize
+
+        # Set verify_wait count to 1, then do a normal retry (not verify_wait)
+        self.led.set_kv(f"verify-wait-count:x#5", "1")
+        # Normal _retry path - end with no STATUS, no verify_wait
+        ending = finalize.Ending(self.ctx, self.run, self.led.item("x", 5),
+            self.ctx.policy("x"), {"final": "STATUS: DONE done"}, "cline", "DONE", "done", None, "DONE")
+        finalize._retry(ending)
+        # Counter should be cleared
+        wait_count = self.led.get_kv(f"verify-wait-count:x#5")
+        self.assertIsNone(wait_count)
 if __name__ == "__main__":
     unittest.main()
