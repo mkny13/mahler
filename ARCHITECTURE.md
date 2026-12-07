@@ -39,7 +39,7 @@ the standard library only. It shells out to `git`, `gh` and the agent CLIs.
 | Console | `mahler/serve.py`, `mahler/console/` | Optional web console (D27). A separate process. |
 | MCP server | `mahler/mcp.py` | Local stdio JSON-RPC. Seven tools: `list_items`, `add_item`, `claim`, `heartbeat`, `release`, `handoff`, `next_id`. |
 | CLI | `mahler/cli.py`, `bin/mahler` | Operator and interactive-session commands, plus `mahler hooks` for Claude Code. |
-| Maintenance | `mahler/backup.py`, `mahler/digest.py`, `mahler/janitor.py`, `mahler/releases.py`, `mahler/notify.py`, `mahler/presence.py`, `mahler/launch_health.py`, `mahler/repo_guard.py` | Backups, daily digest, cleanup, release ledger, ntfy pings, session presence, launch circuit breaker, CI repo guard. |
+| Maintenance | `mahler/backup.py`, `mahler/digest.py`, `mahler/janitor.py`, `mahler/releases.py`, `mahler/notify.py`, `mahler/board.py`, `mahler/presence.py`, `mahler/launch_health.py`, `mahler/repo_guard.py` | Backups, daily digest, cleanup, release ledger, ntfy pings, session presence, launch circuit breaker, CI repo guard. |
 | Waits and holds | `mahler/waits.py`, `mahler/holds.py`, `mahler/ci_blockers.py` | External waits with wake/backoff records, typed scheduling holds and repository CI blockers. |
 | Completion and failures | `mahler/post_merge.py`, `mahler/failures.py`, `mahler/no_change.py`, `mahler/review.py` | Post-merge evidence, linked failure fixes, independently verified no-change claims and head-bound review verdicts. |
 | Discussions and API credits | `mahler/discuss.py`, `mahler/discuss_tools.py`, `mahler/discuss_credits.py`, `mahler/api_credits.py`, `sdk_runner/` | Operator-started issue-only workers; confirmed-credit gateway with reservations. The optional SDK runner is separately installed and has its own dependencies. |
@@ -190,7 +190,7 @@ Top-level names accepted by `mahler --help` and its parser (2026-11-27):
 - `capacity`, `gateway`, `serve`, `hooks`, `warmup`, `usage`.
 - `claim`, `heartbeat`, `ship`, `release`, `lease-check`, `ledger-remote-op`.
 - `next-id`, `prioritize`, `atlas`, `pause`, `resume`, `unstick`.
-- `unhold`, `add`, `notify`, `labels`, `backup`, `restore-ledger`.
+- `unhold`, `add`, `board`, `notify`, `labels`, `backup`, `restore-ledger`.
 - `backfill-usage`, `history`, `log`, `mcp`, `peak`, `version`.
 - `console-walkthrough`.
 

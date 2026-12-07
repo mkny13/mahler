@@ -161,6 +161,28 @@ class StrictRunnerGateTests(FixtureSuiteTestCase):
         self.assertIn("RuntimeError: fixture finalizer exploded", result.stderr)
         self.assertIn("FAILED: 1 unraisable exception(s)", result.stderr)
 
+    def test_unclosed_sqlite_connection_names_the_test_that_opened_it(self):
+        self.write_test(
+            "test_sqlite_leak.py",
+            """
+            import sqlite3
+            import unittest
+
+            class SqliteLeakTest(unittest.TestCase):
+                def test_leaks_connection(self):
+                    cycle = [sqlite3.connect(":memory:")]
+                    cycle.append(cycle)
+            """,
+        )
+        result = self.run_strict()
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("unclosed database", result.stderr)
+        self.assertIn(
+            "opened during test_sqlite_leak.SqliteLeakTest.test_leaks_connection",
+            result.stderr,
+        )
+        self.assertIn("test_sqlite_leak.py", result.stderr)
+
 
 class RandomRunnerGateTests(FixtureSuiteTestCase):
     def test_same_seed_repeats_the_same_order(self):

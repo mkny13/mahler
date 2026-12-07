@@ -184,3 +184,26 @@ class Client:
         if not isinstance(checklist, dict) or checklist.get('idCard') != card_id:
             raise TrelloError('Trello checklist outside requested card')
         return self._request('DELETE', path)
+
+    def board_cards(self):
+        """Every card on the board, open and archived (read-only; used by `mahler board find`)."""
+        self._ensure()
+        result = self._request('GET', '/boards/' + self._settings['board_id'] + '/cards?filter=all')
+        if not isinstance(result, list):
+            raise TrelloError('Trello response is invalid')
+        return result
+
+    def label_id(self, name):
+        """ID of the one board label with this exact name; never hard-coded."""
+        self._ensure()
+        found = self._request('GET', '/boards/' + self._settings['board_id'] + '/labels')
+        if not isinstance(found, list):
+            raise TrelloError('Trello response is invalid')
+        ids = [i.get('id') for i in found if isinstance(i, dict) and i.get('name') == name]
+        if len(ids) != 1:
+            raise TrelloError('Trello label not found or ambiguous')
+        return _id(ids[0])
+
+    def add_label(self, card_id, label_name):
+        label = self.label_id(label_name)
+        return self._card_request('POST', card_id, '/idLabels', {'value': label})

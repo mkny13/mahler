@@ -40,6 +40,16 @@ Merge undo is available from the operator console: it creates a revert change
 and sends it through the normal CI-gated conductor pipeline. There is currently
 no `/mahler undo` comment command.
 
+## `mahler board` (session cards on the Builds board)
+
+Run on the Mac mini (over `ssh` from other machines); needs the `[trello]` config.
+
+- `mahler board add "<title>" --source <label> --repo <owner/name> [--link URL]`: creates a session card in `In flight` with the label and prints its id.
+- `mahler board move <card-id> stuck|your-move|in-flight|done [--note TEXT] [--steps TEXT ...]`: moves a session card. `--note` (stuck only) records what is needed; repeatable `--steps` (your-move only) replace the `Your steps` checklist. Entering `stuck` or `your-move` sends one ntfy ping.
+- `mahler board find "<text>"`: lists `id<TAB>list<TAB>name` for open and archived cards whose name or description contains the text.
+
+Errors are one line on stderr with exit 1. Details: [trello-handoff.md](trello-handoff.md).
+
 ## Replying to `NEEDS-YOU` and Plain Answers
 
 When an agent needs human input (e.g. to make a product decision, or provide credentials), it stops and puts the issue into the `needs_you` state.

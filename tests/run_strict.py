@@ -6,6 +6,8 @@ Usage: python3 -X dev tests/run_strict.py [--start-directory DIR]
 import argparse
 import gc
 import os
+import re
+import sqlite3
 import sys
 import traceback
 import unittest
@@ -26,6 +28,39 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 
+_current_test = ["(no test running)"]
+_opened = {}  # id(connection) -> where it was opened; text only, so nothing is kept alive
+
+
+class _TrackingResult(unittest.TextTestResult):
+    def startTest(self, test):
+        _current_test[0] = test.id()
+        super().startTest(test)
+
+
+def _tracking_connect(real_connect):
+    def connect(*a, **kw):
+        con = real_connect(*a, **kw)
+        stack = traceback.extract_stack(limit=8)[:-1]
+        _opened[id(con)] = (
+            f"opened during {_current_test[0]}\n" + "".join(traceback.format_list(stack))
+        )
+        return con
+    return connect
+
+
+_CONNECTION_AT = re.compile(r"<sqlite3\.Connection object at (0x[0-9a-fA-F]+)>")
+
+
+def _origin(args):
+    # sqlite3 reports an unclosed connection with object=None; its address is in the text.
+    text = f"{args.err_msg} {args.exc_value}"
+    found = _CONNECTION_AT.search(text)
+    if not found:
+        return ""
+    return _opened.get(int(found.group(1), 16), "opened before tracking started\n")
+
+
 def main(argv=None):
     args = parse_args(argv)
     unraisables = []
@@ -34,17 +69,22 @@ def main(argv=None):
         # Store text, not objects/tracebacks that can keep leaking resources alive.
         unraisables.append(
             f"{args.err_msg or 'Unraisable exception'}: {args.object!r}\n"
+            + _origin(args)
             + "".join(traceback.format_exception(
                 args.exc_type, args.exc_value, args.exc_traceback))
         )
 
     previous_hook = sys.unraisablehook
+    real_connect = sqlite3.connect
     try:
         sys.unraisablehook = record_unraisable
+        # Name the test and call site behind any connection left unclosed (mahler#1997).
+        sqlite3.connect = _tracking_connect(real_connect)
         with warnings.catch_warnings():
             warnings.simplefilter("error", ResourceWarning)
             suite = unittest.TestLoader().discover(args.start_directory)
-            result = unittest.TextTestRunner(verbosity=1).run(suite)
+            result = unittest.TextTestRunner(
+                verbosity=1, resultclass=_TrackingResult).run(suite)
             # Finalize cycles before checking the hook's records and restoring it.
             del suite
             gc.collect()
@@ -58,7 +98,7 @@ def main(argv=None):
                         "tests.test_purge_calendar_profile_history.PurgeHistoryTest"
                     )
                     regression_result = unittest.TextTestRunner(
-                        verbosity=1
+                        verbosity=1, resultclass=_TrackingResult
                     ).run(regression_suite)
                     del regression_suite
                     gc.collect()
@@ -66,6 +106,7 @@ def main(argv=None):
                 regression_result = None
     finally:
         sys.unraisablehook = previous_hook
+        sqlite3.connect = real_connect
 
     for report in unraisables:
         print(report, file=sys.stderr)
