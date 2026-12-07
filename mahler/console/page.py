@@ -2348,18 +2348,24 @@ def _release_preview_overlays(s):
     return "".join(out)
 
 
-def _model_rows(s):
-    data = s["models"]
-    groups = []
-    for group in data["groups"]:
-        rows = "".join(
-            f'<tr><td class="t-{e(r["tone"])}">{e(r["text"])}'
+def _model_row(r):
+    return (f'<tr><td class="t-{e(r["tone"])}">{e(r["text"])}'
             f'<details><summary>{e(r["details_label"])}</summary>'
             + "".join(f'<p>{e(detail)}</p>' for detail in r["details"])
-            + '</details></td></tr>' for r in group["rows"])
-        groups.append(f'<table><caption>{e(group["title"])}</caption><tbody>{rows}</tbody></table>')
-    return f'<p class="t-mut">{e(data["note"])}</p>' + (
-        "".join(groups) or f'<p>{e(data["empty"])}</p>')
+            + '</details></td></tr>')
+
+
+def _model_rows(s):
+    data = s["models"]
+    groups = [f'<table><caption>{e(g["title"])}</caption><tbody>'
+              + "".join(_model_row(r) for r in g["rows"]) + '</tbody></table>'
+              for g in data["groups"]]
+    idle = data.get("no_scored") or []
+    disclosure = ('<details><summary>No scored runs</summary><table><tbody>'
+                  + "".join(_model_row(r) for r in idle)
+                  + '</tbody></table></details>') if idle else ""
+    return (f'<p class="t-mut">{e(data["note"])}</p>'
+            + ("".join(groups) or f'<p>{e(data["empty"])}</p>') + disclosure)
 
 
 def _d_models(s):

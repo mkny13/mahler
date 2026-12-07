@@ -23,7 +23,7 @@ class ModelsTests(unittest.TestCase):
                                 size=size, platform='slot', model='Luna',
                                 effort='low', epoch=1, status='ended',
                                 ended_at=iso(self.now), outcome='DONE',
-                                exit_code=0, cost_usd=.04, actual_mins=6)
+                                exit_code=0, cost_usd=.04, actual_mins=6, pid=123)
         data = state.models(self.led, {})
         self.assertEqual(state.MODELS_LABEL, 'Models')
         self.assertEqual([g['title'] for g in data['groups']],
@@ -38,6 +38,27 @@ class ModelsTests(unittest.TestCase):
             self.assertEqual(row['details_label'], 'Run outcomes')
             self.assertIn('success: DONE with no adverse evidence', row['details'][0])
         self.assertIn('Pending and excluded runs do not count.', data['note'])
+
+    def test_zero_scored_rows_collapse_under_one_disclosure(self):
+        self.led.upsert_item('p', 1)
+        self.led.create_run(project='p', number=1, role='build', size='s',
+                            platform='slot', model='Idle', effort='low', epoch=1,
+                            status='ended', ended_at=iso(self.now),
+                            outcome='not claimed', exit_code=0, pid=123)
+        self.led.upsert_item('p', 2)
+        self.led.create_run(project='p', number=2, role='build', size='s',
+                            platform='slot', model='Real', effort='low', epoch=1,
+                            status='ended', ended_at=iso(self.now),
+                            outcome='DONE', exit_code=0, pid=123)
+        data = state.models(self.led, {})
+        self.assertEqual(len(data['groups']), 1)
+        self.assertIn('Real', data['groups'][0]['rows'][0]['text'])
+        self.assertEqual(len(data['no_scored']), 1)
+        self.assertIn('0 of 0', data['no_scored'][0]['text'])
+        html = page._model_rows({'models': data})
+        self.assertEqual(html.count('No scored runs'), 1)
+        self.assertLess(html.index('Real'), html.index('No scored runs'))
+        self.assertGreater(html.index('Idle'), html.index('No scored runs'))
 
     def test_empty_state(self):
         data = state.models(self.led, {})
@@ -55,7 +76,7 @@ class ModelsTests(unittest.TestCase):
             self.led.create_run(project='p', number=number, role='build',
                                 size='s', platform='slot', model='Luna',
                                 effort='low', epoch=1, status='ended',
-                                ended_at=iso(self.now), outcome='DONE', exit_code=0)
+                                ended_at=iso(self.now), outcome='DONE', exit_code=0, pid=123)
         cfg = make_cfg()
         row = state.models(self.led, cfg)['groups'][0]['rows'][0]
         self.assertEqual(len(row['details']), 21)

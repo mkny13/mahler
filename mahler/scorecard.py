@@ -42,6 +42,12 @@ def _exclusion(run):
     return None
 
 
+def _never_started(run, run_start_ids):
+    """True for a launch that never happened: no pid, no run_start event, no status line."""
+    return (run['pid'] is None and run['id'] not in run_start_ids
+            and (run['outcome'] or '') in ('', 'no status line'))
+
+
 DEFECT_WINDOW = timedelta(days=14)
 
 
@@ -108,10 +114,37 @@ def attempts(led, since, until=None):
             children[item['project'], item['parent']].append(key)
         if 'type:bug' in _json(item['labels'], []):
             bugs[item['project']].append(item)
+    run_start_ids = set()
     for row in led.q('SELECT * FROM events ORDER BY at, id'):
         event = dict(row)
+        event['raw'] = event['detail'] or ''
         event['detail'] = _json(event['detail'], {})
         events[event['project'], event['number']].append(event)
+        if event['kind'] == 'run_start' and isinstance(event['detail'], dict):
+            run_start_ids.add(event['detail'].get('run'))
+    # Consecutive inbox -> inbox bounces of one item+variant count as one attempt:
+    # a run following a bounced run (same identity) is a repeat.
+    bounced_run_ids = set()
+    for key, item_runs in by_item.items():
+        bounces = [_time(e['at']) for e in events.get(key, [])
+                   if e['kind'] == 'state' and e['raw'].startswith('inbox -> inbox')]
+        if not bounces:
+            continue
+        starts = [_time(r['started_at']) for r in item_runs]
+        last_ready = {}
+        for r in item_runs:
+            if r['role'] not in {'sort', 'plan'} or r['outcome'] != 'READY':
+                continue
+            ident = tuple(r[k] for k in ('role', 'size', 'platform', 'model', 'effort'))
+            prev = last_ready.get(ident)
+            if prev is not None and prev['_bounced']:
+                bounced_run_ids.add(r['id'])
+            began = _time(r['started_at'])
+            ended = _time(r['ended_at']) or began
+            nxt = min((t for t in starts if began and t and t > began), default=None)
+            r['_bounced'] = bool(ended) and any(
+                ended <= t and (nxt is None or t < nxt) for t in bounces)
+            last_ready[ident] = r
     # Older console reverts predate revert_requested; completed outbox rows
     # retain their item and completion time. Merely queued/cancelled actions do
     # not establish a defect.
@@ -220,6 +253,10 @@ def attempts(led, since, until=None):
         excluded = _exclusion(run)
         if excluded:
             return 'excluded', excluded
+        if _never_started(run, run_start_ids):
+            return 'excluded', 'launch failed'
+        if run['role'] in {'sort', 'plan'} and run['id'] in bounced_run_ids:
+            return 'excluded', 'repeated rejection'
         if run['status'] != 'ended':
             return 'pending', 'build running'
         if run['exit_code'] not in (None, 0):
@@ -318,13 +355,15 @@ def table(led, cfg, project=None, since=None):
                                         for k in ("in", "cached", "out", "reasoning"))]
         mins = [a["actual_mins"] for a in sample if a["actual_mins"] is not None]
         bar = measure["bars"].get(row["role"], measure["bars"]["build"])
+        items = len({(a["project"], a["number"]) for a in sample}) if sample else 0
         row.update(n=n, successes=successes, rate=rate, lower=lower,
                    avg_tokens=sum(totals)/len(totals) if totals else None,
                    avg_cost=avg_cost,
                    cost_per_success=(avg_cost/rate if rate else math.inf)
                    if avg_cost is not None else None,
                    avg_mins=sum(mins)/len(mins) if mins else None,
-                   status="unproven" if n < measure["min_attempts"] else
+                   items=items,
+                   status="unproven" if n < measure["min_attempts"] or items < measure["min_attempts"] else
                           "good" if lower >= bar else "below",
                    priced=all(a["cost_usd"] is not None for a in raw),
                    attempts=raw, dominated=False)
@@ -359,8 +398,12 @@ def summary(row):
     flags = row["status"] + (" · dominated" if row["dominated"] else "")
     if not row["priced"]:
         flags += " · unpriced"
+    n = row["n"]
+    items = row.get("items")
+    item_text = (f' ({n} run{"s" if n != 1 else ""} on {items} item{"s" if items != 1 else ""})'
+                 if items is not None else '')
     return (f'{row["model"] or "Unknown model"} · {row["effort"] or "default effort"} '
-            f'({row["platform"]}) — {row["successes"]} of {row["n"]} done first try · '
+            f'({row["platform"]}) — {row["successes"]} of {n} done first try{item_text} · '
             f'{cost} · {success} · {mins} · {tokens} · {flags}')
 
 
