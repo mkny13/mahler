@@ -9,10 +9,40 @@ import textwrap
 import unittest
 from unittest import mock
 
+import tests
+from mahler import config, runner
+
 
 ROOT = Path(__file__).resolve().parent.parent
 STRICT_RUNNER = ROOT / "tests" / "run_strict.py"
 RANDOM_RUNNER = ROOT / "tests" / "run_random.py"
+
+
+class RunnerIsolationGuardTests(unittest.TestCase):
+    def test_process_inspection_rejects_live_runs_paths(self):
+        calls = (
+            lambda: runner.find_run_processes(),
+            lambda: runner._merge_open_marker_ownership({}),
+            lambda: runner._read_ownership(),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            default_runs = Path(tmp) / "default-runs"
+            default_runs.mkdir()
+            alias = Path(tmp) / "alias"
+            alias.symlink_to(default_runs, target_is_directory=True)
+            paths = (
+                default_runs, default_runs / "nested", alias / "nested",
+                Path(config.HOME) / ".mahler", Path(config.HOME) / ".mahler" / "runs",
+            )
+            with mock.patch.object(config, "DEFAULT_RUNS_DIR", str(default_runs)), \
+                    mock.patch.object(runner, "_process_snapshot", return_value={}), \
+                    mock.patch.object(Path, "glob", return_value=iter(())):
+                for path in paths:
+                    for call in calls:
+                        with self.subTest(path=path, call=call), \
+                                mock.patch.object(config, "RUNS_DIR", str(path)), \
+                                self.assertRaisesRegex(AssertionError, "RUNS_DIR"):
+                            call()
 
 
 def run_runner(runner, suite_dir, *args, dev_mode=False, extra_env=None):
