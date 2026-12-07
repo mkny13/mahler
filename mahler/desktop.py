@@ -17,6 +17,7 @@ import hashlib
 import os
 import plistlib
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -253,22 +254,73 @@ def _lock_busy(holder_pid=None, holder_cmd=None):
     return Deferred("busy: another GUI run holds the desktop lock")
 
 
-def _who_holds_lock():
-    """(pid, cmd) of a holder that is NOT a live `mahler desktop run` wrapper,
-    else (None, None). Uses `lsof -F pc` on the lock file."""
-    path = lock_path()
+def _lock_holders_lsof(path):
+    """Return [(pid, cmd), ...] holding `path` via lsof, or None if lsof failed/missing."""
+    lsof = shutil.which("lsof") or ("/usr/sbin/lsof" if os.path.exists("/usr/sbin/lsof") else None)
+    if not lsof:
+        return None
     try:
-        out = subprocess.run(["/usr/sbin/lsof", "-F", "pc", "--", path],
-                             capture_output=True, text=True, timeout=5).stdout
+        proc = subprocess.run([lsof, "-F", "pc", "--", path],
+                              capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.TimeoutExpired):
-        return None, None
+        return None
+    if proc.returncode not in (0, 1):
+        return None
     holders, pid = [], None
-    for line in out.splitlines():
+    for line in proc.stdout.splitlines():
         if line.startswith("p") and line[1:].isdigit():
             pid = int(line[1:])
             holders.append([pid, ""])
         elif line.startswith("c") and holders:
             holders[-1][1] = line[1:]
+    return [(hpid, cmd) for hpid, cmd in holders]
+
+
+def _lock_holders_proc(path, proc_root="/proc"):
+    """Linux /proc fallback returning [(pid, cmd), ...] with `path` open."""
+    if not os.path.isdir(proc_root):
+        return []
+    target = os.path.realpath(path)
+    holders = []
+    try:
+        entries = os.listdir(proc_root)
+    except OSError:
+        return []
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        fd_dir = os.path.join(proc_root, entry, "fd")
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                if os.path.realpath(os.path.join(fd_dir, fd)) == target:
+                    try:
+                        with open(os.path.join(proc_root, entry, "comm")) as cf:
+                            cmd = cf.read().strip()
+                    except OSError:
+                        cmd = ""
+                    holders.append((pid, cmd))
+                    break
+            except OSError:
+                continue
+    return holders
+
+
+def _who_holds_lock():
+    """(pid, cmd) of a holder that is NOT a live `mahler desktop run` wrapper,
+    else (None, None). Uses `lsof -F pc` on the lock file, or /proc on Linux."""
+    path = lock_path()
+    holders = _lock_holders_lsof(path)
+    if not holders:
+        proc_holders = _lock_holders_proc(path)
+        if proc_holders:
+            holders = proc_holders
+    if not holders:
+        return None, None
     try:
         with open(path) as lf:
             wrapper_pid = int(lf.read().strip())

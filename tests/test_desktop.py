@@ -552,6 +552,22 @@ class ProcessTests(unittest.TestCase):
                 desktop.run_check(1, None, cfg={})
         self.assertIn(str(holder.pid), str(ctx.exception))
 
+    def test_proc_fallback_when_lsof_missing(self):
+        lock = os.path.join(self.state, desktop.LOCK_NAME)
+        Path(lock).write_text("999\n")
+        proc_root = os.path.join(self.state, "proc")
+        fd_dir = os.path.join(proc_root, "4242", "fd")
+        os.makedirs(fd_dir)
+        os.symlink(lock, os.path.join(fd_dir, "3"))
+        Path(proc_root, "4242", "comm").write_text("adb\n")
+        orig_proc = desktop._lock_holders_proc
+        with patch.object(config, "STATE", self.state), \
+                patch.object(desktop.shutil, "which", return_value=None), \
+                patch.object(desktop.os.path, "exists", return_value=False), \
+                patch.object(desktop, "_lock_holders_proc",
+                             side_effect=lambda p: orig_proc(p, proc_root=proc_root)):
+            self.assertEqual(desktop._who_holds_lock(), (4242, "adb"))
+
     def test_lock_alert_sent_once_per_holder_and_cleared_on_release(self):
         holder = self.hold_lock_externally()
         with patch.object(config, "STATE", self.state), \
