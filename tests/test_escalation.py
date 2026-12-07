@@ -70,6 +70,7 @@ class TierEscalationTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         d = self.tmp.name
+        self.enterContext(mock.patch.object(config, "RUNS_DIR", d))
         self.log_path = os.path.join(d, "agent.log")
         with open(self.log_path, "w") as fh:
             fh.write("failed\n")

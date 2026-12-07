@@ -2,13 +2,12 @@
 
 from functools import wraps
 from pathlib import Path
-
-from mahler import config, runner
-
+import sys
 
 def _guard_runs_dir(function):
     @wraps(function)
     def guarded(*args, **kwargs):
+        from mahler import config
         runs_dir = Path(config.RUNS_DIR).resolve()
         forbidden = (
             Path(config.DEFAULT_RUNS_DIR).resolve(),
@@ -20,5 +19,15 @@ def _guard_runs_dir(function):
     return guarded
 
 
-for _name in ("find_run_processes", "_merge_open_marker_ownership", "_read_ownership"):
-    setattr(runner, _name, _guard_runs_dir(getattr(runner, _name)))
+def install_runner_guard():
+    from mahler import runner
+    for name in ("find_run_processes", "_merge_open_marker_ownership", "_read_ownership"):
+        function = getattr(runner, name)
+        if not getattr(function, "_test_isolation_guard", False):
+            guarded = _guard_runs_dir(function)
+            guarded._test_isolation_guard = True
+            setattr(runner, name, guarded)
+
+
+if "unittest" in sys.modules:
+    install_runner_guard()

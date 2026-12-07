@@ -22,6 +22,7 @@ class LaunchHealthTests(unittest.TestCase):
         self.now = NOW
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        self.enterContext(patch.object(config, "RUNS_DIR", self.tmp.name))
         self.path = str(Path(self.tmp.name) / 'ledger.db')
         self.led = Ledger(self.path, clock=lambda: self.now)
         self.addCleanup(lambda: self.led.close())

@@ -18,6 +18,8 @@ from mahler import config, prompt, runner, no_change, lessons
 from mahler.ledger import Ledger
 from mahler.gh import depends_of, parse_command
 
+tests.install_runner_guard()
+
 
 def write(path, text, mode="w"):
     with open(path, mode) as fh:
@@ -1905,6 +1907,10 @@ class DetachedRunTests(unittest.TestCase):
                     pass
 
 class RunProcessSafetyTests(unittest.TestCase):
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.object(config, "RUNS_DIR", tmp))
+
     def test_darwin_ownership_records_require_matching_uid_and_start_identity(self):
         marker = "123"
         with tempfile.TemporaryDirectory() as tmp:

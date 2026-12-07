@@ -12,6 +12,8 @@ from unittest import mock
 import tests
 from mahler import config, runner
 
+tests.install_runner_guard()
+
 
 ROOT = Path(__file__).resolve().parent.parent
 STRICT_RUNNER = ROOT / "tests" / "run_strict.py"
@@ -78,6 +80,34 @@ class FixtureSuiteTestCase(unittest.TestCase):
 
 
 class RunnerEnvironmentTests(FixtureSuiteTestCase):
+    def test_unpatched_process_inspection_fails_all_suite_runners(self):
+        self.write_test(
+            "test_live_runs.py",
+            """
+            import tests
+            import unittest
+            from mahler import runner
+
+            class LiveRunsTest(unittest.TestCase):
+                def test_unpatched_runs(self):
+                    runner.find_run_processes()
+            """,
+        )
+        env = {
+            "HOME": str(self.suite_dir),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": str(ROOT),
+        }
+        discovery = subprocess.run(
+            [sys.executable, "-m", "unittest", "discover", "-s", str(self.suite_dir)],
+            cwd=self.suite_dir, capture_output=True, text=True, env=env, timeout=30,
+        )
+        for result in (discovery, run_runner(STRICT_RUNNER, self.suite_dir, dev_mode=True),
+                       run_runner(RANDOM_RUNNER, self.suite_dir)):
+            with self.subTest(command=result.args):
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn("Test process inspection requires an isolated RUNS_DIR", result.stderr)
+
     def test_fixture_subprocess_does_not_inherit_state_or_credentials(self):
         self.write_test(
             "test_environment.py",

@@ -9,6 +9,8 @@ import tests
 from mahler import config, scheduler, tick
 from mahler.ledger import Ledger
 
+tests.install_runner_guard()
+
 
 class CIHoldTests(unittest.TestCase):
     def test_only_blocker_builds_until_shipped(self):
