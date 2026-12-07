@@ -3,12 +3,17 @@
 `mahler desktop` is an advisory check; `mahler desktop run -- <cmd>` is the
 authoritative launch path. The wrapper takes one host-wide flock, then makes a
 single fresh idle, console-session (unlocked) and, with --scheduled,
-preferred-window check, then runs the command in the foreground. The child inherits the lock descriptor, so a killed
-wrapper cannot free the lock while the command still drives the desktop.
+preferred-window check, then runs the command in the foreground. The wrapper
+holds the lock itself and never passes the descriptor to the child (close_fds),
+so a daemon the command leaves behind (adb) cannot keep the lock after the
+wrapper exits. A busy lock with no live wrapper holder is reported by PID and
+command and pinged once.
 """
 
 import argparse
 import fcntl
+import glob
+import hashlib
 import os
 import plistlib
 import re
@@ -18,7 +23,7 @@ import sys
 import time
 from datetime import datetime, time as dtime
 
-from . import config
+from . import config, notify
 
 EX_OK = 0
 EX_INVALID = 2
@@ -230,152 +235,116 @@ def _open_lock():
     except OSError:
         os.close(fd)
         return None
-    # Record the wrapper's PID so we can distinguish our lock from
-    # inherited fds held by daemon children.
+    # Record the wrapper's PID so a busy lock can be attributed: a holder whose
+    # PID differs is a stray process that inherited the fd.
     try:
-        values = str(os.getpid()).encode()
-        os.write(fd, values + b"\n")
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{os.getpid()}\n".encode())
     except OSError:
-        os.close(fd)
-        return None
+        pass
     return fd
 
 
 def _lock_busy(holder_pid=None, holder_cmd=None):
-    """Return a Deferred for lock contention.
-    If holder_pid is set and no live mahler desktop run wrapper holds the lock,
-    include the PID and command in the reason.
-    """
+    """Deferred for lock contention; names a non-wrapper holder when known."""
     if holder_pid is not None:
-        reason = f"busy: PID {holder_pid} holds the desktop lock ({holder_cmd!r})"
-    else:
-        reason = "busy: another GUI run holds the desktop lock"
-    return Deferred(reason)
+        return Deferred(f"busy: PID {holder_pid} ({holder_cmd}) holds the desktop lock "
+                        "but is not a `mahler desktop run` wrapper")
+    return Deferred("busy: another GUI run holds the desktop lock")
+
 
 def _who_holds_lock():
-    """Inspect who holds desktop.lock.
-
-    Returns (pid, cmd) of the holder if it is NOT a mahler desktop run wrapper,
-    or (None, None) if the holder is a wrapper or the lock is free.
-    Uses /usr/sbin/lsof -F pc to find the process.
-    """
-    lock_path_str = lock_path()
+    """(pid, cmd) of a holder that is NOT a live `mahler desktop run` wrapper,
+    else (None, None). Uses `lsof -F pc` on the lock file."""
+    path = lock_path()
     try:
-        out = subprocess.run(
-            ["/usr/sbin/lsof", "-F", "p", "-F", "c", "--", lock_path_str],
-            capture_output=True, text=True, timeout=5,
-        )
+        out = subprocess.run(["/usr/sbin/lsof", "-F", "pc", "--", path],
+                             capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.TimeoutExpired):
         return None, None
-    pid = None
-    cmd = None
-    for line in out.stdout.splitlines():
-        if line.startswith('p'):
+    holders, pid = [], None
+    for line in out.splitlines():
+        if line.startswith("p") and line[1:].isdigit():
             pid = int(line[1:])
-        elif line.startswith('c'):
-            cmd = line[1:]
-    if pid is None:
-        return None, None
-    # Check if this PID is the current wrapper (recorded in the lock file).
+            holders.append([pid, ""])
+        elif line.startswith("c") and holders:
+            holders[-1][1] = line[1:]
     try:
-        with open(lock_path_str, 'r') as lf:
-            stored_pid = int(lf.read().strip())
+        with open(path) as lf:
+            wrapper_pid = int(lf.read().strip())
     except (OSError, ValueError):
-        stored_pid = None
-    is_wrapper = False
-    if stored_pid == pid:
-        is_wrapper = True
-    if cmd and 'mahler desktop run' in cmd:
-        is_wrapper = True
-    if is_wrapper:
-        return None, None
-    return pid, cmd
+        wrapper_pid = None
+    for hpid, cmd in holders:
+        if hpid != wrapper_pid and hpid != os.getpid():
+            return hpid, cmd
+    return None, None
 
 
-def _send_lock_alert(cfg, holder_pid, holder_cmd):
-    """Send a single ntfy alert for a non-wrapper lock holder, deduplicated.
+def _alert_marker(pid, cmd):
+    key = hashlib.sha256(f"{pid}:{cmd}".encode()).hexdigest()[:16]
+    return os.path.join(config.STATE, f"desktop.lock.alert.{key}")
 
-    Uses a marker file in config.STATE keyed by holder PID/command.
-    The marker is cleared once the lock is released.
-    """
-    state = config.STATE
-    config.ensure_private_dir(state)
-    # Marker file: desktop.lock.alert.<pid> or desktop.lock.alert.<cmd_hash>
-    key = f"{holder_pid}:{holder_cmd or ''}"
-    marker_path = os.path.join(state, f"desktop.lock.alert.{hash(key) % 1000000}")
-    # Check if we already sent an alert for this holder (marker exists)
-    marker_exists = os.path.exists(marker_path)
-    if marker_exists:
-        return  # Already alerted, don't spam
-    # Send the ntfy alert
-    title = f"Desktop lock held by PID {holder_pid}"
-    message = f"PID {holder_pid} ({holder_cmd!r}) holds the desktop lock. "
-    message += "Run 'mahler desktop' to inspect, or 'adb kill-server' to release."
+
+def _send_lock_alert(cfg, pid, cmd):
+    """Ping once per stray holder; a marker file dedupes until the lock frees."""
+    marker = _alert_marker(pid, cmd)
+    if os.path.exists(marker):
+        return
     try:
-        from . import notify
-        sent = notify.send(cfg, title, message=message, priority="high")
-        if sent:
-            # Create marker file to prevent spamming
-            try:
-                with open(marker_path, 'w') as mf:
-                    mf.write("holder_pid=" + str(holder_pid) + "\n")
-")
-            except OSError:
-                pass
+        sent = notify.send(cfg, f"Desktop lock held by PID {pid}",
+                           message=f"{cmd} (PID {pid}) holds the desktop lock and is not a "
+                                   "GUI run wrapper; GUI runs are denied until it exits.",
+                           priority="high")
+        if sent is not False:
+            with open(marker, "w") as mf:
+                mf.write(f"{pid} {cmd}\n")
     except Exception:
         pass
 
 
 def _clear_lock_alert_markers():
-    """Clear any ntfy alert markers for the desktop lock."""
-    state = config.STATE
-    config.ensure_private_dir(state)
-    import glob as _g
-    for mf in _g.glob(os.path.join(state, "desktop.lock.alert.*")):
+    for mf in glob.glob(os.path.join(config.STATE, "desktop.lock.alert.*")):
         try:
             os.unlink(mf)
         except OSError:
             pass
 
 
-
-
-
+def _busy(cfg):
+    pid, cmd = _who_holds_lock()
+    if pid is None:
+        return _lock_busy()
+    _send_lock_alert(cfg if cfg is not None else config.load(), pid, cmd)
+    return _lock_busy(pid, cmd)
 
 
 def run_check(minutes, window, scheduled=False, probe=None, now=None, cfg=None):
     """Advisory: lock available + gate open; reserves nothing."""
-    if cfg is None:
-        cfg = config.load()
     fd = _open_lock()
     if fd is None:
-        raise _lock_busy()
+        raise _busy(cfg)
     os.close(fd)
+    _clear_lock_alert_markers()
     return check(minutes, window, scheduled, probe, now)
 
 
-def run_command(argv, minutes, window, scheduled=False, probe=None, now=None):
+def run_command(argv, minutes, window, scheduled=False, probe=None, now=None, cfg=None):
     """Lock, check once, run `argv` in the foreground, return its exit status."""
     fd = _open_lock()
     if fd is None:
-        # Another process holds the lock; check if it is a wrapper or not.
-        holder_pid, holder_cmd = _who_holds_lock()
-        if holder_pid is not None:
-            _send_lock_alert(cfg if cfg is not None else config.load(),
-                             holder_pid, holder_cmd)
-            raise _lock_busy(holder_pid=holder_pid, holder_cmd=holder_cmd)
-        raise _lock_busy()
+        raise _busy(cfg)
     try:
+        _clear_lock_alert_markers()
         _, shielded = _check(minutes, window, scheduled, probe, now, None, None)
         wake_display()
         if shielded:
             time.sleep(WAKE_SETTLE)
             if probe_session():
                 raise Deferred("locked: the screen stayed locked after waking the display")
-        # Wrapper holds the lock; child does NOT inherit the fd.
-        # close_fds=True (the default) ensures no inherited fds leak.
+        # The wrapper alone holds the lock; the child gets no copy of the fd, so
+        # a daemon it starts (adb) cannot keep the lock after we exit.
         try:
-            child = subprocess.Popen(argv)
+            child = subprocess.Popen(argv, close_fds=True)
         except OSError as e:
             code = 127 if isinstance(e, FileNotFoundError) else 126
             print(f"mahler desktop: failed to launch {argv[0]!r}: {e.strerror or e}",
@@ -399,7 +368,6 @@ def run_command(argv, minutes, window, scheduled=False, probe=None, now=None):
             print(f"mahler desktop: command ran and exited {code}", file=sys.stderr)
         return code
     finally:
-        _clear_lock_alert_markers()
         os.close(fd)
 
 
@@ -434,8 +402,8 @@ def main(argv, cfg=None, probe=None, now=None):
         return EX_INVALID
     try:
         if a.mode == "run":
-            return run_command(command, minutes, window, a.scheduled, probe, now)
-        print(run_check(minutes, window, a.scheduled, probe, now))
+            return run_command(command, minutes, window, a.scheduled, probe, now, cfg)
+        print(run_check(minutes, window, a.scheduled, probe, now, cfg))
         return EX_OK
     except Deferred as e:
         print(f"mahler desktop: {DENIED_MARKER} {e}", file=sys.stderr)
