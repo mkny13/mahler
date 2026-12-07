@@ -34,6 +34,18 @@ _PLAN_MOCKED = re.compile(r"\b(?:mock(?:s|ed|ing)?|stub(?:s|bed|bing)?|fak(?:e|e
 POLICY_NOTE_PREFIX = "Rewrite the plan within run policy"
 
 
+def _is_out_of_scope_or_later(line_text):
+    """Return True when a plan/done-when line describes out-of-scope, UAT, or later/future work."""
+    lower = line_text.lower()
+    if re.search(r"\b(?:out|of|scope)\b", lower):
+        return True
+    if re.search(r"\b(?:later|future|follow\.?up|once\s+#\d+\s+.+\blands\b)\b", lower):
+        return True
+    if re.search(r"\but\b", lower):
+        return True
+    return False
+
+
 def plan_blockers(body):
     """Find explicit prerequisites and forbidden requests in actionable sections."""
     dependencies, policy = [], []
@@ -51,6 +63,9 @@ def plan_blockers(body):
                 if re.search(r"\b(?:pr|pull request)\s*$", line[:match.start()], re.I):
                     continue
                 ref = match.group()
+                # Skip references in out-of-scope / later / UAT lines
+                if _is_out_of_scope_or_later(line[max(0, match.start() - 50):match.end() + 50]):
+                    continue
                 parsed = depends_of("Depends on: " + ref)[0]
                 if parsed not in declared and ref not in dependencies:
                     dependencies.append(ref)
@@ -59,6 +74,9 @@ def plan_blockers(body):
             for clause in re.split(r";|\bbut\b|\binstead\b", line, flags=re.I):
                 if (_PLAN_NEGATED.search(clause) or _PLAN_MOCKED.search(clause)
                         or not _PLAN_ACTION.search(clause)):
+                    continue
+                # Skip clauses that are out-of-scope / later / UAT
+                if _is_out_of_scope_or_later(clause):
                     continue
                 comments = (_PLAN_COMMENT_READ_ACTION.search(clause)
                             and re.search(r"\bcomments?\b", clause, re.I)
@@ -91,6 +109,32 @@ def prepare_plan(ctx, project, number, body, open_nums=None):
             continue
         n = target[1]
         if not _satisfiable_depends(ctx, project, number, parent, [dep], parents):
+            unresolved.append(ref)
+            continue
+        # Cycle detection: refuse to add an edge that would close a cycle
+        # Walk the depends graph from n to see if it already reaches number
+        visited = set()
+        def _creates_cycle(start):
+            if start in visited:
+                return False
+            visited.add(start)
+            item = ctx.led.item(project, start)
+            if item is None:
+                return False
+            deps_json = item.get('depends', '[]')
+            try:
+                deps = json.loads(deps_json)
+            except (json.JSONDecodeError, TypeError):
+                return False
+            for dep in deps:
+                target = dependency_target(dep, project, config.enabled_projects(ctx.cfg))
+                if target and target[0] == project:
+                    if target[1] == number:
+                        return True  # Adding number -> n would close a cycle
+                    if _creates_cycle(target[1]):
+                        return True
+            return False
+        if _creates_cycle(n):
             unresolved.append(ref)
             continue
         if (n in open_nums if open_nums is not None else gh.issue_state(n) == "OPEN"):

@@ -373,6 +373,65 @@ def _parked_ping(ctx, key, title, message, project, number):
         ctx.led.set_kv(key, iso(ctx.led.now()))
 
 
+
+
+def _detect_cycle(led, project, number, enabled, done):
+    """Detect if item (project, number) participates in a dependency cycle
+    among other ready items.
+    
+    Returns a dict mapping item number -> list of other items in the cycle,
+    or None if no cycles detected.
+    """
+    # Build dependency graph from ready items
+    dep_graph = {}  # number -> list of depended-on numbers
+    ready_items = []
+    for item in led.items(project, ['ready']):
+        n = item['number']
+        ready_items.append(n)
+        deps_json = item['depends']
+        try:
+            deps = json.loads(deps_json)
+        except (json.JSONDecodeError, TypeError):
+            deps = []
+        dep_numbers = []
+        for dep in deps:
+            target = dependency_target(dep, project, enabled)
+            if target and target[0] == project:
+                dep_numbers.append(target[1])
+        dep_graph[n] = dep_numbers
+    
+    # Detect cycles using DFS
+    cycle_map = {}  # node -> list of other cycle members
+    
+    # State for DFS: 0=unvisited, 1=in-progress, 2=done
+    state = {n: 0 for n in dep_graph}
+    
+    def dfs(node, path):
+        """DFS to detect cycles."""
+        state[node] = 1  # in-progress
+        path.append(node)
+        
+        for dep in dep_graph.get(node, []):
+            if dep in [n for n in dep_graph]:
+                if state.get(dep, 0) == 1:
+                    if dep in path:
+                        cycle_start = path.index(dep)
+                        cycle_nodes = path[cycle_start:] + [node]
+                        for cn in cycle_nodes:
+                            if cn in dep_graph:
+                                cycle_map.setdefault(cn, set()).update(cycle_nodes)
+                elif state.get(dep, 0) == 0:
+                    dfs(dep, path)
+        path.pop()
+        state[node] = 2  # done
+    for n in dep_graph:
+        if state[n] == 0:
+            dfs(n, [])
+    result = {n: list(cycle_members) for n, cycle_members in cycle_map.items()}
+    if result:
+        return result
+    return None
+
 def _candidates(ctx, projects):
     """One global candidate list of (pol, role, item) across all enabled
     projects — sorts and settled builds compete for the same slots (mahler#9)."""
@@ -426,6 +485,30 @@ def _candidates(ctx, projects):
             deps = [d for d in json.loads(it["depends"] or "[]")
                     if dependency_target(d, name, enabled) not in done]
             if deps:
+                # Cycle detection: check if this ready item participates in a dependency cycle
+                # among other open ready items
+                cycle_items = _detect_cycle(led, name, it["number"], enabled, done)
+                if cycle_items and it["number"] in cycle_items:
+                    # Surface the cycle by moving the newest item to needs_you
+                    newest_in_cycle = max(
+                        [it["number"]] + cycle_items[it["number"]],
+                        key=lambda n: parse(led.item(name, n)["state_changed_at"])
+                        if led.item(name, n) and led.item(name, n).get("state_changed_at")
+                        else 0
+                    )
+                    other_members = [("#" + str(n)) for n in cycle_items[it["number"]] if n != newest_in_cycle]
+                    question = ("Dependency cycle detected involving #{newest_in_cycle}"
+                                + (f" and {', '.join(other_members)}" if other_members else "")
+                                + ". Please resolve by removing the reverse dependency.")
+                    ctx.hold("cycle_detected", project=name, number=newest_in_cycle,
+                             on=other_members)
+                    led.set_state(project=name, number=newest_in_cycle,
+                                  state="needs_you",
+                                  question=question,
+                                  sorted_at=None)
+                    ctx.say(f"{name}#{newest_in_cycle}: held due to dependency cycle")
+                    continue
+                
                 ctx.hold("deps", project=name, number=it["number"], on=deps)
                 for dep in deps:
                     target = dependency_target(dep, name, enabled)
