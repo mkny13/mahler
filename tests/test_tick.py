@@ -2,7 +2,10 @@ from contextlib import closing
 """Project CI holds use only isolated ledger state."""
 import copy
 import json
+import tempfile
 import unittest
+from unittest import mock
+import tests
 from mahler import config, scheduler, tick
 from mahler.ledger import Ledger
 
@@ -54,6 +57,10 @@ class OpenChildrenTests(unittest.TestCase):
 
 
 class PassBudgetTests(unittest.TestCase):
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.object(config, "RUNS_DIR", tmp))
+
     def test_stalled_pass_yields_and_reaps_exited_run(self):
         import time
         from unittest.mock import patch

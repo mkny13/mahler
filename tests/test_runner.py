@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from pathlib import Path
 from unittest import mock
 
+import tests
 from mahler import config, prompt, runner, no_change, lessons
 from mahler.ledger import Ledger
 from mahler.gh import depends_of, parse_command
@@ -1872,7 +1873,8 @@ class DetachedRunTests(unittest.TestCase):
         import time
         import uuid
         marker = str(uuid.uuid4().int)
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(config, "RUNS_DIR", tmp):
             ready = Path(tmp) / "ready"
             child_code = ("import signal,time,pathlib; "
                           "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
@@ -1980,7 +1982,9 @@ class RunProcessSafetyTests(unittest.TestCase):
             row(900008, command="/opt/bin/mahler-launcher"),
             row(900009, command="python -m mahler tick"),
         ]}
-        with mock.patch.object(runner, "_process_snapshot", return_value=rows):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(config, "RUNS_DIR", tmp), \
+                mock.patch.object(runner, "_process_snapshot", return_value=rows):
             self.assertEqual([p["pid"] for p in runner.find_run_processes(123)], [900007])
             self.assertEqual(runner.find_run_processes(123, ppid=8), [])
 
