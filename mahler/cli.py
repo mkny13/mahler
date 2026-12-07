@@ -16,7 +16,7 @@ import sys
 import uuid
 from datetime import datetime, timedelta
 
-from . import api_credits, config, desktop, holds, mcp, notify, platforms, router, scheduler, usage as usage_mod
+from . import api_credits, board as board_mod, config, desktop, holds, mcp, notify, platforms, router, scheduler, usage as usage_mod
 from .gh import project_client, GHError
 from .ledger import Ledger, RoutedLedger, iso, parse, remote_lease_operation
 
@@ -1050,6 +1050,10 @@ def cmd_notify(a, cfg, led):
     return 0 if ok else 1
 
 
+def cmd_board(a, cfg, led):
+    return board_mod.run(a, cfg)
+
+
 def cmd_labels(a, cfg, led):
     pol = config.project_policy(cfg, a.project)
     project_client(cfg, pol).ensure_labels()
@@ -1527,6 +1531,22 @@ def build_parser(cfg=None):
     s.add_argument("title")
     s.add_argument("message", nargs="?")
     s.set_defaults(fn=cmd_notify)
+
+    s = sub.add_parser("board", help="manage session cards on the Builds board (mahler#1987)")
+    bsub = s.add_subparsers(dest="board_cmd", required=True)
+    b = bsub.add_parser("add", help="create a card in In flight; prints its id")
+    b.add_argument("title")
+    b.add_argument("--source", required=True, help='label name, e.g. "Session · mini"')
+    b.add_argument("--repo", required=True, help="owner/name")
+    b.add_argument("--link")
+    b = bsub.add_parser("move", help="move a session card")
+    b.add_argument("card_id")
+    b.add_argument("list", choices=["in-flight", "stuck", "your-move", "done"])
+    b.add_argument("--note", help="stuck: one line saying what is needed")
+    b.add_argument("--steps", action="append", help="your-move: a manual step (repeatable)")
+    b = bsub.add_parser("find", help="search open and archived cards by name or description")
+    b.add_argument("text")
+    s.set_defaults(fn=cmd_board)
 
     s = sub.add_parser("labels", help="create Mahler's labels on a project's repo")
     s.add_argument("project")

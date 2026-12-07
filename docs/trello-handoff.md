@@ -46,9 +46,19 @@ never edits other cards. Interactive sessions manage their own card with `mahler
 run on the Mac mini (over `ssh` to the mini when the session is not on it), never through a
 Trello connector.
 
-**Status:** the `mahler board` command is not in the CLI yet (no `board` subcommand exists
-in `mahler/`). It is delivered by the board-command work under #1874. Until it lands, or if
-the mini is unreachable, append the card (title, source, repo, target list, steps) to
+```
+mahler board add "<outcome>" --source "Session · work MBP" --repo <owner/name> [--link URL]   # prints the card id
+mahler board move <card-id> stuck --note "<what is needed>"
+mahler board move <card-id> your-move --steps "step one" --steps "step two"
+mahler board move <card-id> done
+mahler board find "<text>"      # open and archived cards
+```
+
+Lists and labels are looked up by name on the board (`--source` picks the label, e.g.
+`Session · mini`). Session cards carry a `Mahler session card` line; the reconciler never
+reads or edits them, and `move` refuses cards without that line. Entering `stuck` or
+`your-move` sends one ntfy ping. From the work laptop run `ssh mac-mini 'mahler board …'`.
+If the mini is unreachable, append the card (title, source, repo, target list, steps) to
 `~/.claude/active-items-pending.md` under a "Builds board" heading.
 
 Add this to the applicable CLAUDE.md files:

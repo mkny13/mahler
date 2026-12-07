@@ -73,6 +73,23 @@ class TrelloTests(unittest.TestCase):
                 self.assertNotIn(secret, req.full_url)
                 self.assertIn(secret, req.get_header("Authorization"))
 
+    def test_board_cards_and_labels(self):
+        self.reply([{"id": "a"}])
+        self.assertEqual(self.client.board_cards(), [{"id": "a"}])
+        self.assertTrue(self.open.open.call_args.args[0].full_url.endswith(
+            '/boards/board1/cards?filter=all'))
+        self.reply([{"id": "lb1", "name": "Session · mini"}, {"id": "lb2", "name": "Other"}])
+        self.assertEqual(self.client.label_id("Session · mini"), "lb1")
+        with self.assertRaises(trello.TrelloError):
+            self.client.label_id("Missing")
+        self.open.open.side_effect = [io.BytesIO(json.dumps(x).encode()) for x in [
+            [{"id": "lb1", "name": "Session · mini"}],
+            {"id": "card1", "idBoard": "board1"}, {}]]
+        self.client.add_label("card1", "Session · mini")
+        req = self.open.open.call_args.args[0]
+        self.assertTrue(req.full_url.endswith('/cards/card1/idLabels'))
+        self.assertEqual(parse_qs(req.data.decode()), {"value": ["lb1"]})
+
     def test_foreign_board_and_checklist_refused_before_write(self):
         for action in (lambda: self.client.update_card("card1", name="x"),
                        lambda: self.client.archive_card("card1"),
