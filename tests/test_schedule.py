@@ -43,6 +43,9 @@ def mk_cfg(projects, total=2, max_runs=2):
 def mk_ctx(projects, **kw):
     cfg = mk_cfg(projects, **kw)
     led = Ledger(":memory:", clock=lambda: NOW)
+    # Not every caller closes its ledger; a leaked connection fails the strict runner
+    # on CI (mahler#1997). Ledger.close is idempotent, so closing again is harmless.
+    unittest.addModuleCleanup(led.close)
     ctx = scheduler.Ctx(cfg, led, dry_run=True)
     return ctx, led
 
