@@ -9,10 +9,44 @@ import textwrap
 import unittest
 from unittest import mock
 
+import tests
+from mahler import config, runner
+
+tests.install_runner_guard()
+
 
 ROOT = Path(__file__).resolve().parent.parent
 STRICT_RUNNER = ROOT / "tests" / "run_strict.py"
 RANDOM_RUNNER = ROOT / "tests" / "run_random.py"
+
+
+class RunnerIsolationGuardTests(unittest.TestCase):
+    def test_process_inspection_rejects_live_runs_paths(self):
+        calls = (
+            lambda: runner.find_run_processes(),
+            lambda: runner._merge_open_marker_ownership({}),
+            lambda: runner._read_ownership(),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            default_runs = Path(tmp) / "default-runs"
+            default_runs.mkdir()
+            alias = Path(tmp) / "alias"
+            alias.symlink_to(default_runs, target_is_directory=True)
+            paths = (
+                default_runs, default_runs / "nested", alias / "nested",
+                Path(config.HOME) / ".mahler", Path(config.HOME) / ".mahler" / "runs",
+            )
+            with mock.patch.object(config, "DEFAULT_RUNS_DIR", str(default_runs)), \
+                    mock.patch.object(runner, "_process_snapshot", return_value={}), \
+                    mock.patch.object(Path, "glob", return_value=iter(())):
+                for platform in ("linux", "darwin"):
+                    with mock.patch.object(runner.sys, "platform", platform):
+                        for path in paths:
+                            for call in calls:
+                                with self.subTest(platform=platform, path=path, call=call), \
+                                        mock.patch.object(config, "RUNS_DIR", str(path)), \
+                                        self.assertRaisesRegex(AssertionError, "RUNS_DIR"):
+                                    call()
 
 
 def run_runner(runner, suite_dir, *args, dev_mode=False, extra_env=None):
@@ -48,6 +82,34 @@ class FixtureSuiteTestCase(unittest.TestCase):
 
 
 class RunnerEnvironmentTests(FixtureSuiteTestCase):
+    def test_unpatched_process_inspection_fails_all_suite_runners(self):
+        self.write_test(
+            "test_live_runs.py",
+            """
+            import tests
+            import unittest
+            from mahler import runner
+
+            class LiveRunsTest(unittest.TestCase):
+                def test_unpatched_runs(self):
+                    runner.find_run_processes()
+            """,
+        )
+        env = {
+            "HOME": str(self.suite_dir),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": str(ROOT),
+        }
+        discovery = subprocess.run(
+            [sys.executable, "-m", "unittest", "discover", "-s", str(self.suite_dir)],
+            cwd=self.suite_dir, capture_output=True, text=True, env=env, timeout=30,
+        )
+        for result in (discovery, run_runner(STRICT_RUNNER, self.suite_dir, dev_mode=True),
+                       run_runner(RANDOM_RUNNER, self.suite_dir)):
+            with self.subTest(command=result.args):
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn("Test process inspection requires an isolated RUNS_DIR", result.stderr)
+
     def test_fixture_subprocess_does_not_inherit_state_or_credentials(self):
         self.write_test(
             "test_environment.py",

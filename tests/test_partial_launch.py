@@ -19,6 +19,7 @@ class PartialLaunchTests(unittest.TestCase):
         self.now = datetime(2026, 10, 25, tzinfo=timezone.utc)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        self.enterContext(mock.patch.object(config, "RUNS_DIR", self.tmp.name))
         self.cfg = copy.deepcopy(config.DEFAULTS)
         self.cfg['projects']['x'] = {'path': self.tmp.name, 'repo': 'x/y', 'max_parallel': 1}
         self.led = Ledger(':memory:', clock=lambda: self.now)

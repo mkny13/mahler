@@ -1,6 +1,7 @@
 """Launch availability must not consume an item's implementation budget."""
 
 import json
+import tempfile
 import unittest
 from datetime import timedelta
 from unittest import mock
@@ -11,6 +12,10 @@ from tests.test_schedule import NOW, item, mk_cfg, proj, seed
 
 
 class LaunchCapacityTests(unittest.TestCase):
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.object(config, "RUNS_DIR", tmp))
+
     def pinned_context(self, state="ready", total=2):
         led = Ledger(":memory:", clock=lambda: NOW)
         self.addCleanup(led.close)

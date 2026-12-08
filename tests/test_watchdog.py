@@ -19,6 +19,8 @@ NOW = datetime(2026, 9, 12, 12, 0, tzinfo=timezone.utc)
 
 def setUpModule():
     # Synthetic ledger ids must never select real host processes.
+    tmp = unittest.enterModuleContext(tempfile.TemporaryDirectory())
+    unittest.enterModuleContext(mock.patch.object(config, "RUNS_DIR", tmp))
     unittest.enterModuleContext(mock.patch.object(runner, "find_run_processes",
                                                  return_value=[]))
 
