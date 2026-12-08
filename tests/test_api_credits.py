@@ -1372,7 +1372,7 @@ class AutomaticGrantLineTests(AutoBase):
         self.assertEqual((s["cycle_start"], s["cycle_end"]),
                          ("2026-12-15T00:00:00+00:00", "2027-01-15T00:00:00+00:00"))
         self.assertEqual(s["remaining_usd"], 290.0)
-        self.assertIn("presumed", api_credits.describe(s, self.led.now()))
+        self.assertIn("synthesized", api_credits.describe(s, self.led.now()))
 
     def test_fresh_stale_and_missing_org_readings(self):
         self.build()
