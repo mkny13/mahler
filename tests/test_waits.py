@@ -49,6 +49,21 @@ class WaitTests(unittest.TestCase):
         waits.recheck(self.ctx, "p")
         self.assertEqual(self.led.item("p", 1)["state"], "verifying")
 
+    def test_missing_ci_conflicting_pr_wakes_to_verifying(self):
+        self.led.upsert_item("p", 1, pr=88)
+        remote = mock.Mock()
+        remote.pr_view.return_value = {"state": "OPEN", "headRefOid": "a",
+                                       "mergeable": "CONFLICTING", "statusCheckRollup": []}
+        remote.required_status_checks.return_value = {"tests"}
+        self.ctx.gh = lambda project: remote
+        self.hold("ci_missing", wake={"pr": 88, "sha": "a"})
+        self.assertEqual(waits._wake_ci_missing(self.ctx, "p", self.led.item("p", 1),
+                                                self.record()),
+                         (True, "PR conflicts with base"))
+        self.advance(minutes=16)
+        waits.recheck(self.ctx, "p")
+        self.assertEqual(self.led.item("p", 1)["state"], "verifying")
+
     def test_missing_ci_wake_requires_remote_progress(self):
         self.led.upsert_item("p", 1, pr=88)
         remote = mock.Mock()

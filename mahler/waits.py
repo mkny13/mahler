@@ -101,6 +101,8 @@ def _wake_ci_missing(ctx, project, item, record):
         return True, "PR is no longer open"
     if view.get("state") != "OPEN" or not view.get("headRefOid"):
         return False, "PR lookup incomplete"
+    if view.get("mergeable") == "CONFLICTING":
+        return True, "PR conflicts with base"
     rollup = view.get("statusCheckRollup")
     if not isinstance(rollup, list):
         return False, "checks lookup incomplete"
