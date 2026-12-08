@@ -95,6 +95,40 @@ class RunTests(unittest.TestCase):
                     "log_path": self.log, "status_path": os.path.join(self.tmp, "exit"),
                     "started_at": iso(NOW), "stop_reason": None}
 
+    def test_parent_evidence_recovers_earlier_result(self):
+        from types import SimpleNamespace
+        self.led.upsert_item("x", 5, issue_body="<!-- mahler:parent-verify:9:abc -->")
+        evidence = ("PARENT-EVIDENCE:\n- met | Docs | verified\nEND-PARENT-EVIDENCE\n"
+                    "STATUS: DONE")
+        final = "STATUS: DONE"
+        ending = SimpleNamespace(run=self.run, item=self.led.item("x", 5),
+                                 log={"final": final, "results": [evidence, final]},
+                                 led=self.led, project="x", number=5, outcome="")
+        self.assertTrue(finalize._parent_evidence_recorded(ending))
+        record = json.loads(self.led.get_kv(sync.evidence_key("x", 5, self.run_id)))
+        self.assertEqual(record["entries"], [{"met": True, "criterion": "Docs", "evidence": "verified"}])
+
+    def test_parent_evidence_rejects_retraction_missing_or_malformed_final(self):
+        from types import SimpleNamespace
+        self.led.upsert_item("x", 5, issue_body="<!-- mahler:parent-verify:9:abc -->")
+        evidence = ("PARENT-EVIDENCE:\n- met | Docs | verified\nEND-PARENT-EVIDENCE\n"
+                    "STATUS: DONE")
+        cases = [
+            ("STATUS: NEEDS-YOU", [evidence, "STATUS: NEEDS-YOU"], "evidence block missing"),
+            ("STATUS: DONE", [evidence, "STATUS: BLOCKED\nSTATUS: DONE"], "evidence block missing"),
+            ("STATUS: DONE", ["no evidence", "STATUS: DONE"], "evidence block missing"),
+            ("PARENT-EVIDENCE:\n- invalid\nEND-PARENT-EVIDENCE\nSTATUS: DONE",
+             [evidence], "malformed evidence line"),
+        ]
+        for final, results, error in cases:
+            with self.subTest(final=final, results=results):
+                ending = SimpleNamespace(run=self.run, item=self.led.item("x", 5),
+                                         log={"final": final, "results": results},
+                                         led=self.led, project="x", number=5, outcome="")
+                self.assertFalse(finalize._parent_evidence_recorded(ending))
+                self.assertIn(error, ending.outcome)
+                self.assertIsNone(self.led.get_kv(sync.evidence_key("x", 5, self.run_id)))
+
     def test_sort_ready_checks_fresh_body_before_build(self):
         self.led.upsert_item("x", 5, state="working", sorted_at=None)
         self.run["role"] = "sort"

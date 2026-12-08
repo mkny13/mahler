@@ -147,6 +147,32 @@ class CreditExhaustionTests(unittest.TestCase):
 
 
 class ReadLogResumeInfoTests(unittest.TestCase):
+    def test_claude_results_preserve_earlier_result(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "claude.log")
+            texts = ["PARENT-EVIDENCE:\n- met | Docs | verified\nEND-PARENT-EVIDENCE\nSTATUS: DONE",
+                     "STATUS: DONE"]
+            with open(path, "w") as fh:
+                for text in texts:
+                    fh.write(json.dumps({"type": "result", "subtype": "success", "result": text}) + "\n")
+            result = platforms.read_log(path, "claude")
+            self.assertEqual(result["results"], texts)
+            self.assertEqual(result["final"], texts[-1])
+
+    def test_claude_results_are_bounded_and_redacted(self):
+        secret = "ghp_" + "a" * 36
+        texts = [f"result {i} " + "x" * 21000 + " " + secret for i in range(7)]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "claude.log")
+            with open(path, "w") as fh:
+                for text in texts:
+                    fh.write(json.dumps({"type": "result", "subtype": "success", "result": text}) + "\n")
+            result = platforms.read_log(path, "claude")
+            self.assertEqual(len(result["results"]), 5)
+            self.assertTrue(all(len(text) <= 20000 for text in result["results"]))
+            self.assertTrue(all(secret not in text and "<redacted>" in text for text in result["results"]))
+            self.assertTrue(result["final"].endswith("<redacted>"))
+
     def test_claude_log_counts_tool_calls_and_failed_results_only(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "claude.log")
@@ -969,6 +995,14 @@ class AgentSdkTests(unittest.TestCase):
         self.assertEqual(log["cost_usd"], 0.12)
         self.assertEqual(log["tokens"]["out"], 5)
         self.assertFalse(log["credit_exhausted"])
+
+    def test_read_log_keeps_assistant_results(self):
+        texts = ["PARENT-EVIDENCE:\n- met | Docs | verified\nEND-PARENT-EVIDENCE\nSTATUS: DONE",
+                 "STATUS: DONE"]
+        log = self._log([{"type": "AssistantMessage", "content": [{"text": text}]}
+                         for text in texts])
+        self.assertEqual(log["results"], texts)
+        self.assertEqual(log["final"], texts[-1])
 
     def test_read_log_credit_error(self):
         log = self._log([{"type": "result", "usage": None, "total_cost_usd": None,
