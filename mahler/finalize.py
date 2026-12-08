@@ -10,6 +10,7 @@ import json
 import os
 import re
 import time
+import tomllib
 from datetime import datetime, timedelta, timezone
 
 from . import ci_blockers, cline_free, config, desktop, failures, no_change, platforms, prompt, review, router, runner, waits
@@ -266,8 +267,32 @@ class Ending:
 
 # ---------- what each ending means ----------
 
+def _verify_wait_key(project, number):
+    return f"verify-wait-count:{project}#{number}"
+
+
+def _fallback_verify_timeout(ctx, run, pol):
+    """config.toml projects.<name>.verify_timeout > worktree .mahler/project.toml
+    [verify].timeout > policy default (mahler#1976)."""
+    cfg = ctx.cfg if isinstance(ctx.cfg, dict) else {}
+    explicit = (cfg.get("projects") or {}).get(run["project"], {}).get("verify_timeout")
+    if isinstance(explicit, (int, float)) and not isinstance(explicit, bool) and explicit > 0:
+        return explicit
+    wt = dict(run).get("worktree")
+    if wt:
+        try:
+            with open(os.path.join(wt, ".mahler", "project.toml"), "rb") as f:
+                t = tomllib.load(f).get("verify", {}).get("timeout")
+            if isinstance(t, (int, float)) and not isinstance(t, bool) and t > 0:
+                return t
+        except (OSError, tomllib.TOMLDecodeError):
+            pass
+    return pol.get("verify_timeout", 300)
+
+
 def _retry(e):
     """No usable outcome: another attempt, or `failed` once they run out."""
+    e.led.set_kv(_verify_wait_key(e.project, e.number), None)
     if _repeated_build_blocker(e):
         key = f"blocker-replan:{e.project}#{e.number}"
         record = json.loads(e.led.get_kv(key) or "{}")
@@ -326,6 +351,7 @@ def _needs_you(e):
 
 
 def _park_needs_you(e):
+    e.led.set_kv(_verify_wait_key(e.project, e.number), None)
     question, options = split_needs_you(e.rest)
     category = getattr(e, "owner_category", None)
     # The tag rides on the transition detail only; items.question and pings stay clean.
@@ -1109,6 +1135,7 @@ def _ended_done(e):
     queue into `verifying`."""
     if not _manual_steps_recorded(e):
         return _retry(e)
+    e.led.set_kv(_verify_wait_key(e.project, e.number), None)
     e.led.set_kv(_decide_key(e.project, e.number), None)
     if e.run["role"] == "fix":
         # A fix's DONE goes back to verifying on the same PR: the new SHA
@@ -1207,8 +1234,17 @@ def _ended_unconfirmed(e):
             and _try_cline_nudge(e.ctx, e.run, e.kind, e.log, e.pol)):
         return False                            # alive again — finalized when it ends
     if e.verify_wait:
-        e.rest = "verification interrupted without STATUS; saved work retained for retry"
-        return _ended_waiting(e)
+        # One wait per streak: waits.recheck drops wait:<item> on wake, so the
+        # streak lives in its own key. A second consecutive wait counts an
+        # attempt instead of looping forever (mahler#1976).
+        key = _verify_wait_key(e.project, e.number)
+        if int(e.ctx.led.get_kv(key) or 0) < 1:
+            e.ctx.led.set_kv(key, "1")
+            e.rest = "verification interrupted without STATUS; saved work retained for retry"
+            return _ended_waiting(e)
+        e.reason = ("verify_failed" if e.ctx.led.get_kv(f"verify_failed:{e.run['id']}")
+                    else "verify_wait_exhausted")
+        return _retry(e)
     if e.ctx.led.get_kv(f"verify_failed:{e.run['id']}"):
         e.reason = "verify_failed"
     return _retry(e)
@@ -1976,7 +2012,7 @@ def _try_verify_fallback(ctx, run, pol, saved, item, log=None, code=0):
         ctx.say(f"{project}#{n}: no STATUS line, no commits ahead of {base} — failed attempt")
         return False
     ctx.say(f"{project}#{n}: no STATUS line but {ahead} commit(s) ahead — starting verify")
-    timeout = pol.get("verify_timeout", 300)
+    timeout = _fallback_verify_timeout(ctx, run, pol)
     record = {"deadline": led.now().timestamp() + timeout,
               "status": dict(run).get("status"),
               "yield_at": dict(run).get("yield_at"),
@@ -2014,6 +2050,7 @@ def _apply_verify_fallback(e):
     e.set_state("verifying", "verify-green fallback — agent didn't confirm",
                 summary=e.item["title"])
     e.led.set_kv(f"unconfirmed:{e.project}#{e.number}", "1")
+    e.led.set_kv(_verify_wait_key(e.project, e.number), None)
     e.ping(f"Build finished (fallback) — {e.project} #{e.number}",
            f"{e.run['platform']} didn't end with STATUS: DONE, but "
            "verify passes; the conductor opens the PR next", priority="low", card=True)

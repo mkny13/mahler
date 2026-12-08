@@ -95,5 +95,45 @@ class VerifyTimeoutConfigTests(unittest.TestCase):
             self.assertEqual(mock_verify.call_args.kwargs.get("timeout"), 300)
 
 
+class FallbackTimeoutResolutionTests(unittest.TestCase):
+    """mahler#1976: .mahler/project.toml [verify].timeout feeds the fallback."""
+
+    def _timeout(self, project_toml, projects_cfg):
+        with tempfile.TemporaryDirectory() as wt:
+            if project_toml is not None:
+                os.makedirs(os.path.join(wt, ".mahler"))
+                with open(os.path.join(wt, ".mahler", "project.toml"), "w") as f:
+                    f.write(project_toml)
+            ctx = mock.Mock()
+            ctx.cfg = {"projects": projects_cfg}
+            ctx.led.get_kv.return_value = None
+            ctx.led.now.return_value.timestamp.return_value = 1000
+            run = {"id": 1, "stop_reason": None, "project": "proj", "number": 42,
+                   "worktree": wt, "log_path": "/tmp/run.log"}
+            pol = {"base": "main", "verify": "pytest", "verify_timeout": 300}
+            with mock.patch.object(runner, "commits_ahead", return_value=1), \
+                    mock.patch.object(runner, "start_verify_in_worktree",
+                                      return_value={"pid": None}) as started:
+                finalize._try_verify_fallback(ctx, run, pol, {"ref": "r", "ahead": 1},
+                                              {"branch": "b"})
+            return started.call_args.kwargs.get("timeout")
+
+    def test_project_toml_timeout_used_when_config_silent(self):
+        self.assertEqual(self._timeout("[verify]\ntimeout = 1200\n", {"proj": {}}), 1200)
+
+    def test_config_toml_timeout_wins(self):
+        self.assertEqual(self._timeout("[verify]\ntimeout = 1200\n",
+                                       {"proj": {"verify_timeout": 90}}), 90)
+
+    def test_no_project_toml_falls_back_to_policy(self):
+        self.assertEqual(self._timeout(None, {"proj": {}}), 300)
+
+    def test_repo_declares_long_timeout(self):
+        import tomllib
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, ".mahler", "project.toml"), "rb") as f:
+            self.assertGreaterEqual(tomllib.load(f)["verify"]["timeout"], 1200)
+
+
 if __name__ == "__main__":
     unittest.main()

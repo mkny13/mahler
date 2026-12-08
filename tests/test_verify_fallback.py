@@ -202,6 +202,7 @@ class VerifyFallbackTests(unittest.TestCase):
                 "I'll inspect the failure in the test run and fix it.",
         ):
             with self.subTest(words=words):
+                self.led.set_kv("verify-wait-count:x#5", None)
                 self.led.upsert_item("x", 5, state="working", attempts=2)
                 with open(self.log, "w") as fh:
                     fh.write(json.dumps({"event": "result", "result": {
@@ -225,6 +226,7 @@ class VerifyFallbackTests(unittest.TestCase):
                 "with the failure names saved to a file.",
         ):
             with self.subTest(words=words):
+                self.led.set_kv("verify-wait-count:x#5", None)
                 self.led.upsert_item("x", 5, state="working", attempts=2)
                 with open(self.log, "w") as fh:
                     fh.write(json.dumps({"event": "result", "result": {
@@ -236,6 +238,62 @@ class VerifyFallbackTests(unittest.TestCase):
                 item = self.led.item("x", 5)
                 self.assertEqual(item["state"], "waiting")
                 self.assertEqual(item["attempts"], 2)
+
+    def _verify_wait_ending(self):
+        """One build run that ends mid-verification (no STATUS) with saved work."""
+        with open(self.log, "w") as fh:
+            fh.write(json.dumps({"event": "result", "result": {
+                "status": "SUCCESS", "response": "Running the full `unittest` suite; "
+                                                 "waiting for completion."}}) + "\n")
+        with open(self.run["status_path"], "w") as fh:
+            fh.write("1")
+        self.cfg["projects"]["x"]["verify"] = ""
+        self.finalize(commits=0, saved_ahead=2)
+
+    def _next_run(self):
+        """Wake the item (waits.clear drops wait:x#5) and start another run.
+
+        claim() bumps the item epoch, so sync the run's epoch to match —
+        the same way tick.py does after launch (tick.py:1196). Otherwise
+        _fenced_out treats the new run as stale and skips the dispatch.
+        """
+        self.led.set_kv("wait:x#5", None)
+        self.led.upsert_item("x", 5, state="working")
+        self.run_id = self.led.create_run(project="x", number=5, role="build",
+                                          platform="agy-claude", epoch=1, status="running")
+        self.led.claim("x", 5, f"run:{self.run_id}", "auto",
+                       self.cfg["defaults"]["auto_lease_minutes"],
+                       platform="agy-claude", run_id=self.run_id)
+        lease = self.led.lease("x", 5)
+        self.led.update_run(self.run_id, epoch=lease["epoch"])
+        self.run = dict(self.run, id=self.run_id, epoch=lease["epoch"])
+
+    def test_second_consecutive_verify_wait_counts_attempt(self):
+        """mahler#1976: verify-wait twice in a row on one item -> no third identical retry."""
+        self.led.upsert_item("x", 5, state="working", attempts=0)
+        self._verify_wait_ending()
+        item = self.led.item("x", 5)
+        self.assertEqual((item["state"], item["attempts"]), ("waiting", 0))
+        self.assertEqual(self.led.get_kv("verify-wait-count:x#5"), "1")
+        self._next_run()
+        self._verify_wait_ending()
+        item = self.led.item("x", 5)
+        self.assertNotEqual(item["state"], "waiting")
+        self.assertEqual(item["attempts"], 1)
+        self.assertIsNone(self.led.get_kv("verify-wait-count:x#5"))
+
+    def test_done_clears_verify_wait_count(self):
+        self.led.set_kv("verify-wait-count:x#5", "1")
+        self._write_log_no_status()
+        self.finalize(commits=3, verify_ok=True)
+        self.assertEqual(self.led.item("x", 5)["state"], "verifying")
+        self.assertIsNone(self.led.get_kv("verify-wait-count:x#5"))
+
+    def test_normal_retry_clears_verify_wait_count(self):
+        self.led.set_kv("verify-wait-count:x#5", "1")
+        self._write_log_no_status()
+        self.finalize(commits=0, verify_ok=True, saved_ahead=0)
+        self.assertIsNone(self.led.get_kv("verify-wait-count:x#5"))
 
     def test_waiting_without_saved_work_still_costs_attempt(self):
         self._waiting_log()
