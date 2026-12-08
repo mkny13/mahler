@@ -179,6 +179,57 @@ class VerifyFallbackTests(unittest.TestCase):
         self.assertEqual(self.led.item("x", 5)["state"], "verifying")
         self.assertEqual(self.led.item("x", 5)["attempts"], 2)
 
+    def test_structured_interrupted_verification_preserves_attempts_and_cap(self):
+        for kind in ("claude", "agent-sdk"):
+            for case in ("background", "killed-result", "killed-process", "hung"):
+                with self.subTest(kind=kind, case=case):
+                    self.led.set_kv("verify-wait-count:x#5", None)
+                    self.led.upsert_item("x", 5, state="working", attempts=0)
+                    self.cfg["platforms"]["agy-claude"]["kind"] = kind
+                    self.cfg["projects"]["x"]["verify"] = ""
+                    self.run["stop_reason"] = "hung" if case == "hung" else None
+                    command = ("python3 -m unittest discover -s tests" if case == "background"
+                               else "sleep 240 && cat /tmp/tasks/abc.output")
+                    use = {"type": "tool_use", "id": "a", "name": "Bash",
+                           "input": {"command": command, "run_in_background": case == "background"}}
+                    result = {"type": "tool_result", "tool_use_id": "a",
+                              "is_error": True, "content": "Exit code 137"}
+                    if kind == "claude":
+                        records = [{"type": "assistant", "message": {"content": [use]}}]
+                        if case == "killed-result":
+                            records.append({"type": "user", "message": {"content": [result]}})
+                    else:
+                        records = [{"type": "AssistantMessage", "content": [
+                            {k: v for k, v in use.items() if k != "type"}]}]
+                        if case == "killed-result":
+                            records.append({"type": "UserMessage", "content": [
+                                {k: v for k, v in result.items() if k != "type"}]})
+                    with open(self.log, "w") as fh:
+                        fh.write("\n".join(map(json.dumps, records)))
+                    with open(self.run["status_path"], "w") as fh:
+                        fh.write("137" if case == "killed-process" else "1")
+                    self.finalize(commits=0, saved_ahead=2)
+                    item = self.led.item("x", 5)
+                    self.assertEqual((item["state"], item["attempts"]), ("waiting", 0))
+                    self.assertIn("verification interrupted without STATUS", self.last_event())
+                    self._next_run()
+                    self.finalize(commits=0, saved_ahead=2)
+                    self.assertEqual(self.led.item("x", 5)["attempts"], 1)
+
+    def test_structured_wait_allows_fallback_on_inherited_work(self):
+        self.cfg["platforms"]["agy-claude"]["kind"] = "claude"
+        with open(self.log, "w") as fh:
+            fh.write(json.dumps({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "a", "name": "Bash",
+                 "input": {"command": "sleep 240"}}]}}))
+        with open(self.run["status_path"], "w") as fh:
+            fh.write("137")
+        self.led.set_kv(f"launch_head:{self.run_id}", "aaa")
+        with mock.patch.object(runner, "head_sha", return_value="aaa"), \
+                mock.patch.object(runner, "worktree_dirty", return_value=False):
+            self.finalize(commits=3)
+        self.assertEqual(self.led.item("x", 5)["state"], "verifying")
+
     def test_waiting_on_verify_red_preserves_attempts(self):
         self._waiting_log()
         self.finalize(commits=2, verify_ok=False)
