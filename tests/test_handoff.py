@@ -115,6 +115,33 @@ class Base(unittest.TestCase):
 
 
 class Roots(Base):
+    def test_real_client_records_intent_durably_even_when_create_fails(self):
+        self.item(1)
+        self.ctx.trello_client = None
+        real_client = trello.Client
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                recorded = []
+                def request(client, method, path, data=None):
+                    if method == "POST":
+                        row = self.led.q1("SELECT * FROM trello_writes ORDER BY id DESC LIMIT 1")
+                        recorded.append(dict(row))
+                        if fail:
+                            raise trello.TrelloError("Trello transport failed or timed out")
+                        return {"id": "c1"}
+                    return []
+                with patch("mahler.trello.Client", side_effect=lambda policy, **kw: real_client(policy, **kw)), \
+                        patch.object(real_client, "resolve"), \
+                        patch.object(real_client, "_request", request), \
+                        patch.object(handoff, "archive_done"):
+                    handoff.reconcile(self.ctx, self.projects)
+                self.assertEqual(self.led.q1("SELECT count(*) FROM trello_writes")[0], 1 if not fail else 2)
+                self.assertEqual(len(recorded), 1)
+                self.assertEqual(recorded[0]["kind"], "createCard")
+                self.assertEqual(recorded[0]["target_list"], "l1")
+                self.assertEqual(self.led.trello_card("x", 1), None if fail else "c1")
+                self.led.con.execute("DELETE FROM trello_cards")
+
     def test_goal_plain_and_subissue_make_two_cards(self):
         self.item(1, "parent", labels='["type:goal"]')
         for n in range(2, 9):
