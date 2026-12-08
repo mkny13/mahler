@@ -16,7 +16,7 @@ from .gh import (GHError, is_missing_issue_error, AGENT_MARK, AGENT_NOTE, LABEL_
                  dependency_ref, dependency_target, files_of, has_sections,
                  label_names, parse_command, part_of, pin_of, priority_of, trusted_actor,
                  completion_evidence)
-from .ledger import QUIET_DAYS, iso, parse
+from .ledger import QUIET_DAYS, iso, parse, row_get
 from .scorecard import DEFECT_WINDOW, linked_bug
 from .ship import (_shipped, mirror_shipped, pr_merged, record_uat_if_needed,
                    migrate_capacity_waits, reset_review_cycle)
@@ -34,6 +34,18 @@ _PLAN_MOCKED = re.compile(r"\b(?:mock(?:s|ed|ing)?|stub(?:s|bed|bing)?|fak(?:e|e
 POLICY_NOTE_PREFIX = "Rewrite the plan within run policy"
 
 
+_PLAN_LATER_OR_OUT_OF_SCOPE = re.compile(
+    r"\b(?:out[- ]of[- ]scope|uat|later|future|follow[- ]?up)\b"
+    r"|\bonce\s+(?:[\w.-]+(?:/[\w.-]+)?)?#\d+\b.*\blands?\b",
+    re.I,
+)
+
+
+def _is_out_of_scope_or_later(line_text):
+    """Return True when a plan/done-when line describes out-of-scope, UAT, or later/future work."""
+    return bool(_PLAN_LATER_OR_OUT_OF_SCOPE.search(line_text))
+
+
 def plan_blockers(body):
     """Find explicit prerequisites and forbidden requests in actionable sections."""
     dependencies, policy = [], []
@@ -46,7 +58,8 @@ def plan_blockers(body):
             continue
         if section not in ("plan", "done when") or line.lstrip().startswith((">", "Depends on:")):
             continue
-        if not _PLAN_NEGATED.search(line) and _PLAN_DEPENDENCY.search(line):
+        if (not _PLAN_NEGATED.search(line) and _PLAN_DEPENDENCY.search(line)
+                and not _is_out_of_scope_or_later(line)):
             for match in _PLAN_REF.finditer(line):
                 if re.search(r"\b(?:pr|pull request)\s*$", line[:match.start()], re.I):
                     continue
@@ -60,6 +73,9 @@ def plan_blockers(body):
                 if (_PLAN_NEGATED.search(clause) or _PLAN_MOCKED.search(clause)
                         or not _PLAN_ACTION.search(clause)):
                     continue
+                # Skip clauses that are out-of-scope / later / UAT
+                if _is_out_of_scope_or_later(clause):
+                    continue
                 comments = (_PLAN_COMMENT_READ_ACTION.search(clause)
                             and re.search(r"\bcomments?\b", clause, re.I)
                             and re.search(r"\bissues?\b", clause, re.I))
@@ -70,6 +86,34 @@ def plan_blockers(body):
                     policy.append(line.strip())
                     break
     return {"dependencies": dependencies, "policy": policy}
+
+
+def _reaches_in_depends_graph(led, projects, start, goal):
+    """Return True when `start` (project, number) reaches `goal` via ledger `depends`."""
+    visited = set()
+    stack = [start]
+    while stack:
+        cur_project, cur_number = stack.pop()
+        if (cur_project, cur_number) == goal:
+            return True
+        if (cur_project, cur_number) in visited:
+            continue
+        visited.add((cur_project, cur_number))
+        item = led.item(cur_project, cur_number)
+        if item is None:
+            continue
+        raw_depends = row_get(item, "depends", "[]")
+        if not isinstance(raw_depends, str):
+            continue
+        try:
+            deps = json.loads(raw_depends or "[]")
+        except (json.JSONDecodeError, TypeError):
+            continue
+        for dep in deps:
+            target = dependency_target(dep, cur_project, projects)
+            if target is not None and target not in visited:
+                stack.append(target)
+    return False
 
 
 def prepare_plan(ctx, project, number, body, open_nums=None):
@@ -91,6 +135,9 @@ def prepare_plan(ctx, project, number, body, open_nums=None):
             continue
         n = target[1]
         if not _satisfiable_depends(ctx, project, number, parent, [dep], parents):
+            unresolved.append(ref)
+            continue
+        if _reaches_in_depends_graph(ctx.led, projects, (project, n), (project, number)):
             unresolved.append(ref)
             continue
         if (n in open_nums if open_nums is not None else gh.issue_state(n) == "OPEN"):

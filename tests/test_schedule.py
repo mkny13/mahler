@@ -166,6 +166,33 @@ class DependencyTests(unittest.TestCase):
         item(led, "ground", 125, state="done")
         self.assertEqual(plan(ctx, led), ["a#292: would build on agy-claude"])
 
+    def test_ready_dependency_cycle_surfaces_newest_item_and_pings(self):
+        cfg = mk_cfg({"a": proj(repo="mkny13/mahler")})
+        led = Ledger(":memory:", clock=lambda: NOW)
+        self.addCleanup(led.close)
+        ctx = scheduler.Ctx(cfg, led, dry_run=False)
+        item(led, "a", 962, state="ready", age_minutes=30)
+        item(led, "a", 964, state="ready", age_minutes=10)  # newer
+        led.upsert_item("a", 962, depends=json.dumps([964]))
+        led.upsert_item("a", 964, depends=json.dumps([962]))
+        seed(led, **{"agy-claude": (10, 10)})
+
+        with mock.patch.object(platforms, "available", return_value=True), \
+                mock.patch.object(ctx, "ping") as ping:
+            tick.schedule(ctx, list(config.enabled_projects(ctx.cfg)))
+            tick.schedule(ctx, list(config.enabled_projects(ctx.cfg)))
+
+        row_964 = led.item("a", 964)
+        row_962 = led.item("a", 962)
+        self.assertEqual(row_964["state"], "needs_you")
+        self.assertIn("#964", row_964["question"])
+        self.assertIn("#962", row_964["question"])
+        self.assertNotIn("{newest_in_cycle}", row_964["question"])
+        self.assertEqual(row_962["state"], "ready")
+        self.assertTrue(any(h["kind"] == "cycle_detected" and h["number"] == 964 for h in ctx.holds))
+        cycle_pings = [c for c in ping.call_args_list if "dependency cycle detected" in c.args[0]]
+        self.assertEqual(len(cycle_pings), 1)
+
 
 class RemoteLeaseFailureTests(unittest.TestCase):
     def test_unreachable_canonical_host_skips_project_without_starting(self):
