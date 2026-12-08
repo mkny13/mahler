@@ -1269,9 +1269,12 @@ def parse_agy_usage(data):
                         raise ValueError
                     if isinstance(reset, str) and reset:
                         try:
-                            float(reset)
+                            number = float(reset)
                         except ValueError:
                             datetime.fromisoformat(reset)
+                        else:
+                            if not math.isfinite(number):
+                                raise ValueError
                 if window in ("5h", "weekly"):
                     rows.append((window, round(100 * (1 - fraction), 1),
                                  _agy_reset_time(reset)))
@@ -1316,7 +1319,8 @@ def probe_agy(env=None, timeout=90, max_bytes=256 * 1024):
         if isinstance(data, dict) and "command" not in data:
             text = json.dumps(data).lower()
             if any(s in text for s in ("signed out", "not signed in", "not logged in",
-                                       "unauthenticated", "login required", "sign in")):
+                                       "unauthenticated", "login required", "sign in",
+                                       "log in", "authentication required")):
                 return AgyUsage()
         return parse_agy_usage(data)
     except (subprocess.SubprocessError, OSError, ValueError, UnicodeDecodeError):

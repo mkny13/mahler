@@ -47,9 +47,24 @@ class AgyContractTests(unittest.TestCase):
         self.enterContext(mock.patch("mahler.api_credits.refresh"))
         self.enterContext(mock.patch.dict(os.environ, {"PAYLOAD": json.dumps(VALID)}, clear=False))
 
-    def refresh(self, payload=VALID, mode=""):
-        with mock.patch.dict(os.environ, {"PAYLOAD": json.dumps(payload), "MODE": mode}):
-            usage.refresh_usage(self.ctx, self.projects)
+    def refresh(self, payload=VALID, mode="", tick=False):
+        def run_pass(ctx, name, fn, **kw):
+            if name == "refresh_usage":
+                fn()
+            elif name == "schedule":
+                self.assertIsNotNone(self.led.get_kv("agy:contract:status:personal"))
+        with mock.patch.dict(os.environ, {"PAYLOAD": json.dumps(payload), "MODE": mode}), \
+             mock.patch.object(platforms, "probe_agy",
+                               side_effect=lambda **kw: self.real_probe(timeout=0.2 if mode == "timeout" else 10, **kw)):
+            if tick:
+                with mock.patch.object(scheduler, "run_pass", side_effect=run_pass), \
+                     mock.patch.object(scheduler, "_project_ok", return_value=True), \
+                     mock.patch.object(scheduler, "record_holds"), \
+                     mock.patch.object(scheduler, "relearn_due", return_value=False), \
+                     mock.patch.object(scheduler.capacity, "of"):
+                    scheduler.tick(self.ctx)
+            else:
+                usage.refresh_usage(self.ctx, self.projects)
         self.now += timedelta(minutes=16)
         return self.led.get_kv("agy:contract:status:personal")
 
@@ -60,16 +75,18 @@ class AgyContractTests(unittest.TestCase):
         malformed["command"]["data"]["groups"][0]["buckets"][0]["remaining_fraction"] = "bad"
         missing_window = copy.deepcopy(VALID)
         missing_window["command"]["data"]["groups"][1]["buckets"].pop()
-        self.assertEqual(self.refresh(), "ok")
+        self.real_probe = platforms.probe_agy
+        self.assertEqual(self.refresh(tick=True), "ok")
         for payload in (renamed, malformed, missing_window, {"command": {"data": {}}}):
-            self.assertEqual(self.refresh(payload), "drift")
+            self.assertEqual(self.refresh(payload, tick=True), "drift")
         self.assertEqual(self.alert.call_count, 1)
-        self.assertEqual(self.refresh({"error": "signed out"}), "unavailable")
-        self.assertEqual(self.refresh(VALID, "exit"), "unavailable")
+        self.assertEqual(self.refresh({"error": "signed out"}, tick=True), "unavailable")
+        self.assertEqual(self.refresh(VALID, "timeout", tick=True), "unavailable")
+        self.assertEqual(self.refresh(VALID, "exit", tick=True), "unavailable")
         self.assertTrue(self.led.get_kv("notified:agy-contract:personal"))
-        self.assertEqual(self.refresh(), "ok")
+        self.assertEqual(self.refresh(tick=True), "ok")
         self.assertFalse(self.led.get_kv("notified:agy-contract:personal"))
-        self.assertEqual(self.refresh(renamed), "drift")
+        self.assertEqual(self.refresh(renamed, tick=True), "drift")
         self.assertEqual(self.alert.call_count, 2)
         rows = self.led.con.execute("SELECT key, value FROM kv").fetchall()
         messages = [(call.args[1:], call.kwargs) for call in self.alert.call_args_list]

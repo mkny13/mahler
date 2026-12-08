@@ -2913,6 +2913,9 @@ class ShipTests(unittest.TestCase):
         wait = json.loads(self.led.get_kv("review-wait:x#5"))
         self.assertEqual(wait["stale"], ["agy-claude"])
         # Unrelated stale platforms alone must not trigger the aggregate probe.
+        # A separate periodic contract check has just run; this assertion is
+        # about the review-wait-driven refresh within its cadence.
+        self.led.set_kv("agy:contract:checked:personal", iso(now[0]))
         self.led.set_kv("review-wait:x#5", json.dumps({**wait, "stale": []}))
         with mock.patch.object(platforms, "probe_agy", return_value={}) as probe:
             usage.refresh_usage(self.ctx, [{"name": "x"}])
