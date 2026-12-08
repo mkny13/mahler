@@ -336,17 +336,22 @@ class MonthlyDoneArchive(Base):
         self.assertEqual(self.led.get_kv(handoff.ARCHIVE_KEY), "2026-12")
         self.assertNotIn("closed", self.fake.cards["d3"])
 
-    def test_persistent_failure_skips_card_and_completes_month(self):
+    def test_forbidden_card_retries_until_done_list_is_empty(self):
         self.fake.archive_errors["d1"] = "Trello HTTP 403"
         self.tick()
         self.assertEqual(self.closed(), ["d0", "d2"])
-        self.assertEqual(self.led.get_kv(handoff.ARCHIVE_KEY), "2026-12")
+        self.assertIsNone(self.led.get_kv(handoff.ARCHIVE_KEY))
         self.assertTrue(any("d1" in line and "HTTP 403" in line
                             for line in self.ctx.lines))
+        self.assertTrue(any("Done archival continues next tick" in line
+                            for line in self.ctx.lines))
+        del self.fake.archive_errors["d1"]
         self.fake.calls.clear()
         self.tick()
-        self.assertNotIn("archive", self.fake.calls)
-        self.assertNotIn("list", self.fake.calls)
+        self.assertEqual(self.closed(), ["d0", "d1", "d2"])
+        self.assertEqual(self.led.get_kv(handoff.ARCHIVE_KEY), "2026-12")
+        self.assertNotIn("closed", self.fake.cards["d3"])
+        self.assertEqual(self.fake.calls.count("archive"), 1)
 
     def test_bounded_work_per_tick(self):
         for i in range(400):
