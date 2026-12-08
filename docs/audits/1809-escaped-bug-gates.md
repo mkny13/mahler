@@ -85,10 +85,8 @@ and `agy usage contract` returned only [#1788](https://github.com/mkny13/mahler/
 [#1701](https://github.com/mkny13/mahler/issues/1701) and
 [#1698](https://github.com/mkny13/mahler/issues/1698) (audits, closed), and
 unrelated issues. None proposes a scheduled live-contract check, so there is
-nothing to reuse and the proposal below is **new**. This run holds no GitHub
-write token, so it did not file it; the conductor must file exactly one issue
-with the content below (`mahler add mahler`, then labels) and link it from
-#1982. Until then the proposal link is pending, not filed.
+nothing to reuse and the proposal below is **new**. It is filed as
+[#2003](https://github.com/mkny13/mahler/issues/2003), using the content below.
 
 **Title:** Detect Antigravity quota output contract drift before routing
 
