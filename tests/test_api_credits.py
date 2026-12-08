@@ -1520,6 +1520,38 @@ class PlanModelTests(AutoBase):
         merged = api_credits.model_pricing(self.pconf["credit_pool"])["claude-sonnet-5-5"]
         self.assertEqual((merged["input"], merged["output"]), (2.0, 1.0))
 
+    def test_runner_launch_uses_opus_for_design_and_planned_sort(self):
+        self.build('[api_credits.model_pricing."claude-opus-5-5"]\ninput = 5.0\noutput = 25.0\n'
+                   'cache_write = 6.25\ncache_read = 0.5\n')
+        ctx = mock.MagicMock()
+        ctx.cfg = self.cfg
+        ctx.led = self.led
+        with tempfile.TemporaryDirectory() as run_dir:
+            ctx.policy.return_value = {"run_timeout_minutes": 60, "path": run_dir}
+            prep = {"worktree": run_dir, "run_dir": run_dir,
+                    "branch": "mahler/1-x", "base_ref": "main"}
+            cases = [
+                ("design", {"number": 1, "labels": "[]"}, None, OPUS),
+                ("sort", {"number": 2, "labels": '["type:goal"]'}, "plan", OPUS),
+                ("sort", {"number": 3, "labels": '["type:goal"]'}, None, OPUS),
+                ("sort", {"number": 4, "labels": '["size:s"]'}, "sort", "claude-sonnet-5-5"),
+                ("build", {"number": 5, "labels": "[]"}, "build", "claude-sonnet-5-5"),
+            ]
+            for role, item, routing_role, expected_model in cases:
+                with self.subTest(role=role, number=item["number"], routing_role=routing_role):
+                    run_id = self.led.create_run(
+                        project="x", number=item["number"], role=role,
+                        platform=self.name, size="m", model="m",
+                        configured_model="m", effort="default", explore=0,
+                        routing_role=routing_role, epoch=0, status="running", est_mins=1.0,
+                    )
+                    with mock.patch.object(platforms, "sdk_run_exe", return_value="/x/mahler-sdk-run"), \
+                            mock.patch.object(runner, "run_env", return_value={}), \
+                            mock.patch.object(runner, "spawn", return_value=123) as spawn:
+                        runner.launch(ctx, "x", item, role, self.name, run_id, 1, "prompt", prep)
+                    argv = spawn.call_args.args[0]
+                    self.assertEqual(argv[argv.index("--model") + 1], expected_model)
+
 
 if __name__ == "__main__":
     unittest.main()

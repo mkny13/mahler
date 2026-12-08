@@ -37,6 +37,22 @@ def route_role(role):
     return "plan" if role == "design" else role
 
 
+def needs_plan(labels_json):
+    """True when the labels indicate this item needs Opus planning (DESIGN D21):
+    type:goal, size:l, or any pass:* label."""
+    if isinstance(labels_json, (list, tuple)):
+        labels = labels_json
+    else:
+        try:
+            labels = json.loads(labels_json or "[]")
+        except json.JSONDecodeError:
+            return False
+    for label in labels:
+        if label == "type:goal" or label == "size:l" or label.startswith("pass:"):
+            return True
+    return False
+
+
 def _needs_github_read(item):
     return bool(item and "needs:gh-read" in json.loads(row_get(item, "labels", "[]") or "[]"))
 
