@@ -945,7 +945,14 @@ def launch(ctx, project, item, role, platform, run_id, epoch, prompt, prep,
         row = ctx.led.q1("SELECT model FROM runs WHERE id=?", (run_id,))
         if row and row["model"]:
             pconf = dict(pconf, model=row["model"])      # the free model tick chose
-    argv = platforms.argv_for(pconf, prompt, wt, platform_role, pol["run_timeout_minutes"],
+    argv_role = platform_role
+    if pconf.get("api_credits"):
+        row = ctx.led.q1("SELECT routing_role FROM runs WHERE id=?", (run_id,)) if hasattr(ctx, "led") else None
+        if row and row["routing_role"]:
+            argv_role = row["routing_role"]
+        elif role == "design" or (role == "sort" and router.needs_plan(row_get(item, "labels"))):
+            argv_role = "plan"
+    argv = platforms.argv_for(pconf, prompt, wt, argv_role, pol["run_timeout_minutes"],
                           **({"run_dir": run_dir} if pconf["kind"] == "agent-sdk" else {}))
     env = run_env(ctx, project, item["number"], platform, run_id, epoch)
     if resume_from is not None:

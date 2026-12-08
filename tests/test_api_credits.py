@@ -228,12 +228,14 @@ class GrantModelTests(unittest.TestCase):
         self.assertEqual(g["pool_usd"], 300.0)
         self.assertEqual(g["start"], datetime(2026, 10, 15, tzinfo=UTC))
 
-    def test_no_confirmed_grant_covers_an_unlisted_date(self):
+    def test_an_unlisted_date_gets_a_synthesized_grant(self):
         pol = {"pool_usd": 100.0, "grants": [
             {"granted_at": "2026-10-09", "expires_at": "2026-10-15T00:00:00Z"}]}
-        self.assertIsNone(api_credits.current_grant(pol, datetime(2026, 12, 1, tzinfo=UTC)))
-        self.assertIsNone(api_credits.current_grant({"pool_usd": 1.0, "grants": []},
-                                                     datetime(2026, 10, 10, tzinfo=UTC)))
+        g = api_credits.current_grant(pol, datetime(2026, 12, 1, tzinfo=UTC))
+        self.assertEqual((g["source"], g["id"]), ("synthesized", "2026-11-15"))
+        g = api_credits.current_grant({"pool_usd": 1.0, "grants": []},
+                                      datetime(2026, 10, 10, tzinfo=UTC))
+        self.assertEqual((g["source"], g["pool_usd"]), ("synthesized", 300.0))
 
     def test_grant_falls_back_to_the_pool_default_price(self):
         pol = {"pool_usd": 260.0, "grants": [
@@ -564,7 +566,7 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(status, 402)
         self.assertIn(b"credit balance is too low", body)
 
-    def test_refuses_with_no_confirmed_grant(self):
+    def test_refuses_when_no_grant_is_active(self):    # grant_fn gives None on hard/no_credit
         gw = make_gateway(self.led, grant=None)
         token = gw.register(1)
         status, _, body = gw.handle("POST", "/v1/messages", {"x-api-key": token},
@@ -763,8 +765,7 @@ class ConfigTests(unittest.TestCase):
             load(base=BASE_TOML.replace('[api_credits]\n', '[api_credits]\naccount = "personal"\n'))
 
     def test_bad_money_and_fields(self):
-        for bad, msg in (('allowance_usd = 300', "exceed pool"),
-                         ('pool_usd = -1', "non-negative"),
+        for bad, msg in (('pool_usd = -1', "non-negative"),
                          ('cycle_anchor_day = 32', "1 to 31"),
                          ('cycle_anchor_time = "25:00"', "HH:MM"),
                          ('api_key_expires = "soon"', "YYYY-MM-DD"),
@@ -781,6 +782,11 @@ class ConfigTests(unittest.TestCase):
             text = text.replace("[api_credits]", "[api_credits]\n" + bad)
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, msg):
                 load(base=text)
+
+    def test_allowance_above_legacy_pool_is_valid_for_larger_active_grant(self):
+        cfg = load(base=BASE_TOML.replace(
+            "allowance_usd = 20", "allowance_usd = 280\npresumed_monthly_usd = 300"))
+        self.assertEqual(cfg["api_credits"]["allowance_usd"], 280)
 
     def test_bad_model_pricing(self):
         with self.assertRaisesRegex(ValueError, "unknown fields"):
@@ -887,8 +893,11 @@ class LineTests(Base):
 
     def test_burst_line_in_the_lead_window(self):
         self.clock.now = datetime(2026, 11, 14, 6, tzinfo=UTC)   # 18h before the reset
+        # An explicit allowance is a hard cap even in the window (mahler#1928),
+        # so the burst reaches past $20 only with the automatic (pool) allowance.
+        self.pconf["credit_pool"]["allowance_usd"] = None
         self.key_ok()
-        self.spent(20.0)                       # allowance used up
+        self.spent(20.0)
         self.org(100.0, ws_usd=20.0)
         snap = api_credits.snapshot(self.led, self.name, self.pconf)
         self.assertTrue(snap["burst"])
@@ -1237,6 +1246,315 @@ class DocsContractTests(unittest.TestCase):
         cfg = self.read("config.example.toml")
         self.assertIn("workspace_id", cfg)
         self.assertIn("Cost API attribution", cfg)
+
+
+AUTO_TOML = """
+[accounts.work]
+env = {}
+routing = { build = ["work-claude-api", "work-cline"] }
+
+[platforms.work-claude-api]
+from = "claude-api"
+account = "work"
+enabled = true
+
+[platforms.work-cline]
+from = "cline-free"
+account = "work"
+
+[api_credits]
+enabled = true
+workspace_id = "wrkspc_mahler"
+"""
+
+OPUS = "claude-opus-5-5"
+
+
+class SynthesizedGrantTests(unittest.TestCase):
+    def test_hand_entered_grant_wins_and_is_labelled(self):
+        pol = {"pool_usd": 260.0, "presumed_monthly_usd": 300.0, "grants": [
+            {"granted_at": "2026-10-15", "expires_at": "2026-10-20T00:00:00Z", "pool_usd": 100.0}]}
+        g = api_credits.current_grant(pol, datetime(2026, 10, 16, tzinfo=UTC))
+        self.assertEqual((g["source"], g["pool_usd"], g["id"]), ("hand-entered", 100.0, "2026-10-15"))
+
+    def test_gap_is_synthesized_from_the_containing_cycle(self):
+        pol = {"pool_usd": 260.0, "presumed_monthly_usd": 300.0, "grants": [],
+               "cycle_anchor_day": 15, "cycle_anchor_time": "00:00"}
+        g = api_credits.current_grant(pol, datetime(2026, 12, 20, 5, tzinfo=UTC))
+        self.assertEqual(g["source"], "synthesized")
+        self.assertEqual(g["id"], "2026-12-15")
+        self.assertEqual((g["start"], g["end"]), (datetime(2026, 12, 15, tzinfo=UTC),
+                                                   datetime(2027, 1, 15, tzinfo=UTC)))
+        self.assertEqual(g["pool_usd"], 300.0)
+
+    def test_exact_rollover_short_month_and_non_midnight_anchor(self):
+        pol = {"presumed_monthly_usd": 300.0, "grants": [], "pool_usd": 260.0,
+               "cycle_anchor_day": 15, "cycle_anchor_time": "00:00"}
+        at = api_credits.current_grant(pol, datetime(2026, 12, 15, tzinfo=UTC))
+        self.assertEqual(at["id"], "2026-12-15")
+        before = api_credits.current_grant(pol, datetime(2026, 12, 14, 23, 59, 59, tzinfo=UTC))
+        self.assertEqual(before["id"], "2026-11-15")
+        short = api_credits.current_grant({**pol, "cycle_anchor_day": 31},
+                                          datetime(2027, 2, 28, 12, tzinfo=UTC))
+        self.assertEqual(short["start"], datetime(2027, 2, 28, tzinfo=UTC))
+        timed = api_credits.current_grant({**pol, "cycle_anchor_time": "06:30"},
+                                          datetime(2026, 12, 15, 6, 29, tzinfo=UTC))
+        self.assertEqual(timed["start"], datetime(2026, 11, 15, 6, 30, tzinfo=UTC))
+        self.assertEqual(timed["end"], datetime(2026, 12, 15, 6, 30, tzinfo=UTC))
+
+    def test_larger_historical_pool_is_inherited_but_future_is_not(self):
+        pol = {"pool_usd": 260.0, "presumed_monthly_usd": 300.0,
+               "grants": [{"granted_at": "2026-08-15", "expires_at": "2026-09-15T00:00:00Z",
+                           "pool_usd": 450.0},
+                          {"granted_at": "2026-12-15", "expires_at": "2027-01-15T00:00:00Z",
+                           "pool_usd": 900.0}]}
+        now = datetime(2026, 10, 20, tzinfo=UTC)
+        self.assertEqual(api_credits.current_grant(pol, now)["pool_usd"], 450.0)
+        small = {**pol, "grants": [{"granted_at": "2026-08-15", "expires_at": "2026-09-15",
+                                    "pool_usd": 100.0}]}
+        self.assertEqual(api_credits.current_grant(small, now)["pool_usd"], 300.0)
+        only_future = {**pol, "grants": pol["grants"][1:]}
+        self.assertEqual(api_credits.current_grant(only_future, now)["pool_usd"], 300.0)
+
+    def test_historical_entry_without_amount_uses_legacy_pool(self):
+        pol = {"pool_usd": 350.0, "presumed_monthly_usd": 300.0,
+               "grants": [{"granted_at": "2026-08-15", "expires_at": "2026-09-15"}]}
+        self.assertEqual(api_credits.current_grant(pol, datetime(2026, 10, 20, tzinfo=UTC))["pool_usd"],
+                         350.0)
+
+    def test_does_not_mutate_the_policy(self):
+        pol = {"pool_usd": 260.0, "presumed_monthly_usd": 300.0, "grants": []}
+        api_credits.current_grant(pol, datetime(2026, 10, 20, tzinfo=UTC))
+        self.assertEqual(pol["grants"], [])
+
+
+class AutoBase(unittest.TestCase):
+    NOW = datetime(2026, 12, 20, 12, tzinfo=UTC)
+
+    def build(self, extra=""):
+        self.cfg = load(extra, base=AUTO_TOML)
+        self.clock = Clock(self.NOW)
+        self.led = Ledger(":memory:", clock=self.clock)
+        self.addCleanup(self.led.close)
+        self.addCleanup(api_credits.shutdown_gateways)
+        self.name = "work-claude-api"
+        self.pconf = self.cfg["platforms"][self.name]
+        self.group = self.pconf["credit_pool"]["group"]
+        self.key_ok()
+
+    def key_ok(self):
+        self.led.set_kv(f"api_credits:key:{self.group}",
+                        json.dumps({"status": "ok", "at": iso(self.led.now())}))
+
+    def org(self, usd, ws=0.0, age=timedelta(minutes=1)):
+        start = api_credits.current_grant(self.pconf["credit_pool"], self.led.now())["start"]
+        self.led.set_kv(f"api_credits:cost:{self.group}", json.dumps({
+            "fetched_at": iso(self.led.now() - age), "cycle_start": iso(start),
+            "org_usd": usd, "workspace_usd": ws}))
+
+    def snap(self):
+        return api_credits.snapshot(self.led, self.name, self.pconf)
+
+    def gateway(self):
+        with mock.patch.object(api_credits.subprocess, "run", keys()):
+            return api_credits._build_gateway(self.led, self.name, self.pconf,
+                                              lambda *a, **k: None)
+
+
+class AutomaticGrantLineTests(AutoBase):
+    def test_no_configuration_is_ok_with_the_presumed_pool(self):
+        self.build()
+        s = self.snap()
+        self.assertEqual(s["state"], "ok")
+        self.assertEqual((s["pool_usd"], s["allowance_usd"]), (300.0, 300.0))
+        self.assertEqual(s["grant_source"], "synthesized")
+        self.assertFalse(s["grant_confirmed"])
+        self.assertEqual((s["cycle_start"], s["cycle_end"]),
+                         ("2026-12-15T00:00:00+00:00", "2027-01-15T00:00:00+00:00"))
+        self.assertEqual(s["remaining_usd"], 290.0)
+        self.assertIn("presumed", api_credits.describe(s, self.led.now()))
+
+    def test_fresh_stale_and_missing_org_readings(self):
+        self.build()
+        self.org(100.0)
+        self.assertEqual(self.snap()["remaining_usd"], 190.0)
+        self.org(100.0, age=timedelta(hours=3))          # stale: Mahler spend only
+        self.assertEqual(self.snap()["remaining_usd"], 290.0)
+        self.led.set_kv(f"api_credits:cost:{self.group}", "{}")  # missing
+        self.assertEqual(self.snap()["remaining_usd"], 290.0)
+
+    def test_explicit_cap_is_a_lower_hard_cap_even_in_the_burst_window(self):
+        self.build("allowance_usd = 40\n")
+        self.assertEqual(self.snap()["remaining_usd"], 40.0)
+        self.assertEqual(self.snap()["allowance_usd"], 40.0)
+        self.clock.now = datetime(2027, 1, 14, 6, tzinfo=UTC)
+        self.key_ok()
+        self.org(10.0)
+        s = self.snap()
+        self.assertTrue(s["burst"])
+        self.assertEqual(s["remaining_usd"], 40.0)
+        self.assertEqual(s["reservation_ceiling_usd"], 40.0)
+
+    def test_zero_cap_is_a_stop(self):
+        self.build("allowance_usd = 0\n")
+        self.assertEqual(self.snap()["state"], "hard")
+
+    def test_cap_above_the_active_pool_clamps_to_it(self):
+        self.build("pool_usd = 100\nallowance_usd = 100\npresumed_monthly_usd = 50\n")
+        self.assertEqual(self.snap()["allowance_usd"], 50.0)    # the synthesized pool
+        self.build("pool_usd = 260\nallowance_usd = 260\npresumed_monthly_usd = 200\n"
+                   "[[api_credits.grants]]\ngranted_at = \"2026-12-15\"\n"
+                   "expires_at = \"2027-01-15T00:00:00Z\"\npool_usd = 150\n")
+        self.assertEqual(self.snap()["allowance_usd"], 150.0)
+
+    def test_ceiling_counts_existing_reservations(self):
+        self.build()
+        gid = self.snap()["grant_id"]
+        self.led.reserve_credit(self.group, gid, "a", 100.0, 290.0)
+        s = self.snap()
+        self.assertEqual(s["reservation_ceiling_usd"], 290.0)
+        self.assertEqual(s["remaining_usd"], 190.0)
+        self.org(150.0)
+        s = self.snap()
+        self.assertEqual(s["remaining_usd"], 140.0)
+        self.assertEqual(s["reservation_ceiling_usd"], 240.0)
+
+    def test_gateway_refuses_at_the_computed_ceiling(self):
+        self.build("allowance_usd = 1\n")
+        gw = self.gateway()
+        conn = FakeUpstream(200, json.dumps({"usage": {}}).encode())
+        gw.connect = lambda: conn
+        token = gw.register(1)
+        big = {**MESSAGE, "max_tokens": 8000}                # ~$0.08
+        self.led.reserve_credit(self.group, self.snap()["grant_id"], "pad", 0.95, 1.0)
+        status, _, _ = gw.handle("POST", "/v1/messages", {"x-api-key": token},
+                                 json.dumps(big).encode())
+        self.assertEqual(status, 402)
+        self.assertIsNone(conn.sent)
+
+    def test_synthesized_grant_opens_the_gateway(self):
+        self.build()
+        grant = self.gateway().grant_fn()
+        self.assertEqual(grant["id"], "2026-12-15")
+        self.assertEqual(grant["ceiling_usd"], 290.0)
+
+    def test_balance_too_low_blocks_the_cycle_and_the_next_one_proceeds(self):
+        self.build()
+        gid = self.snap()["grant_id"]
+        self.led.set_kv(f"api_credits:exhausted:{self.group}", json.dumps({"grant_id": gid}))
+        self.assertEqual(self.snap()["state"], "no_credit")
+        self.assertIsNone(self.gateway().grant_fn())
+        self.clock.now = datetime(2027, 1, 15, 0, 1, tzinfo=UTC)
+        self.key_ok()
+        self.assertEqual(self.snap()["state"], "ok")
+
+    def test_validation_of_presumed_monthly_usd(self):
+        self.assertEqual(api_credits.DEFAULT_API_CREDITS["presumed_monthly_usd"], 300.0)
+        for bad in ("-1", "inf", "nan", '"x"'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "presumed_monthly_usd"):
+                load(f"presumed_monthly_usd = {bad}\n", base=AUTO_TOML)
+
+
+class PlanModelTests(AutoBase):
+    def argv(self, role):
+        with mock.patch.object(platforms, "sdk_run_exe", return_value="/x/mahler-sdk-run"):
+            a = platforms.agent_sdk_argv(self.pconf, "p", "/wt", role, run_dir="/r")
+        return a[a.index("--model") + 1]
+
+    def test_defaults_allow_opus_and_plan_model(self):
+        self.assertIn(OPUS, api_credits.DEFAULT_API_CREDITS["allowed_models"])
+        self.assertEqual(config.DEFAULTS["platforms"]["claude-api"]["plan_model"], OPUS)
+
+    def test_argv_uses_opus_for_plan_and_design_only(self):
+        self.build()
+        for role in ("plan", "design"):
+            self.assertEqual(self.argv(role), OPUS)
+        for role in ("sort", "build", "fix", "review"):
+            self.assertEqual(self.argv(role), "claude-sonnet-5-5")
+
+    def test_non_credit_sdk_platform_ignores_plan_model(self):
+        with mock.patch.object(platforms, "sdk_run_exe", return_value="/x"):
+            a = platforms.agent_sdk_argv({"model": "m", "plan_model": "p"}, "x", "/wt", "plan")
+        self.assertEqual(a[a.index("--model") + 1], "m")
+
+    def test_unpriced_opus_blocks_plan_design_only(self):
+        self.build()
+        self.assertNotIn(OPUS, api_credits.model_pricing(self.pconf["credit_pool"]))
+        for role in ("plan", "design"):
+            state, detail = router.usage_state(self.led, self.name, self.pconf, role=role)
+            self.assertEqual(state, "hard")
+            self.assertIn(OPUS, detail)
+        for role in ("build", "sort", "fix", "review", None):
+            self.assertEqual(router.usage_state(self.led, self.name, self.pconf, role=role)[0], "ok")
+
+    def test_partial_pricing_is_not_pricing(self):
+        self.build('[api_credits.model_pricing."claude-opus-5-5"]\ninput = 5.0\noutput = 25.0\n')
+        self.assertNotIn(OPUS, api_credits.model_pricing(self.pconf["credit_pool"]))
+        self.assertEqual(router.usage_state(self.led, self.name, self.pconf, role="plan")[0], "hard")
+        self.assertEqual(router.usage_state(self.led, self.name, self.pconf, role="build")[0], "ok")
+
+    def test_complete_pricing_enables_plan_design(self):
+        self.build('[api_credits.model_pricing."claude-opus-5-5"]\ninput = 5.0\noutput = 25.0\n'
+                   'cache_write = 6.25\ncache_read = 0.5\n')
+        for role in ("plan", "design"):
+            self.assertEqual(router.usage_state(self.led, self.name, self.pconf, role=role)[0], "ok")
+
+    def test_gateway_rejects_unpriced_request_without_forwarding(self):
+        self.build()
+        upstream = FakeUpstream(200, b"{}")
+        gw = make_gateway(self.led, {"id": "g1", "ceiling_usd": 100.0,
+                                     "end": datetime(2027, 1, 15, tzinfo=UTC)},
+                          upstream=upstream, allowed_models=(OPUS,),
+                          pricing=api_credits.model_pricing(self.pconf["credit_pool"]))
+        token = gw.register(1)
+        status, _, _ = gw.handle("POST", "/v1/messages", {"x-api-key": token},
+                                 json.dumps({**MESSAGE, "model": OPUS}).encode())
+        self.assertEqual(status, 400)
+        self.assertIsNone(upstream.sent)
+
+    def test_estimate_and_price_usage_reject_unpriced_models(self):
+        with self.assertRaises(ValueError):
+            api_credits.estimate_request_cost({**MESSAGE, "model": OPUS},
+                                              api_credits.MODEL_PRICING, 8192)
+        with self.assertRaises(ValueError):
+            api_credits.price_usage({"input_tokens": 1}, api_credits.MODEL_PRICING, OPUS)
+
+    def test_partial_override_of_a_priced_model_still_merges(self):
+        self.build('[api_credits.model_pricing."claude-sonnet-5-5"]\noutput = 1.0\n')
+        merged = api_credits.model_pricing(self.pconf["credit_pool"])["claude-sonnet-5-5"]
+        self.assertEqual((merged["input"], merged["output"]), (2.0, 1.0))
+
+    def test_runner_launch_uses_opus_for_design_and_planned_sort(self):
+        self.build('[api_credits.model_pricing."claude-opus-5-5"]\ninput = 5.0\noutput = 25.0\n'
+                   'cache_write = 6.25\ncache_read = 0.5\n')
+        ctx = mock.MagicMock()
+        ctx.cfg = self.cfg
+        ctx.led = self.led
+        with tempfile.TemporaryDirectory() as run_dir:
+            ctx.policy.return_value = {"run_timeout_minutes": 60, "path": run_dir}
+            prep = {"worktree": run_dir, "run_dir": run_dir,
+                    "branch": "mahler/1-x", "base_ref": "main"}
+            cases = [
+                ("design", {"number": 1, "labels": "[]"}, None, OPUS),
+                ("sort", {"number": 2, "labels": '["type:goal"]'}, "plan", OPUS),
+                ("sort", {"number": 3, "labels": '["type:goal"]'}, None, OPUS),
+                ("sort", {"number": 4, "labels": '["size:s"]'}, "sort", "claude-sonnet-5-5"),
+                ("build", {"number": 5, "labels": "[]"}, "build", "claude-sonnet-5-5"),
+            ]
+            for role, item, routing_role, expected_model in cases:
+                with self.subTest(role=role, number=item["number"], routing_role=routing_role):
+                    run_id = self.led.create_run(
+                        project="x", number=item["number"], role=role,
+                        platform=self.name, size="m", model="m",
+                        configured_model="m", effort="default", explore=0,
+                        routing_role=routing_role, epoch=0, status="running", est_mins=1.0,
+                    )
+                    with mock.patch.object(platforms, "sdk_run_exe", return_value="/x/mahler-sdk-run"), \
+                            mock.patch.object(runner, "run_env", return_value={}), \
+                            mock.patch.object(runner, "spawn", return_value=123) as spawn:
+                        runner.launch(ctx, "x", item, role, self.name, run_id, 1, "prompt", prep)
+                    argv = spawn.call_args.args[0]
+                    self.assertEqual(argv[argv.index("--model") + 1], expected_model)
 
 
 if __name__ == "__main__":

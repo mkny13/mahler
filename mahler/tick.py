@@ -580,17 +580,7 @@ def files_of(files_json):
         return []
 
 
-def needs_plan(labels_json):
-    """True when the labels indicate this item needs Opus planning (DESIGN D21):
-    type:goal, size:l, or any pass:* label."""
-    try:
-        labels = json.loads(labels_json or "[]")
-    except json.JSONDecodeError:
-        return False
-    for label in labels:
-        if label == "type:goal" or label == "size:l" or label.startswith("pass:"):
-            return True
-    return False
+needs_plan = router.needs_plan
 
 
 def _init_schedule_state(ctx, projects):
@@ -1169,7 +1159,9 @@ def start(ctx, project, item, role, platform, handoff_from=None, size=None, cont
     pconf = ctx.cfg["platforms"][platform]
     platform_role = "sort" if role == "design" else role
     effort = platforms.effort_value(pconf, platform_role) or "default"
-    model = pconf.get("sort_model" if platform_role == "sort" else "build_model") or pconf.get("model")
+    routing_role = "plan" if role == "design" or role == "sort" and needs_plan(row_get(item, "labels")) else role
+    model = (platforms.credit_model(pconf, routing_role) if pconf.get("api_credits")
+             else pconf.get("sort_model" if platform_role == "sort" else "build_model") or pconf.get("model"))
     if cline_free.managed(pconf):
         model = cline_free.choose(ctx.cfg, led, platform_role, size or "s", name=platform,
                                   refresh_list=True, probe=platforms.probe_cline_model)
@@ -1181,7 +1173,6 @@ def start(ctx, project, item, role, platform, handoff_from=None, size=None, cont
     configured_model = model or ""
     if pconf.get("kind") == "codex" and not model:
         model = platforms.codex_default_model(account=config.account_of(pconf), cfg=ctx.cfg)
-    routing_role = "plan" if role == "design" or role == "sort" and needs_plan(row_get(item, "labels")) else role
     run_id = led.create_run(project=project, number=n, role=role, platform=platform,
                             size=size or "m", model=model, configured_model=configured_model, effort=effort,
                             explore=int(explore), routing_role=routing_role,

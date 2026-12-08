@@ -37,6 +37,22 @@ def route_role(role):
     return "plan" if role == "design" else role
 
 
+def needs_plan(labels_json):
+    """True when the labels indicate this item needs Opus planning (DESIGN D21):
+    type:goal, size:l, or any pass:* label."""
+    if isinstance(labels_json, (list, tuple)):
+        labels = labels_json
+    else:
+        try:
+            labels = json.loads(labels_json or "[]")
+        except json.JSONDecodeError:
+            return False
+    for label in labels:
+        if label == "type:goal" or label == "size:l" or label.startswith("pass:"):
+            return True
+    return False
+
+
 def _needs_github_read(item):
     return bool(item and "needs:gh-read" in json.loads(row_get(item, "labels", "[]") or "[]"))
 
@@ -443,7 +459,7 @@ def project_hold(led, project, name):
 
 def usage_state(led, name, pconf, burst_lines=None, role=None):
     block = model_availability.blocked(led, name, pconf, role)
-    state, detail = _quota_usage_state(led, name, pconf, burst_lines)
+    state, detail = _quota_usage_state(led, name, pconf, burst_lines, role)
     if cline_free.managed(pconf) and not cline_free.candidates(led, pconf):
         return "hard", "no free model: Cline's free list has no model that has not billed"
     if cline_free.managed(pconf) and cline_free.broken_install(led):
@@ -457,7 +473,7 @@ def usage_state(led, name, pconf, burst_lines=None, role=None):
     return state, detail
 
 
-def _quota_usage_state(led, name, pconf, burst_lines=None):
+def _quota_usage_state(led, name, pconf, burst_lines=None, role=None):
     """-> ('ok'|'soft'|'hard'|'stale', detail). Worst window wins.
 
     During an active D23 burst, `burst_lines` overrides the soft/hard lines for
@@ -486,7 +502,7 @@ def _quota_usage_state(led, name, pconf, burst_lines=None):
         # D41: dollars against the cycle's allowance or burst line, not a
         # percentage window; holds above still apply first.
         from . import api_credits
-        return api_credits.usage_state(led, name, pconf)
+        return api_credits.usage_state(led, name, pconf, role)
     if not is_metered(led, name, pconf):
         # no meter: fine unless a quota error put it in the penalty box
         for u in usage.values():
