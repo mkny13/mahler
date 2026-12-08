@@ -16,7 +16,7 @@ from .gh import (GHError, is_missing_issue_error, AGENT_MARK, AGENT_NOTE, LABEL_
                  dependency_ref, dependency_target, files_of, has_sections,
                  label_names, parse_command, part_of, pin_of, priority_of, trusted_actor,
                  completion_evidence)
-from .ledger import QUIET_DAYS, iso, parse
+from .ledger import QUIET_DAYS, iso, parse, row_get
 from .scorecard import DEFECT_WINDOW, linked_bug
 from .ship import (_shipped, mirror_shipped, pr_merged, record_uat_if_needed,
                    migrate_capacity_waits, reset_review_cycle)
@@ -34,16 +34,16 @@ _PLAN_MOCKED = re.compile(r"\b(?:mock(?:s|ed|ing)?|stub(?:s|bed|bing)?|fak(?:e|e
 POLICY_NOTE_PREFIX = "Rewrite the plan within run policy"
 
 
+_PLAN_LATER_OR_OUT_OF_SCOPE = re.compile(
+    r"\b(?:out[- ]of[- ]scope|uat|later|future|follow[- ]?up)\b"
+    r"|\bonce\s+(?:[\w.-]+(?:/[\w.-]+)?)?#\d+\b.*\blands?\b",
+    re.I,
+)
+
+
 def _is_out_of_scope_or_later(line_text):
     """Return True when a plan/done-when line describes out-of-scope, UAT, or later/future work."""
-    lower = line_text.lower()
-    if re.search(r"\b(?:out|of|scope)\b", lower):
-        return True
-    if re.search(r"\b(?:later|future|follow\.?up|once\s+#\d+\s+.+\blands\b)\b", lower):
-        return True
-    if re.search(r"\but\b", lower):
-        return True
-    return False
+    return bool(_PLAN_LATER_OR_OUT_OF_SCOPE.search(line_text))
 
 
 def plan_blockers(body):
@@ -58,14 +58,12 @@ def plan_blockers(body):
             continue
         if section not in ("plan", "done when") or line.lstrip().startswith((">", "Depends on:")):
             continue
-        if not _PLAN_NEGATED.search(line) and _PLAN_DEPENDENCY.search(line):
+        if (not _PLAN_NEGATED.search(line) and _PLAN_DEPENDENCY.search(line)
+                and not _is_out_of_scope_or_later(line)):
             for match in _PLAN_REF.finditer(line):
                 if re.search(r"\b(?:pr|pull request)\s*$", line[:match.start()], re.I):
                     continue
                 ref = match.group()
-                # Skip references in out-of-scope / later / UAT lines
-                if _is_out_of_scope_or_later(line[max(0, match.start() - 50):match.end() + 50]):
-                    continue
                 parsed = depends_of("Depends on: " + ref)[0]
                 if parsed not in declared and ref not in dependencies:
                     dependencies.append(ref)
@@ -90,6 +88,34 @@ def plan_blockers(body):
     return {"dependencies": dependencies, "policy": policy}
 
 
+def _reaches_in_depends_graph(led, projects, start, goal):
+    """Return True when `start` (project, number) reaches `goal` via ledger `depends`."""
+    visited = set()
+    stack = [start]
+    while stack:
+        cur_project, cur_number = stack.pop()
+        if (cur_project, cur_number) == goal:
+            return True
+        if (cur_project, cur_number) in visited:
+            continue
+        visited.add((cur_project, cur_number))
+        item = led.item(cur_project, cur_number)
+        if item is None:
+            continue
+        raw_depends = row_get(item, "depends", "[]")
+        if not isinstance(raw_depends, str):
+            continue
+        try:
+            deps = json.loads(raw_depends or "[]")
+        except (json.JSONDecodeError, TypeError):
+            continue
+        for dep in deps:
+            target = dependency_target(dep, cur_project, projects)
+            if target is not None and target not in visited:
+                stack.append(target)
+    return False
+
+
 def prepare_plan(ctx, project, number, body, open_nums=None):
     """Repair known local open prerequisites; return body, dependencies and replan note."""
     gh = ctx.gh(project)
@@ -111,30 +137,7 @@ def prepare_plan(ctx, project, number, body, open_nums=None):
         if not _satisfiable_depends(ctx, project, number, parent, [dep], parents):
             unresolved.append(ref)
             continue
-        # Cycle detection: refuse to add an edge that would close a cycle
-        # Walk the depends graph from n to see if it already reaches number
-        visited = set()
-        def _creates_cycle(start):
-            if start in visited:
-                return False
-            visited.add(start)
-            item = ctx.led.item(project, start)
-            if item is None:
-                return False
-            deps_json = item.get('depends', '[]')
-            try:
-                deps = json.loads(deps_json)
-            except (json.JSONDecodeError, TypeError):
-                return False
-            for dep in deps:
-                target = dependency_target(dep, project, config.enabled_projects(ctx.cfg))
-                if target and target[0] == project:
-                    if target[1] == number:
-                        return True  # Adding number -> n would close a cycle
-                    if _creates_cycle(target[1]):
-                        return True
-            return False
-        if _creates_cycle(n):
+        if _reaches_in_depends_graph(ctx.led, projects, (project, n), (project, number)):
             unresolved.append(ref)
             continue
         if (n in open_nums if open_nums is not None else gh.issue_state(n) == "OPEN"):

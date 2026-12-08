@@ -79,6 +79,50 @@ class PlanBlockerTests(unittest.TestCase):
         body = "## Done when\n- [ ] Issue #233 closed with merged PR #444.\n"
         self.assertEqual(sync.plan_blockers(body)["dependencies"], ["#233"])
 
+    def test_plan_blockers_ignores_out_of_scope_uat_and_later_lines(self):
+        body = (
+            "## Plan\n"
+            "- Restore first before caching audio bytes (#964) as out of scope.\n"
+            "- Later: once #964 audio cache lands, reuse it here.\n"
+            "- Future follow-up in #965 once closed.\n"
+            "- Wait until #233 is closed.\n"
+            "## Done when\n"
+            "- [ ] UAT after #964 lands.\n"
+            "- [ ] Out-of-scope: #966 merged.\n"
+            "- [ ] One of #239 and #240 closed with merged PR.\n"
+        )
+        self.assertEqual(sync.plan_blockers(body)["dependencies"], ["#233", "#239", "#240"])
+
+    def test_prepare_plan_refuses_reverse_and_transitive_cycle_edges(self):
+        led = Ledger(":memory:")
+        self.addCleanup(led.close)
+        cfg = copy.deepcopy(config.DEFAULTS)
+        cfg["projects"]["x"] = {"repo": "x/y", "path": ".", "scope": "all"}
+        ctx = scheduler.Ctx(cfg, led, dry_run=False)
+        gh = mock.Mock()
+        ctx._gh["x/y"] = gh
+
+        led.upsert_item("x", 962, state="inbox", depends="[]")
+        led.upsert_item("x", 964, state="ready", depends=json.dumps([962]))
+        led.upsert_item("x", 963, state="ready", depends=json.dumps([962]))
+        led.upsert_item("x", 965, state="ready", depends=json.dumps([963]))
+
+        # Direct 2-cycle: 964 already depends on 962.
+        body, deps, note = sync.prepare_plan(
+            ctx, "x", 962, "## Plan\n- Wait until #964 is merged.\n", open_nums={962, 964}
+        )
+        self.assertEqual(deps, [])
+        self.assertIn("#964", note)
+        gh.edit_issue_body.assert_not_called()
+
+        # Transitive 3-cycle: 965 -> 963 -> 962.
+        _, deps3, note3 = sync.prepare_plan(
+            ctx, "x", 962, "## Plan\n- Wait until #965 is closed.\n", open_nums={962, 963, 965}
+        )
+        self.assertEqual(deps3, [])
+        self.assertIn("#965", note3)
+        gh.edit_issue_body.assert_not_called()
+
     def test_sync_repairs_open_dependencies_and_holds_for_policy(self):
         led = Ledger(":memory:")
         self.addCleanup(led.close)
