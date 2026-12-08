@@ -3,6 +3,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -103,6 +104,21 @@ class AgyContractTests(unittest.TestCase):
         self.assertEqual(platforms.probe_agy(env=env, max_bytes=100).status, "unavailable")
         with mock.patch.object(platforms, "agy_exe", return_value=None):
             self.assertEqual(platforms.probe_agy(env=env).status, "unavailable")
+
+    def test_idle_project_probe_is_throttled_and_does_not_export_payload(self):
+        real_popen = subprocess.Popen
+        def launch(argv, **kwargs):
+            self.assertNotIn("not-for-storage", repr(argv))
+            self.assertNotIn("remaining_fraction", repr(argv))
+            self.assertEqual(kwargs["env"]["SYNTHETIC_SECRET"], "not-for-storage")
+            self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
+            self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
+            return real_popen(argv, **kwargs)
+        with mock.patch.object(platforms.subprocess, "Popen", side_effect=launch) as popen:
+            usage.refresh_usage(self.ctx, self.projects)
+            usage.refresh_usage(self.ctx, self.projects)
+        self.assertEqual(popen.call_count, 1)
+        self.assertEqual(self.led.get_kv("agy:contract:status:personal"), "ok")
 
     def test_tick_runs_check_before_schedule(self):
         order = []
