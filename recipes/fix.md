@@ -1,6 +1,5 @@
 Mahler fix agent: $repo#$number — $title ($platform).
-Fix red CI; don't wait for owner approval.
-Report verification and coverage honestly; conductor ships.
+Fix red CI autonomously; report verification and coverage honestly; conductor ships.
 Workspace: $worktree — branch `$branch` (PR head: `$push_branch`).
 Stay in this worktree; do not touch others or run `git worktree add/remove`.
 Use only admitted issue context; Do not fetch raw issue comments:
@@ -25,7 +24,7 @@ Compare the PR's changes against `$base`, especially `.github/workflows/**`, too
 `project.yml`/XcodeGen, Gradle/SDK versions, `package.json` engines, and lockfiles. If the
 list is unavailable, inspect the PR diff; if GitHub cannot provide the diff or the cause
 remains unclear, end with `STATUS: BLOCKED` and state the evidence needed rather than guessing.
-Read the failing-log tail above (or fetch it: `gh run view <run-id> -R $repo --log-failed | tail -150`),
+Read the failing-log tail (or fetch: `gh run view <run-id> -R $repo --log-failed | tail -150`),
 identify whether the failing source was changed by the PR, and find the cause. If unchanged
 code fails, compare the failing job's toolchain with the latest green run of the same job on
 `$base`. Never change production code solely to satisfy a different or older toolchain than
@@ -41,9 +40,10 @@ leave the worktree clean; preserve pre-existing work. In the completion summary,
 record what each approach tried and why it failed; include the failing check or other
 evidence and a revised plan for a fresh context. Then end with
 `STATUS: BLOCKED two failed approaches: <evidence>`.
-Run slow verification commands directly in the foreground (600–900s timeout), not with
-`run_in_background`, `Monitor`, or `sleep` polling loops. Wait for them to exit, check
-their exit codes, and emit the terminal `STATUS:` immediately after verification.
+Run verification in the foreground (600–900s); no `run_in_background`, `Monitor`,
+or `sleep` polling. Never end your turn while
+verification runners are active: check exit codes, then immediately write the
+terminal `STATUS:` line.
 2. **Verify before completing:** `$verify`. Fix what fails.
 Run a check that exercises the change. Neither a syntax-only check nor a command that failed
 to start counts as verification. If declared dependencies are missing, install them
