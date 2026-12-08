@@ -1316,13 +1316,18 @@ def probe_agy(env=None, timeout=90, max_bytes=256 * 1024):
             proc.wait()
             proc.stdout.close()
         data = json.loads(output)
-        if isinstance(data, dict) and "command" not in data:
-            text = json.dumps(data).lower()
+        decoded = parse_agy_usage(data)
+        if decoded.status == "drift" and isinstance(data, dict):
+            command = data.get("command")
+            errors = [data.get(key) for key in ("error", "message", "result")]
+            if isinstance(command, dict):
+                errors.extend(command.get(key) for key in ("error", "message", "result"))
+            text = json.dumps(errors).lower()
             if any(s in text for s in ("signed out", "not signed in", "not logged in",
                                        "unauthenticated", "login required", "sign in",
                                        "log in", "authentication required")):
                 return AgyUsage()
-        return parse_agy_usage(data)
+        return decoded
     except (subprocess.SubprocessError, OSError, ValueError, UnicodeDecodeError):
         return AgyUsage()
 

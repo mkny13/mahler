@@ -82,6 +82,8 @@ class AgyContractTests(unittest.TestCase):
             self.assertEqual(self.refresh(payload, tick=True), "drift")
         self.assertEqual(self.alert.call_count, 1)
         self.assertEqual(self.refresh({"error": "signed out"}, tick=True), "unavailable")
+        self.assertEqual(self.refresh({"command": {"error": "please sign in"}}, tick=True),
+                         "unavailable")
         self.assertEqual(self.refresh(VALID, "timeout", tick=True), "unavailable")
         self.assertEqual(self.refresh(VALID, "exit", tick=True), "unavailable")
         self.assertTrue(self.led.get_kv("notified:agy-contract:personal"))
