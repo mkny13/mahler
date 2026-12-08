@@ -1233,31 +1233,94 @@ def _agy_reset_time(value):
     return value
 
 
+class AgyUsage(dict):
+    """Pool readings with an independent, sanitized transport/shape status."""
+
+    def __init__(self, values=(), status="unavailable"):
+        super().__init__(values)
+        self.status = status
+
+
 def parse_agy_usage(data):
-    """`agy -p /usage --output-format json` -> {pool_name: [(window, used_pct, resets)]}"""
-    out = {}
-    groups = (((data or {}).get("command") or {}).get("data") or {}).get("groups") or []
-    for g in groups:
-        rows = []
-        for b in g.get("buckets", []):
-            window = {"5h": "5h", "weekly": "weekly"}.get(b.get("window"))
-            if window and b.get("remaining_fraction") is not None:
-                rows.append((window, round(100 * (1 - float(b["remaining_fraction"])), 1),
-                             _agy_reset_time(b.get("reset_time"))))
-        out[g.get("name")] = rows
-    return out
+    """Decode pool readings; malformed JSON shapes never supply partial samples."""
+    try:
+        groups = data["command"]["data"]["groups"]
+        if not isinstance(groups, list):
+            raise ValueError
+        out = {}
+        for g in groups:
+            name, buckets = g["name"], g["buckets"]
+            if not isinstance(name, str) or not name or name in out or not isinstance(buckets, list):
+                raise ValueError
+            rows, seen = [], set()
+            for b in buckets:
+                window = b["window"]
+                fraction = b["remaining_fraction"]
+                if (not isinstance(window, str) or not window or window in seen
+                        or isinstance(fraction, bool) or not isinstance(fraction, (int, float))
+                        or not math.isfinite(fraction) or not 0 <= fraction <= 1):
+                    raise ValueError
+                seen.add(window)
+                reset = b.get("reset_time")
+                if reset is not None:
+                    if not isinstance(reset, (str, int, float)) or isinstance(reset, bool):
+                        raise ValueError
+                    if isinstance(reset, float) and not math.isfinite(reset):
+                        raise ValueError
+                    if isinstance(reset, str) and reset:
+                        try:
+                            float(reset)
+                        except ValueError:
+                            datetime.fromisoformat(reset)
+                if window in ("5h", "weekly"):
+                    rows.append((window, round(100 * (1 - fraction), 1),
+                                 _agy_reset_time(reset)))
+            out[name] = rows
+        return AgyUsage(out, "ok")
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return AgyUsage(status="drift")
 
 
-def probe_agy():
+def probe_agy(env=None, timeout=90, max_bytes=256 * 1024):
     exe = agy_exe()
     if not exe:
-        return {}
+        return AgyUsage()
     try:
-        r = subprocess.run([exe, "-p", "/usage", "--output-format", "json", "--print-timeout", "1m"],
-                           capture_output=True, text=True, timeout=90, cwd=HOME)
-        return parse_agy_usage(json.loads(r.stdout))
-    except (subprocess.SubprocessError, OSError, ValueError):
-        return {}
+        proc = subprocess.Popen(
+            [exe, "-p", "/usage", "--output-format", "json", "--print-timeout", "1m"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            cwd=HOME, env=env)
+        try:
+            deadline = time.monotonic() + timeout
+            output = bytearray()
+            with selectors.DefaultSelector() as selector:
+                selector.register(proc.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not selector.select(remaining):
+                        raise subprocess.TimeoutExpired("agy", timeout)
+                    chunk = os.read(proc.stdout.fileno(), min(65536, max_bytes + 1 - len(output)))
+                    if not chunk:
+                        break
+                    output.extend(chunk)
+                    if len(output) > max_bytes:
+                        raise ValueError("oversized output")
+            if proc.wait(timeout=max(0, deadline - time.monotonic())) != 0:
+                return AgyUsage()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            proc.stdout.close()
+        data = json.loads(output)
+        if isinstance(data, dict) and "command" not in data:
+            text = json.dumps(data).lower()
+            if any(s in text for s in ("signed out", "not signed in", "not logged in",
+                                       "unauthenticated", "login required", "sign in")):
+                return AgyUsage()
+        return parse_agy_usage(data)
+    except (subprocess.SubprocessError, OSError, ValueError, UnicodeDecodeError):
+        return AgyUsage()
 
 
 def _next_month_start(now):

@@ -71,8 +71,9 @@ class AgyContractTests(unittest.TestCase):
         self.assertFalse(self.led.get_kv("notified:agy-contract:personal"))
         self.assertEqual(self.refresh(renamed), "drift")
         self.assertEqual(self.alert.call_count, 2)
-        rows = self.led.db.execute("SELECT key, value FROM kv").fetchall()
-        persisted = repr([tuple(row) for row in rows]) + repr(self.alert.call_args_list)
+        rows = self.led.con.execute("SELECT key, value FROM kv").fetchall()
+        messages = [(call.args[1:], call.kwargs) for call in self.alert.call_args_list]
+        persisted = repr([tuple(row) for row in rows]) + repr(messages)
         for secret in ("not-for-storage", "renamed-sensitive-payload", "remaining_fraction"):
             self.assertNotIn(secret, persisted)
 
