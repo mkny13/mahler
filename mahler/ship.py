@@ -726,6 +726,8 @@ def _missing_ci(ctx, project, item, pr, view, required):
     Persist the exact candidate before pushing so a lost response cannot make
     our own head look external, while genuinely external heads get a new episode.
     """
+    if view.get("mergeable") == "CONFLICTING":
+        return False
     led, n = ctx.led, item["number"]
     key = f"ci-missing:{project}#{n}:{pr}"
     sha = view.get("headRefOid")
