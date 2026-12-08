@@ -322,6 +322,7 @@ account = "work"
                 output = buf.getvalue()
                 self.assertIn("API credits (claude-api@work, D41)", output)
                 self.assertIn("confirmed", output)
+                self.assertIn("credits first · hand-entered grant", output)
                 self.assertIn("reserved/settled", output)
                 self.assertNotIn("sk-ant", output)
 
@@ -336,6 +337,7 @@ account = "work"
                 snap = payload["api_credits"]["work-claude-api"]
                 self.assertTrue(snap["grant_confirmed"])
                 self.assertEqual(snap["grant_id"], "2026-10-09")
+                self.assertEqual(snap["grant_source"], "hand-entered")
                 self.assertGreaterEqual(snap["reserved_exposure_usd"], 2.5)
                 self.assertNotIn("sk-ant", buf2.getvalue())
             finally:

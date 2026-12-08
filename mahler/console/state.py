@@ -821,6 +821,11 @@ def _capacity_line(quota):
 
 # ---------- runs ----------
 
+def _run_cost_text(cost):
+    """A recorded run cost in USD (zero included); None is unknown, never $0."""
+    return "cost unknown" if cost is None else f"cost ${cost:.2f}"
+
+
 def _runs(cfg, led, now):
     ests = led.estimates()
     stop_queued = {json.loads(r["payload"]).get("run") for r in led.pending_actions("stop_run")}
@@ -859,6 +864,7 @@ def _runs(cfg, led, now):
             "tone": "warn" if over else "acc",
             "timing": f"{mins}m · {mins - est}m past estimate" if over else f"{mins}m of ~{est}m",
             "status": status, "status_tone": status_tone, "meta": " · ".join(meta),
+            "cost_usd": row_get(r, "cost_usd"), "cost": _run_cost_text(row_get(r, "cost_usd")),
         })
     return out
 
@@ -2437,7 +2443,12 @@ def measured_routes(cfg, led, projects, rows):
                     continue
                 pick, _ = router.pick_for_project(
                     cfg, led, pol, role, size=size, busy=busy, burst_lines=bursts, scorecard_rows=rows)
-                reason = router.pick_reason(cfg, rows, role, size, pick) if pick else "no headroom"
+                psnap = None
+                if pick and (cfg["platforms"].get(pick) or {}).get("api_credits") \
+                        and cfg["platforms"][pick].get("credit_pool"):
+                    psnap = api_credits.snapshot(led, pick, cfg["platforms"][pick])
+                reason = (router.pick_reason(cfg, rows, role, size, pick, snapshot=psnap)
+                          if pick else "no headroom")
                 result.append(f'{pol["name"]} · {role} · {size}: '
                               + " → ".join(order) + f". Unpinned preference: {reason}")
     return result

@@ -34,7 +34,7 @@ separate optional console process.
   discussions with a separate, restricted issue-only tool surface.
 - External waits and typed holds, timed project priority, account-scoped GitHub identity,
   screenshot evidence delivery, scanned lessons/history, Atlas inventory, and measured
-  scorecard/capacity reports. The API-credit gateway spends only confirmed grants.
+  scorecard/capacity reports. The API-credit gateway spends against the active grant, hand-entered or synthesized monthly, and status and the console show "credits first" with that source.
 - Scheduled backups, digests, cleanup, calibration, and recurring maintenance
   reviews.
 
