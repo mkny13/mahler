@@ -196,6 +196,21 @@ class ReadLogResumeInfoTests(unittest.TestCase):
                 later = {"type": "tool_use", "id": "b", "name": "Read", "input": {"file_path": "x"}}
                 log = read(kind, events(kind, [use], [result]) + events(kind, [later]))
                 self.assertFalse(log.get("tool_wait_killed"))
+            with self.subTest(kind=kind, case="background acknowledgement"):
+                background = dict(use, input={"command": "python3 -m unittest",
+                                              "run_in_background": True})
+                ack = dict(result, content="Command running in background with ID: abc",
+                           is_error=False)
+                log = read(kind, events(kind, [background], [ack]))
+                self.assertTrue(log.get("tool_wait_pending"))
+                completed = dict(result, content="tests passed", is_error=False)
+                self.assertFalse(read(kind, events(kind, [background], [completed])
+                                      ).get("tool_wait_pending"))
+            with self.subTest(kind=kind, case="other result id"):
+                unrelated = dict(result, tool_use_id="other")
+                log = read(kind, events(kind, [use], [unrelated]))
+                self.assertTrue(log.get("tool_wait_active"))
+                self.assertFalse(log.get("tool_wait_killed"))
 
     def test_claude_results_preserve_earlier_result(self):
         with tempfile.TemporaryDirectory() as d:

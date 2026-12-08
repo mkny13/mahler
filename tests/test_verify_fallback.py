@@ -217,18 +217,35 @@ class VerifyFallbackTests(unittest.TestCase):
                     self.assertEqual(self.led.item("x", 5)["attempts"], 1)
 
     def test_structured_wait_allows_fallback_on_inherited_work(self):
+        for kind in ("claude", "agent-sdk"):
+            with self.subTest(kind=kind):
+                self.cfg["platforms"]["agy-claude"]["kind"] = kind
+                block = {"type": "tool_use", "id": "a", "name": "Bash",
+                         "input": {"command": "sleep 240"}}
+                event = ({"type": "assistant", "message": {"content": [block]}} if kind == "claude"
+                         else {"type": "AssistantMessage", "content": [
+                             {k: v for k, v in block.items() if k != "type"}]})
+                with open(self.log, "w") as fh:
+                    fh.write(json.dumps(event))
+                with open(self.run["status_path"], "w") as fh:
+                    fh.write("137")
+                self.led.set_kv(f"launch_head:{self.run_id}", "aaa")
+                with mock.patch.object(runner, "head_sha", return_value="aaa"), \
+                        mock.patch.object(runner, "worktree_dirty", return_value=False):
+                    self.finalize(commits=3)
+                self.assertEqual(self.led.item("x", 5)["state"], "verifying")
+                self._next_run()
+
+    def test_hung_unrelated_tool_still_costs_attempt(self):
         self.cfg["platforms"]["agy-claude"]["kind"] = "claude"
+        self.cfg["projects"]["x"]["verify"] = ""
+        self.run["stop_reason"] = "hung"
         with open(self.log, "w") as fh:
             fh.write(json.dumps({"type": "assistant", "message": {"content": [
                 {"type": "tool_use", "id": "a", "name": "Bash",
-                 "input": {"command": "sleep 240"}}]}}))
-        with open(self.run["status_path"], "w") as fh:
-            fh.write("137")
-        self.led.set_kv(f"launch_head:{self.run_id}", "aaa")
-        with mock.patch.object(runner, "head_sha", return_value="aaa"), \
-                mock.patch.object(runner, "worktree_dirty", return_value=False):
-            self.finalize(commits=3)
-        self.assertEqual(self.led.item("x", 5)["state"], "verifying")
+                 "input": {"command": "cat src/main.py"}}]}}))
+        self.finalize(commits=3)
+        self.assertEqual(self.led.item("x", 5)["attempts"], 1)
 
     def test_waiting_on_verify_red_preserves_attempts(self):
         self._waiting_log()

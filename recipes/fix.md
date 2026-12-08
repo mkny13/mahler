@@ -41,9 +41,9 @@ leave the worktree clean; preserve pre-existing work. In the completion summary,
 record what each approach tried and why it failed; include the failing check or other
 evidence and a revised plan for a fresh context. Then end with
 `STATUS: BLOCKED two failed approaches: <evidence>`.
-Run slow verification in the foreground (600–900s timeout). Never end your turn while
-verification runners are active: poll to completion, check exit codes, then write the
-terminal `STATUS:` line.
+Run slow verification commands directly in the foreground (600–900s timeout), not with
+`run_in_background`, `Monitor`, or `sleep` polling loops. Wait for them to exit, check
+their exit codes, and emit the terminal `STATUS:` immediately after verification.
 2. **Verify before completing:** `$verify`. Fix what fails.
 Run a check that exercises the change. Neither a syntax-only check nor a command that failed
 to start counts as verification. If declared dependencies are missing, install them

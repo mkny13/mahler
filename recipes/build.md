@@ -22,9 +22,9 @@ Time matters here: do not spend time that can be avoided; the earlier a correct,
 result is obtained, the better. Never trade verification for speed.
 1. **Checkpoint constantly.** Commit locally after each meaningful step and at
 least every ~10 minutes to survive interruption.
-Run slow verification in the foreground (600–900s timeout). Never end your turn while
-verification runners are active: poll to completion, check exit codes, then write the
-terminal `STATUS:` line.
+Run slow verification commands directly in the foreground (600–900s timeout), not with
+`run_in_background`, `Monitor`, or `sleep` polling loops. Wait for them to exit, check
+their exit codes, and emit the terminal `STATUS:` immediately after verification.
 2. **Verify before completing:** `$verify`. Fix what fails.
 Run a check that exercises the change. Neither a syntax-only check nor a command that failed
 to start counts as verification. If declared dependencies are missing, install them
