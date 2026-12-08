@@ -1116,11 +1116,33 @@ def _parent_evidence_recorded(e):
     parent = sync.parent_verify_parent(e.item)
     if parent is None:
         return True
+    text = e.log.get("final") or e.log.get("last_text") or ""
     try:
-        entries = sync.parse_parent_evidence(e.log.get("final") or e.log.get("last_text") or "")
+        entries = sync.parse_parent_evidence(text)
     except ValueError as exc:
-        e.outcome = f"parent-verify evidence for #{parent} unusable: {exc}"
-        return False
+        if str(exc) != "evidence block missing":
+            e.outcome = f"parent-verify evidence for #{parent} unusable: {exc}"
+            return False
+
+        def contradicts(text):
+            return any(verb is not None and verb != "DONE"
+                       for verb, _ in (platforms.status_line(line) for line in text.splitlines()))
+
+        entries = None
+        if not contradicts(text):
+            for result in reversed(e.log.get("results", [])):
+                try:
+                    candidate = sync.parse_parent_evidence(result)
+                except ValueError:
+                    if contradicts(result):
+                        break
+                    continue
+                if not contradicts(result.rsplit(sync.EVIDENCE_END, 1)[-1]):
+                    entries = candidate
+                break
+        if entries is None:
+            e.outcome = f"parent-verify evidence for #{parent} unusable: {exc}"
+            return False
     key = sync.evidence_key(e.project, e.number, e.run["id"])
     if not e.led.get_kv(key):
         e.led.set_kv(key, json.dumps({"parent": parent, "verify": e.number, "run": e.run["id"],

@@ -161,7 +161,7 @@ class ReadLogResumeInfoTests(unittest.TestCase):
 
     def test_claude_results_are_bounded_and_redacted(self):
         secret = "ghp_" + "a" * 36
-        texts = [f"result {i} " + "x" * 21000 + " " + secret for i in range(7)]
+        texts = [f"result {i} " + "x " * 10500 + secret for i in range(7)]
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "claude.log")
             with open(path, "w") as fh:

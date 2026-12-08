@@ -129,6 +129,41 @@ class RunTests(unittest.TestCase):
                 self.assertIn(error, ending.outcome)
                 self.assertIsNone(self.led.get_kv(sync.evidence_key("x", 5, self.run_id)))
 
+    def test_parent_verify_two_result_log_finalizes_with_evidence(self):
+        self.run["platform"] = "claude"
+        self.cfg["platforms"]["claude"] = {"kind": "claude"}
+        self.led.upsert_item("x", 5, issue_body="<!-- mahler:parent-verify:9:abc -->")
+        evidence = "PARENT-EVIDENCE:\n- met | Docs | verified\nEND-PARENT-EVIDENCE\nSTATUS: DONE"
+        final = "## Manual steps for the owner\nNone\nSTATUS: DONE"
+        Path(self.log).write_text("".join(json.dumps({"type": "result", "subtype": "success",
+                                                     "result": text}) + "\n"
+                                          for text in (evidence, final)))
+        self.finalize()
+        self.assertEqual(self.led.item("x", 5)["state"], "verifying")
+        record = json.loads(self.led.get_kv(sync.evidence_key("x", 5, self.run_id)))
+        self.assertEqual(record["entries"][0]["evidence"], "verified")
+
+    def test_parent_verify_missing_or_retracted_evidence_retries(self):
+        evidence = "PARENT-EVIDENCE:\n- met | Docs | verified\nEND-PARENT-EVIDENCE\nSTATUS: DONE"
+        for earlier in ((evidence, "STATUS: NEEDS-YOU"), ("no evidence",)):
+            with self.subTest(earlier=earlier):
+                case = RunTests(methodName="runTest")
+                case.setUp()
+                try:
+                    case.run["platform"] = "claude"
+                    case.cfg["platforms"]["claude"] = {"kind": "claude"}
+                    case.led.upsert_item("x", 5, issue_body="<!-- mahler:parent-verify:9:abc -->")
+                    final = "## Manual steps for the owner\nNone\nSTATUS: DONE"
+                    Path(case.log).write_text("".join(
+                        json.dumps({"type": "result", "subtype": "success", "result": text}) + "\n"
+                        for text in (*earlier, final)))
+                    case.finalize()
+                    self.assertEqual(case.led.item("x", 5)["attempts"], 1)
+                    self.assertIsNone(case.led.get_kv(sync.evidence_key("x", 5, case.run_id)))
+                    self.assertIn("evidence block missing", case.led.run(case.run_id)["outcome"])
+                finally:
+                    case.doCleanups()
+
     def test_sort_ready_checks_fresh_body_before_build(self):
         self.led.upsert_item("x", 5, state="working", sorted_at=None)
         self.run["role"] = "sort"
