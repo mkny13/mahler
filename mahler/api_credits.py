@@ -293,8 +293,6 @@ def validate(cfg):
     if pol["allowance_usd"] is not None and (
             not _finite(pol["allowance_usd"]) or pol["allowance_usd"] < 0):
         raise ValueError("api_credits.allowance_usd must be a non-negative number")
-    if pol["allowance_usd"] is not None and pol["allowance_usd"] > pol["pool_usd"]:
-        raise ValueError("api_credits.allowance_usd must not exceed pool_usd")
     if pol["safety_margin_usd"] >= pol["pool_usd"] and pol["pool_usd"] > 0:
         raise ValueError("api_credits.safety_margin_usd must be below pool_usd")
     day = pol["cycle_anchor_day"]

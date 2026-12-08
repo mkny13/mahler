@@ -765,8 +765,7 @@ class ConfigTests(unittest.TestCase):
             load(base=BASE_TOML.replace('[api_credits]\n', '[api_credits]\naccount = "personal"\n'))
 
     def test_bad_money_and_fields(self):
-        for bad, msg in (('allowance_usd = 300', "exceed pool"),
-                         ('pool_usd = -1', "non-negative"),
+        for bad, msg in (('pool_usd = -1', "non-negative"),
                          ('cycle_anchor_day = 32', "1 to 31"),
                          ('cycle_anchor_time = "25:00"', "HH:MM"),
                          ('api_key_expires = "soon"', "YYYY-MM-DD"),
@@ -783,6 +782,11 @@ class ConfigTests(unittest.TestCase):
             text = text.replace("[api_credits]", "[api_credits]\n" + bad)
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, msg):
                 load(base=text)
+
+    def test_allowance_above_legacy_pool_is_valid_for_larger_active_grant(self):
+        cfg = load(base=BASE_TOML.replace(
+            "allowance_usd = 20", "allowance_usd = 280\npresumed_monthly_usd = 300"))
+        self.assertEqual(cfg["api_credits"]["allowance_usd"], 280)
 
     def test_bad_model_pricing(self):
         with self.assertRaisesRegex(ValueError, "unknown fields"):
