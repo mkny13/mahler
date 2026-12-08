@@ -28,6 +28,131 @@ class Clock:
         self.t += timedelta(**kw)
 
 
+class BoardEventTests(unittest.TestCase):
+    def setUp(self):
+        self.clock = Clock()
+        self.led = Ledger(":memory:", clock=self.clock)
+        self.addCleanup(self.led.close)
+
+    def action(self, action_id="a1", *, age=0, kind="updateCard", card="c1", data=None):
+        return {"id": action_id, "date": iso(self.clock() + timedelta(seconds=age)),
+                "type": kind, "idMemberCreator": "same-member",
+                "data": {"board": {"id": "b1"}, "card": {"id": card},
+                         "old": {"idList": "before"}, "listAfter": {"id": "done"},
+                         **(data or {})}}
+
+    def test_old_database_migrates_reopens_and_keeps_card_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "ledger.db")
+            with closing(sqlite3.connect(path)) as con:
+                con.execute("CREATE TABLE trello_cards (project TEXT, root_issue INTEGER, "
+                            "card_id TEXT, PRIMARY KEY(project,root_issue))")
+                con.execute("INSERT INTO trello_cards VALUES ('p',1,'c1')")
+                con.commit()
+            with closing(Ledger(path, clock=self.clock)) as led:
+                self.assertEqual(led.trello_card("p", 1), "c1")
+                led.record_trello_write("updateCard", card_id="c1", target_list="done")
+                self.assertTrue(led.insert_board_event(self.action()))
+            with closing(Ledger(path, clock=self.clock)) as led:
+                self.assertEqual(led.trello_card("p", 1), "c1")
+                self.assertEqual(led.board_action_cursor("b1"),
+                                 self.clock().isoformat(timespec="microseconds"))
+                self.assertEqual(led.unrouted_board_events()[0]["self_caused"], 1)
+                self.assertIsNotNone(led.q1("SELECT matched_at FROM trello_writes")["matched_at"])
+
+    def test_duplicate_order_cursor_and_conditional_route_completion(self):
+        self.assertIsNone(self.led.board_action_cursor("b1"))
+        for action in (self.action("z"), self.action("later", age=.5),
+                       self.action("a"), self.action("old", age=-1)):
+            self.assertTrue(self.led.insert_board_event(action))
+        self.assertFalse(self.led.insert_board_event(self.action("a", age=600)))
+        rows = self.led.unrouted_board_events(limit=3, board_id="b1")
+        self.assertEqual([r["action_id"] for r in rows], ["old", "a", "z"])
+        self.assertEqual(rows[1]["member_id"], "same-member")
+        self.assertEqual(rows[1]["card_id"], "c1")
+        self.assertEqual(rows[1]["list_id"], "done")
+        self.assertEqual(rows[1]["source"], "poll")
+        self.assertEqual(json.loads(rows[1]["raw_json"]), self.action("a"))
+        self.assertIsNotNone(rows[1]["received_at"])
+        self.assertEqual(self.led.board_action_cursor("b1"),
+                         (self.clock() + timedelta(seconds=.5)).isoformat(timespec="microseconds"))
+        self.assertIsNone(self.led.board_action_cursor("other-board"))
+        self.assertTrue(self.led.complete_board_event("a"))
+        routed_at = self.led.q1("SELECT routed_at FROM board_events WHERE action_id='a'")[0]
+        self.clock.advance(seconds=1)
+        self.assertFalse(self.led.complete_board_event("a"))
+        self.assertFalse(self.led.complete_board_event("missing"))
+        self.assertEqual(self.led.q1("SELECT routed_at FROM board_events WHERE action_id='a'")[0],
+                         routed_at)
+        self.assertNotIn("a", [r["action_id"] for r in self.led.unrouted_board_events()])
+
+    def test_match_exact_age_boundaries_not_poll_receipt_time(self):
+        for age, expected in ((-0.001, 0), (0, 1), (300, 1), (300.001, 0)):
+            with self.subTest(age=age), closing(Ledger(":memory:", clock=self.clock)) as led:
+                led.record_trello_write("updateCard", card_id="c1", target_list="done")
+                action = self.action(age=age)
+                self.clock.advance(days=1)
+                led.insert_board_event(action)
+                self.assertEqual(led.unrouted_board_events()[0]["self_caused"], expected)
+
+    def test_one_intent_consumed_once_and_replay_cannot_consume_another(self):
+        for _ in range(2):
+            self.led.record_trello_write("updateCard", card_id="c1", target_list="done")
+        self.led.insert_board_event(self.action("a"))
+        self.assertFalse(self.led.insert_board_event(self.action("a")))
+        self.led.insert_board_event(self.action("b"))
+        self.led.insert_board_event(self.action("c"))
+        self.assertEqual([r["self_caused"] for r in self.led.unrouted_board_events()], [1, 1, 0])
+        self.assertEqual(self.led.q1("SELECT count(*) FROM trello_writes WHERE matched_at IS NOT NULL")[0], 2)
+
+    def test_card_kind_target_and_payload_must_match_not_member_identity(self):
+        for changes in ({"card_id": "other"}, {"kind": "commentCard"},
+                        {"target_list": "other"}, {"payload": {"name": "other"}}):
+            with self.subTest(changes), closing(Ledger(":memory:", clock=self.clock)) as led:
+                intent = {"kind": "updateCard", "card_id": "c1", "target_list": "done"}
+                led.record_trello_write(**{**intent, **changes})
+                led.insert_board_event(self.action())
+                self.assertEqual(led.unrouted_board_events()[0]["self_caused"], 0)
+                self.assertIsNone(led.q1("SELECT matched_at FROM trello_writes")[0])
+
+    def test_comment_hash_normalizes_line_endings_but_not_different_text(self):
+        self.led.record_trello_write("commentCard", card_id="c1", payload={"text": "Yes\r\nplease"})
+        self.led.insert_board_event(self.action("different", kind="commentCard",
+                                               data={"text": "No"}))
+        self.led.insert_board_event(self.action("answer", kind="commentCard",
+                                               data={"text": "Yes\nplease"}))
+        rows = {r["action_id"]: r for r in self.led.unrouted_board_events()}
+        self.assertEqual(rows["different"]["self_caused"], 0)
+        self.assertEqual(rows["answer"]["self_caused"], 1)
+        self.assertEqual(rows["answer"]["text"], "Yes\nplease")
+
+    def test_supported_action_payloads(self):
+        cases = [
+            ("createCard", None, "done", {"name": "Title"},
+             {"card": {"id": "new", "name": "Title"}, "list": {"id": "done"}}),
+            ("updateCard", "c1", None, {"name": "New", "desc": "Body"},
+             {"old": {"name": "Old", "desc": ""}, "card": {"id": "c1", "name": "New", "desc": "Body"}}),
+            ("updateCard", "c1", None, {"closed": True},
+             {"old": {"closed": False}, "card": {"id": "c1", "closed": True}}),
+            ("addChecklistToCard", "c1", None, {"name": "Steps"}, {"checklist": {"id": "k", "name": "Steps"}}),
+            ("removeChecklistFromCard", "c1", None, {"checklist_id": "k"}, {"checklist": {"id": "k"}}),
+            ("createCheckItem", "c1", None, {"checklist_id": "k", "name": "Step", "state": "incomplete"},
+             {"checklist": {"id": "k"}, "checkItem": {"id": "i", "name": "Step", "state": "incomplete"}}),
+            ("updateCheckItemStateOnCard", "c1", None, {"item_id": "i", "state": "complete"},
+             {"checkItem": {"id": "i", "state": "complete"}}),
+            ("addLabelToCard", "c1", None, {"label_id": "label"}, {"label": {"id": "label"}}),
+        ]
+        for kind, card_id, target_list, payload, data in cases:
+            with self.subTest(kind=kind, payload=payload):
+                self.led.record_trello_write(kind, card_id=card_id, target_list=target_list, payload=payload)
+                action = self.action(str(len(self.led.unrouted_board_events())), kind=kind, data=data)
+                if target_list is None:
+                    action["data"].pop("listAfter")
+                self.led.insert_board_event(action)
+                self.assertEqual(self.led.q1("SELECT self_caused FROM board_events WHERE action_id=?",
+                                            (action["id"],))[0], 1)
+
+
 class LeaseTests(unittest.TestCase):
     def setUp(self):
         self.clock = Clock()
