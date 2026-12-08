@@ -1582,6 +1582,12 @@ def _note_session_id(res, value):
         res["session_id"] = value
 
 
+def _note_result(res, text):
+    if isinstance(text, str) and text.strip():
+        res["results"].append(redact.redact(text)[-20000:])
+        del res["results"][:-5]
+
+
 def _read_claude_event(res, ev, texts, first_quota):
     t = ev.get("type")
     if (t == "system" and ev.get("subtype") == "init") or t in {"assistant", "user", "result"}:
@@ -1603,6 +1609,7 @@ def _read_claude_event(res, ev, texts, first_quota):
                 texts.append(block["text"])
     elif t == "result":
         res["final"] = ev.get("result")
+        _note_result(res, res["final"])
         res["ok"] = ev.get("subtype") == "success" and not ev.get("is_error")
         if not res["ok"]:
             _note_log_error(res, ev)
@@ -1658,6 +1665,7 @@ def _read_agent_sdk_event(res, ev, texts, first_quota):
         for block in ev.get("content") or []:
             if isinstance(block, dict) and block.get("text"):
                 res["final"] = block["text"]
+                _note_result(res, res["final"])
                 texts.append(block["text"])
     elif t == "result":
         res["ok"] = not ev.get("is_error")
@@ -1767,6 +1775,7 @@ def _finish_log(res, texts, kind):
     # in a NEEDS-YOU ping (ntfy), so credential-shaped strings that leaked into
     # the agent's own output are masked before anything sees them (issue #76).
     res["final"] = redact.redact(res["final"])
+    res["results"] = [redact.redact(text) for text in res["results"]]
     res["last_text"] = redact.redact((res["final"] or joined)[-1500:])
     return res
 
@@ -1787,7 +1796,7 @@ _LOG_HANDLERS = {
 def read_log(path, kind, model=None):
     """Summarise a run's stream-json log.
 
-    Returns {'final': str|None, 'ok': bool|None, 'usage': [(window, pct, resets)],
+    Returns {'final': str|None, 'results': [str], 'ok': bool|None, 'usage': [(window, pct, resets)],
              'quota_hit': bool, 'credit_exhausted': bool, 'overage': bool,
              'retry_after': int|None,
              'last_text': str, 'terminal_report': str, 'model': str|None, 'session_id': str|None,
@@ -1801,8 +1810,10 @@ def read_log(path, kind, model=None):
     (None = unknown or unsupported, never a fabricated zero); buckets key by UTC
     day and observed model, with "unknown" where timestamp/model are absent.
     Missing token usage is represented by None counts, never invented zeros.
+    Results contain up to five redacted Claude CLI results or SDK assistant
+    texts, each limited to its last 20,000 characters; final is unchanged.
     """
-    res = {"final": None, "ok": None, "usage": [], "quota_hit": False,
+    res = {"final": None, "results": [], "ok": None, "usage": [], "quota_hit": False,
            "credit_exhausted": False, "overage": False,
            "retry_after": None, "last_text": "", "terminal_report": "",
            "model": model, "session_id": None,

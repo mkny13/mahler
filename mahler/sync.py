@@ -1202,6 +1202,8 @@ EVIDENCE_CONTRACT = (
     "- met | <criterion> | <evidence: links, commands, results>\n"
     "- unmet | <criterion> | <what is missing>\n"
     f"{EVIDENCE_END}\n"
+    "If you send a later message that restates STATUS (for example after a background-task "
+    "notification), repeat the full evidence block before the STATUS line. "
     "A DONE without a well-formed block is retried. Do not comment on or edit any issue — "
     "the conductor posts the block on the parent, ticks the checkboxes of met criteria and "
     "files one follow-up issue per unmet criterion. Identify any owner-only decision.")
