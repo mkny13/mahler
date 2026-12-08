@@ -249,6 +249,34 @@ class ShipTests(unittest.TestCase):
         self.ship()
         self.missing_now += timedelta(minutes=11)
 
+    def test_missing_ci_wait_conflict_wakes_and_rebuilds_without_recovery(self):
+        self.missing_ci_setup()
+        waits.hold(self.led, "x", 5, "ci_missing", "CI never started",
+                   resume="verifying", wake={"pr": 88, "sha": self.gh.head_sha})
+        self.missing_now += timedelta(minutes=16)
+        self.gh.mergeable = "CONFLICTING"
+        self.gh.merge_state = "DIRTY"
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                mock.patch.object(ship, "_push_empty_commit_for_rerun") as push, \
+                mock.patch.object(ship, "_rebuild_on_base", wraps=ship._rebuild_on_base) as rebuild:
+            waits.recheck(self.ctx, "x")
+            self.assertEqual(self.item()["state"], "verifying")
+            self.ship()
+            push.assert_not_called()
+            rebuild.assert_called_once()
+        self.assertEqual((self.item()["state"], self.item()["pr"], self.item()["attempts"]),
+                         ("ready", None, 0))
+        self.assertFalse(self.led.get_kv("wait:x#5"))
+
+    def test_missing_ci_conflict_skips_recovery_in_dry_run(self):
+        self.led.upsert_item("x", 5, pr=88)
+        self.gh.rollup = []
+        self.gh.mergeable = "CONFLICTING"
+        self.ctx.dry_run = True
+        self.assertFalse(ship._missing_ci(self.ctx, "x", self.item(), 88,
+                                          self.gh.pr_view(88), {"tests"}))
+        self.assertFalse(self.led.get_kv("ci-missing:x#5:88"))
+
     def test_missing_ci_missing_head_preserves_recovery_budget(self):
         self.missing_ci_setup()
         def recover(*args, **kwargs):
