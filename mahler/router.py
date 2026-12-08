@@ -785,15 +785,22 @@ def measured_order(cfg, order, rows, role, size, burst_lines=None):
     return order
 
 
-def pick_reason(cfg, rows, role, size, name):
+def pick_reason(cfg, rows, role, size, name, snapshot=None):
+    """Why `name` leads. For a credits platform, name the credits-first policy
+    and the snapshot's authoritative grant source (`snapshot` = its
+    api_credits.snapshot); other platforms are explained as before."""
+    tag = ""
+    if (cfg.get("platforms", {}).get(name) or {}).get("api_credits"):
+        from . import api_credits
+        tag = f" · {api_credits.policy_text(snapshot)}"
     row = measured_rows(cfg, rows, role, size).get(name)
     if not row:
-        return f"{name}: unproven (no matching measurements)"
+        return f"{name}: unproven (no matching measurements){tag}"
     cost = row["cost_per_success"]
     price = ("cost unknown" if cost is None else "no successes yet" if cost == float("inf")
              else f"${cost:.2f} per success")
     return (f'{name} · {row["effort"] or "default"}: '
-            f'{row["successes"]}/{row["n"]} first try, {price} · {row["status"]}')
+            f'{row["successes"]}/{row["n"]} first try, {price} · {row["status"]}{tag}')
 
 
 def pick(cfg, led, role, pin=None, busy=(), size=None, burst_lines=None,

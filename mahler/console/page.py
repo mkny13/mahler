@@ -2217,6 +2217,7 @@ def _run_overlays(s):
                    f'<div style="display:flex;flex-direction:column;gap:6px">'
                    f'<span class="bar"><span class="f-{r["tone"]}" style="width:{r["progress"]}%">'
                    f'</span></span><span class="timing mono t-{r["tone"]}">{e(r["timing"])}</span>'
+                   f'<span class="meta mono run-cost">{e(r["cost"])}</span>'
                    f'</div>'
                    f'<div style="margin-top:16px"><span class="lbl" style="margin-bottom:8px;display:block">LIVE LOG</span>'
                    f'<div class="log-panel" data-run-log="{r["id"]}">'

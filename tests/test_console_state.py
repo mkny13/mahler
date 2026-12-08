@@ -442,7 +442,21 @@ account = "work"
         self.now = datetime(2026, 12, 1, tzinfo=timezone.utc)
         row = state._quota_row(self.cfg, self.led, {}, "work-claude-api",
                                ["work-claude-api"], {"work-claude-api"}, {})
-        self.assertIn("presumed grant", row["detail"])
+        self.assertIn("credits first", row["detail"])
+        self.assertIn("synthesized grant", row["detail"])
+        self.assertNotIn("hand-entered", row["detail"])
+
+    def test_row_shows_credits_first_and_hand_entered_source(self):
+        row = state._quota_row(self.cfg, self.led, {}, "work-claude-api",
+                               ["work-claude-api"], {"work-claude-api"}, {})
+        self.assertIn("credits first · hand-entered grant", row["detail"])
+        self.assertNotIn("synthesized", row["detail"])
+
+    def test_row_without_active_grant_assigns_no_source(self):
+        snap = {"grant_source": None}
+        from mahler import api_credits
+        self.assertEqual(api_credits.policy_text(snap), "credits first · no active grant")
+        self.assertEqual(api_credits.policy_text({}), "credits first · no active grant")
 
 
 class NetBacklogStateTests(unittest.TestCase):
