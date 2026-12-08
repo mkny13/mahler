@@ -562,7 +562,7 @@ class PostMergeTests(unittest.TestCase):
                 self.assertEqual(dict(self.row()), original)
             self.assertEqual(remediate.call_count, 4)
 
-    def test_recovered_live_cannot_reopen_after_second_timeout(self):
+    def test_recovered_live_accepts_late_proof_after_reopening(self):
         self.failed_mahler_live()
         with mock.patch("mahler.launch_health.exact_live", return_value="mahler:" + SHA):
             self.tick()
@@ -572,7 +572,7 @@ class PostMergeTests(unittest.TestCase):
                 self.tick()
                 self.restart()
                 self.tick()
-        self.assertEqual(self.row()["status"], "FAIL")
+        self.assertEqual(self.row()["status"], "PASS")
         self.assertEqual(len(self.led.q(
             "SELECT * FROM events WHERE kind='post_merge_live_reopened'")), 1)
 
@@ -801,6 +801,81 @@ class PostMergeTests(unittest.TestCase):
                 self.assertEqual(self.row()["status"], "PASS")
                 self.assertFalse(self.row()["failure_code"])
                 self.assertIn("Smoke: PASS", Path(self.row()["evidence_ref"]).read_text())
+
+    def test_live_observation_accepts_valid_artifact_at_or_after_deadline(self):
+        from mahler.ledger import parse
+
+        for strategy in ("mahler", "github"):
+            with self.subTest(strategy=strategy):
+                self.led.con.execute("DELETE FROM post_merge_checks")
+                self.cfg["projects"]["p"]["post_merge"].update(
+                    deploy_strategy="watch", live_strategy=strategy, live_command="")
+                self.register()
+                self.tick()
+                deadline = parse(self.row()["deadline_at"])
+                artifact = "mahler:" + SHA if strategy == "mahler" else "https://preview.example/build"
+                observer = (mock.patch("mahler.launch_health.exact_live", return_value=artifact)
+                            if strategy == "mahler" else
+                            mock.patch.object(self.gh, "exact_preview",
+                                              return_value=(artifact, "")))
+                with observer:
+                    for seconds in (0, 1):
+                        with self.subTest(seconds=seconds):
+                            self.led.con.execute(
+                                "UPDATE post_merge_checks SET phase='live', status='pending'")
+                            self.now = deadline + timedelta(seconds=seconds)
+                            self.tick()
+                            self.assertEqual(self.row()["phase"], "smoke")
+                            self.assertEqual(self.row()["artifact_ref"], artifact)
+
+    def test_live_observation_missing_artifact_still_times_out_or_defers(self):
+        from mahler.ledger import parse
+
+        for strategy in ("mahler", "github"):
+            with self.subTest(strategy=strategy):
+                self.led.con.execute("DELETE FROM post_merge_checks")
+                self.cfg["projects"]["p"]["post_merge"].update(
+                    deploy_strategy="watch", live_strategy=strategy, live_command="")
+                self.register()
+                self.tick()
+                deadline = parse(self.row()["deadline_at"])
+                observer = (mock.patch("mahler.launch_health.exact_live", return_value=None)
+                            if strategy == "mahler" else
+                            mock.patch.object(self.gh, "exact_preview", return_value=(None, "")))
+                with observer:
+                    self.now = deadline
+                    self.tick()
+                if strategy == "mahler":
+                    waiting_key = ("post-merge-self-update-observed:p:1:" + SHA)
+                    self.assertEqual(self.led.get_kv(waiting_key), None)
+                self.assertEqual(self.row()["failure_code"], "timeout")
+
+                self.led.con.execute(
+                    "UPDATE post_merge_checks SET phase='live', status='pending', failure_code=''"
+                )
+                self.now = deadline
+                empty_observer = (mock.patch("mahler.launch_health.exact_live", return_value="")
+                                  if strategy == "mahler" else
+                                  mock.patch.object(self.gh, "exact_preview",
+                                                    return_value=("", "")))
+                with empty_observer:
+                    self.tick()
+                self.assertEqual(self.row()["failure_code"], "timeout")
+
+        self.led.con.execute("DELETE FROM post_merge_checks")
+        self.cfg["projects"]["p"]["post_merge"].update(
+            deploy_strategy="watch", live_strategy="mahler", live_command="")
+        self.register()
+        self.tick()
+        deadline = parse(self.row()["deadline_at"])
+        waiting_key = "post-merge-self-update-observed:p:1:" + SHA
+        self.led.set_kv(waiting_key, "1")
+        self.now = deadline
+        with mock.patch("mahler.launch_health.exact_live", return_value=None):
+            self.tick()
+        self.assertEqual(self.row()["status"], "pending")
+        self.assertEqual(self.row()["phase"], "live")
+        self.assertGreater(parse(self.row()["deadline_at"]), deadline)
 
     @mock.patch("mahler.notify.send")
     def test_mahler_smoke_unverified_summary_keeps_phase_canary_ceiling(self, ping):
