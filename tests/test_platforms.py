@@ -147,6 +147,84 @@ class CreditExhaustionTests(unittest.TestCase):
 
 
 class ReadLogResumeInfoTests(unittest.TestCase):
+    def test_claude_and_sdk_verification_tool_tails(self):
+        def events(kind, blocks, results=()):
+            if kind == "claude":
+                return [{"type": "assistant", "message": {"content": blocks}},
+                        *([{"type": "user", "message": {"content": list(results)}}] if results else [])]
+            return [{"type": "AssistantMessage", "content": [
+                {k: v for k, v in block.items() if k != "type"} for block in blocks]},
+                    *([{"type": "UserMessage", "content": [
+                        {k: v for k, v in block.items() if k != "type"} for block in results]}]
+                      if results else [])]
+
+        def read(kind, records):
+            with tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, "agent.log")
+                with open(path, "w") as fh:
+                    fh.write("\n".join(map(json.dumps, records)))
+                return platforms.read_log(path, kind)
+
+        for kind in ("claude", "agent-sdk"):
+            for name, args in (
+                    ("Bash", {"command": "python3 -m unittest discover -s tests",
+                              "run_in_background": True}),
+                    ("Monitor", {"command": "until grep -q '^s=' tasks/abc.output; do sleep 5; done"}),
+                    ("Bash", {"command": "until grep -q '^s=' /tmp/tasks/abc.output; do sleep 5; done"}),
+                    ("Bash", {"command": "cat /tmp/tasks/abc.output"})):
+                with self.subTest(kind=kind, name=name, args=args):
+                    use = {"type": "tool_use", "id": "a", "name": name, "input": args}
+                    log = read(kind, events(kind, [use]))
+                    self.assertTrue(log.get("tool_wait_pending"))
+            use = {"type": "tool_use", "id": "a", "name": "Bash",
+                   "input": {"command": "sleep 240 && cat /tmp/tasks/abc.output"}}
+            result = {"type": "tool_result", "tool_use_id": "a", "is_error": True,
+                      "content": "Exit code 137\nKilled"}
+            with self.subTest(kind=kind, case="killed"):
+                self.assertTrue(read(kind, events(kind, [use], [result])).get("tool_wait_killed"))
+                self.assertTrue(read(kind, events(kind, [use])).get("tool_wait_active"))
+            with self.subTest(kind=kind, case="completed"):
+                done = dict(result, content="done", is_error=False)
+                log = read(kind, events(kind, [use], [done]))
+                self.assertFalse(log.get("tool_wait_pending"))
+                self.assertFalse(log.get("tool_wait_active"))
+                self.assertFalse(log.get("tool_wait_killed"))
+            with self.subTest(kind=kind, case="unrelated kill"):
+                other = dict(use, input={"command": "cat src/main.py"})
+                self.assertFalse(read(kind, events(kind, [other], [result])).get("tool_wait_killed"))
+            with self.subTest(kind=kind, case="later tool"):
+                later = {"type": "tool_use", "id": "b", "name": "Read", "input": {"file_path": "x"}}
+                log = read(kind, events(kind, [use], [result]) + events(kind, [later]))
+                self.assertFalse(log.get("tool_wait_killed"))
+            with self.subTest(kind=kind, case="background acknowledgement"):
+                background = dict(use, input={"command": "python3 -m unittest",
+                                              "run_in_background": True})
+                ack = dict(result, content="Command running in background with ID: abc",
+                           is_error=False)
+                log = read(kind, events(kind, [background], [ack]))
+                self.assertTrue(log.get("tool_wait_pending"))
+                completed = dict(result, content="tests passed", is_error=False)
+                self.assertFalse(read(kind, events(kind, [background], [completed])
+                                      ).get("tool_wait_pending"))
+                later = {"type": "tool_use", "id": "b", "name": "Read", "input": {"file_path": "x"}}
+                later_result = {"type": "tool_result", "tool_use_id": "b", "is_error": False,
+                                "content": "file contents"}
+                log_later = read(kind, events(kind, [background], [ack])
+                                 + events(kind, [later], [later_result]))
+                self.assertTrue(log_later.get("tool_wait_pending"))
+                notif = {"type": "text", "text": "<task-notification><task-id>abc</task-id>"
+                                                 "<status>completed</status></task-notification>"}
+                notif_ev = ({"type": "user", "message": {"content": [notif]}} if kind == "claude"
+                            else {"type": "UserMessage", "content": [notif]})
+                log_done = read(kind, events(kind, [background], [ack])
+                                + events(kind, [later], [later_result]) + [notif_ev])
+                self.assertFalse(log_done.get("tool_wait_pending"))
+            with self.subTest(kind=kind, case="other result id"):
+                unrelated = dict(result, tool_use_id="other")
+                log = read(kind, events(kind, [use], [unrelated]))
+                self.assertTrue(log.get("tool_wait_active"))
+                self.assertFalse(log.get("tool_wait_killed"))
+
     def test_claude_results_preserve_earlier_result(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "claude.log")

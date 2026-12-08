@@ -1297,6 +1297,9 @@ ENDINGS = (
     (lambda e: e.verb == "BLOCKED" and e.run["role"] in ("build", "fix")
      and e.blocked_external, _ended_blocked_external),
     (lambda e: e.verb == "BLOCKED", _retry),
+    (lambda e: e.verb is None and e.reason == "hung"
+     and e.run["role"] in ("build", "fix")
+     and _verification_in_progress(e.log, reason=e.reason), _ended_unconfirmed),
     (lambda e: (e.verb is None or e.verb == "DONE") and e.reason in (None, "timeout"),
      _ended_unconfirmed),
 )
@@ -1759,9 +1762,10 @@ def finalize(ctx, run):
                     ending.blocked_check = _check_blocked_condition(ctx, project, n, rest)
             handler = next((handle for matches, handle in ENDINGS if matches(ending)), _retry)
             if handler is _ended_unconfirmed and not log.get("gateway_failed"):
-                ending.verify_wait = (verb is None and _verification_in_progress(log)
+                ending.verify_wait = (verb is None and _verification_in_progress(log, code, ending.reason)
                                       and _saved_work_ahead(run, pol, ending.saved) > 0)
-                ending.verify_green = _try_verify_fallback(ctx, run, pol, ending.saved, item, log, code)
+                ending.verify_green = _try_verify_fallback(ctx, run, pol, ending.saved, item, log, code,
+                                                           ending.reason)
                 if ending.verify_green is None:
                     _mark_stale(ending)
                     if not ending.stale:
@@ -1967,8 +1971,12 @@ def _hold_model_unavailable(ctx, run, log=None):
                  run["project"], run["number"], tags="warning")
 
 
-def _verification_in_progress(log):
-    """Use the agent's final words, not earlier tool output or the issue prompt."""
+def _verification_in_progress(log, code=0, reason=None):
+    """Use final prose or structured trailing tool activity, not earlier tool output."""
+    log = log or {}
+    if (log.get("tool_wait_pending") or log.get("tool_wait_killed")
+            or log.get("tool_wait_active") and (code == 137 or reason == "hung")):
+        return True
     text = ((log or {}).get("final") or (log or {}).get("last_text") or "")[-2000:]
     clause = r"(?:[^.!?\n]|\.(?=\S))"  # dots inside names like mahler.repo_guard don't end it
     return bool(re.search(
@@ -2000,7 +2008,7 @@ def _did_no_work(ctx, run, log, code, *, verifying_saved_work=False):
             and not runner.worktree_dirty(run["worktree"]))
 
 
-def _try_verify_fallback(ctx, run, pol, saved, item, log=None, code=0):
+def _try_verify_fallback(ctx, run, pol, saved, item, log=None, code=0, reason=None):
     """D18 verify-green fallback: no STATUS line, but if the branch has commits
     ahead of base (or uncommitted changes in saved snapshot) *and* the project's
     verify command passes in the worktree, treat as DONE. Returns True if the
@@ -2027,7 +2035,7 @@ def _try_verify_fallback(ctx, run, pol, saved, item, log=None, code=0):
         return False
     ahead = _saved_work_ahead(run, pol, saved)
     if _did_no_work(ctx, run, log, code,
-                    verifying_saved_work=ahead > 0 and _verification_in_progress(log)):
+                    verifying_saved_work=ahead > 0 and _verification_in_progress(log, code, reason)):
         ctx.say(f"{project}#{n}: run errored and made no new work — no verify-green fallback")
         return False
     if ahead == 0:
