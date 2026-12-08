@@ -35,7 +35,7 @@ class Client:
     _base_url = 'https://api.trello.com/1'
     _max_response = 2 * 1024 * 1024
 
-    def __init__(self, settings, *, timeout=15, opener=None):
+    def __init__(self, settings, *, timeout=15, opener=None, write_recorder=None):
         self._settings = trello_policy({'trello': settings})
         if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
                 or not math.isfinite(timeout) or not 0 < timeout <= 60):
@@ -43,6 +43,13 @@ class Client:
         self._timeout = timeout
         self._resolved = 'board_id' in self._settings
         self._opener = opener or urllib.request.build_opener(_NoRedirect())
+        self._write_recorder = write_recorder
+
+    def _write(self, kind, method, path, data=None, *, card_id=None, target_list=None, payload=None):
+        if self._write_recorder is not None:
+            self._write_recorder(kind, card_id=card_id, target_list=target_list,
+                                 payload=payload if payload is not None else {})
+        return self._request(method, path, data)
 
     def _request(self, method, path, data=None):
         body = urllib.parse.urlencode(data).encode() if data is not None else None
@@ -134,8 +141,11 @@ class Client:
         return result
 
     def create_card(self, list_name, name, desc=''):
-        return self._request('POST', '/cards',
-                             {'idList': self._list(list_name), 'name': name, 'desc': desc})
+        target = self._list(list_name)
+        # createCard actions expose the name and list, not the initial description.
+        return self._write('createCard', 'POST', '/cards',
+                           {'idList': target, 'name': name, 'desc': desc},
+                           target_list=target, payload={'name': name})
 
     def get_card(self, card_id):
         self._ensure()
@@ -144,25 +154,33 @@ class Client:
             raise TrelloError('Trello card outside configured board')
         return card
 
-    def _card_request(self, method, card_id, suffix='', data=None):
+    def _card_request(self, method, card_id, suffix='', data=None, *, kind=None,
+                      target_list=None, payload=None):
         self.get_card(card_id)
+        if kind is not None:
+            return self._write(kind, method, '/cards/' + _id(card_id) + suffix, data,
+                               card_id=card_id, target_list=target_list, payload=payload)
         return self._request(method, '/cards/' + _id(card_id) + suffix, data)
 
     def update_card(self, card_id, *, name=None, desc=None):
         data = {k: v for k, v in (('name', name), ('desc', desc)) if v is not None}
-        return self._card_request('PUT', card_id, data=data)
+        return self._card_request('PUT', card_id, data=data, kind='updateCard', payload=data)
 
     def move_card(self, card_id, list_name):
-        return self._card_request('PUT', card_id, data={'idList': self._list(list_name)})
+        target = self._list(list_name)
+        return self._card_request('PUT', card_id, data={'idList': target},
+                                  kind='updateCard', target_list=target)
 
     def archive_card(self, card_id):
-        return self._card_request('PUT', card_id, data={'closed': 'true'})
+        return self._card_request('PUT', card_id, data={'closed': 'true'},
+                                  kind='updateCard', payload={'closed': True})
 
     def get_checklists(self, card_id):
         return self._card_request('GET', card_id, '/checklists')
 
     def create_checklist(self, card_id, name):
-        return self._card_request('POST', card_id, '/checklists', {'name': name})
+        return self._card_request('POST', card_id, '/checklists', {'name': name},
+                                  kind='addChecklistToCard', payload={'name': name})
 
     def add_check_item(self, card_id, checklist_id, name, *, checked=False):
         self.get_card(card_id)
@@ -170,12 +188,17 @@ class Client:
         checklist = self._request('GET', path)
         if not isinstance(checklist, dict) or checklist.get('idCard') != card_id:
             raise TrelloError('Trello checklist outside requested card')
-        return self._request('POST', path + '/checkItems',
-                             {'name': name, 'checked': 'true' if checked else 'false'})
+        return self._write('createCheckItem', 'POST', path + '/checkItems',
+                           {'name': name, 'checked': 'true' if checked else 'false'},
+                           card_id=card_id, payload={'checklist_id': checklist_id, 'name': name,
+                                                    'state': 'complete' if checked else 'incomplete'})
 
     def update_check_item(self, card_id, item_id, *, complete):
         return self._card_request('PUT', card_id, '/checkItem/' + _id(item_id),
-                                  {'state': 'complete' if complete else 'incomplete'})
+                                  {'state': 'complete' if complete else 'incomplete'},
+                                  kind='updateCheckItemStateOnCard',
+                                  payload={'item_id': item_id,
+                                           'state': 'complete' if complete else 'incomplete'})
 
     def delete_checklist(self, card_id, checklist_id):
         self.get_card(card_id)
@@ -183,7 +206,23 @@ class Client:
         checklist = self._request('GET', path)
         if not isinstance(checklist, dict) or checklist.get('idCard') != card_id:
             raise TrelloError('Trello checklist outside requested card')
-        return self._request('DELETE', path)
+        return self._write('removeChecklistFromCard', 'DELETE', path, card_id=card_id,
+                           payload={'checklist_id': checklist_id})
+
+    def board_actions(self, *, since=None, before=None, limit=1000):
+        """One bounded page; callers persist actions before advancing their cursor."""
+        if type(limit) is not int or not 1 <= limit <= 1000:
+            raise ValueError('trello action limit must be between 1 and 1000')
+        self._ensure()
+        query = {'filter': 'all', 'limit': limit}
+        for key, value in (('since', since), ('before', before)):
+            if value is not None:
+                query[key] = value
+        result = self._request('GET', '/boards/' + self._settings['board_id']
+                               + '/actions?' + urllib.parse.urlencode(query))
+        if not isinstance(result, list):
+            raise TrelloError('Trello response is invalid')
+        return result
 
     def board_cards(self):
         """Every card on the board, open and archived (read-only; used by `mahler board find`)."""
@@ -206,4 +245,5 @@ class Client:
 
     def add_label(self, card_id, label_name):
         label = self.label_id(label_name)
-        return self._card_request('POST', card_id, '/idLabels', {'value': label})
+        return self._card_request('POST', card_id, '/idLabels', {'value': label},
+                                  kind='addLabelToCard', payload={'label_id': label})

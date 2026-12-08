@@ -162,6 +162,8 @@ class TrelloTests(unittest.TestCase):
              {"card_id": None, "target_list": "list4", "payload": {"name": "Title"}}),
             (lambda: client.update_card("card1", name="New", desc="Body"), "updateCard",
              {"card_id": "card1", "target_list": None, "payload": {"name": "New", "desc": "Body"}}),
+            (lambda: client.update_card("card1"), "updateCard",
+             {"card_id": "card1", "target_list": None, "payload": {}}),
             (lambda: client.move_card("card1", "Done"), "updateCard",
              {"card_id": "card1", "target_list": "list4", "payload": {}}),
             (lambda: client.archive_card("card1"), "updateCard",
@@ -213,6 +215,13 @@ class TrelloTests(unittest.TestCase):
         with self.assertRaises(trello.TrelloError):
             client.archive_card("card1")
         self.assertEqual(recorded, [])
+
+    def test_failed_recorder_prevents_mutating_http_call(self):
+        recorder = Mock(side_effect=RuntimeError("storage unavailable"))
+        client = trello.Client(settings(), opener=self.open, write_recorder=recorder)
+        with self.assertRaisesRegex(RuntimeError, "storage unavailable"):
+            client.create_card("Done", "Title")
+        self.open.open.assert_not_called()
 
 
 class TrelloHTTPTests(unittest.TestCase):

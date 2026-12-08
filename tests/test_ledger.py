@@ -126,6 +126,12 @@ class BoardEventTests(unittest.TestCase):
         self.assertEqual(rows["answer"]["self_caused"], 1)
         self.assertEqual(rows["answer"]["text"], "Yes\nplease")
 
+    def test_noop_update_is_recorded_but_unidentified_changes_do_not_match(self):
+        self.led.record_trello_write("updateCard", card_id="c1", payload={})
+        self.led.insert_board_event(self.action(data={"old": {"pos": 1}}))
+        self.assertEqual(self.led.unrouted_board_events()[0]["self_caused"], 0)
+        self.assertIsNone(self.led.q1("SELECT matched_at FROM trello_writes")[0])
+
     def test_supported_action_payloads(self):
         cases = [
             ("createCard", None, "done", {"name": "Title"},

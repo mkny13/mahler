@@ -296,7 +296,8 @@ def reconcile(ctx, projects):
         policy = config.trello_policy(ctx.cfg)
         if policy is None:
             return
-        client = getattr(ctx, "trello_client", None) or trello.Client(policy)
+        client = getattr(ctx, "trello_client", None) or trello.Client(
+            policy, write_recorder=ctx.led.record_trello_write)
         client.resolve()
     except Exception as err:
         ctx.say(f"handoff: Trello unavailable — {_one_line(str(err))}")

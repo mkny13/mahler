@@ -121,11 +121,11 @@ class Roots(Base):
         real_client = trello.Client
         for fail in (False, True):
             with self.subTest(fail=fail):
+                recorded = []
                 def request(client, method, path, data=None):
                     if method == "POST":
                         row = self.led.q1("SELECT * FROM trello_writes ORDER BY id DESC LIMIT 1")
-                        self.assertEqual(row["kind"], "createCard")
-                        self.assertEqual(row["target_list"], "l1")
+                        recorded.append(dict(row))
                         if fail:
                             raise trello.TrelloError("Trello transport failed or timed out")
                         return {"id": "c1"}
@@ -136,6 +136,10 @@ class Roots(Base):
                         patch.object(handoff, "archive_done"):
                     handoff.reconcile(self.ctx, self.projects)
                 self.assertEqual(self.led.q1("SELECT count(*) FROM trello_writes")[0], 1 if not fail else 2)
+                self.assertEqual(len(recorded), 1)
+                self.assertEqual(recorded[0]["kind"], "createCard")
+                self.assertEqual(recorded[0]["target_list"], "l1")
+                self.assertEqual(self.led.trello_card("x", 1), None if fail else "c1")
                 self.led.con.execute("DELETE FROM trello_cards")
 
     def test_goal_plain_and_subissue_make_two_cards(self):

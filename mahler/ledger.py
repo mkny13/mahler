@@ -252,6 +252,36 @@ CREATE TABLE IF NOT EXISTS trello_cards (
     card_id TEXT NOT NULL CHECK(length(card_id) > 0),
     PRIMARY KEY (project, root_issue)
 );
+CREATE TABLE IF NOT EXISTS board_events (
+    action_id TEXT PRIMARY KEY NOT NULL,
+    board_id TEXT,
+    action_date TEXT NOT NULL,
+    action_type TEXT NOT NULL,
+    member_id TEXT,
+    card_id TEXT,
+    list_id TEXT,
+    text TEXT,
+    raw_json TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'poll' CHECK(source = 'poll'),
+    self_caused INTEGER NOT NULL DEFAULT 0 CHECK(self_caused IN (0,1)),
+    received_at TEXT NOT NULL,
+    routed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_board_events_cursor ON board_events(board_id, action_date);
+CREATE INDEX IF NOT EXISTS idx_board_events_unrouted ON board_events(action_date, action_id)
+    WHERE routed_at IS NULL;
+CREATE TABLE IF NOT EXISTS trello_writes (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,
+    card_id TEXT,
+    target_list TEXT,
+    payload_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    matched_at TEXT,
+    action_id TEXT UNIQUE REFERENCES board_events(action_id)
+);
+CREATE INDEX IF NOT EXISTS idx_trello_writes_unmatched ON trello_writes(kind, created_at)
+    WHERE matched_at IS NULL;
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS lesson_usage (   -- D44: scoped to one project and account (D25)
     project      TEXT NOT NULL,
@@ -422,6 +452,57 @@ def parse(s):
         return None
     dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _trello_payload_hash(payload):
+    normalized = {k: v.replace("\r\n", "\n").replace("\r", "\n") if isinstance(v, str) else v
+                  for k, v in payload.items()}
+    return hashlib.sha256(json.dumps(normalized, sort_keys=True, separators=(",", ":"),
+                                     allow_nan=False).encode()).hexdigest()
+
+
+def _trello_action_write(action):
+    """Project only action fields that identify an outbound operation, never its author."""
+    data, kind = action["data"], action["type"]
+    card = data.get("card") or {}
+    checklist = data.get("checklist") or {}
+    item = data.get("checkItem") or {}
+    target = None
+    if kind == "updateCard":
+        old = data.get("old") or {}
+        if "idList" in old:
+            target = (data.get("listAfter") or {}).get("id") or card.get("idList")
+            if not target:
+                return None
+        fields = old.keys() & {"name", "desc", "closed"}
+        if not fields and target is None:
+            return None
+        if not fields <= card.keys():
+            return None
+        payload = {key: card[key] for key in fields}
+    elif kind == "createCard":
+        target = (data.get("list") or {}).get("id")
+        payload = {"name": card.get("name")}
+        if not target:
+            return None
+    elif kind == "commentCard":
+        payload = {"text": data.get("text")}
+    elif kind == "addChecklistToCard":
+        payload = {"name": checklist.get("name")}
+    elif kind == "removeChecklistFromCard":
+        payload = {"checklist_id": checklist.get("id")}
+    elif kind == "createCheckItem":
+        payload = {"checklist_id": checklist.get("id"), "name": item.get("name"),
+                   "state": item.get("state")}
+    elif kind == "updateCheckItemStateOnCard":
+        payload = {"item_id": item.get("id"), "state": item.get("state")}
+    elif kind == "addLabelToCard":
+        payload = {"label_id": (data.get("label") or {}).get("id")}
+    else:
+        return None
+    if not card.get("id") or any(value is None for value in payload.values()):
+        return None
+    return kind, card["id"], target, _trello_payload_hash(payload)
 
 
 def _inflate(blob):
@@ -1288,6 +1369,84 @@ class Ledger:
                              "ON CONFLICT(project,root_issue) DO NOTHING",
                              (project, root_issue, card_id))
             return self.trello_card(project, root_issue)
+
+    def record_trello_write(self, kind, *, card_id=None, target_list=None, payload=None):
+        """Persist an intent before HTTP, even if the request later fails ambiguously."""
+        if (not isinstance(kind, str) or not kind
+                or (card_id is None and kind != "createCard")
+                or (card_id is not None and (not isinstance(card_id, str) or not card_id))
+                or (target_list is not None and (not isinstance(target_list, str) or not target_list))
+                or (payload is not None and not isinstance(payload, dict))):
+            raise ValueError("trello write requires a kind, card identity and valid payload or target")
+        payload = payload if payload is not None else {}
+        return self.con.execute(
+            "INSERT INTO trello_writes(kind,card_id,target_list,payload_hash,created_at) "
+            "VALUES (?,?,?,?,?)",
+            (kind, card_id, target_list, _trello_payload_hash(payload),
+             self.now().astimezone(timezone.utc).isoformat(timespec="microseconds"))).lastrowid
+
+    def insert_board_event(self, action):
+        """First action ID wins; inserting and consuming at most one intent is atomic."""
+        if (not isinstance(action, dict)
+                or any(not isinstance(action.get(key), str) or not action[key]
+                       for key in ("id", "date", "type"))
+                or not isinstance(action.get("data"), dict)):
+            raise ValueError("trello event requires an action ID, date, type and data")
+        data = action["data"]
+        for key in ("board", "card", "list", "listAfter", "listBefore", "old",
+                    "checklist", "checkItem", "label"):
+            if data.get(key) is not None and not isinstance(data[key], dict):
+                raise ValueError("trello event has invalid action data")
+        action_time = parse(action["date"]).astimezone(timezone.utc)
+        action_date = action_time.isoformat(timespec="microseconds")
+        received = self.now().astimezone(timezone.utc).isoformat(timespec="microseconds")
+        signature = _trello_action_write(action)
+        with self._tx():
+            inserted = self.con.execute(
+                "INSERT OR IGNORE INTO board_events"
+                "(action_id,board_id,action_date,action_type,member_id,card_id,list_id,text,"
+                "raw_json,received_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (action["id"], (data.get("board") or {}).get("id"), action_date, action["type"],
+                 action.get("idMemberCreator"), (data.get("card") or {}).get("id"),
+                 (data.get("listAfter") or data.get("list") or {}).get("id"), data.get("text"),
+                 json.dumps(action), received)).rowcount
+            if not inserted:
+                return False
+            if signature is not None:
+                kind, card_id, target, payload_hash = signature
+                earliest = (action_time - timedelta(seconds=300)).isoformat(timespec="microseconds")
+                write = self.q1(
+                    "SELECT id FROM trello_writes WHERE matched_at IS NULL AND kind=? "
+                    "AND (card_id=? OR (kind='createCard' AND card_id IS NULL)) "
+                    "AND target_list IS ? AND payload_hash=? AND created_at>=? AND created_at<=? "
+                    "ORDER BY created_at,id LIMIT 1",
+                    (kind, card_id, target, payload_hash, earliest, action_date))
+                if write:
+                    self.con.execute("UPDATE trello_writes SET matched_at=?,action_id=? "
+                                     "WHERE id=? AND matched_at IS NULL",
+                                     (received, action["id"], write["id"]))
+                    self.con.execute("UPDATE board_events SET self_caused=1 WHERE action_id=?",
+                                     (action["id"],))
+            return True
+
+    def board_action_cursor(self, board_id=None):
+        """Newest durably stored action date, including already routed actions."""
+        row = self.q1("SELECT max(action_date) AS cursor FROM board_events "
+                      "WHERE (? IS NULL OR board_id=?)", (board_id, board_id))
+        return row["cursor"]
+
+    def unrouted_board_events(self, *, limit=100, board_id=None):
+        if type(limit) is not int or not 1 <= limit <= 1000:
+            raise ValueError("trello event limit must be between 1 and 1000")
+        return self.q("SELECT * FROM board_events WHERE routed_at IS NULL "
+                      "AND (? IS NULL OR board_id=?) ORDER BY action_date,action_id LIMIT ?",
+                      (board_id, board_id, limit))
+
+    def complete_board_event(self, action_id):
+        """Compare-and-set completion; retries never rewrite the first routing time."""
+        return bool(self.con.execute(
+            "UPDATE board_events SET routed_at=? WHERE action_id=? AND routed_at IS NULL",
+            (iso(self.now()), action_id)).rowcount)
 
     # ---------- plumbing ----------
 
