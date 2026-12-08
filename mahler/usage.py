@@ -266,6 +266,53 @@ def refresh_codex(cfg, led, name, force=False):
                 led.set_kv(notified_key, "")
 
 
+def refresh_agy(cfg, led, accounts, wanted):
+    """Check each active account at most every 15 minutes, or when quota is stale."""
+    for account in sorted(accounts):
+        names = [name for name, pc in cfg["platforms"].items()
+                 if pc.get("kind") == "agy" and pc.get("enabled", True)
+                 and config.account_of(pc) == account]
+        if not names:
+            continue
+        last = parse(led.get_kv(f"agy:contract:checked:{account}"))
+        stale = any(name in wanted and router.usage_state(
+            led, name, cfg["platforms"][name])[0] == "stale" for name in names)
+        if last and led.now() - last < timedelta(minutes=15) and not stale:
+            continue
+        # Agy's only established login is the machine's personal one (D25).
+        # An arbitrary account env does not prove a separate agy login exists.
+        if account != config.DEFAULT_ACCOUNT:
+            pools = platforms.AgyUsage()
+        else:
+            pools = platforms.probe_agy(env=config.run_env(cfg, account))
+        led.set_kv(f"agy:contract:checked:{account}", iso(led.now()))
+        status = getattr(pools, "status", "unavailable")
+        if status == "ok":
+            expected = {cfg["platforms"][name].get("pool") for name in names}
+            if any(not pool or {w for w, _, _ in pools.get(pool, [])} != {"5h", "weekly"}
+                   for pool in expected):
+                status = "drift"
+        led.set_kv(f"agy:contract:status:{account}", status)
+        alert_key = f"notified:agy-contract:{account}"
+        if status == "drift" and not led.get_kv(alert_key):
+            notify.send(cfg, f"Antigravity ({account}) quota contract drift",
+                        "Antigravity usage output no longer matches the expected quota contract.",
+                        priority="high", tags="warning")
+            led.set_kv(alert_key, iso(led.now()))
+        elif status == "ok" and led.get_kv(alert_key):
+            led.set_kv(alert_key, "")
+        # A failed contract cannot safely refresh routing with partial readings.
+        # Plain dictionaries remain supported for existing probe mocks.
+        if status == "ok" or not isinstance(pools, platforms.AgyUsage):
+            for name in names:
+                pc = cfg["platforms"][name]
+                prev_5h = led.usage(name).get("5h", {}).get("used_pct")
+                for w, pct, resets in pools.get(pc.get("pool"), []):
+                    if w == "5h" and prev_5h is not None and pct > prev_5h:
+                        note_human_rise(cfg, led, name, pct)
+                    led.record_usage(name, w, pct, resets)
+
+
 def refresh_usage(ctx, projects):
     led, cfg = ctx.led, ctx.cfg
     # D41: Team API credit pools — key checks, cached org spend, expiry
@@ -302,21 +349,13 @@ def refresh_usage(ctx, projects):
             if isinstance(wait, dict) and isinstance(wait.get("stale"), list):
                 wanted |= {n for n in wait["stale"] if isinstance(n, str)}
     wanted = {n for n in wanted if n in cfg["platforms"]}
-    # probe_agy and a copilot probe without an account's own GitHub login read
-    # this machine's own logins, so they only ever feed its own platforms (D25)
+    accounts = {account for p in projects for account in config.accounts_of(p)}
+    accounts.update(config.account_of(cfg["platforms"][n]) for n in wanted)
+    refresh_agy(cfg, led, accounts, wanted)
+    # A copilot probe without an account's own GitHub login reads this
+    # machine's own login, so it only ever feeds its own platforms (D25).
     own = {n for n, pc in cfg["platforms"].items()
            if config.account_of(pc) == config.DEFAULT_ACCOUNT}
-    agy = [n for n in wanted & own if cfg["platforms"][n].get("kind") == "agy"
-           and router.usage_state(led, n, cfg["platforms"][n])[0] == "stale"]
-    if agy:
-        pools = platforms.probe_agy()
-        for name in own:
-            pc = cfg["platforms"][name]
-            prev_5h = led.usage(name).get("5h", {}).get("used_pct")
-            for w, pct, resets in pools.get(pc.get("pool"), []):
-                if w == "5h" and prev_5h is not None and pct > prev_5h:
-                    note_human_rise(cfg, led, name, pct)
-                led.record_usage(name, w, pct, resets)
     refresh_cline_holds(cfg, led)
     for name in wanted:
         pconf = cfg["platforms"][name]
