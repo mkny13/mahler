@@ -1602,7 +1602,7 @@ def _note_result(res, text):
 
 
 def _note_verification_tools(res, ev, kind):
-    """Track only the latest tool batch, correlating results with their calls."""
+    """Track the latest tool batch and any acknowledged background tasks."""
     t = ev.get("type")
     if kind == "claude":
         message = ev.get("message")
@@ -1611,13 +1611,18 @@ def _note_verification_tools(res, ev, kind):
     else:
         blocks = ev.get("content")
         assistant, user = t == "AssistantMessage", t == "UserMessage"
+    if user and isinstance(blocks, str):
+        blocks = [{"type": "text", "text": blocks}]
     if not isinstance(blocks, list):
         return
     uses = [b for b in blocks if isinstance(b, dict) and assistant
             and (b.get("type") == "tool_use" or kind == "agent-sdk" and "name" in b and "input" in b)]
     if uses:
-        res["_verification_tools"] = {}
-        res["tool_wait_pending"] = res["tool_wait_active"] = res["tool_wait_killed"] = False
+        res["_verification_tools"] = {
+            tid: state for tid, state in res.get("_verification_tools", {}).items()
+            if state[2]
+        }
+        res["tool_wait_killed"] = False
         for b in uses:
             name, args = b.get("name"), b.get("input")
             if not isinstance(args, dict):
@@ -1631,20 +1636,26 @@ def _note_verification_tools(res, ev, kind):
                 command, re.I))
             background = name == "Monitor" or name == "Bash" and args.get("run_in_background") is True
             if name == "Bash" or name == "Monitor":
-                res["_verification_tools"][b.get("id")] = (background or poll, wait or background)
-        res["tool_wait_pending"] = any(pending for pending, _ in res["_verification_tools"].values())
-        res["tool_wait_active"] = any(wait for _, wait in res["_verification_tools"].values())
+                res["_verification_tools"][b.get("id")] = (background or poll, wait or background, False, None)
+        res["tool_wait_pending"] = any(pending for pending, _, _, _ in res["_verification_tools"].values())
+        res["tool_wait_active"] = any(wait for _, wait, _, _ in res["_verification_tools"].values())
     if not user:
         return
     tracked = res.get("_verification_tools", {})
     for b in blocks:
-        if not isinstance(b, dict) or not (b.get("type") == "tool_result"
-                                            or kind == "agent-sdk" and "tool_use_id" in b):
+        if not isinstance(b, dict):
+            continue
+        if b.get("type") == "text" and isinstance(b.get("text"), str) and "<task-notification>" in b["text"]:
+            for done_id in re.findall(r"<task-notification>.*?<task-id>([^<\s]+)</task-id>", b["text"], re.S):
+                for tid in [k for k, v in tracked.items() if v[3] == done_id]:
+                    tracked.pop(tid, None)
+            continue
+        if not (b.get("type") == "tool_result" or kind == "agent-sdk" and "tool_use_id" in b):
             continue
         tool_id = b.get("tool_use_id")
         if tool_id not in tracked:
             continue
-        pending, wait = tracked.pop(tool_id)
+        pending, wait, _, _ = tracked.pop(tool_id)
         content = b.get("content")
         if isinstance(content, list):
             content = "\n".join(x.get("text", "") for x in content
@@ -1654,9 +1665,12 @@ def _note_verification_tools(res, ev, kind):
             res["tool_wait_killed"] = True
         elif pending and re.search(r"\b(?:running|started) (?:in (?:the )?background|with (?:task|monitor) id)\b",
                                    content, re.I):
-            tracked[tool_id] = (pending, wait)
-    res["tool_wait_pending"] = any(pending for pending, _ in tracked.values())
-    res["tool_wait_active"] = any(wait for _, wait in tracked.values())
+            m = re.search(
+                r"\b(?:running|started) (?:in (?:the )?background(?:\s+with\s+(?:task\s+)?id)?|with (?:task|monitor) id)[:\s]+([A-Za-z0-9_-]+)",
+                content, re.I)
+            tracked[tool_id] = (pending, wait, True, m.group(1) if m else None)
+    res["tool_wait_pending"] = any(pending for pending, _, _, _ in tracked.values())
+    res["tool_wait_active"] = any(wait for _, wait, _, _ in tracked.values())
 
 
 def _read_claude_event(res, ev, texts, first_quota):

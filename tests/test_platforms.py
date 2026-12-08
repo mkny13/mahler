@@ -206,6 +206,19 @@ class ReadLogResumeInfoTests(unittest.TestCase):
                 completed = dict(result, content="tests passed", is_error=False)
                 self.assertFalse(read(kind, events(kind, [background], [completed])
                                       ).get("tool_wait_pending"))
+                later = {"type": "tool_use", "id": "b", "name": "Read", "input": {"file_path": "x"}}
+                later_result = {"type": "tool_result", "tool_use_id": "b", "is_error": False,
+                                "content": "file contents"}
+                log_later = read(kind, events(kind, [background], [ack])
+                                 + events(kind, [later], [later_result]))
+                self.assertTrue(log_later.get("tool_wait_pending"))
+                notif = {"type": "text", "text": "<task-notification><task-id>abc</task-id>"
+                                                 "<status>completed</status></task-notification>"}
+                notif_ev = ({"type": "user", "message": {"content": [notif]}} if kind == "claude"
+                            else {"type": "UserMessage", "content": [notif]})
+                log_done = read(kind, events(kind, [background], [ack])
+                                + events(kind, [later], [later_result]) + [notif_ev])
+                self.assertFalse(log_done.get("tool_wait_pending"))
             with self.subTest(kind=kind, case="other result id"):
                 unrelated = dict(result, tool_use_id="other")
                 log = read(kind, events(kind, [use], [unrelated]))
