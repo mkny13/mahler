@@ -277,7 +277,7 @@ def _observe_live(ctx, row, policy):
     from .ledger import parse
     remaining = (parse(row["deadline_at"]) - ctx.led.now()).total_seconds()
     timeout = min(5, max(.01, remaining / 2)) if remaining > 0 else 5
-    reason = "exact live identity not yet verified"
+    reason = row["summary"] or "exact live identity not yet verified"
     artifact = None
     try:
         if policy["post_merge"]["live_strategy"] == "mahler":
@@ -301,6 +301,8 @@ def _observe_live(ctx, row, policy):
                       "awaiting_self_update")
         else:
             _change(ctx, row, summary="awaiting daemon self-update")
+    elif isinstance(artifact, str) and artifact:
+        _change(ctx, row, phase="smoke", live_sha=row["merge_sha"], artifact_ref=artifact)
     elif ctx.led.now() >= parse(row["deadline_at"]):
         # Installing the new checkout precedes its first proven launch. During
         # that gap exact_live must return None, but it must not erase an older
@@ -313,9 +315,7 @@ def _observe_live(ctx, row, policy):
                 and ctx.led.defer_post_merge_self_update(
                     row["project"], row["number"], row["merge_sha"])):
             return
-        _fail(ctx, {**dict(row), "summary": reason}, "timeout")
-    elif artifact:
-        _change(ctx, row, phase="smoke", live_sha=row["merge_sha"], artifact_ref=artifact)
+        _fail(ctx, {**dict(row), "summary": row["summary"] or reason}, "timeout")
     else:
         _change(ctx, row, summary=reason)
 
@@ -394,7 +394,8 @@ def _pass_on_live_proof(ctx, row, policy):
 
 def _advance(ctx, row, policy):
     from .ledger import parse
-    if row["phase"] == "live" and policy["post_merge"]["live_strategy"] == "mahler":
+    if (row["phase"] == "live"
+            and policy["post_merge"]["live_strategy"] != "command"):
         _observe_live(ctx, row, policy)
         return
     if row["phase"] == "smoke" and policy["post_merge"]["live_strategy"] == "mahler":
