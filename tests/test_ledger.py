@@ -244,6 +244,23 @@ class LeaseTests(unittest.TestCase):
             expected_phase="smoke", phase="smoke", status="FAIL", failure_code="timeout")
         self.assertFalse(self.led.reopen_post_merge_live("p", 1, sha, allow_smoke_timeout=True))
 
+    def test_smoke_awaiting_self_update_reopen_is_opt_in_and_once_only(self):
+        sha = "a" * 40
+        self.led.create_post_merge_check("p", 1, sha, self.post_merge_policy())
+        self.led.update_post_merge_check("p", 1, sha, expected_phase="deploy", phase="live")
+        self.led.update_post_merge_check("p", 1, sha,
+            expected_phase="live", phase="smoke", live_sha=sha)
+        self.led.update_post_merge_check("p", 1, sha, expected_phase="smoke",
+            phase="smoke", status="FAIL", failure_code="awaiting_self_update")
+        self.assertFalse(self.led.reopen_post_merge_live("p", 1, sha))
+        self.assertTrue(self.led.reopen_post_merge_live("p", 1, sha, allow_smoke_timeout=True))
+        self.assertEqual(self.led.post_merge_check("p", 1, sha)["status"], "pending")
+        self.led.update_post_merge_check("p", 1, sha,
+            expected_phase="live", phase="smoke", live_sha=sha)
+        self.led.update_post_merge_check("p", 1, sha, expected_phase="smoke",
+            phase="smoke", status="FAIL", failure_code="awaiting_self_update")
+        self.assertFalse(self.led.reopen_post_merge_live("p", 1, sha, allow_smoke_timeout=True))
+
     def test_post_merge_strategy_deadlines(self):
         for number, (strategy, timeout, expected) in enumerate((
             ("mahler", 1800, 3600), ("mahler", 7200, 7200), ("github", 1800, 1800)
