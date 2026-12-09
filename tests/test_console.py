@@ -4685,6 +4685,7 @@ class ConsoleQueryBudgetTests(unittest.TestCase):
         with closing(make_led()) as led, mock.patch("mahler.scorecard.table", side_effect=[["old"], ["new"]]) as table:
             self.assertEqual(state.scorecard_rows(cfg, led), ["old"])
             run = led.create_run(project="mahler", number=1, role="build", platform="copilot", epoch=1)
+            self.assertEqual(state.scorecard_rows(cfg, led), ["old"])
             led.con.execute("UPDATE runs SET ended_at=? WHERE id=?", (iso(led.now()), run))
             self.assertEqual(state.scorecard_rows(cfg, led), ["old"])
             self.assertEqual(table.call_count, 1)
@@ -4701,7 +4702,8 @@ class ConsoleQueryBudgetTests(unittest.TestCase):
                 calls = [c for c in m.call_args_list if c.args[0] is cfg["defaults"]]
                 self.assertEqual(len(calls), len(cfg["projects"]))
             cfg["projects"]["mahler"]["repo"] = "changed/repo"
-            self.assertEqual(config.project_policy(cfg, "mahler")["repo"], "changed/repo")
+            result = state.build(cfg, led, section="backlog")
+            self.assertIn("changed/repo", result["backlog"][0]["items"][0]["url"])
 
     def test_section_gates_expensive_data(self):
         cfg = make_cfg()
@@ -4716,6 +4718,9 @@ class ConsoleQueryBudgetTests(unittest.TestCase):
                     self.assertIn("early", result["projects_atlas"])
                     if not briefs.called:
                         self.assertEqual((result["briefs"], result["briefs_unread"]), ([], 0))
+            with mock.patch.object(state, "_projects", wraps=state._projects) as projects:
+                state.build(cfg, led, section="now", project_overlay=True)
+                self.assertTrue(projects.called)
 
     def traced_build(self, section="now"):
         with closing(make_led()) as led:

@@ -442,6 +442,20 @@ class TestSlowRequests(_Served):
 
 
 class TestConcurrentPageBuild(_Served):
+    def test_file_backed_requests_share_scorecard_across_run_changes(self):
+        from mahler import scorecard
+        with tempfile.TemporaryDirectory() as tmp:
+            led = Ledger(os.path.join(tmp, "ledger.db"), thread_safe=True)
+            self.httpd.RequestHandlerClass.led = led
+            try:
+                with mock.patch.object(scorecard, "table", wraps=scorecard.table) as table:
+                    self.assertEqual(self.request("/fragment?view=capacity")[0], 200)
+                    led.create_run(project="mahler", number=1, role="build", platform="copilot", epoch=1)
+                    self.assertEqual(self.request("/fragment?view=capacity")[0], 200)
+                    self.assertEqual(table.call_count, 1)
+            finally:
+                led.close()
+
     def test_file_backed_build_does_not_block_post(self):
         with tempfile.TemporaryDirectory() as tmp:
             led = Ledger(os.path.join(tmp, "ledger.db"), thread_safe=True)
