@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from unittest import mock
 
 from mahler import api_credits, config, redact
-from mahler.console import live_text, state
+from mahler.console import live_text, page, state
 from mahler.ledger import Ledger
 from tests.test_serve import make_cfg
 
@@ -70,6 +70,74 @@ class RenderTests(unittest.TestCase):
                          "It needs a decision.")
         self.assertNotEqual(live_text.input_hash(kind, facts),
                             live_text.input_hash(kind, dict(facts, question="Other?")))
+
+    def test_cached_copy_reaches_owner_in_both_layouts(self):
+        self.led.set_kv("paused", "1")
+        _, slots = facts_of(self.led)
+        copy = {kind: f"Generated {kind.replace('_', ' ')}." for kind in live_text.KINDS}
+        self.assertEqual({kind for kind, _, _ in slots}, set(live_text.KINDS))
+        for kind, facts, _ in slots:
+            self.assertTrue(live_text.store(self.led, kind, facts, copy[kind]))
+        for scope in (None, "mahler"):
+            s = state.build(make_cfg(), self.led, project_scope=scope)
+            routes = (
+                [("desktop", "needs"), ("phone", "needs"),
+                 ("desktop", "overview"), ("phone", "overview")]
+                if scope else
+                [("desktop", "needs"), ("phone", "triage"),
+                 ("desktop", "capacity"), ("phone", "browse"),
+                 ("desktop", "now"), ("phone", "now")]
+            )
+            for layout, section in routes:
+                kinds = ([live_text.NEEDS_WHAT, live_text.NEEDS_WHY]
+                         if section in ("needs", "triage", "overview") else
+                         [live_text.CAPACITY_HEADLINE] if section in ("capacity", "browse") else
+                         [live_text.RUNNING_HEADLINE, live_text.BOTTLENECK])
+                with self.subTest(scope=scope, layout=layout, section=section):
+                    rendered = page.app(s, layout, view=section, tab=section)
+                    for kind in kinds:
+                        self.assertIn(copy[kind], rendered)
+
+    def test_template_why_remains_visible_without_cached_copy(self):
+        s = state.build(make_cfg(), self.led)
+        s["needs"][0]["question"] = "Which option should we use?"
+        live_text.apply(s, self.led)
+        for layout, section in (("desktop", "needs"), ("phone", "triage")):
+            with self.subTest(layout=layout):
+                rendered = page.app(s, layout, view=section, tab=section)
+                self.assertIn("Needs you item", rendered)
+                self.assertIn("Which option should we use?", rendered)
+
+    def test_bottleneck_copy_keeps_reason_controls_and_details(self):
+        s = state.build(make_cfg(), self.led)
+        s["idle"] = {"headline": "Paused.", "reasons": [{
+            "text": "Original reason.", "countdown": "5m", "act": "resume",
+            "action": "Resume", "items": [
+                {"ref": "mahler#9", "title": "Held item", "url": "https://example.test/9"}],
+        }]}
+        live_text.apply(s, self.led)
+        s["bottlenecks"][0]["text"] = "Generated bottleneck & explanation."
+        for phone in (False, True):
+            with self.subTest(phone=phone):
+                rendered = page._idle(s, phone)
+                self.assertIn("Generated bottleneck &amp; explanation.", rendered)
+                self.assertNotIn("Original reason.", rendered)
+                for detail in ('data-act="resume"', "5m", "Held item", "https://example.test/9"):
+                    self.assertIn(detail, rendered)
+
+    def test_running_headline_is_visible_during_active_runs(self):
+        self.led.upsert_item("mahler", 5, title="Working", state="working")
+        self.led.create_run(project="mahler", number=5, role="build",
+                            platform="cline-free", epoch=1)
+        s, slots = facts_of(self.led)
+        kind, facts, _ = next(x for x in slots if x[0] == live_text.RUNNING_HEADLINE)
+        self.assertTrue(live_text.store(self.led, kind, facts, "Work is in progress."))
+        s = state.build(make_cfg(), self.led)
+        self.assertIsNone(s["idle"])
+        for layout in ("desktop", "phone"):
+            with self.subTest(layout=layout):
+                self.assertIn("Work is in progress.",
+                              page.app(s, layout, view="now", tab="now"))
 
     def test_redaction_keeps_secrets_and_transcripts_out(self):
         self.led.upsert_item("mahler", 10, title=f"Fix {SECRET}", state="needs_you", priority=1)
