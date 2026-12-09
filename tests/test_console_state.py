@@ -458,6 +458,36 @@ account = "work"
         self.assertEqual(api_credits.policy_text(snap), "credits first · no active grant")
         self.assertEqual(api_credits.policy_text({}), "credits first · no active grant")
 
+    def test_capacity_renders_grant_provenance_and_escapes_detail(self):
+        from html import escape
+        from mahler import api_credits
+        for source in ("hand-entered", "synthesized", None):
+            with self.subTest(source=source):
+                self.now = (datetime(2026, 10, 10, 12, tzinfo=timezone.utc)
+                            if source == "hand-entered" else
+                            datetime(2026, 12, 1, tzinfo=timezone.utc))
+                snap = api_credits.snapshot(self.led, "work-claude-api",
+                                            self.cfg["platforms"]["work-claude-api"])
+                if source is None:
+                    snap.update(grant_source=None, grant_confirmed=False, grant_id=None,
+                                state="hard", blocking="no active grant <blocked>")
+                else:
+                    self.assertEqual(snap["grant_source"], source)
+                with mock.patch.object(api_credits, "snapshot", return_value=snap):
+                    built = state.build(self.cfg, self.led, section="capacity")
+                    row = next(q for q in built["quota"] if "work-claude-api" in q["members"])
+                    expected = ("credits first · no active grant" if source is None else
+                                f"credits first · {source} grant")
+                    self.assertIn(expected, row["detail"])
+                    html = page.app(built, view="capacity")
+                    self.assertIn(f'<span class="detail">{escape(row["detail"])}</span>', html)
+                    if source is None:
+                        self.assertIn("no active grant &lt;blocked&gt;", html)
+                        self.assertNotIn("no active grant <blocked>", html)
+                        self.assertNotIn("synthesized grant", row["detail"])
+                        self.assertNotIn("hand-entered grant", row["detail"])
+                        self.assertFalse(row["available"])
+
 
 class NetBacklogStateTests(unittest.TestCase):
     """Console net backlog (mahler#1104): figures plus all copy from state.py."""

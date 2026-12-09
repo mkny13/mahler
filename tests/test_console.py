@@ -198,15 +198,16 @@ class RunTests(unittest.TestCase):
         self.assertEqual(r["url"], "https://github.com/mkny13/mahler/issues/41")
 
     def test_credits_run_cost_reaches_visible_run_detail(self):
+        self.assertTrue(self.cfg["platforms"]["claude-api"]["api_credits"])
         for cost, shown in ((0.04, "cost $0.04"), (0.0, "cost $0.00"), (None, "cost unknown")):
             with self.subTest(cost=cost):
                 self.led.close()
                 self.led = make_led()
                 self.led.upsert_item("mahler", 41, title="t", state="working")
                 rid = self.led.create_run(project="mahler", number=41, role="build",
-                                          platform="agy-claude", epoch=3, est_mins=20)
+                                          platform="claude-api", epoch=3, est_mins=20)
                 self.led.claim("mahler", 41, f"run:{rid}", "auto", 10,
-                               platform="agy-claude", run_id=rid)
+                               platform="claude-api", run_id=rid)
                 if cost is not None:
                     self.led.update_run(rid, cost_usd=cost, cost_source="priced")
                 snap = state.build(self.cfg, self.led)

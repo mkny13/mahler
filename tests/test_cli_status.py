@@ -343,6 +343,53 @@ account = "work"
             finally:
                 led.close()
 
+    def test_status_synthesized_and_no_active_grant(self):
+        from mahler import api_credits, config
+        cfg = config.resolve_platforms(config._merge(
+            config.DEFAULTS.copy(), {
+                "accounts": {"work": {"env": {}, "routing": {"build": ["work-claude-api"]}}},
+                "platforms": {"work-claude-api": {"from": "claude-api", "account": "work",
+                                                    "enabled": True}},
+                "api_credits": {"enabled": True, "workspace_id": "workspace"},
+                "projects": {},
+            }))
+        api_credits.validate(cfg)
+        api_credits.attach(cfg)
+        led = Ledger(":memory:", clock=lambda: datetime(2026, 12, 1, tzinfo=timezone.utc))
+        self.addCleanup(led.close)
+        led.set_kv("api_credits:key:claude-api@work",
+                   json.dumps({"status": "ok", "at": led.now().isoformat()}))
+        snap = api_credits.snapshot(led, "work-claude-api", cfg["platforms"]["work-claude-api"])
+        self.assertEqual(snap["grant_source"], "synthesized")
+        for missing in (False, True):
+            with self.subTest(missing=missing):
+                fixture = dict(snap)
+                if missing:
+                    fixture.update(grant_source=None, grant_confirmed=False, grant_id=None,
+                                   state="hard", blocking="no active grant available",
+                                   reserved_exposure_usd=2.5)
+                with patch.object(api_credits, "snapshot", return_value=fixture):
+                    for as_json in (False, True):
+                        buf = io.StringIO()
+                        with patch("sys.stdout", buf):
+                            cli.cmd_status(SimpleNamespace(json=as_json, project=None), cfg, led)
+                        if as_json:
+                            result = json.loads(buf.getvalue())["api_credits"]["work-claude-api"]
+                            self.assertEqual(result["grant_source"], None if missing else "synthesized")
+                            self.assertFalse(result["grant_confirmed"])
+                            if missing:
+                                self.assertEqual(result["reserved_exposure_usd"], 2.5)
+                                self.assertEqual(result["blocking"], "no active grant available")
+                        else:
+                            output = buf.getvalue()
+                            self.assertIn("credits first · " +
+                                          ("no active grant" if missing else "synthesized grant"), output)
+                            if missing:
+                                self.assertIn("no active grant available", output)
+                                self.assertIn("$2.50 reserved/settled", output)
+                                self.assertNotIn("synthesized grant", output)
+                                self.assertNotIn("hand-entered grant", output)
+
 
 class DaemonUpdateStatusTests(unittest.TestCase):
     def setUp(self):
