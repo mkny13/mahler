@@ -700,7 +700,7 @@ def _sorted_ready(e):
                 deps.append(dep)
         e.led.upsert_item(e.project, e.number, issue_body=body, depends=json.dumps(deps))
     rej_key = f"plan-policy-rejects:{e.project}#{e.number}"
-    if note and note.startswith(sync.POLICY_NOTE_PREFIX):
+    if note and note.startswith(("Rewrite the plan", sync.POLICY_NOTE_PREFIX)):
         rej = json.loads(e.led.get_kv(rej_key) or "{}")
         count = rej.get("count", 0) + 1 if rej.get("note") == note else 1
         e.led.set_kv(rej_key, json.dumps({"note": note, "count": count}))

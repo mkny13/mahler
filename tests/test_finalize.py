@@ -1190,6 +1190,19 @@ class RunTests(unittest.TestCase):
         self.assertEqual(states, ["inbox", "inbox", "needs_you"])
         self.assertEqual(len(pings), 1)
 
+    def test_three_identical_dependency_rewrite_bounces_park_needs_you(self):
+        note = "Rewrite the plan or declare valid dependencies for: #556"
+        states = []
+        for _ in range(3):
+            item = self.led.item("x", 5)
+            ending = finalize.Ending(self.ctx, {**self.run, "role": "sort"}, item,
+                                     self.ctx.policy("x"), {}, "cline", "READY", "", None, "READY")
+            ending.plan_check = (None, [], note)
+            with mock.patch.object(ending, "ping"):
+                finalize._sorted_ready(ending)
+            states.append(self.led.item("x", 5)["state"])
+        self.assertEqual(states, ["inbox", "inbox", "needs_you"])
+
     def test_intervening_delivered_yield_breaks_blocker_sequence(self):
         reason = "Awaiting source evidence"
         Path(self.log).write_text(f"STATUS: YIELDED {reason}\n")

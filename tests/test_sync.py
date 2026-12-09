@@ -36,6 +36,29 @@ class PlanBlockerTests(unittest.TestCase):
                      "Get the comments from issue 5."):
             self.assertEqual(len(sync.plan_blockers("## Plan\n- " + line + "\n")["policy"]), 1, line)
 
+    def test_self_references_are_not_dependencies(self):
+        for ref in ("#556", "groundwork#556", "owner/groundwork#556"):
+            body = f"## Plan\n- Start the report once {ref} is closed.\n## Done when\n- {ref} merged\n"
+            found = sync.plan_blockers(body, "groundwork", 556, [
+                {"name": "groundwork", "repo": "owner/groundwork", "enabled": True}])
+            self.assertEqual(found["dependencies"], [], ref)
+            self.assertEqual(sync.plan_blockers(body, "groundwork", 556)["dependencies"], [], ref)
+        body = "## Plan\n- Wait until #557 is closed.\n"
+        self.assertEqual(sync.plan_blockers(body, "groundwork", 556)["dependencies"], ["#557"])
+        self.assertEqual(sync.plan_blockers("## Plan\n- #556 closed\n")["dependencies"], ["#556"])
+
+    def test_prepare_plan_ignores_self_reference(self):
+        cfg = copy.deepcopy(config.DEFAULTS)
+        cfg["projects"]["x"] = {"repo": "x/y", "path": "."}
+        led = Ledger(":memory:")
+        self.addCleanup(led.close)
+        led.upsert_item("x", 5, issue_body="b")
+        ctx = scheduler.Ctx(cfg, led, dry_run=False)
+        ctx._gh["x/y"] = mock.Mock()
+        body = "## Plan\n- Quote #5 once it is closed; x#5 merged.\n"
+        _, _, note = sync.prepare_plan(ctx, "x", 5, body)
+        self.assertEqual(note, "")
+
     def test_prepare_plan_quotes_offending_line(self):
         ctx = mock.MagicMock()
         ctx.cfg = {"projects": {}}
