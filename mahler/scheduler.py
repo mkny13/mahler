@@ -19,9 +19,10 @@ import uuid
 
 from . import atlas, backup, capacity, config, digest, failures, handoff, janitor, notify, platform_audit, practices_audit, review_stall
 from .console import outbox
-from . import board_events
+from . import board_events, trello_poll
 from .gh import project_client, GHError
-from .ledger import iso
+from .ledger import iso, parse
+from datetime import timedelta
 from .finalize import ensure_needs_you_comments, recheck_blocked
 from .ship import ship
 from .sync import close_finished_parents, mirror_labels, sync
@@ -178,6 +179,17 @@ def run_pass(ctx, name, action, *, budget=300, reap=True, propagate=False):
             run_pass(ctx, 'watchdog', lambda: watchdog(ctx), reap=False)
 
 
+def trello_poll_fallback(ctx):
+    if ctx.dry_run or not ctx.cfg.get("trello"):
+        return
+    now = ctx.led.now()
+    due = ctx.led.get_kv("trello_poll_fallback_due")
+    if due and parse(due) > now:
+        return
+    ctx.led.set_kv("trello_poll_fallback_due", iso(now + timedelta(minutes=10)))
+    trello_poll.poll(ctx)
+
+
 def tick(ctx):
     if ctx.dry_run:
         ctx.tick_id = None
@@ -192,6 +204,7 @@ def tick(ctx):
     ctx._scorecard_rows = None
     projects = [p for p in config.enabled_projects(ctx.cfg) if _project_ok(ctx, p)]
     run_pass(ctx, "reconcile_priority_boost", lambda: reconcile_priority_boost(ctx))
+    run_pass(ctx, "trello_poll", lambda: trello_poll_fallback(ctx))
     run_pass(ctx, "board_events.route_pending", lambda: board_events.route_pending(ctx))
     run_pass(ctx, "outbox.drain", lambda: outbox.drain(ctx))
     # D23: compute burst lines before the watchdog examines running runs.
