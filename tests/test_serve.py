@@ -17,7 +17,7 @@ from http.server import ThreadingHTTPServer
 from unittest import mock
 
 from mahler import config, serve
-from mahler.ledger import Ledger
+from mahler.ledger import Ledger, RoutedLedger
 
 
 def make_cfg():
@@ -442,6 +442,39 @@ class TestSlowRequests(_Served):
 
 
 class TestConcurrentPageBuild(_Served):
+    def test_file_backed_gets_preserve_canonical_capacity_holds(self):
+        self.cfg["projects"]["mahler"]["remote_ledger"] = {"host": "canonical.test"}
+        remote_lease = {"project": "mahler", "number": 99, "capacity": True,
+                        "holder": "mini/run:99", "kind": "auto", "platform": "copilot",
+                        "run_id": 99}
+        remote = mock.Mock(return_value=types.SimpleNamespace(
+            returncode=0, stdout=json.dumps(
+                {"version": 1, "ok": True, "result": remote_lease})))
+        with tempfile.TemporaryDirectory() as tmp:
+            led = Ledger(os.path.join(tmp, "ledger.db"), thread_safe=True)
+            self.httpd.RequestHandlerClass.led = RoutedLedger(led, self.cfg, run=remote)
+            try:
+                led.upsert_item("mahler", 1, title="Queued", state="ready")
+                led.set_kv("schedule_holds", json.dumps({
+                    "at": led.now().isoformat(),
+                    "holds": [{"kind": "capacity", "project": "mahler",
+                               "max_parallel": 1, "holders": [{"number": 99}]}]}))
+                expected = "mahler is at its limit of 1 run(s). Held by mahler#99"
+                for path in ("/?view=now", "/fragment?view=now", "/api/state"):
+                    with self.subTest(path=path):
+                        remote.reset_mock()
+                        status, _, body = self.request(path)
+                        self.assertEqual(status, 200)
+                        self.assertIn(expected, body)
+                        remote.assert_called_once()
+                        request = json.loads(remote.call_args.kwargs["input"])
+                        self.assertEqual((request["operation"], request["project"],
+                                          request["number"]), ("lease", "mahler", 99))
+                self.assertIsNone(led.lease("mahler", 99))
+                self.assertFalse(led.con.execute("PRAGMA query_only").fetchone()[0])
+            finally:
+                led.close()
+
     def test_file_backed_requests_share_scorecard_across_run_changes(self):
         from mahler import scorecard
         with tempfile.TemporaryDirectory() as tmp:

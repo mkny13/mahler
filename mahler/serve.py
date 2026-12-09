@@ -31,7 +31,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import config, redact
 from .console import actions, page, state
-from .ledger import Ledger, _inflate
+from .ledger import Ledger, RoutedLedger, _inflate
 from . import version as _version
 
 CLIENT_LOG_WINDOW_SECONDS = 60
@@ -149,7 +149,9 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             led.con.row_factory = sqlite3.Row
             led.con.create_function("mahler_inflate", 1, _inflate, deterministic=True)
-            return cfg, state.build(cfg, led, stats_range, section=section,
+            read_led = (RoutedLedger(led, self.led.cfg, run=self.led._run)
+                        if isinstance(self.led, RoutedLedger) else led)
+            return cfg, state.build(cfg, read_led, stats_range, section=section,
                                     project_scope=project_scope, project_overlay=project_overlay)
         finally:
             led.close()
