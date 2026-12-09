@@ -442,7 +442,51 @@ account = "work"
         self.now = datetime(2026, 12, 1, tzinfo=timezone.utc)
         row = state._quota_row(self.cfg, self.led, {}, "work-claude-api",
                                ["work-claude-api"], {"work-claude-api"}, {})
-        self.assertIn("presumed grant", row["detail"])
+        self.assertIn("credits first", row["detail"])
+        self.assertIn("synthesized grant", row["detail"])
+        self.assertNotIn("hand-entered", row["detail"])
+
+    def test_row_shows_credits_first_and_hand_entered_source(self):
+        row = state._quota_row(self.cfg, self.led, {}, "work-claude-api",
+                               ["work-claude-api"], {"work-claude-api"}, {})
+        self.assertIn("credits first · hand-entered grant", row["detail"])
+        self.assertNotIn("synthesized", row["detail"])
+
+    def test_row_without_active_grant_assigns_no_source(self):
+        snap = {"grant_source": None}
+        from mahler import api_credits
+        self.assertEqual(api_credits.policy_text(snap), "credits first · no active grant")
+        self.assertEqual(api_credits.policy_text({}), "credits first · no active grant")
+
+    def test_capacity_renders_grant_provenance_and_escapes_detail(self):
+        from html import escape
+        from mahler import api_credits
+        for source in ("hand-entered", "synthesized", None):
+            with self.subTest(source=source):
+                self.now = (datetime(2026, 10, 10, 12, tzinfo=timezone.utc)
+                            if source == "hand-entered" else
+                            datetime(2026, 12, 1, tzinfo=timezone.utc))
+                snap = api_credits.snapshot(self.led, "work-claude-api",
+                                            self.cfg["platforms"]["work-claude-api"])
+                if source is None:
+                    snap.update(grant_source=None, grant_confirmed=False, grant_id=None,
+                                state="hard", blocking="no active grant <blocked>")
+                else:
+                    self.assertEqual(snap["grant_source"], source)
+                with mock.patch.object(api_credits, "snapshot", return_value=snap):
+                    built = state.build(self.cfg, self.led, section="capacity")
+                    row = next(q for q in built["quota"] if "work-claude-api" in q["members"])
+                    expected = ("credits first · no active grant" if source is None else
+                                f"credits first · {source} grant")
+                    self.assertIn(expected, row["detail"])
+                    html = page.app(built, view="capacity")
+                    self.assertIn(f'<span class="detail">{escape(row["detail"])}</span>', html)
+                    if source is None:
+                        self.assertIn("no active grant &lt;blocked&gt;", html)
+                        self.assertNotIn("no active grant <blocked>", html)
+                        self.assertNotIn("synthesized grant", row["detail"])
+                        self.assertNotIn("hand-entered grant", row["detail"])
+                        self.assertFalse(row["available"])
 
 
 class NetBacklogStateTests(unittest.TestCase):
