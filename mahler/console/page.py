@@ -253,7 +253,7 @@ def _banners(s):
 
 def _idle(s, phone):
     idle = s["idle"]
-    out = [f'<div class="idle"><span class="idle-h">{e(idle["headline"])}</span>']
+    out = [f'<div class="idle"><span class="idle-h">{e(s.get("running_headline") or idle["headline"])}</span>']
     for i, r in enumerate(idle["reasons"]):
         cd = f'<span class="cd mono">{e(r["countdown"])}</span>' if r.get("countdown") else ""
         btn = ""
@@ -532,7 +532,7 @@ def _desktop_overview(s):
                 cards.append(
                     f'<div class="needs" data-need="{e(n["id"])}">'
                     f'<div class="meta">{_a(n["url"], n["ref"])} · {e(n["meta"])}</div>'
-                    f'<div class="q">{e(n["question"])}</div>'
+                    f'<div class="q">{e(n.get("what") or n["question"])}</div>'
                     f'{_answer_buttons(n)}'
                     f'{_answer_input(n, phone=False)}'
                     f'</div>'
@@ -692,7 +692,7 @@ def _phone_overview(s):
                 cards.append(
                     f'<div class="needs" data-need="{e(n["id"])}">'
                     f'<div class="lbl t-bad">Needs you · 1</div>'
-                    f'<div class="q">{e(n["question"])}</div>'
+                    f'<div class="q">{e(n.get("what") or n["question"])}</div>'
                     f'{_answer_buttons(n)}'
                     f'{_answer_input(n, phone=True)}'
                     f'</div>'
@@ -1105,7 +1105,7 @@ def _d_needs(s):
     out = ['<section class="view view-needs">', _banners(s)]
     for n in s["needs"]:
         content = (_answered(n) if n["pending"] else
-                   f'<div class="body"><span class="q">{e(n["question"])}</span>'
+                   f'<div class="body"><span class="q">{e(n.get("what") or n["question"])}</span>'
                    f'{_need_meta(n)}{_need_details(n)}{_answer_input(n)}</div>{_answer_buttons(n)}')
         edge = "" if n["pending"] else _edge(n)
         out.append(f'<div class="need{edge}" data-need="{e(n["id"])}">{content}</div>')
@@ -1696,7 +1696,7 @@ def _d_side(s):
     if open_needs:
         first = max(open_needs, key=lambda n: n["waited_s"])
         out.append(f'<div class="needcard{_edge(first)}"><span class="lbl">Needs you · {s["needs_count"]}</span>'
-                   f'<span class="q">{e(first["question"])}</span>'
+                   f'<span class="q">{e(first.get("what") or first["question"])}</span>'
                    f'<span class="meta">{_a(first["url"], first["ref"])} · {e(first["meta"])}</span>'
                    f'{_answer_buttons(first)}'
                    f'<button class="link" data-go="needs">All {s["needs_count"]} →</button></div>')
@@ -1893,7 +1893,7 @@ def _project_phone_needs(s):
                    f'<div class="row"><span class="meta">{_a(n["url"], n["ref"])}</span>'
                    f'<span class="pchip{" p1" if n["p1"] else ""}">{e(n["p"])}</span>'
                    f'<span class="meta" style="font-size:10.5px">{e(n["meta"])}</span></div>'
-                   f'<div class="q">{e(n["question"])}</div>{_need_details(n)}'
+                   f'<div class="q">{e(n.get("what") or n["question"])}</div>{_need_details(n)}'
                    f'{_answer_buttons(n)}{_answer_input(n, phone=True)}</div>')
     if not s["needs"]:
         out.append('<div class="empty">Nothing waiting on you. Runs continue on their own.</div>')
@@ -2120,7 +2120,7 @@ def _p_triage(s):
                    f'<div class="row"><span class="meta">{_a(n["url"], n["ref"])}</span>'
                    f'<span class="pchip{" p1" if n["p1"] else ""}">{e(n["p"])}</span>'
                    f'<span class="meta" style="font-size:10.5px">{e(n["meta"])}</span></div>'
-                   f'<div class="q">{e(n["question"])}</div>'
+                   f'<div class="q">{e(n.get("what") or n["question"])}</div>'
                    f'{_need_details(n)}{_answer_buttons(n)}{_answer_input(n, phone=True)}</div>')
     if not s["needs"]:
         out.append('<div class="empty" style="font-size:13.5px;padding:4px 0">Nothing waiting on '
