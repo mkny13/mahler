@@ -13,7 +13,7 @@ class RoutingTests(unittest.TestCase):
         self.led = Ledger(':memory:')
         self.addCleanup(self.led.close)
         cfg = copy.deepcopy(config.DEFAULTS)
-        cfg['projects'] = {'x': {'repo': 'x/y', 'path': '/unused'}}
+        cfg['projects'] = {'x': {'repo': 'x/y', 'path': '/unused', 'enabled': True}}
         cfg['trello'] = {'lists': dict(zip(handoff.ORDER, ('l1', 'l2', 'l3', 'l4')))}
         self.ctx = scheduler.Ctx(cfg, self.led)
         self.ctx.gh = Mock(side_effect=AssertionError('no remote routing'))
@@ -63,6 +63,11 @@ class RoutingTests(unittest.TestCase):
         self.led.set_state('x', 1, 'shipped')
         self.event('self', kind='commentCard')
         self.led.con.execute("UPDATE board_events SET self_caused=1 WHERE action_id='self'")
+        self.route()
+        self.assertEqual(self.led.item('x', 1)['state'], 'shipped')
+        self.assertFalse(self.led.unrouted_board_events())
+        self.assertEqual(self.led.due_actions(), [])
+        self.assertEqual(self.ctx.lines, [])
         self.event('move', kind='updateCard', listBefore={'id': 'l4'}, listAfter={'id': 'l2'}, old={'idList': 'l4'})
         with patch.object(handoff, '_owner_moved_back', wraps=handoff._owner_moved_back) as move:
             self.route()
