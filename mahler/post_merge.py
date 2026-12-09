@@ -342,8 +342,8 @@ def _observe_mahler(ctx, row, policy):
     from . import config, launch_health
     project, sha = row["project"], row["merge_sha"]
 
-    def ci():
-        return ctx.gh(project).base_checks(sha)
+    def ci(candidate):
+        return ctx.gh(project).base_checks(candidate)
     obs = launch_health.observe_self_update(
         ctx.led, sha, project=project, timeout=5, ci=ci,
         env=config.run_env(ctx.cfg, config.gh_account_of(policy)))

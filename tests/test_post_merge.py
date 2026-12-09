@@ -1093,6 +1093,77 @@ class PostMergeTests(unittest.TestCase):
     def test_slow_healthy_update_stays_pending_then_passes_persisted_smoke(self):
         self.assertIsNone(self._journey(True))
 
+    def test_descendant_candidate_ci_is_pinned_in_live_and_smoke(self):
+        app, older, merge = self._setup_app_git()
+        subprocess.run(["git", "checkout", "-q", "--detach", merge], cwd=app, check=True)
+        subprocess.run(["git", "commit", "--allow-empty", "-qm", "descendant"],
+                       cwd=app, check=True)
+        candidate = subprocess.run(["git", "rev-parse", "HEAD"], cwd=app,
+                                   capture_output=True, text=True, check=True).stdout.strip()
+        self.cfg["projects"]["p"]["post_merge"].update(
+            deploy_strategy="watch", live_strategy="mahler", live_command="")
+        for phase in ("live", "smoke"):
+            for source in ("installed", "launcher_ref", "stale_ref", "proven_merge"):
+                for outcome in ("FAILURE", "IN_PROGRESS", "SUCCESS"):
+                    if source == "proven_merge" and outcome != "FAILURE":
+                        continue
+                    with self.subTest(phase=phase, source=source, outcome=outcome):
+                        head = (merge if source == "proven_merge" else
+                                older if source == "launcher_ref" else candidate)
+                        ref = candidate if source in ("launcher_ref", "proven_merge") else merge
+                        subprocess.run(["git", "checkout", "-q", "--detach", head],
+                                       cwd=app, check=True)
+                        ref_args = (["-d", "refs/remotes/origin/main"] if source == "installed"
+                                    else ["refs/remotes/origin/main", ref])
+                        subprocess.run(["git", "update-ref", *ref_args],
+                                       cwd=app, check=True)
+                        (Path(config.STATE) / "launch_ok").write_text(
+                            merge if source == "proven_merge" else older)
+                        self.led.con.execute("DELETE FROM post_merge_checks")
+                        self.register(sha=merge)
+                        self.tick()
+                        if phase == "smoke":
+                            self.led.update_post_merge_check(
+                                "p", 1, merge, expected_phase="live", phase="smoke",
+                                live_sha=merge, artifact_ref="mahler:" + merge)
+                        self.now = NOW + timedelta(seconds=7201)
+                        self.restart()
+                        def checks(sha):
+                            return [{"name": "t",
+                                     "status": ("IN_PROGRESS" if outcome == "IN_PROGRESS"
+                                                else "COMPLETED"),
+                                     "conclusion": outcome if sha == candidate else "SUCCESS"}]
+                        self.gh.base_checks.side_effect = checks
+                        self.gh.base_checks.reset_mock()
+                        with mock.patch.object(post_merge, "_remediate") as remediate:
+                            self.tick()
+                        row = self.row(merge)
+                        expected = ("FAIL", "self_update_ci_failed") if outcome == "FAILURE" else ("pending", "")
+                        self.assertEqual((row["status"], row["failure_code"]), expected)
+                        self.gh.base_checks.assert_called_once_with(candidate)
+                        if outcome == "FAILURE":
+                            self.assertIn(candidate[:7], row["summary"])
+                            remediate.assert_called_once()
+                        else:
+                            self.assertFalse(row["evidence_ref"])
+                            remediate.assert_not_called()
+
+    def test_unrelated_launcher_candidate_ci_cannot_fail_merge(self):
+        app, older, merge = self._setup_app_git()
+        subprocess.run(["git", "update-ref", "refs/remotes/origin/main", older],
+                       cwd=app, check=True)
+        (Path(config.STATE) / "launch_ok").write_text(older)
+        self.cfg["projects"]["p"]["post_merge"].update(
+            deploy_strategy="watch", live_strategy="mahler", live_command="")
+        self.register(sha=merge)
+        self.tick()
+        self.gh.base_checks.side_effect = lambda sha: [
+            {"name": "t", "status": "COMPLETED",
+             "conclusion": "SUCCESS" if sha == merge else "FAILURE"}]
+        self.tick()
+        self.assertEqual(self.row(merge)["status"], "pending")
+        self.gh.base_checks.assert_called_once_with(merge)
+
     def test_confirmed_blockers_fail_with_distinct_reasons_and_unrelated_evidence_waits(self):
         app, older, merge = self._setup_app_git()
         state = Path(config.STATE)

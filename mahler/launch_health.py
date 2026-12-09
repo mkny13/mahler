@@ -116,6 +116,24 @@ def _relevant(app, sha, candidate, timeout):
     return _full(candidate) and (candidate == sha or _ancestor(app, sha, candidate, timeout))
 
 
+def _ci_candidate(app, sha, timeout):
+    """Pin CI to a containing installed/fetched candidate, never a moving ref."""
+    if not app.is_dir():
+        return sha
+    candidate = sha
+    for ref in ("HEAD", "refs/remotes/origin/main"):
+        try:
+            result = subprocess.run(
+                ["git", "rev-parse", "--verify", ref + "^{commit}"], cwd=app,
+                capture_output=True, text=True, timeout=timeout)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        observed = result.stdout.strip() if result.returncode == 0 else ""
+        if _relevant(app, candidate, observed, timeout):
+            candidate = observed
+    return candidate
+
+
 def ci_state(checks):
     """Classify rollup-style checks: 'pending', 'failure', 'success' or 'unavailable'."""
     names = {}
@@ -169,8 +187,8 @@ def observe_self_update(led, sha, *, project=None, timeout=5, env=None, ci=None)
     Elapsed time never fails a check. Returns an Observation: 'proof' only when
     exact_live proves launch; 'blocker' only for confirmed current causes
     (rollback exclusion, relevant open breaker, launcher gate rejection, red CI
-    for the requested commit); otherwise 'pending'/'unavailable'. `ci` is an
-    optional callable returning rollup-style checks for `sha`.
+    for a verified containing candidate); otherwise 'pending'/'unavailable'.
+    `ci` optionally accepts a pinned full candidate SHA and returns its checks.
     """
     if not _full(sha):
         return Observation("unavailable", "observation_unavailable", "merge SHA malformed")
@@ -202,22 +220,25 @@ def observe_self_update(led, sha, *, project=None, timeout=5, env=None, ci=None)
             return Observation("blocker", "self_update_gate_rejected",
                                f"launcher gate rejected candidate {rejected[:7]} (tests_failed)")
         artifact = exact_live(sha, timeout=timeout, env=env)
-        if isinstance(artifact, str) and artifact:
-            return Observation("proof", "launch_proven", "launch proven", artifact)
         awaiting = artifact is AWAITING_SELF_UPDATE
+        state = None
         if ci is not None:
+            candidate = _ci_candidate(app, sha, timeout)
+            short = candidate[:7]
             try:
-                state = ci_state(ci())
+                state = ci_state(ci(candidate))
             except Exception as exc:
                 return Observation("unavailable", "observation_unavailable",
                                    f"CI observation unavailable: {type(exc).__name__}")
             if state == "failure":
                 return Observation("blocker", "self_update_ci_failed", f"CI failed for {short}")
-            if state == "pending":
-                return Observation("pending", "ci_pending", f"awaiting CI for {short}")
             if state == "unavailable":
                 return Observation("unavailable", "observation_unavailable",
                                    "CI observation unavailable: malformed")
+        if isinstance(artifact, str) and artifact:
+            return Observation("proof", "launch_proven", "launch proven", artifact)
+        if state == "pending":
+            return Observation("pending", "ci_pending", f"awaiting CI for {short}")
         return Observation("pending", "awaiting_launch_proof" if awaiting else "awaiting_update",
                            "awaiting daemon self-update" if awaiting else "daemon not yet updated")
     except Exception as exc:

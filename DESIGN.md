@@ -981,11 +981,13 @@ are best-effort and never gate finalization or prompt construction.
   `self_update_launch_breaker` for the global or this project's breaker,
   `self_update_gate_rejected` from the launcher's `tests_failed` /
   `tests_failed_restore_failed` decision for a candidate containing the merge,
-  `self_update_ci_failed` for completed red CI on the merge SHA); anything else
-  is pending with a diagnostic summary (awaiting CI, awaiting daemon
+  `self_update_ci_failed` for completed red CI on the merge SHA or a verified
+  containing installed/fetched launcher candidate, queried by pinned full SHA);
+  anything else is pending with a diagnostic summary (awaiting CI, awaiting daemon
   self-update, or observation unavailable when evidence is missing, malformed
-  or a provider errors). Blockers take precedence over stale proof except CI,
-  which is consulted only while no proof exists; CI success or an installed
+  or a provider errors). Candidate selection never regresses from an installed
+  descendant to an older fetched ref or attributes unrelated refs to the check.
+  Blockers take precedence over stale proof; CI success or an installed
   checkout never substitutes for launch proof. The stored deadline is kept for
   schema compatibility but is not a self-host failure trigger; the one-time
   deferral and the 2×CANARY_INTERVAL smoke ceiling are gone, existing pending
