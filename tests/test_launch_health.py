@@ -776,6 +776,7 @@ class LaunchRecoveryTests(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, '-c',
              'from mahler import config; print(config.STATE)'],
-            cwd=config.REPO_ROOT, env={**os.environ, 'MAHLER_HOME': self.tmp.name},
+            cwd=Path(__file__).resolve().parent.parent,
+            env={**os.environ, 'MAHLER_HOME': self.tmp.name},
             capture_output=True, text=True, check=True)
         self.assertEqual(result.stdout.strip(), self.tmp.name)
