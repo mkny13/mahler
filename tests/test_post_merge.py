@@ -1088,10 +1088,10 @@ class PostMergeTests(unittest.TestCase):
         self.assertIn("Smoke: PASS", Path(row["evidence_ref"]).read_text())
 
     def test_slow_healthy_update_stays_pending_then_passes_live(self):
-        self._journey(False)
+        self.assertIsNone(self._journey(False))
 
     def test_slow_healthy_update_stays_pending_then_passes_persisted_smoke(self):
-        self._journey(True)
+        self.assertIsNone(self._journey(True))
 
     def test_confirmed_blockers_fail_with_distinct_reasons_and_unrelated_evidence_waits(self):
         app, older, merge = self._setup_app_git()
