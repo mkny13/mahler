@@ -212,13 +212,30 @@ class CodexRefreshTests(unittest.TestCase):
 
     def test_personal_does_not_inherit_work_home(self):
         del self.cfg["accounts"]["personal"]
-        with mock.patch.dict(os.environ, {"CODEX_HOME": self.work, "OPENAI_API_KEY": "secret"}), \
-                mock.patch.object(usage.os.path, "isfile", return_value=True), \
+        home = Path(self.tmp.name) / ".codex"
+        home.mkdir()
+        (home / "auth.json").write_text("{}")
+        with mock.patch.dict(os.environ, {"HOME": self.tmp.name, "CODEX_HOME": self.work,
+                                         "OPENAI_API_KEY": "secret"}), \
+                mock.patch.object(usage.notify, "send"), \
                 mock.patch.object(platforms, "probe_codex", return_value=[]) as probe:
             usage.refresh_codex(self.cfg, self.led, "codex")
         env = probe.call_args.kwargs["env"]
-        self.assertEqual(env["CODEX_HOME"], os.path.expanduser("~/.codex"))
+        self.assertEqual(env["CODEX_HOME"], str(Path(self.tmp.name) / ".codex"))
         self.assertNotIn("OPENAI_API_KEY", env)
+
+    def test_signed_out_personal_does_not_use_work_login(self):
+        del self.cfg["accounts"]["personal"]
+        with mock.patch.dict(os.environ, {"HOME": self.tmp.name, "CODEX_HOME": self.work}), \
+                mock.patch.object(usage.notify, "send") as send, \
+                mock.patch.object(platforms, "probe_codex") as probe:
+            usage.refresh_codex(self.cfg, self.led, "codex")
+        probe.assert_not_called()
+        send.assert_called_once()
+        self.assertIn("codex login", send.call_args.args[2])
+        self.assertEqual(router.usage_state(self.led, "codex", self.cfg["platforms"]["codex"]),
+                         ("blocked", "signed out: sign in again"))
+        self.assertFalse(self.led.get_kv("auth:signed_out:codex-work"))
 
     def test_notify_when_codex_exhausted_and_cleared_on_recovery(self):
         with mock.patch("mahler.notify.send") as notify_send:
