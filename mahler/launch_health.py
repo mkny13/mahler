@@ -300,6 +300,10 @@ def _head():
 def _record_launch_ok(ctx):
     """Persist launch evidence without turning a successful launch into a failure."""
     try:
+        # Only the daemon's own checkout may vouch for a launch; a task
+        # worktree running the tests must never become "launch-proven".
+        if Path(config.REPO_ROOT).resolve() != (Path(config.STATE) / "app").resolve():
+            return
         sha = _head()
         path = Path(config.STATE) / "launch_ok"
         try:

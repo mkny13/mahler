@@ -690,6 +690,9 @@ class LaunchRecoveryTests(unittest.TestCase):
         state = patch.object(config, 'STATE', self.tmp.name)
         state.start()
         self.addCleanup(state.stop)
+        root = patch.object(config, 'REPO_ROOT', str(self.home / 'app'))
+        root.start()
+        self.addCleanup(root.stop)
         self.led = Ledger(':memory:')
         self.addCleanup(self.led.close)
         self.ctx = scheduler.Ctx(mk_cfg({}), self.led)
@@ -713,6 +716,14 @@ class LaunchRecoveryTests(unittest.TestCase):
             replace.assert_called_once()
         self.assertEqual(marker.read_text(), 'b' * 40 + '\n')
         self.assertEqual(list(self.home.iterdir()), [marker])
+
+    def test_task_checkout_never_records_launch_ok(self):
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        with patch.object(config, 'REPO_ROOT', other.name):
+            launch_health.succeeded(self.ctx, 'a', 1)
+        self.assertEqual(list(self.home.iterdir()), [])
+        self.assertEqual(json.loads(self.led.get_kv('launch_successes'))['global'], 1)
 
     def test_failed_write_preserves_marker_and_successful_launch_recovery(self):
         marker = self.home / 'launch_ok'
@@ -765,6 +776,7 @@ class LaunchRecoveryTests(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, '-c',
              'from mahler import config; print(config.STATE)'],
-            cwd=config.REPO_ROOT, env={**os.environ, 'MAHLER_HOME': self.tmp.name},
+            cwd=Path(__file__).resolve().parent.parent,
+            env={**os.environ, 'MAHLER_HOME': self.tmp.name},
             capture_output=True, text=True, check=True)
         self.assertEqual(result.stdout.strip(), self.tmp.name)

@@ -71,6 +71,26 @@ def run_runner(runner, suite_dir, *args, dev_mode=False, extra_env=None):
     )
 
 
+class LiveStateIsolationTests(unittest.TestCase):
+    MODULES = ("tests.test_ship", "tests.test_finalize", "tests.test_escalation",
+               "tests.test_tick_capacity", "tests.test_exploration")
+
+    def test_suite_run_leaves_starting_mahler_home_untouched(self):
+        # mahler#2029: unisolated modules wrote launch_ok/runs/worktrees into
+        # $MAHLER_HOME, so a task branch SHA became the daemon's launch-proven commit.
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "mahler-home"
+            home.mkdir()
+            env = {**os.environ, "MAHLER_HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"}
+            env.pop("MAHLER_RUNS_DIR", None)
+            result = subprocess.run(
+                [sys.executable, "-m", "unittest", *self.MODULES],
+                cwd=ROOT, capture_output=True, text=True, env=env, timeout=500,
+            )
+            self.assertEqual(0, result.returncode, result.stderr[-2000:])
+            self.assertEqual([], sorted(p.name for p in home.iterdir()))
+
+
 class FixtureSuiteTestCase(unittest.TestCase):
     def setUp(self):
         temporary_directory = tempfile.TemporaryDirectory()
