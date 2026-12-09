@@ -271,20 +271,18 @@ class LeaseTests(unittest.TestCase):
                 row = self.led.create_post_merge_check("p", number, "a" * 40, policy)
                 self.assertEqual(row["deadline_at"], iso(self.clock() + timedelta(seconds=expected)))
 
-    def test_self_update_deferral_is_fenced_and_once_only(self):
+    def test_self_update_blocker_failure_is_never_reopened(self):
+        from mahler.ledger import SELF_UPDATE_BLOCKER_CODES
         sha = "a" * 40
-        self.led.create_post_merge_check("p", 1, sha, self.post_merge_policy())
-        self.assertFalse(self.led.defer_post_merge_self_update("p", 1, sha))
-        self.led.update_post_merge_check("p", 1, sha, expected_phase="deploy", phase="live")
-        self.assertFalse(self.led.defer_post_merge_self_update("p", 1, sha))
-        self.clock.advance(seconds=1801)
-        self.assertTrue(self.led.defer_post_merge_self_update("p", 1, sha))
-        deferred = self.led.post_merge_check("p", 1, sha)
-        self.assertEqual(deferred["deadline_at"], iso(self.clock() + timedelta(seconds=1800)))
-        self.assertEqual(deferred["summary"], "awaiting daemon self-update")
-        self.clock.advance(seconds=1801)
-        self.assertFalse(self.led.defer_post_merge_self_update("p", 1, sha))
-        self.assertEqual(self.led.post_merge_check("p", 1, sha)["deadline_at"], deferred["deadline_at"])
+        for number, code in enumerate(SELF_UPDATE_BLOCKER_CODES + ("timeout",), 1):
+            self.led.create_post_merge_check("p", number, sha, self.post_merge_policy())
+            self.led.update_post_merge_check("p", number, sha, expected_phase="deploy", phase="live")
+            self.led.update_post_merge_check(
+                "p", number, sha, expected_phase="live", phase="live",
+                status="FAIL", failure_code=code)
+            self.assertEqual(
+                self.led.reopen_post_merge_live("p", number, sha, allow_smoke_timeout=True),
+                code == "timeout", code)
 
     def test_post_merge_disabled_and_exact_identity(self):
         sha = "a" * 40
