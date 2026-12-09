@@ -163,29 +163,29 @@ def queue_maintenance(ctx, projects):
         
         items = led.items(p["name"])
         
-        # D20: at most one pass in flight per project. If any pass:* item
-        # or manually-created audit with a matching pass title is still open,
-        # skip all passes for now (issue #204).
+        # Count each open maintenance item once, including manual audits
+        # with matching titles (issue #204).
         #
-        # Note on scope matching (issue #204): we match explicit pass:* labels
+        # Note on scope matching (issue #204): we match maintenance pass labels
         # and exact/normalized configured pass titles. Free-form manual audit
         # titles with different wording (e.g. #57 vs #81) are intentionally not
         # heuristically guessed here to avoid false positives against unrelated
         # type:goal / feature items; manual audits should use the canonical pass
         # title or carry a pass:<name> label.
         pass_titles = {text[0].strip().lower() for text in definitions.values()}
-        has_open_pass = False
+        pass_labels = {f"pass:{name}" for name in definitions}
+        in_flight = 0
         for it in items:
             if it["state"] == "done":
                 continue
             labels = json.loads(it["labels"] or "[]")
             title = (it["title"] or "").strip().lower()
-            if any(l.startswith("pass:") for l in labels) or title in pass_titles:
-                has_open_pass = True
-                break
-        if has_open_pass:
+            if pass_labels.intersection(labels) or title in pass_titles:
+                in_flight += 1
+        if in_flight >= pol["max_in_flight"]:
             continue
         
+        due = []
         for pass_name in passes:
             label = f"pass:{pass_name}"
             pass_title = definitions[pass_name][0].strip().lower()
@@ -195,8 +195,6 @@ def queue_maintenance(ctx, projects):
                 title = (it["title"] or "").strip().lower()
                 if label not in labels and title != pass_title:
                     continue
-                # D20: only one pass in flight per project — an open pass item
-                # was already caught above, so here we only handle done items.
                 if it["state"] != "done":
                     skip = True
                     break
@@ -214,14 +212,21 @@ def queue_maintenance(ctx, projects):
             if skip:
                 continue
             
+            last_filed_at = parse(
+                led.maintenance_checkpoint(p["name"], pass_name)["last_filed_at"])
             model_change_due = False
             if pass_name == "guidance" and models_changed_at is not None:
-                last_filed_at = parse(
-                    led.maintenance_checkpoint(p["name"], pass_name)["last_filed_at"])
                 model_change_due = last_filed_at is None or last_filed_at < models_changed_at
             if not model_change_due and not led.maintenance_due(p["name"], pass_name, policy=pol):
                 continue
-            
+
+            due.append((last_filed_at, pass_name, model_change_due))
+
+        # Stable sorting preserves the configured pass order for equal timestamps.
+        due.sort(key=lambda entry: (entry[0] is not None,
+                                    entry[0] or datetime.min.replace(tzinfo=timezone.utc)))
+        for _, pass_name, model_change_due in due:
+            label = f"pass:{pass_name}"
             title, body = definitions[pass_name]
             if model_change_due:
                 body += ("\n\nTriggered by a platform default model update: review and prune "
