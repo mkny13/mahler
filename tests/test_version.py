@@ -4,6 +4,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from mahler.version import format_version, version_info
 
@@ -90,6 +91,24 @@ class VersionInfoTests(unittest.TestCase):
         sh(clone2, "git", "push", "-q", "origin", "main")
         info = version_info(self.repo, self.home)
         self.assertEqual(info["behind"], 1)
+
+    def test_no_fetch_uses_local_remote_tracking_ref(self):
+        clone2 = os.path.join(self.tmp.name, "clone2")
+        sh(self.tmp.name, "git", "clone", "-q", self.remote, clone2)
+        for k, v in (("user.email", "t@t"), ("user.name", "t")):
+            sh(clone2, "git", "config", k, v)
+        write(os.path.join(clone2, "g.txt"), "ahead\n")
+        sh(clone2, "git", "add", ".")
+        sh(clone2, "git", "commit", "-qm", "ahead")
+        sh(clone2, "git", "push", "-q", "origin", "main")
+
+        with patch.dict(os.environ, {"MAHLER_VERSION_NO_FETCH": "1"}):
+            self.assertEqual(version_info(self.repo, self.home)["behind"], 0)
+        with patch.dict(os.environ):
+            os.environ.pop("MAHLER_VERSION_NO_FETCH", None)
+            self.assertEqual(version_info(self.repo, self.home)["behind"], 1)
+        with patch.dict(os.environ, {"MAHLER_VERSION_NO_FETCH": "1"}):
+            self.assertEqual(version_info(self.repo, self.home)["behind"], 1)
 
     def test_not_a_git_repo(self):
         plain = os.path.join(self.tmp.name, "plain")

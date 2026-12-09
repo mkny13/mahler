@@ -2,6 +2,8 @@
 
 import json
 import os
+import shlex
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -64,6 +66,7 @@ class LaunchHealthTests(unittest.TestCase):
             self.assertEqual(run.call_args.kwargs["timeout"], 2)
             self.assertNotIn("PYTHONPATH", run.call_args.kwargs["env"])
             self.assertEqual(run.call_args.kwargs["env"]["MAHLER_HOME"], str(home))
+            self.assertEqual(run.call_args.kwargs["env"]["MAHLER_VERSION_NO_FETCH"], "1")
             run.side_effect = subprocess.TimeoutExpired("version", 2)
             self.assertIsNone(launch_health.exact_live(sha))
             def changed(*args, **kwargs):
@@ -85,6 +88,32 @@ class LaunchHealthTests(unittest.TestCase):
         (home / "launch_ok").write_text(sha)
 
         self.assertEqual(launch_health.exact_live(sha), "mahler:" + sha)
+
+    def test_exact_live_does_not_fetch_from_origin(self):
+        home = Path(self.tmp.name)
+        app = home / "app"
+        app.symlink_to(config.REPO_ROOT, target_is_directory=True)
+        sha = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=app, capture_output=True, text=True,
+            check=True,
+        ).stdout.strip()
+        (home / "launch_ok").write_text(sha)
+        fake_bin = home / "fake-bin"
+        fake_bin.mkdir()
+        fetch_called = home / "fetch-called"
+        git = fake_bin / "git"
+        git.write_text(
+            "#!/bin/sh\n"
+            f'if [ "$1" = fetch ]; then : > {shlex.quote(str(fetch_called))}; exit 1; fi\n'
+            f'exec {shlex.quote(shutil.which("git"))} "$@"\n'
+        )
+        git.chmod(0o755)
+        env = dict(os.environ)
+        env.pop("MAHLER_VERSION_NO_FETCH", None)
+        env["PATH"] = str(fake_bin) + os.pathsep + env["PATH"]
+
+        self.assertEqual(launch_health.exact_live(sha, timeout=5, env=env), "mahler:" + sha)
+        self.assertFalse(fetch_called.exists(), "health probe invoked git fetch")
 
     def test_exact_live_accepts_installed_head_that_contains_the_merge(self):
         merge, live = "a" * 40, "c" * 40
