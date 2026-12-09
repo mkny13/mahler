@@ -369,6 +369,23 @@ class TestSlowRequests(_Served):
         self.assertIsNotNone(row)
         return json.loads(row["detail"])
 
+    def test_slow_get_builds_are_recorded(self):
+        build = serve.state.build
+        def slow_build(*args, **kwargs):
+            time.sleep(0.03)
+            return build(*args, **kwargs)
+        with mock.patch.object(serve.state, "build", side_effect=slow_build):
+            for path, section in (("/?view=now", "now"), ("/fragment?view=needs", "needs"),
+                                  ("/api/state", None)):
+                with self.subTest(path=path):
+                    self.assertEqual(self.request(path)[0], 200)
+                    detail = self.slow_event()
+                    self.assertEqual(detail["path"], path.split("?")[0])
+                    self.assertEqual(detail["section"], section)
+                    self.assertGreaterEqual(detail["build_ms"], 10)
+                    self.assertGreaterEqual(detail["render_ms"], 0)
+                    self.assertGreaterEqual(detail["wait_ms"], 0)
+
     def test_lock_wait_over_threshold_records_event(self):
         held = threading.Event()
         lock = self.httpd.RequestHandlerClass.lock
@@ -422,6 +439,35 @@ class TestSlowRequests(_Served):
         self.assertTrue(self.led.paused())
         self.assertTrue(any(call.args[0] == "console_slow_request"
                             for call in write.call_args_list))
+
+
+class TestConcurrentPageBuild(_Served):
+    def test_file_backed_build_does_not_block_post(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            led = Ledger(os.path.join(tmp, "ledger.db"), thread_safe=True)
+            self.addCleanup(led.close)
+            self.httpd.RequestHandlerClass.led = led
+            entered, release = threading.Event(), threading.Event()
+            build = serve.state.build
+            def slow_build(*args, **kwargs):
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError("test did not release build")
+                return build(*args, **kwargs)
+            result = queue.Queue()
+            with mock.patch.object(serve.state, "build", side_effect=slow_build):
+                worker = threading.Thread(target=lambda: result.put(self.request("/fragment?view=now")))
+                worker.start()
+                try:
+                    self.assertTrue(entered.wait(5))
+                    start = time.monotonic()
+                    self.assertEqual(self.post("pause")[0], 200)
+                    self.assertLess(time.monotonic() - start, 1)
+                finally:
+                    release.set()
+                    worker.join(5)
+                self.assertEqual(result.get(timeout=5)[0], 200)
+            led.close()
 
 
 class TestWrites(_Served):
