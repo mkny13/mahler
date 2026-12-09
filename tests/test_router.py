@@ -578,3 +578,38 @@ class CreditsFirstRoutingTests(unittest.TestCase):
         self.assertFalse(config.DEFAULTS['platforms']['claude-api']['enabled'])
         for role in ('build', 'fix'):
             self.assertEqual(self.pick(role, size='l'), self.CREDITS)
+
+
+class PickReasonCreditsFirstTests(unittest.TestCase):
+    """mahler#1929: credit-platform explanations name the policy and grant source."""
+
+    def setUp(self):
+        self.cfg = copy.deepcopy(config.DEFAULTS)
+        self.cfg['platforms']['claude-api'].update(enabled=True)
+
+    def test_credits_first_with_each_source_without_measurements(self):
+        for source, text in (('synthesized', 'synthesized grant'),
+                             ('hand-entered', 'hand-entered grant')):
+            r = router.pick_reason(self.cfg, [], 'build', 'm', 'claude-api',
+                                   snapshot={'grant_source': source})
+            self.assertIn('unproven (no matching measurements)', r)
+            self.assertIn('credits first', r)
+            self.assertIn(text, r)
+
+    def test_no_active_grant_assigns_no_source(self):
+        r = router.pick_reason(self.cfg, [], 'build', 'm', 'claude-api')
+        self.assertIn('credits first · no active grant', r)
+        self.assertNotIn('synthesized', r)
+        self.assertNotIn('hand-entered', r)
+
+    def test_measured_credit_reason_keeps_cost_and_adds_source(self):
+        row = {'cost_per_success': 0.04, 'effort': None, 'successes': 3, 'n': 3, 'status': 'ok'}
+        with mock.patch.object(router, 'measured_rows', return_value={'claude-api': row}):
+            r = router.pick_reason(self.cfg, [], 'build', 'm', 'claude-api',
+                                   snapshot={'grant_source': 'hand-entered'})
+        self.assertIn('$0.04 per success', r)
+        self.assertIn('credits first · hand-entered grant', r)
+
+    def test_non_credit_platform_unchanged(self):
+        self.assertEqual(router.pick_reason(self.cfg, [], 'build', 'm', 'claude'),
+                         'claude: unproven (no matching measurements)')

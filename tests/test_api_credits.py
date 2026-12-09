@@ -1222,6 +1222,15 @@ class DocsContractTests(unittest.TestCase):
         with open(os.path.join(self.ROOT, *parts), encoding="utf-8") as f:
             return " ".join(f.read().split())
 
+    def test_d41_supersedes_fixed_allowance_and_confirmed_only_policy(self):
+        design = self.read("DESIGN.md")
+        d41 = design.split("### D41 ", 1)[1].split("### D43 ", 1)[0]
+        self.assertIn("Superseded 2026-12-04", d41)
+        self.assertIn("confirmed grants only", d41)
+        self.assertIn("fixed $20", d41)
+        self.assertIn("synthesized", d41)
+        self.assertIn("hand-entered", d41)
+
     def test_no_hard_workspace_ceiling_claim(self):
         setup = self.read("docs", "team-api-credits.md")
         design = self.read("DESIGN.md")
@@ -1372,7 +1381,7 @@ class AutomaticGrantLineTests(AutoBase):
         self.assertEqual((s["cycle_start"], s["cycle_end"]),
                          ("2026-12-15T00:00:00+00:00", "2027-01-15T00:00:00+00:00"))
         self.assertEqual(s["remaining_usd"], 290.0)
-        self.assertIn("presumed", api_credits.describe(s, self.led.now()))
+        self.assertIn("synthesized", api_credits.describe(s, self.led.now()))
 
     def test_fresh_stale_and_missing_org_readings(self):
         self.build()

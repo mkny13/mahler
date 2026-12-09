@@ -650,6 +650,21 @@ def _countdown(delta):
     return f"{days}d {hours}h" if days else f"{hours}h {mins}m" if hours else f"{mins}m"
 
 
+GRANT_SOURCE_TEXT = {"synthesized": "synthesized", "hand-entered": "hand-entered"}
+
+
+def grant_source_text(snap):
+    """Human-readable provenance from the snapshot's authoritative
+    `grant_source`; None when there is no active grant (never inferred)."""
+    return GRANT_SOURCE_TEXT.get((snap or {}).get("grant_source"))
+
+
+def policy_text(snap):
+    """'credits first · <source> grant', or 'credits first · no active grant'."""
+    src = grant_source_text(snap)
+    return f"credits first · {src} grant" if src else "credits first · no active grant"
+
+
 def describe(snap, now):
     """One line for status, the router's reasons and the console."""
     if not snap.get("configured"):
@@ -665,7 +680,8 @@ def describe(snap, now):
             parts.append(f"org ${snap['org_spend_usd']:.2f} of ${snap['pool_usd']:.0f}")
         if snap["burst_window"]:
             parts.append("org reading stale or unknown — no burst")
-    kind = "grant" if snap["grant_confirmed"] else "presumed grant"
+    src = grant_source_text(snap)
+    kind = f"credits first · {src} grant" if src else "credits first · no active grant"
     parts.append(f"{kind} ends {end:%m-%d %H:%M} UTC (in {_countdown(end - now)})")
     if snap.get("unresolved_other_grants"):
         parts.append(f"{snap['unresolved_other_grants']} reservation(s) from a past grant "

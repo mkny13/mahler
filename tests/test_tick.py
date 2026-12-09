@@ -173,6 +173,8 @@ class TestTickHandoffIsolation(unittest.TestCase):
         self.addCleanup(led.close)
         led.upsert_item("x", 1, state="ready", title="T1")
         ctx = scheduler.Ctx(cfg, led)
+        led.insert_board_event({'id': 'retry', 'date': '2026-12-08T12:00:00Z',
+                                'type': 'commentCard', 'data': {'text': 'answer'}})
         ran = []
         with ExitStack() as stack:
             stack.enter_context(patch.object(redact, "_REGISTERED", set()))
@@ -191,7 +193,11 @@ class TestTickHandoffIsolation(unittest.TestCase):
             stack.enter_context(patch('mahler.scheduler.ship', side_effect=lambda *a: ran.append('ship')))
             stack.enter_context(patch('mahler.scheduler.digest.maybe_send', side_effect=lambda *a: ran.append('digest')))
             stack.enter_context(patch('mahler.trello.Client', side_effect=trello.TrelloError("secret-tok-val failed")))
+            stack.enter_context(patch('mahler.board_events.route_board_event',
+                                      side_effect=RuntimeError('route failed')))
             scheduler.tick(ctx)
         self.assertEqual(ran, ['sync', 'ship', 'digest'])
         self.assertTrue(any('Trello unavailable' in line for line in ctx.lines))
         self.assertFalse(any('secret-tok-val' in line for line in ctx.lines))
+        self.assertEqual([r['action_id'] for r in led.unrouted_board_events()], ['retry'])
+        self.assertTrue(any('board event retry routing failed' in line for line in ctx.lines))

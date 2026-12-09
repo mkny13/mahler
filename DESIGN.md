@@ -475,7 +475,7 @@ With explicit leases, "nobody's picked this up in an hour" stops being a judgeme
 | **Kilo** (`@kilocode/cli`, kilo.ai account, model `kilo/kilo-auto/free`) | `kilo run <prompt> --dir <worktree> --auto --format json -m kilo/kilo-auto/free` | None: usage is per-account credits with no cheap probe, so it's **unmetered** like Cline | Builder, size `s` only, last among the free tiers — `kilo-auto` draws from a grab-bag of smaller/niche `:free` models of unverified quality. Needs `kilo auth login` (a one-time browser flow only the account owner can do), **and** `"small_model": "kilo/kilo-auto/free"` set in `~/.config/kilo/kilo.jsonc` — Kilo's background tasks (session titling, context-window summarization) read `small_model`, not the `-m` flag, so without it they fall through to a paid default model and fail on a $0 balance. The default (non-`:free`) model 402s immediately ("Add credits to continue") — no "quota" in the text, so `QUOTA_WORDS` covers "credit" and `usage_limit_exceeded` too. Verified end-to-end 2026-09-13 (mahler#29) |
 | **Kiro** (`kiro-cli`, Kiro CLI, model `auto`) | `kiro-cli chat <prompt> --output-format stream-json --no-interactive --trust-tools read,write,glob,grep` (cwd = worktree) | Metered through a zero-cost `/usage` probe: `kiro-cli chat /usage --output-format stream-json` parses Kiro's credit-line text ("Credits (X of Y covered in plan), Z.Z%", "resets on YYYY-MM-DD"). KIRO FREE = 50 credits/month, single `monthly` window. No deny-list flag — the `--trust-tools` allow-list omits `shell`, so DENY_STEMS are unreachable (mahler#77). Auth-failure prints a plaintext `error:` line to stderr; model-rejection surfaces as a `runError` event whose message contains "is not available". Verified 2026-10-01 (mahler#622) | **Opt-in only** — disabled by default (`enabled: false`), absent from default routes. Size `s` only, tier 2, monthly window with 80/95% soft/hard lines. A project must explicitly enable it to spend Kiro credits. |
 | **Mistral Vibe** (`vibe`, `mistral-vibe` 2.25.8, model `codestral-latest`) | `vibe --prompt <p> --workdir <wt> --output streaming --trust --auto-approve --max-price 0 --max-turns N`; resume with `--resume <sessionId>`. Model has no flag: a per-run `VIBE_HOME/config.toml` pins it, and `MISTRAL_API_KEY` comes from the env or `~/.vibe/.env` | Unmetered: chat responses carry only per-minute `x-ratelimit-*` headers, so 429 triggers a 60-minute backoff (as Kilo/Cline). On the free plan only `codestral-latest` (125 req/min) and open models work; the default `mistral-medium-3.5` 429s with a 0 req/min limit. Streaming NDJSON carries `sessionId`. No bash deny-list under `--auto-approve`: accepted guardrail gap (mahler#77). Verified 2026-10-01 (mahler#623) | **Opt-in only** — disabled by default, absent from default routes. Builder, size `s` only. Never enable pay-as-you-go on the Mistral workspace. |
-| **Team API credits** (`claude-api` / `work-claude-api`; `api_credits.Gateway`, a standard-library proxy that reserves each request's worst-case cost before forwarding with the real key) | Harness is the Agent SDK runner (`kind = "agent-sdk"`, `sdk_runner/`, hand-installed); live end-to-end trial passed 2026-10-11 (D41). Cline was ruled out 2026-10-10 | Dollars, not percentages: the ledger's reservation exposure, Mahler's priced runs and the Admin Cost API's org/workspace spend, against the current *confirmed grant* (never a forecast cycle). A stale org reading means allowance only; no confirmed grant means nothing spends | **Work account only, opt-in**: enabled on the mini, but in no routing list, so only an item pinned to `work-claude-api` can use it. $20 per confirmed grant, then the org pool's rest in the last 48h before it expires (D41) |
+| **Team API credits** (`claude-api` / `work-claude-api`; `api_credits.Gateway`, a standard-library proxy that reserves each request's worst-case cost before forwarding with the real key) | Harness is the Agent SDK runner (`kind = "agent-sdk"`, `sdk_runner/`, hand-installed); live end-to-end trial passed 2026-10-11 (D41). Cline was ruled out 2026-10-10 | Dollars, not percentages: the ledger's reservation exposure, Mahler's priced runs and the Admin Cost API's org/workspace spend, against the current grant (hand-entered, else synthesized; superseded 2026-12-04, see D41). A stale org reading means allowance only | **Work account only, opt-in**: eligible credits route before Claude subscriptions even when absent from the route list; pins and account and spending gates still apply. The grant-derived allowance replaces the fixed $20 (2026-12-04); fresh org spend and the safety margin limit available headroom (D41) |
 | OpenCode | — | — | Later backend (Phase 8) |
 
 **MiMo Code investigation: free MiMo Auto retired (mahler#721, 2026-10-07).**
@@ -2722,7 +2722,9 @@ in the risks list): agents may now drive the GUI, but only through the gate.
   until the gate opens instead of using up attempts (D50).
 - Scheduling a weekly smoke inside the window (using `--scheduled`) stays in couch-tour#358.
 
-### D41 — Team-plan API credits: a $20 allowance, then the pool's rest before it expires (mahler#903)
+### D41 — Team-plan API credits: credits first with grant-derived allowance (mahler#903)
+
+**Superseded 2026-12-04 (mahler#1925–#1929): credits-first routing, synthesized monthly grants, no fixed $20 allowance.** Eligible Team API credits now route ahead of Claude subscriptions (#1927). With no hand-entered grant covering now, the gateway spends against a *synthesized* monthly grant on the anchor cycle (pool = the larger of `presumed_monthly_usd` and the latest already-started hand-entered amount); a hand-entered grant covering now still wins and keeps its stable ID and exact boundaries. Each snapshot records `grant_source` (`synthesized` or `hand-entered`); `grant_confirmed` stays true only for hand-entered grants (#1928). The allowance is derived from the grant unless `allowance_usd` is set explicitly, capped at the grant amount, so the fixed $20 allowance is retired. `mahler status`, the console Capacity row and `pick_reason` show "credits first" and the grant source, or "no active grant" without a source, and the console run detail shows each run's recorded `cost_usd` (known zero shown as $0.00, unrecorded as unknown) (#1929). This supersedes the older "confirmed grants only" and fixed $20 allowance rules. The credits-only funding answer, the per-request reservation ceiling, key and account restrictions, and the work-account scope are unchanged.
 
 **Amended 2026-12 (mahler#1927): credits first.** The credits-first rule replaces the build-only burst promotion in the router. Eligible Team API credits (`api_credits` platforms on the pool's account, within the project's allowed accounts, pool state `ok`) now go immediately before the first Claude subscription (`kind == "claude"`, any account) for every role (build, fix, review, sort, plan) after measured ranking, D23 promotion and escalation filtering, whenever the pool is `ok`, not only near expiry. This is an authorized exception to route-list opt-in: an unpinned route containing a permitted Claude slot gains missing credits candidates just before it (also across a project's merged accounts). Routes with no Claude slot, pins, and omitted priority roles gain nothing; non-Claude candidates ahead of the first Claude stay ahead. Allowance, grant, credential, tier, hold and size gates remain authoritative; `claude-api` `max_size` is now `l`. Pool enablement and spending limits are unchanged.
 
@@ -2743,23 +2745,17 @@ balance, and the absence of any payment method or purchased balance ($0.00 purch
 method, Console 2026-10-11). The workspace limit is kept as a belt-and-braces setting. The burst
 runs on the org-level Cost API reading and does not need the limit raised.
 
-The work Team plan comes with a pooled Claude API credit balance granted each billing cycle
-($260 today; it follows seat count). Mahler may spend `allowance_usd` ($20) of it per grant at
-will. The credits expire at the end of each grant and don't roll over, so in the last
-`burst_lead_hours` (48) before a grant expires Mahler may spend whatever the whole
-organization has left. This is D23 and D35 again: quota about to expire unused turns into
-work.
+The work Team plan comes with a pooled Claude API credit balance granted each billing cycle.
+Historically, the observed pool was $260 and the allowance was $20. The credits expire at the
+end of each grant and don't roll over.
 
-- **Spending requires a confirmed grant — never a forecast (step 3).** `[[api_credits.grants]]`
-  is a list of grants Mike has actually seen in Console: `granted_at`, a conservative
-  `expires_at` cutoff, and that grant's own `pool_usd`. `current_grant(pool, now)`
-  (`api_credits.py`) returns the one entry whose window contains `now`, or `None`. With no
-  confirmed grant, the state is `hard` — "no confirmed grant covers now" — even for the plain
-  $20 allowance. `cycle_anchor_day`/`cycle_anchor_time` still exist, but only to forecast
-  where the *next* grant is expected, for display; they never open the line. The first grant
-  (`granted_at = "2026-10-09"`, `expires_at = "2026-10-15T00:00:00Z"`) is modeled exactly this
-  way: a conservative UTC-day cutoff, not an inferred exact instant or a minted recurrence.
-  Each grant gets a stable id (its own `granted_at`), and every reservation and settlement
+- **Current grant (step 3).** `[[api_credits.grants]]` records hand-entered grants with
+  `granted_at`, a conservative `expires_at` cutoff, and `pool_usd`. An entry covering now
+  takes precedence; otherwise `current_grant(pool, now)` synthesizes a monthly grant using
+  `cycle_anchor_day` and `cycle_anchor_time`, as described in the superseding decision above.
+  The first observed grant (`granted_at = "2026-10-09"`,
+  `expires_at = "2026-10-15T00:00:00Z"`) used a conservative UTC-day cutoff.
+  Each grant gets a stable id, and every reservation and settlement
   below is keyed by that id — a new grant never erases an old one's unresolved charges, and a
   late settlement after a grant's boundary still resolves against the grant it was reserved
   under, not whichever grant happens to be current when it finally arrives.
@@ -2836,7 +2832,7 @@ work.
     table gives $1.343, so the table is right. Per run, the gateway's settled amounts sit
     about 2% under real token cost and the Agent SDK's own `total_cost_usd` about 15% over;
     the allowance counts the larger, and the $10 safety margin covers the rest (mahler#968).
-    The live allowance is now the full $20. `work-claude-api` is still in no routing list.
+    At the time, the live allowance was $20 and `work-claude-api` was in no routing list.
   - **Live trial 2 (2026-10-10, mahler#918, $0.10 ceiling): passed, $0.0035 spent.**
     `sdk_runner/bootstrap/trial-918.py` ran one no-tools Sonnet call through a real
     `Gateway` with the workspace key. The gateway's own ledger shows two requests (Claude
@@ -2869,7 +2865,7 @@ work.
   "remaining" figure always agree. Outside the burst, the remaining headroom is `allowance −
   Mahler's spend`. When a fresh org reading exists it is capped at `pool − org spend − margin`,
   so teammates' spend can close the allowance too. Inside the burst window, with a fresh org
-  reading, headroom is `pool − org spend − safety_margin_usd`. A new run starts only if
+  reading, the same allowance and pool headroom limits apply. A new run starts only if
   headroom minus `run_reserve_usd` for each live run still covers another reserve (soft). At
   zero, running work yields (hard, via the watchdog).
 - **The org reading** comes from `GET /v1/organizations/cost_report` with the admin key
@@ -2881,9 +2877,9 @@ work.
   Only aggregate amounts are kept, nothing per person. This is a narrow, deliberate exception
   to D25's "no colleagues' usage is queried": the pool is shared, so a burst needs the org
   total.
-- **Fail closed (D8).** No confirmed grant, a stale or unknown org reading (never enables the
-  burst: the line stays at the allowance), or a key the daemon can't read (makes the platform
-  unavailable) — all hard. A locked login keychain (`security`: "User interaction is not
+- **Fail closed (D8).** A key the daemon can't read makes the platform unavailable; a stale
+  or unknown org reading never enables the burst and the line stays at the allowance.
+  A locked login keychain (`security`: "User interaction is not
   allowed", -25308; this is what an ssh session on the mini sees) gets its own ping saying so,
   and is rechecked once every 15 minutes, never with a prompt. "Your credit balance is too
   low" marks the pool exhausted until the grant resets. An authentication failure (expired or
@@ -2912,8 +2908,7 @@ work.
   the console show both expiries within 30 days, alongside spend so far, the line in force,
   org spend and its age, and the grant's end. `mahler status --json` carries the same snapshot
   under `api_credits`.
-- In a burst, the pool's platforms move to the front of their account's build route, as
-  D23's Claude platforms do.
+- Credits-first routing replaces the old build-only burst promotion, as described above.
 
 
 ### D43 — Operator-started discussions: issue-only workers (mahler#921, #922)

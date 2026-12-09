@@ -342,7 +342,7 @@ def cmd_status(a, cfg, led):
                f"unknown{' — ' + snap['org_error'] if snap.get('org_error') else ''}")
         print(f"\nAPI credits ({group}, D41) — {snap['state']}"
               f"{': ' + snap['blocking'] if snap.get('blocking') else ''}")
-        grant = "confirmed" if snap["grant_confirmed"] else "forecast, unconfirmed"
+        grant = api_credits.policy_text(snap) + (", confirmed" if snap["grant_confirmed"] else "")
         print(f"  grant      {snap['cycle_start'][:16]} → {snap['cycle_end'][:16]} UTC ({grant})"
               f"{' · burst window' if snap['burst_window'] else ''}")
         unpriced = (f" ({snap['unpriced_runs']} unpriced runs counted at the reserve)"
