@@ -82,6 +82,170 @@ def exact_live(sha, *, timeout=5, env=None):
     return None
 
 
+BLOCKER_CODES = ("self_update_bad_sha", "self_update_launch_breaker",
+                 "self_update_ci_failed", "self_update_gate_rejected")
+_GATE_REJECTIONS = (("rejected", "tests_failed"), ("blocked", "tests_failed_restore_failed"))
+_LOG_TAIL_BYTES = 65536
+_FAILED = {"FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"}
+_OK = {"SUCCESS", "SKIPPED", "NEUTRAL"}
+
+
+class Observation:
+    """kind: proof | pending | blocker | unavailable; codes are fixed tokens."""
+
+    def __init__(self, kind, code, summary, artifact=""):
+        self.kind, self.code, self.summary, self.artifact = kind, code, summary, artifact
+
+    def __repr__(self):
+        return f"Observation({self.kind}, {self.code})"
+
+
+def _full(value):
+    return bool(re.fullmatch(r"[0-9a-f]{40}", value or ""))
+
+
+def _ancestor(app, sha, other, timeout):
+    try:
+        return subprocess.run(["git", "merge-base", "--is-ancestor", sha, other], cwd=app,
+                              capture_output=True, timeout=timeout).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _relevant(app, sha, candidate, timeout):
+    return _full(candidate) and (candidate == sha or _ancestor(app, sha, candidate, timeout))
+
+
+def _ci_candidate(app, sha, timeout):
+    """Pin CI to a containing installed/fetched candidate, never a moving ref."""
+    if not app.is_dir():
+        return sha
+    candidate = sha
+    for ref in ("HEAD", "refs/remotes/origin/main"):
+        try:
+            result = subprocess.run(
+                ["git", "rev-parse", "--verify", ref + "^{commit}"], cwd=app,
+                capture_output=True, text=True, timeout=timeout)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        observed = result.stdout.strip() if result.returncode == 0 else ""
+        if _relevant(app, candidate, observed, timeout):
+            candidate = observed
+    return candidate
+
+
+def ci_state(checks):
+    """Classify rollup-style checks: 'pending', 'failure', 'success' or 'unavailable'."""
+    names = {}
+    for c in checks or []:
+        if not isinstance(c, dict):
+            return "unavailable"
+        name = c.get("name") or c.get("context") or ""
+        if "context" in c and "name" not in c:
+            state = str(c.get("state") or "").upper()
+            outcome = ("PENDING" if state in ("PENDING", "EXPECTED", "") else
+                       "SUCCESS" if state == "SUCCESS" else "ERROR")
+        elif str(c.get("status") or "").upper() != "COMPLETED":
+            outcome = "PENDING"
+        else:
+            outcome = str(c.get("conclusion") or "").upper()
+            outcome = outcome if outcome in _OK or outcome in _FAILED else "PENDING"
+        names.setdefault(name, []).append(outcome)
+    if not names:
+        return "pending"  # checks not yet registered for the commit
+    if any("PENDING" in o for o in names.values()):
+        return "pending"
+    # A same-named success supersedes an earlier failed attempt.
+    if any(not any(x in _OK for x in o) for o in names.values()):
+        return "failure"
+    return "success"
+
+
+def _gate_rejection(home, app, sha, timeout):
+    """Candidate of the newest launcher decision about sha, if it is a gate rejection."""
+    try:
+        with open(home / "logs" / "update.log", "rb") as fh:
+            fh.seek(0, 2)
+            size = fh.tell()
+            fh.seek(max(0, size - _LOG_TAIL_BYTES))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        fields = dict(f.split("=", 1) for f in line.split()[1:] if "=" in f)
+        if not {"candidate", "outcome", "reason"} <= fields.keys():
+            continue
+        if _relevant(app, sha, fields["candidate"], timeout):
+            return ((fields["outcome"], fields["reason"]) in _GATE_REJECTIONS
+                    and fields["candidate"])
+    return None
+
+
+def observe_self_update(led, sha, *, project=None, timeout=5, env=None, ci=None):
+    """One decision rule for self-host live/smoke observation (DESIGN D11).
+
+    Elapsed time never fails a check. Returns an Observation: 'proof' only when
+    exact_live proves launch; 'blocker' only for confirmed current causes
+    (rollback exclusion, relevant open breaker, launcher gate rejection, red CI
+    for a verified containing candidate); otherwise 'pending'/'unavailable'.
+    `ci` optionally accepts a pinned full candidate SHA and returns its checks.
+    """
+    if not _full(sha):
+        return Observation("unavailable", "observation_unavailable", "merge SHA malformed")
+    home = Path(config.STATE)
+    app = home / "app"
+    short = sha[:7]
+    try:
+        try:
+            bad = (home / "bad_sha").read_text().strip()
+        except OSError:
+            bad = ""
+        if bad == sha:
+            return Observation("blocker", "self_update_bad_sha",
+                               f"rollback excluded {short}: self-update skips it")
+        for scope in [None] + ([project] if project else []):
+            try:
+                state = _read(led, _key(scope), None)
+            except ValueError:
+                state = None
+            # Persisted records survive expiry to schedule recovery canaries;
+            # only the retry hold used by allowed() is a current blocker.
+            if state and led.now() < parse(state["retry_at"]):
+                sig = redact(str(state.get("signature", "")) if isinstance(state, dict) else "")[:120]
+                return Observation(
+                    "blocker", "self_update_launch_breaker",
+                    f"launch breaker open ({'global' if scope is None else 'project'}): {sig}")
+        rejected = _gate_rejection(home, app, sha, timeout)
+        if rejected:
+            return Observation("blocker", "self_update_gate_rejected",
+                               f"launcher gate rejected candidate {rejected[:7]} (tests_failed)")
+        artifact = exact_live(sha, timeout=timeout, env=env)
+        awaiting = artifact is AWAITING_SELF_UPDATE
+        state = None
+        if ci is not None:
+            candidate = _ci_candidate(app, sha, timeout)
+            short = candidate[:7]
+            try:
+                state = ci_state(ci(candidate))
+            except Exception as exc:
+                return Observation("unavailable", "observation_unavailable",
+                                   f"CI observation unavailable: {type(exc).__name__}")
+            if state == "failure":
+                return Observation("blocker", "self_update_ci_failed", f"CI failed for {short}")
+            if state == "unavailable":
+                return Observation("unavailable", "observation_unavailable",
+                                   "CI observation unavailable: malformed")
+        if isinstance(artifact, str) and artifact:
+            return Observation("proof", "launch_proven", "launch proven", artifact)
+        if state == "pending":
+            return Observation("pending", "ci_pending", f"awaiting CI for {short}")
+        return Observation("pending", "awaiting_launch_proof" if awaiting else "awaiting_update",
+                           "awaiting daemon self-update" if awaiting else "daemon not yet updated")
+    except Exception as exc:
+        return Observation("unavailable", "observation_unavailable",
+                           f"observation unavailable: {type(exc).__name__}")
+
+
 def self_update_blocker(led, sha, *, timeout=5):
     """Short, secret-free reason the daemon has not yet proven launch at `sha`.
 
@@ -136,6 +300,10 @@ def _head():
 def _record_launch_ok(ctx):
     """Persist launch evidence without turning a successful launch into a failure."""
     try:
+        # Only the daemon's own checkout may vouch for a launch; a task
+        # worktree running the tests must never become "launch-proven".
+        if Path(config.REPO_ROOT).resolve() != (Path(config.STATE) / "app").resolve():
+            return
         sha = _head()
         path = Path(config.STATE) / "launch_ok"
         try:

@@ -34,6 +34,9 @@ from .redact import redact
 
 # Covers the 60 s launcher cadence plus waiting for green CI before self-update.
 MAHLER_POST_MERGE_TIMEOUT_FLOOR = 3600
+# Confirmed self-update blockers are never reopened as late-proof recovery.
+SELF_UPDATE_BLOCKER_CODES = ("self_update_bad_sha", "self_update_launch_breaker",
+                             "self_update_ci_failed", "self_update_gate_rejected")
 
 
 # Keep duration evidence aligned with outcome_not_started(): launch failures and
@@ -869,6 +872,7 @@ class Ledger:
         with self._tx():
             row = self.post_merge_check(project, number, merge_sha)
             if (not row or row["status"] != "FAIL"
+                    or row["failure_code"] in SELF_UPDATE_BLOCKER_CODES
                     or not (row["phase"] == "live" or (allow_smoke_timeout
                         and row["phase"] == "smoke"
                         and row["failure_code"] in ("timeout", "awaiting_self_update")))
@@ -886,26 +890,6 @@ class Ledger:
             self.event("post_merge_live_reopened", project, number,
                        {"merge_sha": merge_sha, "previous": dict(row),
                         "deadline_at": iso(now + budget)})
-            return True
-
-    def defer_post_merge_self_update(self, project, number, merge_sha):
-        """Grant one additional observation window to a proven older daemon."""
-        key = f"post-merge-self-update-deferred:{project}:{number}:{merge_sha}"
-        with self._tx():
-            row = self.post_merge_check(project, number, merge_sha)
-            now = self.now()
-            if (not row or row["status"] != "pending" or row["phase"] != "live"
-                    or now < parse(row["deadline_at"]) or self.get_kv(key)):
-                return False
-            budget = parse(row["deadline_at"]) - parse(row["created_at"])
-            deadline = iso(now + budget)
-            self.con.execute(
-                "UPDATE post_merge_checks SET deadline_at=?,updated_at=?,summary=? "
-                "WHERE project=? AND number=? AND merge_sha=?",
-                (deadline, iso(now), "awaiting daemon self-update", project, number, merge_sha))
-            self.set_kv(key, iso(now))
-            self.event("post_merge_self_update_deferred", project, number,
-                       {"merge_sha": merge_sha, "deadline_at": deadline})
             return True
 
     def update_post_merge_check(self, project, number, merge_sha, *, expected_phase,

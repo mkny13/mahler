@@ -31,3 +31,30 @@ def install_runner_guard():
 
 if "unittest" in sys.modules:
     install_runner_guard()
+
+
+def isolate_state():
+    """Point MAHLER_HOME and config state paths at a throwaway directory so no
+    test can touch the live ~/.mahler (mahler#2029)."""
+    import atexit
+    import os
+    import shutil
+    import tempfile
+    from mahler import config
+    home = tempfile.mkdtemp(prefix="mahler-tests-home-")
+    atexit.register(shutil.rmtree, home, ignore_errors=True)
+    os.environ["MAHLER_HOME"] = home
+    os.environ.pop("MAHLER_RUNS_DIR", None)
+    config.STATE = home
+    config.CONFIG_PATH = os.path.join(home, "config.toml")
+    config.DB_PATH = os.path.join(home, "mahler.db")
+    config.DEFAULT_RUNS_DIR = os.path.join(home, "runs")
+    config.RUNS_DIR = config.DEFAULT_RUNS_DIR
+    config.WORKTREES = os.path.join(home, "worktrees")
+    config.ATTACHMENTS_DIR = os.path.join(home, "attachments")
+    config.LOCK_PATH = os.path.join(home, "tick.lock")
+    return home
+
+
+if "unittest" in sys.modules:
+    isolate_state()
