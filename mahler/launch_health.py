@@ -38,6 +38,7 @@ def exact_live(sha, *, timeout=5, env=None):
         child_env = dict(os.environ if env is None else env)
         child_env.pop("PYTHONPATH", None)
         child_env["MAHLER_HOME"] = str(home)
+        child_env["MAHLER_VERSION_NO_FETCH"] = "1"
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=app,
                               env=child_env, capture_output=True, text=True, timeout=timeout)
         if head.returncode:

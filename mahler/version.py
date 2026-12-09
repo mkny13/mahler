@@ -41,11 +41,12 @@ def _known_good(home_dir):
 
 
 def _behind_count(app_dir):
-    """Fetch quietly, then count commits HEAD is behind origin/main.
+    """Optionally fetch, then count commits HEAD is behind origin/main.
 
     Returns an int, or None if anything fails (offline, no remote, etc.).
     """
-    _git(["fetch", "--quiet"], app_dir, timeout=15)
+    if not os.environ.get("MAHLER_VERSION_NO_FETCH"):
+        _git(["fetch", "--quiet"], app_dir, timeout=15)
     ok, out = _git(
         ["rev-list", "--count", "HEAD..origin/main"], app_dir,
     )
