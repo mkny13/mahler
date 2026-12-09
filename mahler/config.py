@@ -68,6 +68,7 @@ DEFAULT_MAINTENANCE = {
     "cadence_days": 30,
     "merged_threshold": 20,
     "cooldown_days": 14,
+    "max_in_flight": 1,
     "passes": list(MAINTENANCE_PASSES),
 }
 
@@ -1764,6 +1765,11 @@ def maintenance_policy(cfg, name):
     custom = pol.get("custom", {})
     valid = {}
     logger = logging.getLogger(__name__)
+    limit = pol.get("max_in_flight")
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        logger.warning("project %r: invalid maintenance.max_in_flight %r; using 1",
+                       name, limit)
+        pol["max_in_flight"] = 1
     if not isinstance(custom, dict):
         logger.warning("project %r: skipping maintenance.custom: expected a table", name)
         custom = {}

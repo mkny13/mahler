@@ -1725,6 +1725,15 @@ project's scope label; a project has **at most one pass in flight** (a new one i
 no `pass:*` item of that project is open); and a goal closes once all its sub-issues are done
 (D21), which is what lets a pass recur.
 
+**Amendment (mahler#2038):** The D20 maintenance queue counts only open items bearing
+labels for built-in maintenance passes (`MAINTENANCE_TEXT`) or validated project custom
+passes, plus items matching their normalized titles. Other labels, including `pass:verify`,
+do not block maintenance. Due passes are tried most-overdue first: never-filed passes,
+then oldest filing checkpoint, with configured order breaking ties. Projects may set
+`maintenance.max_in_flight` to a positive integer; the default is 1. At most one new
+pass is filed per project per tick, even when the limit is higher. The separate platform
+and practices audit queues retain their own in-flight rules.
+
 **Platform tier/capability assumptions get the same treatment, on their own track**
 (mahler#206). Time estimates already self-calibrate (`ledger.calibrate_estimates()`, mahler#59),
 but `config.py`'s per-platform `tier`/`max_size`/`min_size` are point-in-time judgment calls, and
