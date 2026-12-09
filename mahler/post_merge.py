@@ -26,6 +26,7 @@ import subprocess
 import sys
 import threading
 import uuid
+from datetime import timedelta
 
 MAX_OUTPUT = 65536
 
@@ -86,6 +87,64 @@ def _remediate(ctx, row, policy):
     ctx.led.set_kv(rem_key, "done")
 
 
+RECOVERY_WINDOW_SECONDS = 2 * 3600
+
+
+def _recoverable(policy, row):
+    return (policy.get("post_merge", {}).get("live_strategy") == "mahler"
+            and (row["phase"] == "live"
+                 or (row["phase"] == "smoke"
+                     and row["failure_code"] in ("timeout", "awaiting_self_update"))))
+
+
+def _hold_remediation(ctx, row, policy):
+    """Mahler self-host failures may self-heal; file only once the window is spent."""
+    if not _recoverable(policy, row):
+        return False
+    key = f"post-merge-live-reopened:{row['project']}:{row['number']}:{row['merge_sha']}"
+    if ctx.led.get_kv(key):
+        return False
+    from .ledger import parse
+    finished = row["finished_at"] if "finished_at" in row.keys() else None
+    if not finished:
+        return True
+    return ctx.led.now() < parse(finished) + timedelta(seconds=RECOVERY_WINDOW_SECONDS)
+
+
+def _close_resolved_bug(ctx, row):
+    """A FAIL that later reached PASS must not leave its filed bug for builders."""
+    project, number, sha = row["project"], row["number"], row["merge_sha"]
+    bug_key = f"post-merge-bug:{project}:{number}:{sha}"
+    done_key = f"post-merge-bug-closed:{project}:{number}:{sha}"
+    saved = ctx.led.get_kv(bug_key)
+    if not saved or ctx.led.get_kv(done_key):
+        return
+    try:
+        bug = int(saved)
+    except (ValueError, TypeError):
+        return
+    active = ctx.led.q1(
+        "SELECT 1 FROM post_merge_checks c JOIN kv k ON "
+        "k.key = 'post-merge-bug:' || c.project || ':' || c.number || ':' || c.merge_sha "
+        "WHERE c.project=? AND k.value=? AND c.status IN ('FAIL','pending') LIMIT 1",
+        (project, saved))
+    if active:
+        return
+    gh = ctx.gh(project)
+    if gh.issue_state(bug) == "OPEN":
+        evidence = row["evidence_ref"] or "n/a"
+        gh.close_issue(bug, comment=(
+            "<!-- mahler:agent -->\n"
+            f"Closing: the post-merge check for {project}#{number} (merge `{sha}`) later "
+            f"reached PASS, so this failure self-healed.\n"
+            f"Evidence: {row['summary'] or 'PASS'} (evidence: {evidence})"))
+    ctx.led.release(project, bug, to_state=None, why="post-merge check later passed")
+    item = ctx.led.item(project, bug)
+    if item and item["state"] not in ("done", "shipped"):
+        ctx.led.set_state(project, bug, "done", why="post-merge check later passed")
+    ctx.led.set_kv(done_key, "done")
+
+
 def _fail(ctx, row, code, policy=None):
     _change(ctx, row, status="FAIL", failure_code=code,
             summary=f"Post-merge {row['phase']}: {code}"
@@ -95,6 +154,9 @@ def _fail(ctx, row, code, policy=None):
     if policy:
         try:
             updated = ctx.led.post_merge_check(row["project"], row["number"], row["merge_sha"])
+            if _hold_remediation(ctx, updated or {**row, "status": "FAIL", "failure_code": code,
+                                                  "finished_at": None}, policy):
+                return
             _remediate(ctx, updated or {**row, "status": "FAIL", "failure_code": code}, policy)
         except Exception:
             ctx.say(f"{row['project']}#{row['number']}: post-merge failure remediation unavailable")
@@ -611,8 +673,7 @@ def _reprobe(ctx, name):
 def _recover_live(ctx, row, policy):
     """A late exact self-host proof permits one new live/smoke observation window."""
     if (policy["post_merge"]["live_strategy"] != "mahler"
-            or not (row["phase"] == "live"
-                    or (row["phase"] == "smoke" and row["failure_code"] == "timeout"))):
+            or not _recoverable(policy, row)):
         return False
     key = f"post-merge-live-reopened:{row['project']}:{row['number']}:{row['merge_sha']}"
     if ctx.led.get_kv(key):
@@ -661,8 +722,10 @@ def advance(ctx, projects):
                 try:
                     if row["status"] == "PASS":
                         _deliver(ctx, row)
+                        _close_resolved_bug(ctx, row)
                     elif row["status"] == "FAIL":
-                        if not _recover_live(ctx, row, policy):
+                        if (not _recover_live(ctx, row, policy)
+                                and not _hold_remediation(ctx, row, policy)):
                             _remediate(ctx, row, policy)
                     else:
                         _advance(ctx, row, policy)

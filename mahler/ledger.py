@@ -859,7 +859,8 @@ class Ledger:
     def reopen_post_merge_live(self, project, number, merge_sha, *, allow_smoke_timeout=False):
         """Reopen a failed live observation once, after the caller verifies live proof.
 
-        Self-host callers may also opt in to recovering a smoke timeout.
+        Self-host callers may also opt in to recovering a smoke timeout or
+        awaiting_self_update failure.
 
         Preserve the original timeout budget and audit the terminal record. The
         marker and row transition commit together, including across restarts.
@@ -869,7 +870,8 @@ class Ledger:
             row = self.post_merge_check(project, number, merge_sha)
             if (not row or row["status"] != "FAIL"
                     or not (row["phase"] == "live" or (allow_smoke_timeout
-                        and row["phase"] == "smoke" and row["failure_code"] == "timeout"))
+                        and row["phase"] == "smoke"
+                        and row["failure_code"] in ("timeout", "awaiting_self_update")))
                     or self.get_kv(key)):
                 return False
             now = self.now()
