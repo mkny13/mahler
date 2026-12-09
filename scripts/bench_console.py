@@ -23,7 +23,7 @@ VIEWS = ("now", "needs", "backlog", "capacity", "projects", "releases",
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--ledger", type=Path, help="existing ledger or ledger copy (opened read-only)")
+    source.add_argument("--ledger", type=Path, help="ledger copy (opened read-only)")
     source.add_argument("--synthetic", action="store_true", help="use a synthetic ledger with active runs")
     parser.add_argument("--config", type=Path, help="config TOML corresponding to the ledger")
     args = parser.parse_args()
@@ -31,6 +31,8 @@ def main():
         parser.error("config file does not exist")
     if args.ledger and not args.ledger.is_file():
         parser.error("ledger file does not exist")
+    if args.ledger and args.ledger.resolve() == Path(config.DB_PATH).resolve():
+        parser.error("use a ledger copy, not the live Mahler database")
 
     with tempfile.TemporaryDirectory(prefix="mahler-console-bench-") as tmp:
         db = Path(tmp) / "ledger.db"
