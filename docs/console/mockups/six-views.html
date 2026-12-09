@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mahler console: six-view mockup</title>
+<style>
+  :root {
+    --bg:#ffffff; --surf:#f4f5f6; --ink:#0d1013; --mut:#4a5158; --line:#d6dadd;
+    --acc:#1256c4; --accq:#e8f0fd; --warn:#8f4a06; --warnq:#fcf0e6; --bad:#a8180f; --badq:#fdeceb; --good:#10602c;
+    --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) { :root {
+    --bg:#0f1113; --surf:#181b1e; --ink:#f2f4f6; --mut:#a7aeb5; --line:#2b3135;
+    --acc:#7cb0ff; --accq:#16243a; --warn:#e59a5c; --warnq:#2b1d14; --bad:#f4918a; --badq:#2e1a18; --good:#62d68f; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--ink); background:var(--bg); }
+  .mock-note { background:var(--accq); color:var(--ink); padding:8px 16px; font-size:12px; border-bottom:1px solid var(--line); }
+  .shell { display:grid; grid-template-columns:200px 1fr; min-height:calc(100vh - 34px); }
+  nav { background:var(--surf); border-right:1px solid var(--line); padding:14px 10px; display:flex; flex-direction:column; gap:2px; }
+  .brand { font-weight:600; font-size:16px; padding:2px 10px 12px; display:flex; align-items:baseline; gap:8px; }
+  .brand small { font:10px var(--mono); color:var(--acc); }
+  nav button { all:unset; cursor:pointer; padding:8px 10px; border-radius:4px; display:flex; justify-content:space-between; align-items:center; min-height:22px; }
+  nav button:hover { background:var(--bg); }
+  nav button.on { background:var(--bg); font-weight:600; box-shadow:inset 3px 0 0 var(--ink); }
+  nav .n { font:11px var(--mono); }
+  nav .n.bad { color:var(--bad); } nav .n.acc { color:var(--acc); } nav .n.mut { color:var(--mut); }
+  nav hr { border:0; border-top:1px solid var(--line); margin:8px 4px; width:auto; }
+  main { padding:18px 22px 60px; max-width:980px; }
+  h1 { font-size:17px; margin:0 0 4px; }
+  .lede { color:var(--mut); margin:0 0 16px; font-size:13.5px; }
+  .headline { font-size:15px; margin:0 0 16px; padding:12px 14px; border:1px solid var(--line); border-radius:4px; }
+  .headline b { font-weight:600; }
+  .label { font:10.5px var(--mono); letter-spacing:.1em; text-transform:uppercase; color:var(--mut); margin:20px 0 8px; }
+  .row { display:grid; gap:12px; align-items:center; padding:11px 0 11px 12px; border-bottom:1px solid var(--line); border-left:3px solid transparent; }
+  .row.edge-warn { border-left-color:var(--warn); } .row.edge-bad { border-left-color:var(--bad); }
+  .ref { font:11px var(--mono); color:var(--mut); }
+  .meta { font:11px var(--mono); color:var(--mut); margin-top:2px; }
+  .title { font-size:13.5px; }
+  .btn { font:inherit; font-size:12.5px; padding:6px 12px; min-height:32px; border:1px solid var(--line); background:var(--bg); color:var(--ink); border-radius:4px; cursor:pointer; white-space:nowrap; }
+  .btn:hover { border-color:var(--mut); }
+  .btn.pri { background:var(--acc); border-color:var(--acc); color:var(--bg); font-weight:600; }
+  .btn.small { padding:3px 8px; min-height:28px; font-size:12px; }
+  .link { all:unset; cursor:pointer; color:var(--acc); font-size:12px; }
+  .link:hover { text-decoration:underline; }
+  .bar { height:4px; background:var(--line); border-radius:2px; overflow:hidden; margin-top:6px; }
+  .bar i { display:block; height:100%; background:var(--acc); }
+  .bar i.warn { background:var(--warn); }
+  .tone-acc { color:var(--acc); } .tone-warn { color:var(--warn); } .tone-bad { color:var(--bad); } .tone-good { color:var(--good); } .tone-mut { color:var(--mut); }
+  /* Running */
+  .run { grid-template-columns: 1fr 190px 70px; }
+  /* Needs you */
+  .card { border:1px solid var(--line); border-left:3px solid var(--warn); border-radius:4px; padding:13px 14px; margin-bottom:12px; }
+  .card.done { opacity:.55; border-left-color:var(--good); }
+  .card .q { font-size:14.5px; margin:0 0 4px; }
+  .card .why { color:var(--mut); margin:0 0 10px; font-size:13px; }
+  .card .acts { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .kind { font:10px var(--mono); letter-spacing:.08em; text-transform:uppercase; padding:2px 7px; border-radius:20px; background:var(--warnq); color:var(--warn); margin-right:6px; }
+  .kind.info { background:var(--accq); color:var(--acc); }
+  details.more { margin-top:10px; }
+  details.more summary { cursor:pointer; color:var(--mut); font-size:12px; }
+  details.more pre { white-space:pre-wrap; font:11.5px/1.5 var(--mono); background:var(--surf); padding:8px 10px; border-radius:4px; color:var(--mut); }
+  /* Capacity */
+  .acct { grid-template-columns: 170px 110px 1fr; }
+  .pill { font:11px var(--mono); padding:2px 8px; border-radius:20px; display:inline-block; }
+  .pill.ready { background:var(--accq); color:var(--acc); }
+  .pill.busy { background:var(--accq); color:var(--acc); font-weight:600; }
+  .pill.out { background:var(--warnq); color:var(--warn); }
+  .pill.unknown { background:var(--surf); color:var(--mut); }
+  /* Bottlenecks */
+  .bn { grid-template-columns: 28px 1fr auto; align-items:start; }
+  .bn .rank { font:600 15px var(--mono); color:var(--mut); }
+  .bn .fix { margin-top:6px; display:flex; gap:8px; flex-wrap:wrap; }
+  /* Backlog */
+  .add { display:flex; gap:8px; margin-bottom:14px; }
+  .add input, .add select { font:inherit; padding:7px 10px; border:1px solid var(--line); border-radius:4px; background:var(--bg); color:var(--ink); min-height:34px; }
+  .add input { flex:1; }
+  .filters { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px; }
+  .chip { font:12px var(--mono); padding:4px 11px; border-radius:20px; border:1px solid var(--line); background:var(--bg); color:var(--ink); cursor:pointer; min-height:30px; }
+  .chip.on { background:var(--ink); color:var(--bg); border-color:var(--ink); }
+  .proj-head { display:flex; justify-content:space-between; align-items:center; padding:10px 0 6px; margin-top:12px; border-bottom:1px solid var(--ink); }
+  .proj-head b { font-size:14px; }
+  .proj-head .ctl { display:flex; gap:6px; align-items:center; }
+  .boosted { font:10px var(--mono); color:var(--acc); background:var(--accq); padding:2px 7px; border-radius:20px; }
+  .bl { grid-template-columns: 34px 1fr auto; padding:8px 0 8px 12px; }
+  .bl .pos { font:11px var(--mono); color:var(--mut); text-align:right; }
+  .bl .ctl { display:flex; gap:4px; opacity:.35; }
+  .bl:hover .ctl, .bl:focus-within .ctl { opacity:1; }
+  .bl.parked .title { color:var(--mut); text-decoration:line-through; }
+  /* Built */
+  .day { font:10.5px var(--mono); letter-spacing:.1em; text-transform:uppercase; color:var(--mut); margin:18px 0 4px; }
+  .built { grid-template-columns: 1fr auto; padding:9px 0 9px 12px; }
+  .wrong { display:none; margin-top:8px; gap:6px; }
+  .wrong.open { display:flex; }
+  .wrong input { flex:1; font:inherit; padding:6px 9px; border:1px solid var(--line); border-radius:4px; background:var(--bg); color:var(--ink); }
+  /* More */
+  .more-list a { display:block; padding:12px 0; border-bottom:1px solid var(--line); color:var(--ink); text-decoration:none; }
+  .more-list a span { display:block; color:var(--mut); font-size:12px; }
+  /* Toast */
+  #toast { position:fixed; left:50%; bottom:20px; transform:translateX(-50%); background:var(--ink); color:var(--bg); padding:10px 14px; border-radius:4px; display:none; gap:14px; align-items:center; font-size:13px; z-index:9; }
+  #toast.on { display:flex; }
+  #toast button { all:unset; cursor:pointer; color:var(--bg); font-weight:600; text-decoration:underline; }
+  /* Phone */
+  @media (max-width: 720px) {
+    .shell { grid-template-columns:1fr; }
+    nav { position:fixed; bottom:0; left:0; right:0; flex-direction:row; overflow-x:auto; padding:4px; border-right:0; border-top:1px solid var(--line); z-index:5; gap:0; }
+    nav .brand, nav hr { display:none; }
+    nav button { flex-direction:column; gap:1px; padding:6px 8px; min-height:44px; font-size:11.5px; justify-content:center; flex:1; }
+    nav button.on { box-shadow:inset 0 -2px 0 var(--ink); }
+    main { padding:14px 14px 90px; }
+    .run { grid-template-columns:1fr; } .acct { grid-template-columns:1fr 90px; } .acct > :last-child { grid-column:1 / -1; }
+    .bl { grid-template-columns:28px 1fr; }
+    .bl .ctl { opacity:1; grid-column:2; }
+    nav button { white-space:nowrap; font-size:11px; padding:6px 6px; flex:0 0 auto; }
+    .btn { min-height:44px; } .btn.small { min-height:36px; }
+  }
+</style>
+</head>
+<body>
+<div class="mock-note"><b>Mockup:</b> real items from the mini on 9 Dec 2026, but nothing here changes anything. Buttons only change this page. Narrow the window to see the phone layout.</div>
+<div class="shell">
+  <nav id="nav"></nav>
+  <main id="main"></main>
+</div>
+<div id="toast"><span id="toast-msg"></span><button id="toast-undo">Undo</button></div>
+
+<script>
+// ---------- data (snapshot of the live console, 2026-12-09) ----------
+const runs = [
+  {ref:"mahler#2030", title:"Self-healed post-merge checks still file p1 bugs that builders then work", who:"Claude", doing:"stopping (ran out of time)", mins:65, est:9, tone:"warn"},
+  {ref:"macrocosm#384", title:"Art: commit the camp and map renders as WebP atlases under public/art", who:"Claude", doing:"building", mins:57, est:9},
+  {ref:"mahler#2029", title:"Unit tests overwrite the live launch_ok file with the task branch HEAD", who:"Claude", doing:"building", mins:57, est:9},
+  {ref:"movebreak#158", title:"Correctness Bug Scan", who:"Codex (work)", doing:"planning", mins:6, est:4},
+  {ref:"phish-in#1023", title:"macOS: per-track volume leveling for M3U and archive.org queues", who:"Kilo (free)", doing:"reviewing", mins:5, est:10},
+];
+
+const needs = [
+  {id:"hold", kind:"Paused by you", q:"Your Claude session in the Mahler folder is holding back new Mahler builds.",
+   why:"Mahler waits while you're working in the same project so the two of you don't collide. Work already running continues.",
+   acts:[["Let builds continue","pri"],["Keep holding"]],
+   details:"Hot hold · mahler · session distracted-heyrovsky-807754 · last activity 0m ago"},
+  {id:"1018", ref:"phish-in#1018", kind:"Question", q:"How should the Mac startup-timing check for the phish-in app be settled?",
+   why:"The timing numbers were supposed to be posted on the finished change, but that change is already merged and agents can't edit it. They wrote a \"not run\" note instead.",
+   acts:[["Accept the note","pri"],["I'll post the numbers"],["Drop the timing requirement"],["Talk it through"]],
+   details:"phish-in#1018 · p2 · waiting 12h · PR #982 · UAT.md uat-091"},
+  {id:"938", ref:"phish-in#938", kind:"Stuck", q:"A Mac test for phish-in couldn't run, so this item stopped.",
+   why:"The Android test passes and the Mac build error is fixed. The Mac interface tests need the desktop, and it was busy when they tried.",
+   acts:[["Try again tonight","pri"],["Accept without the Mac test"],["Drop it"]],
+   details:"Parked · phish-in#938 · desktop gate timed out in automation mode · VenueShows.swift compile fix landed"},
+  {id:"99", ref:"sit-stand-walk#99", kind:"Stuck", q:"Sit-Stand-Walk's final check found nothing to fix, but 3 reminder-timing checks never ran.",
+   why:"Those checks need the desktop. Everything else was verified.",
+   acts:[["Run them tonight","pri"],["Accept as is"]],
+   details:"Parked · sit-stand-walk#99 · verify remaining criteria for #92 · desktop-gated coverage"},
+  {id:"1613", ref:"mahler#1613", kind:"Idea on hold", q:"Try Draw Things as a free builder that runs on this Mac?",
+   why:"You parked this idea earlier. It's waiting for a yes or a no.",
+   acts:[["Start it"],["Keep parked","pri"],["Drop it"]],
+   details:"Parked · mahler#1613"},
+];
+
+const accounts = [
+  {name:"Claude", state:"busy", text:"Running 3 builds · 83% of this 5-hour window used, next window 5:00 am · 50% of the week used"},
+  {name:"Kilo (free)", state:"busy", text:"Reviewing phish-in#1023 · free, small jobs only"},
+  {name:"Copilot (work)", state:"ready", text:"Free to take work now · no usage limit reported"},
+  {name:"Copilot", state:"out", text:"Resting: 84% of this month's 1,500 credits used (it stops at 80%) · resets 31 Dec"},
+  {name:"Cline (free)", state:"out", text:"Out of quota until 3:51 pm today"},
+  {name:"Claude API (work)", state:"out", text:"This month's pool is used up until Mon 7 pm"},
+  {name:"Codex (work)", state:"busy", text:"Planning movebreak#158 · usage reading is 9h old"},
+  {name:"Codex (work, 2nd)", state:"unknown", text:"No reading for 2 days, so Mahler assumes it's full · last known 4% of the week used", hidden:true},
+  {name:"Claude (work)", state:"unknown", text:"No recent reading, so Mahler assumes it's full · last known 74% of the week used", hidden:true},
+  {name:"Codex", state:"unknown", text:"No recent reading, so Mahler assumes it's full · last known 82% of the month", hidden:true},
+  {name:"Gemini (Antigravity)", state:"unknown", text:"No recent reading, so Mahler assumes it's full", hidden:true},
+  {name:"Claude (Antigravity)", state:"unknown", text:"No recent reading · last known 100% of the week, resets Sat", hidden:true},
+];
+
+const bottlenecks = [
+  {t:"Most of your accounts can't take work right now", d:"5 accounts have sent no usage reading for hours or days, so Mahler treats them as full. 3 more are out of quota. Claude is doing nearly all the building.",
+   fix:[["Re-check readings now","pri"],["See Capacity"]], tone:"bad"},
+  {t:"Macrocosm's art work is queued behind one slow item", d:"4 art items wait on macrocosm#384, which is 48 minutes over its estimate. Macrocosm also has the biggest backlog: 164 open, 19 ready to build.",
+   fix:[["Look at #384"],["Lower Macrocosm's priority"]], tone:"warn"},
+  {t:"Too many items got stuck this week", d:"12 of 134 items (9%; the goal is under 5%). For 6 of them, no reason was recorded.",
+   fix:[["See the stuck items"]], tone:"warn"},
+  {t:"Routine health checks keep getting skipped", d:"Bug scans and audits across 5 projects have been waiting since yesterday, behind verification work (mahler#2038).",
+   fix:[["Look at mahler#2038"]], tone:"warn"},
+  {t:"Phish-in's backlog is growing", d:"82 open, with 6 more added than finished this week. 5 bug fixes are ready to build.",
+   fix:[["Boost phish-in for a day"]], tone:"mut"},
+];
+
+let backlog = [
+  {p:"macrocosm", items:[
+    ["380","Advisor arcs: motives change through events at the winter census"],
+    ["383","Art: WebGL sprite renderer with a 2D-canvas fallback"],
+    ["385","Art: draw the rendered camp in the game"],
+    ["386","Art: detailed map land under a fog of knowledge"],
+    ["392","War 1/4: the leash an advisor reads and the war decision"],
+    ["393","War 2/4: wage war by objective and commander"],
+    ["387","Gathering of Clans can never be won in a one-clan game"],
+    ["388","Half of sensible games never win: oral law hangs on one briefing"],
+    ["389","Small playtest fixes: title text, intro raiders, simulate coup"],
+  ]},
+  {p:"phish-in", items:[
+    ["1024","Volume leveling caches a mixed-playlist measurement under one show's key"],
+    ["1025","macOS: new queue inherits the previous show's leveling gain"],
+    ["1026","Liked-track sync: Mac drops the artist name and re-pushes pulled rows"],
+    ["1027","macOS: Now Playing heart can't like a Relisten track"],
+    ["1029","Android: resume audio cache stores all streamed audio"],
+  ]},
+  {p:"mahler", items:[
+    ["2039","Console is slow again (5–30 s loads)"],
+    ["2031","Self-host post-merge time budget is shorter than the self-update pipeline"],
+    ["2032","Verify the remaining criteria for Team API credits first"],
+  ]},
+  {p:"groundwork", items:[["538","Correctness bug scan"]]},
+].map(g => ({p:g.p, boosted:false, paused:false, items:g.items.map(([n,t]) => ({n, t, parked:false}))}));
+
+const built = [
+  ["Today", [
+    ["phish-in#1022","Android: per-track volume leveling for M3U and archive.org queues"],
+    ["mahler#2024","Check the Trello board every ~15 seconds"],
+    ["mahler#1874","Builds board: one Trello card per ask, with a 'Your move' checklist"],
+    ["macrocosm#381","Discoveries as pitches: advisors pitch techs you back or bury"],
+    ["spotify-project#3","Security and surface-area audit"],
+    ["phish-in#1021","Android: leveling from the previous show no longer carries over"],
+    ["mahler#2022","Trello intake foundation"],
+    ["phish-in#1030","macOS: older liked tracks can now be un-liked"],
+    ["spotify-project#1","Skip counts no longer include tracks Spotify restores at launch"],
+    ["spotify-project#2","Tracks with several artists now match your scrobbles"],
+    ["listening-archive#3","Tracks Spotify restores at launch no longer count as plays"],
+    ["phish-in#1019","Favorite tracks from the show or M3U page"],
+  ]],
+  ["Yesterday", [
+    ["mahler#1994","Mahler now notices when a change can't be tested because it conflicts"],
+    ["mahler#1995","Goal checks no longer lose their evidence to a late notice"],
+    ["mahler#1894","Goals close only when all their parts are done"],
+  ]],
+];
+const reviewFixes = 64;
+
+// ---------- view state ----------
+let view = location.hash.slice(1) || "needs";
+let showAllAccts = false, showReview = false, backlogFilter = "all";
+const answered = {};
+
+const VIEWS = [
+  ["running","Running", () => [runs.length,"acc"]],
+  ["needs","Needs you", () => [needs.filter(n => !answered[n.id]).length,"bad"]],
+  ["capacity","Capacity", () => ["1 free","mut"]],
+  ["bottlenecks","Bottlenecks", () => [bottlenecks.length,"mut"]],
+  ["backlog","Backlog", () => [backlog.reduce((a,g)=>a+g.items.filter(i=>!i.parked).length,0),"mut"]],
+  ["built","Built", () => [built[0][1].length + " today","mut"]],
+];
+
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+function navHtml() {
+  return `<div class="brand">Mahler <small>RUNNING · ${runs.length}</small></div>` +
+    VIEWS.map(([k,l,c]) => { const [n,t] = c(); return `<button data-view="${k}" class="${view===k?"on":""}">${l}<span class="n ${t}">${n}</span></button>`; }).join("") +
+    `<hr><button data-view="more" class="${view==="more"?"on":""}">More<span class="n mut">⋯</span></button>`;
+}
+
+// ---------- views ----------
+const R = {};
+R.running = () => `
+  <h1>Running</h1><p class="lede">What Mahler is working on right now.</p>
+  ${runs.map(r => { const over = r.mins > r.est; const pct = Math.min(100, Math.round(r.mins / r.est * 100));
+    return `<div class="row run${r.tone==="warn"?" edge-warn":""}">
+      <div><div class="title">${esc(r.title)}</div><div class="meta">${r.ref}</div></div>
+      <div><div class="${over?"tone-warn":"tone-acc"}" style="font:11.5px var(--mono)">${r.mins}m ${over?`· ${r.mins-r.est}m over estimate`:`of ~${r.est}m`}</div><div class="bar"><i class="${over?"warn":""}" style="width:${pct}%"></i></div></div>
+      <div style="text-align:right"><div style="font-size:12.5px">${r.who}</div><div class="meta">${r.doing}</div></div>
+    </div>`; }).join("")}
+  <div class="label">When nothing is running</div>
+  <div class="headline tone-mut" style="font-size:13.5px">This line replaces the list, e.g. <i>“Nothing running: Claude is resting until 5:00 am and the free builders are out of quota. 19 items are ready.”</i></div>`;
+
+R.needs = () => {
+  const open = needs.filter(n => !answered[n.id]);
+  return `<h1>Needs you</h1><p class="lede">Everything waiting on you, in plain words. Pick an answer and Mahler takes it from there.</p>
+  ${open.length ? "" : `<div class="headline tone-good">Nothing needs you right now.</div>`}
+  ${needs.map(n => answered[n.id] ? `<div class="card done"><div class="q">${esc(n.q)}</div><div class="why">You chose: <b>${esc(answered[n.id])}</b></div><div class="acts"><button class="link" data-undo="${n.id}">Undo</button></div></div>` : `
+    <div class="card">
+      <div class="q"><span class="kind${n.kind==="Idea on hold"||n.kind==="Paused by you"?" info":""}">${n.kind}</span>${esc(n.q)}</div>
+      <p class="why">${esc(n.why)}</p>
+      <div class="acts">${n.acts.map(([l,c]) => `<button class="btn ${c||""}" data-answer="${n.id}" data-label="${esc(l)}">${esc(l)}</button>`).join("")}</div>
+      <details class="more"><summary>Details</summary><pre>${esc(n.details)}</pre></details>
+    </div>`).join("")}`;
+};
+
+R.capacity = () => {
+  const shown = accounts.filter(a => showAllAccts || !a.hidden);
+  const hidden = accounts.filter(a => a.hidden).length;
+  const label = {ready:"ready", busy:"working", out:"resting", unknown:"no reading"};
+  return `<h1>Capacity</h1><p class="lede">Which accounts can build right now.</p>
+  <div class="headline"><b>1 account is free now</b> (Copilot, work). 4 are working. Claude's next fresh window opens at <b>5:00 am</b>.</div>
+  ${shown.map(a => `<div class="row acct"><div class="title">${a.name}</div><div><span class="pill ${a.state}">${label[a.state]}</span></div><div class="tone-mut">${a.text}</div></div>`).join("")}
+  <p><button class="link" data-toggle="accts">${showAllAccts ? "Hide accounts with no recent reading" : `Show ${hidden} accounts with no recent reading`}</button></p>`;
+};
+
+R.bottlenecks = () => `
+  <h1>Bottlenecks</h1><p class="lede">What is slowing things down this week, biggest first.</p>
+  ${bottlenecks.map((b,i) => `<div class="row bn edge-${b.tone==="mut"?"":b.tone}">
+    <div class="rank">${i+1}</div>
+    <div><div class="title"><b>${esc(b.t)}</b></div><div class="tone-mut" style="margin-top:3px">${esc(b.d)}</div>
+      <div class="fix">${b.fix.map(([l,c]) => `<button class="btn small ${c||""}" data-fake="${esc(l)}">${esc(l)}</button>`).join("")}</div></div>
+    <div></div></div>`).join("")}`;
+
+R.backlog = () => {
+  const groups = backlog.filter(g => backlogFilter === "all" || g.p === backlogFilter);
+  let pos = 0;
+  return `<h1>Backlog</h1><p class="lede">Ready to build, in the order Mahler will take them. Move items, park them, or boost a whole project.</p>
+  <div class="add"><input id="cap" placeholder="Add something to build…"><select id="capp">${backlog.map(g=>`<option>${g.p}</option>`).join("")}</select><label class="btn" title="Attach a screenshot or file" style="display:inline-flex;align-items:center">📎 Screenshot<input type="file" id="capfile" accept="image/*" hidden></label><button class="btn pri" id="capbtn">Add</button></div><div id="capatt" class="meta" style="margin:-8px 0 12px"></div>
+  <div class="filters">${["all",...backlog.map(g=>g.p)].map(p => `<button class="chip ${backlogFilter===p?"on":""}" data-filter="${p}">${p==="all"?"All projects":p}</button>`).join("")}</div>
+  ${groups.map(g => { const gi = backlog.indexOf(g); return `
+    <div class="proj-head"><div><b>${g.p}</b> ${g.boosted?`<span class="boosted">boosted · 24h</span>`:""} ${g.paused?`<span class="boosted" style="color:var(--warn);background:var(--warnq)">paused</span>`:""}</div>
+      <div class="ctl"><button class="btn small" data-boost="${gi}">${g.boosted?"Stop boost":"Boost"}</button><button class="btn small" data-pause="${gi}">${g.paused?"Resume":"Pause"}</button></div></div>
+    ${g.items.map((it,ii) => `<div class="row bl${it.parked?" parked":""}">
+      <div class="pos">${it.parked?"–":++pos}</div>
+      <div><div class="title">${esc(it.t)}</div><div class="meta">${g.p}#${it.n}</div></div>
+      <div class="ctl">${it.parked ? `<button class="btn small" data-park="${gi}:${ii}">Unpark</button>` :
+        `<button class="btn small" title="Move up" data-up="${gi}:${ii}" ${ii===0?"disabled":""}>↑</button><button class="btn small" title="Move down" data-down="${gi}:${ii}">↓</button><button class="btn small" data-top="${gi}:${ii}">Top</button><button class="btn small" data-park="${gi}:${ii}">Park</button>`}</div>
+    </div>`).join("")}`; }).join("")}
+  <p class="tone-mut" style="margin-top:14px;font-size:12px">The full backlog has 312 open items. Ideas that aren't ready yet are under More → Projects.</p>`;
+};
+
+R.built = () => `
+  <h1>Built</h1><p class="lede">What shipped, newest first.</p>
+  ${built.map(([day, items]) => `<div class="day">${day} · ${items.length}</div>
+    ${items.map(([ref,t],i) => { const k = day+i; return `<div class="row built"><div><div class="title">${esc(t)}</div><div class="meta">${ref}</div>
+      <div class="wrong" id="w-${k}"><input placeholder="What's wrong? (a fix gets filed for you)"><button class="btn small pri" data-send="${k}">Send</button></div></div>
+      <div><button class="link" data-wrong="${k}">Something's wrong</button></div></div>`; }).join("")}`).join("")}
+  <p><button class="link" data-toggle="review">${showReview ? "Hide" : "Show"} ${reviewFixes} small fixes from code review this week</button></p>
+  ${showReview ? `<div class="row built"><div><div class="title">Security tests now check each outbound call's host</div><div class="meta">crate-cataloger#53 · from code review</div></div><div></div></div><div class="tone-mut" style="padding:8px 12px">…and 63 more</div>` : ""}`;
+
+R.more = () => `<h1>More</h1><div class="more-list">
+  ${[["Projects","Every project and idea, by phase"],["Releases","Cut a release and its notes"],["Stats","Throughput and stuck rate over time"],["Models","Which model does best at what, measured"],["Event stream","Everything Mahler did, as it happened"],["Settings","Hours, limits and per-project options"]]
+    .map(([a,b]) => `<a href="#more" data-fake="${a}">${a}<span>${b}</span></a>`).join("")}</div>`;
+
+// ---------- render + events ----------
+function render() {
+  document.getElementById("nav").innerHTML = navHtml();
+  document.getElementById("main").innerHTML = R[view]();
+}
+let undoFn = null, toastTimer = null;
+function toast(msg, undo) {
+  document.getElementById("toast-msg").textContent = msg;
+  const u = document.getElementById("toast-undo");
+  u.style.display = undo ? "" : "none"; undoFn = undo;
+  const t = document.getElementById("toast"); t.classList.add("on");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("on"), 4000);
+}
+document.getElementById("toast-undo").onclick = () => { if (undoFn) undoFn(); document.getElementById("toast").classList.remove("on"); render(); };
+const snap = () => JSON.stringify(backlog);
+const restore = s => () => { backlog = JSON.parse(s); };
+
+document.addEventListener("change", ev => { if (ev.target.id === "capfile" && ev.target.files[0]) document.getElementById("capatt").textContent = "Attached: " + ev.target.files[0].name + " (paste or drop works too)"; });
+document.addEventListener("click", ev => {
+  const b = ev.target.closest("button, a[data-fake]"); if (!b) return;
+  const d = b.dataset;
+  if (d.view) { view = d.view; location.hash = view; render(); window.scrollTo(0,0); return; }
+  if (d.answer) { answered[d.answer] = d.label; render(); toast(`Sent: ${d.label}`, () => delete answered[d.answer]); return; }
+  if (d.undo) { delete answered[d.undo]; render(); return; }
+  if (d.toggle === "accts") { showAllAccts = !showAllAccts; render(); return; }
+  if (d.toggle === "review") { showReview = !showReview; render(); return; }
+  if (d.filter) { backlogFilter = d.filter; render(); return; }
+  if (d.fake) { ev.preventDefault(); toast(`In the real console this opens: ${d.fake}`); return; }
+  if (d.wrong) { document.getElementById("w-"+d.wrong).classList.toggle("open"); return; }
+  if (d.send) { document.getElementById("w-"+d.send).classList.remove("open"); toast("A fix will be filed"); return; }
+  if (d.boost !== undefined) { const s = snap(); const g = backlog[+d.boost]; g.boosted = !g.boosted; render(); toast(g.boosted ? `${g.p} goes first for 24 hours` : `${g.p} boost stopped`, restore(s)); return; }
+  if (d.pause !== undefined) { const s = snap(); const g = backlog[+d.pause]; g.paused = !g.paused; render(); toast(g.paused ? `No new work starts in ${g.p}` : `${g.p} resumed`, restore(s)); return; }
+  const move = d.up || d.down || d.top || d.park;
+  if (move) {
+    const [gi, ii] = move.split(":").map(Number); const items = backlog[gi].items; const s = snap();
+    if (d.up && ii > 0) [items[ii-1], items[ii]] = [items[ii], items[ii-1]];
+    else if (d.down && ii < items.length-1 && !items[ii+1].parked) [items[ii+1], items[ii]] = [items[ii], items[ii+1]];
+    else if (d.top) items.unshift(items.splice(ii,1)[0]);
+    else if (d.park) { const it = items.splice(ii,1)[0]; it.parked = !it.parked; if (it.parked) items.push(it); else items.splice(items.findIndex(x=>x.parked) === -1 ? items.length : items.findIndex(x=>x.parked), 0, it); toast(it.parked ? "Parked: Mahler will skip it" : "Back in the queue", restore(s)); }
+    render(); return;
+  }
+  if (b.id === "capbtn") { const v = document.getElementById("cap").value.trim(); if (!v) return; const p = document.getElementById("capp").value; const s = snap();
+    backlog.find(g=>g.p===p).items.unshift({n:"new", t:v, parked:false}); render(); toast(`Added to ${p}`, restore(s)); }
+});
+window.addEventListener("hashchange", () => { const h = location.hash.slice(1); if (R[h]) { view = h; render(); } });
+render();
+</script>
+</body>
+</html>
