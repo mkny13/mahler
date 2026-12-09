@@ -35,6 +35,55 @@ class MaintenanceQueueTests(unittest.TestCase):
             "mahler", "health", last_filed_at=NOW - timedelta(days=40),
             merged_since=25)
 
+    def test_unrelated_pass_labels_do_not_block_maintenance(self):
+        for number, label in enumerate(("pass:verify", "pass:other"), 90):
+            self.led.upsert_item("mahler", number, labels=json.dumps([label]), state="ready")
+        tick.queue_maintenance(self.ctx, [proj()])
+        self.gh_mock.ensure_pass_label.assert_called_once_with("security")
+
+    def test_never_filed_pass_precedes_older_checkpoints(self):
+        self.cfg["projects"]["mahler"]["maintenance"] = {
+            "passes": ["security"], "custom": {
+                "parity": {"title": "Parity scan", "text": "Compare features."}}}
+        tick.queue_maintenance(self.ctx, [proj()])
+        self.gh_mock.ensure_pass_label.assert_called_once_with("parity")
+
+    def test_oldest_due_pass_wins_with_configured_order_for_ties(self):
+        self.cfg["projects"]["mahler"]["maintenance"] = {
+            "passes": ["security", "drift", "health"]}
+        self.led.set_maintenance_checkpoint(
+            "mahler", "drift", last_filed_at=NOW - timedelta(days=60))
+        self.led.set_maintenance_checkpoint(
+            "mahler", "health", last_filed_at=NOW - timedelta(days=60))
+        tick.queue_maintenance(self.ctx, [proj()])
+        self.gh_mock.ensure_pass_label.assert_called_once_with("drift")
+
+    def test_max_in_flight_allows_distinct_pass_then_blocks_at_limit(self):
+        self.cfg["projects"]["mahler"]["maintenance"] = {"max_in_flight": 2}
+        self.make_health_due()
+        self.led.upsert_item("mahler", 90, labels=json.dumps(["pass:security"]),
+                             state="ready")
+        tick.queue_maintenance(self.ctx, [proj()])
+        self.gh_mock.ensure_pass_label.assert_called_once_with("health")
+        self.led.upsert_item("mahler", 91, title="Codebase Health & Refactoring Pass",
+                             labels=json.dumps(["pass:health"]), state="working")
+        next_ctx = scheduler.Ctx(self.cfg, self.led)
+        next_ctx._gh["mkny13/mahler"] = self.gh_mock
+        self.led.set_maintenance_checkpoint(
+            "mahler", "drift", last_filed_at=NOW - timedelta(days=60))
+        tick.queue_maintenance(next_ctx, [proj()])
+        self.gh_mock.create_issue.assert_called_once()
+
+    def test_max_in_flight_normalizes_invalid_values(self):
+        self.assertEqual(config.maintenance_policy(self.cfg, "mahler")["max_in_flight"], 1)
+        for value in (0, -1, True, 1.5, "2", None):
+            with self.subTest(value=value):
+                self.cfg["projects"]["mahler"]["maintenance"] = {"max_in_flight": value}
+                with self.assertLogs("mahler.config", level="WARNING"):
+                    self.assertEqual(config.maintenance_policy(self.cfg, "mahler")["max_in_flight"], 1)
+        self.cfg["projects"]["mahler"]["maintenance"] = {"max_in_flight": 2}
+        self.assertEqual(config.maintenance_policy(self.cfg, "mahler")["max_in_flight"], 2)
+
     def test_only_one_due_pass_files_and_other_waits_until_closed(self):
         self.make_health_due()
         before = {name: self.led.maintenance_checkpoint("mahler", name)
