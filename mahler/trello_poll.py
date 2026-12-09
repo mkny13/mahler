@@ -1,4 +1,5 @@
 """One bounded outbound Trello intake cycle, without scheduling or model calls."""
+import json
 from datetime import timedelta
 
 from . import board_events, config, trello
@@ -26,11 +27,12 @@ def _poll(ctx):
     settings = config.trello_policy(ctx.cfg)
     if settings is None:
         return
-    client = trello.Client(settings)
+    client = trello.Client(settings, write_recorder=ctx.led.record_trello_write)
     resolved = client.resolve()
     ctx.trello_client = client
     board_id = resolved["board_id"]
     key = "trello_poll_cursor:" + board_id
+    baseline_key = "trello_poll_baseline:" + board_id
     cursor = ctx.led.get_kv(key) or ctx.led.board_action_cursor(board_id)
     if cursor is None:
         started = iso(ctx.led.now())
@@ -40,7 +42,9 @@ def _poll(ctx):
         if newest:
             _validate(newest[0], board_id)
             started = iso(parse(newest[0]["date"]))
-        ctx.led.set_kv(key, started)
+        with ctx.led._tx():
+            ctx.led.set_kv(key, started)
+            ctx.led.set_kv(baseline_key, json.dumps([started, newest[0]["id"] if newest else ""]))
     else:
         since = iso(parse(cursor) - timedelta(seconds=1))
         before = None
@@ -57,6 +61,11 @@ def _poll(ctx):
             if page_number == 9:
                 raise _CatchupLimit()
             before = page[-1]["id"]
+        baseline = ctx.led.get_kv(baseline_key)
+        if baseline:
+            baseline_date, baseline_id = json.loads(baseline)
+            cutoff = (parse(baseline_date), baseline_id)
+            staged = [a for a in staged if (parse(a["date"]), a["id"]) > cutoff]
         with ctx.led._tx():
             for action in sorted(staged, key=lambda a: (parse(a["date"]), a["id"])):
                 ctx.led.insert_board_event(action)

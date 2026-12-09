@@ -3371,3 +3371,15 @@ the sole operation allowed to affect non-Mahler cards. Work is bounded per tick,
 gone cards are tolerated, and the `handoff_done_archived_month` key is set only after the
 list enumerates empty, so a missed first day or a partial failure retries. Dry runs neither
 mutate Trello nor advance the key. Setup is in docs/trello-handoff.md.
+
+### D58 — Outbound Trello intake (mahler#2024)
+
+Mike chose option A: one-shot outbound HTTPS polling, not a public listener, webhook
+or tunnel. A separate launchd job runs every 15 seconds, with a ten-minute tick
+fallback; neither polling nor routing calls a model. It shares the tick lock and loads
+the pinned app on every invocation. An empty ledger starts at the newest action, not
+historical board activity. Later cycles stage at most ten 1000-action pages before
+insertion; a full tenth page fails without advancing the cursor. Overlap is deduplicated.
+Recorded self-writes match within five minutes to prevent loops. Backward mapped-card
+moves raise needs-you, and comments on mapped needs-you or failed items use the existing
+GitHub answer outbox. Installation and operational details are in docs/trello-handoff.md.

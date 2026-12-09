@@ -3,6 +3,7 @@ import copy
 import json
 import unittest
 from unittest.mock import Mock, patch
+from datetime import datetime, timezone
 
 from mahler import config, scheduler
 from mahler.ledger import Ledger
@@ -40,7 +41,7 @@ class PollTests(unittest.TestCase):
         self.poll()
         self.assertEqual(self.led.q("SELECT * FROM board_events"), [])
         self.assertEqual(self.led.due_actions(), [])
-        self.client.board_actions.return_value = [action(2), action(1), action(1)]
+        self.client.board_actions.return_value = [action(2), action(1), action(1), action(0)]
         self.poll()
         self.assertEqual([r["action_id"] for r in self.led.q(
             "SELECT action_id FROM board_events ORDER BY action_date")], ["a00001", "a00002"])
@@ -49,6 +50,18 @@ class PollTests(unittest.TestCase):
         self.poll()
         self.assertEqual(len(self.led.q("SELECT * FROM board_events")), 2)
         self.assertEqual(self.ctx.gh.return_value.comment.call_count, 2)
+
+    def test_baseline_excludes_older_same_second_but_accepts_later_id(self):
+        baseline = action(0)
+        baseline["id"] = "b"
+        self.client.board_actions.return_value = [baseline]
+        self.poll()
+        older, newer = action(0), action(0)
+        older["id"], newer["id"] = "a", "c"
+        self.client.board_actions.return_value = [newer, baseline, older]
+        self.poll()
+        self.assertEqual([r["action_id"] for r in self.led.q("SELECT action_id FROM board_events")],
+                         ["c"])
 
     def test_full_tenth_page_does_not_insert_or_advance(self):
         self.client.board_actions.return_value = [action(0)]
@@ -60,6 +73,32 @@ class PollTests(unittest.TestCase):
             self.poll()
         self.assertEqual(self.led.get_kv("trello_poll_cursor:board1"), old)
         self.assertEqual(self.led.q("SELECT * FROM board_events"), [])
+
+    def test_overlap_between_pages_and_failed_second_page(self):
+        self.client.board_actions.return_value = [action(0)]
+        self.poll()
+        old = self.led.get_kv("trello_poll_cursor:board1")
+        page = [action(2)] * 999 + [action(1)]
+        self.client.board_actions.side_effect = [page, RuntimeError("synthetic-token")]
+        with self.assertRaises(Exception) as caught:
+            self.poll()
+        self.assertNotIn("synthetic-token", str(caught.exception))
+        self.assertEqual(self.led.get_kv("trello_poll_cursor:board1"), old)
+        self.assertEqual(self.led.q("SELECT * FROM board_events"), [])
+        self.client.board_actions.side_effect = [page, [action(1)]]
+        self.poll()
+        self.assertEqual(len(self.led.q("SELECT * FROM board_events")), 2)
+        self.assertEqual(self.client.board_actions.call_args.kwargs["before"], "a00001")
+
+    def test_empty_board_baseline_uses_time_before_request(self):
+        now = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+        with patch.object(self.led, "now", return_value=now):
+            self.client.board_actions.return_value = []
+            self.poll()
+        self.assertEqual(self.led.get_kv("trello_poll_cursor:board1"), now.isoformat())
+        self.client.board_actions.return_value = [action(1)]
+        self.poll()
+        self.ctx.gh.return_value.comment.assert_called_once()
 
     def test_failed_page_and_invalid_foreign_action_do_not_change_cursor(self):
         self.client.board_actions.return_value = [action(0)]
