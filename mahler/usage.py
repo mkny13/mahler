@@ -224,14 +224,17 @@ def refresh_codex(cfg, led, name, force=False):
         return
     account = config.account_of(pc)
     alert_key = f"codex:unsupported-shape:{account}"
+    env = codex_env(cfg, account)
     own_env = (cfg.get("accounts", {}).get(account) or {}).get("env") or {}
-    if account == config.DEFAULT_ACCOUNT or own_env.get("CODEX_HOME"):
+    if env is None and (account == config.DEFAULT_ACCOUNT or own_env.get("CODEX_HOME")):
         home = os.path.expanduser(str(own_env.get("CODEX_HOME") or "~/.codex"))
-        signed_out = platforms.codex_auth_status(home) == "signed_out"
+        note_auth(cfg, led, name, "codex", account,
+                  platforms.codex_auth_status(home) == "signed_out", _codex_fix(cfg, account))
+    elif env is not None and env.get("CODEX_HOME"):
+        signed_out = platforms.codex_auth_status(env["CODEX_HOME"]) == "signed_out"
         note_auth(cfg, led, name, "codex", account, signed_out, _codex_fix(cfg, account))
         if signed_out:
             return
-    env = codex_env(cfg, account)
     if env is None:
         return
     samples = platforms.probe_codex(env=env)
