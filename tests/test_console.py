@@ -4680,6 +4680,48 @@ function delay(ms) {
 
 
 class ConsoleQueryBudgetTests(unittest.TestCase):
+    def test_scorecard_cache_survives_run_changes_and_expires(self):
+        cfg = make_cfg()
+        with closing(make_led()) as led, mock.patch("mahler.scorecard.table", side_effect=[["old"], ["new"]]) as table:
+            self.assertEqual(state.scorecard_rows(cfg, led), ["old"])
+            run = led.create_run(project="mahler", number=1, role="build", platform="copilot", epoch=1)
+            self.assertEqual(state.scorecard_rows(cfg, led), ["old"])
+            led.con.execute("UPDATE runs SET ended_at=? WHERE id=?", (iso(led.now()), run))
+            self.assertEqual(state.scorecard_rows(cfg, led), ["old"])
+            self.assertEqual(table.call_count, 1)
+            led.clock.t += timedelta(seconds=state.SCORECARD_TTL)
+            self.assertEqual(state.scorecard_rows(cfg, led), ["new"])
+
+    def test_project_policies_are_computed_once_per_build(self):
+        cfg = make_cfg()
+        with closing(make_led()) as led:
+            led.upsert_item("mahler", 1, title="one", state="ready")
+            merge = config._merge
+            with mock.patch.object(config, "_merge", wraps=merge) as m:
+                state.build(cfg, led, section="now")
+                calls = [c for c in m.call_args_list if c.args[0] is cfg["defaults"]]
+                self.assertEqual(len(calls), len(cfg["projects"]))
+            cfg["projects"]["mahler"]["repo"] = "changed/repo"
+            result = state.build(cfg, led, section="backlog")
+            self.assertIn("changed/repo", result["backlog"][0]["items"][0]["url"])
+
+    def test_section_gates_expensive_data(self):
+        cfg = make_cfg()
+        with closing(make_led()) as led:
+            for section in ("now", "capacity", "needs", "backlog", None, "releases", "overview", "projects", "browse"):
+                with self.subTest(section=section), \
+                        mock.patch.object(state, "_briefs", wraps=state._briefs) as briefs, \
+                        mock.patch.object(state, "_projects", wraps=state._projects) as projects:
+                    result = state.build(cfg, led, section=section)
+                    self.assertEqual(briefs.called, section in (None, "releases", "overview"))
+                    self.assertEqual(projects.called, section in (None, "projects", "browse"))
+                    self.assertIn("early", result["projects_atlas"])
+                    if not briefs.called:
+                        self.assertEqual((result["briefs"], result["briefs_unread"]), ([], 0))
+            with mock.patch.object(state, "_projects", wraps=state._projects) as projects:
+                state.build(cfg, led, section="now", project_overlay=True)
+                self.assertTrue(projects.called)
+
     def traced_build(self, section="now"):
         with closing(make_led()) as led:
             queries = []
