@@ -873,6 +873,41 @@ class LineTests(Base):
         self.spent(None, outcome="launch failed: no key")   # never ran: not counted
         self.assertEqual(api_credits.snapshot(self.led, self.name, self.pconf)["unpriced_runs"], 3)
 
+    def test_unpriced_run_with_reservations_uses_their_sum_not_the_reserve(self):
+        """mahler#2045: a run that exited with no result event has no
+        cost_usd, but the gateway already recorded its real per-request spend."""
+        self.key_ok()
+        self._snap = lambda: api_credits.snapshot(self.led, self.name, self.pconf)
+        gid = self._snap()["grant_id"]
+        rid = self.spent(None, outcome="no status line")
+        self.led.reserve_credit(self.group, gid, "a1", 1.0, 100.0, run_id=rid)
+        self.led.reserve_credit(self.group, gid, "a2", 1.0, 100.0, run_id=rid)
+        self.led.reserve_credit(self.group, gid, "a3", 1.0, 100.0, run_id=rid)
+        self.led.settle_credit(self.group, gid, "a1", 0.25)
+        self.led.settle_credit(self.group, gid, "a2", 0.5)
+        self.led.release_credit(self.group, gid, "a3")
+        snap = self._snap()
+        self.assertEqual(snap["ledger_spend_usd"], 0.75)
+        self.assertEqual(snap["unpriced_runs"], 0)
+        # an unresolved reservation stays fail-closed at its amount
+        rid2 = self.spent(None, outcome="no status line")
+        self.led.reserve_credit(self.group, gid, "b1", 2.0, 100.0, run_id=rid2)
+        self.assertEqual(self._snap()["ledger_spend_usd"], 2.75)
+        # no reservation rows at all: still the run reserve
+        self.spent(None, outcome="no status line")
+        snap = self._snap()
+        self.assertEqual(snap["ledger_spend_usd"], 7.75)
+        self.assertEqual(snap["unpriced_runs"], 1)
+
+    def test_price_usage_prices_cache_tokens_at_their_own_rates(self):
+        p = api_credits.MODEL_PRICING["claude-sonnet-5-5"]
+        self.assertNotEqual(p["cache_read"], p["input"])
+        self.assertNotEqual(p["cache_write"], p["input"])
+        price = lambda u: api_credits.price_usage(u, api_credits.MODEL_PRICING, "claude-sonnet-5-5")
+        self.assertEqual(price({"cache_read_input_tokens": 1_000_000}), round(p["cache_read"], 6))
+        self.assertEqual(price({"cache_creation_input_tokens": 1_000_000}), round(p["cache_write"], 6))
+        self.assertEqual(price({"input_tokens": 1_000_000}), round(p["input"], 6))
+
     def test_previous_cycle_spend_does_not_count(self):
         self.key_ok()
         self.spent(19.0, started=datetime(2026, 10, 14, 23, tzinfo=UTC))

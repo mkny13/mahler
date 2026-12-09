@@ -369,6 +369,10 @@ def cmd_status(a, cfg, led):
                     if snap["unpriced_runs"] else "")
         print(f"  Mahler     ${snap['mahler_spend_usd']:.2f} of ${snap['allowance_usd']:.2f} "
               f"allowance (${snap['reserved_exposure_usd']:.2f} reserved/settled){unpriced}")
+        ws, led_usd = snap.get("workspace_spend_usd"), snap["ledger_spend_usd"]
+        if ws and ws > 0 and abs(led_usd - ws) / ws > 0.25:
+            print(f"  WARNING    ledger spend ${led_usd:.2f} diverges from workspace spend "
+                  f"${ws:.2f} (Admin Cost API) by {abs(led_usd - ws) / ws * 100:.0f}%")
         if snap.get("unresolved_other_grants"):
             print(f"  WARNING    {snap['unresolved_other_grants']} reservation(s) from a past "
                   "grant were never resolved")
