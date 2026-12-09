@@ -45,6 +45,10 @@ def isolate_state():
     atexit.register(shutil.rmtree, home, ignore_errors=True)
     os.environ["MAHLER_HOME"] = home
     os.environ.pop("MAHLER_RUNS_DIR", None)
+    # A Mahler run's own env must not leak into tests: lease commands refuse
+    # or no-op inside a run (mahler#2056).
+    for name in ("MAHLER_RUN_ID", "MAHLER_PROJECT", "MAHLER_ISSUE", "MAHLER_EPOCH"):
+        os.environ.pop(name, None)
     config.STATE = home
     config.CONFIG_PATH = os.path.join(home, "config.toml")
     config.DB_PATH = os.path.join(home, "mahler.db")
