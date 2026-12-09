@@ -1044,6 +1044,188 @@ class PostMergeTests(unittest.TestCase):
         self.gh.create_issue.assert_not_called()
         return app, marker, merge
 
+    def _journey(self, persisted_smoke):
+        app, older, merge = self._setup_app_git()
+        state = Path(config.STATE)
+        (state / "launch_ok").write_text(older)
+        self.cfg["projects"]["p"]["post_merge"].update(
+            deploy_strategy="watch", live_strategy="mahler", live_command="")
+        self.register(sha=merge)
+        self.tick()
+        if persisted_smoke:
+            self.led.update_post_merge_check(
+                "p", 1, merge, expected_phase="live", phase="smoke",
+                live_sha=merge, artifact_ref="mahler:" + merge)
+        phase = "smoke" if persisted_smoke else "live"
+        ok = [{"name": "t", "status": "COMPLETED", "conclusion": "SUCCESS"}]
+        pending = [{"name": "t", "status": "IN_PROGRESS", "conclusion": ""}]
+
+        def stage(summary):
+            for seconds in (1801, 3601, 7201):
+                self.now = NOW + timedelta(seconds=seconds)
+                self.restart()
+                self.tick()
+                row = self.row(sha=merge)
+                self.assertEqual((row["status"], row["phase"], row["failure_code"]),
+                                 ("pending", phase, ""), (summary, seconds))
+                self.assertIn(summary, row["summary"])
+                self.assertFalse(row["evidence_ref"])
+        self.gh.base_checks.return_value = pending
+        stage("awaiting CI")
+        self.gh.base_checks.return_value = ok
+        stage("awaiting daemon self-update")     # older proven launch, waiting for the launcher
+        subprocess.run(["git", "checkout", "-q", "--detach", merge], cwd=app, check=True)
+        stage("awaiting daemon self-update")     # installed, no first launch yet
+        self.gh.create_issue.assert_not_called()
+        (state / "launch_ok").write_text(merge)
+        self.restart()
+        self.tick()
+        if not persisted_smoke:
+            self.assertEqual(self.row(sha=merge)["phase"], "smoke")
+            self.tick()
+        row = self.row(sha=merge)
+        self.assertEqual(row["status"], "PASS")
+        self.assertIn("Smoke: PASS", Path(row["evidence_ref"]).read_text())
+
+    def test_slow_healthy_update_stays_pending_then_passes_live(self):
+        self._journey(False)
+
+    def test_slow_healthy_update_stays_pending_then_passes_persisted_smoke(self):
+        self._journey(True)
+
+    def test_confirmed_blockers_fail_with_distinct_reasons_and_unrelated_evidence_waits(self):
+        app, older, merge = self._setup_app_git()
+        state = Path(config.STATE)
+        (state / "launch_ok").write_text(older)
+        (state / "logs").mkdir()
+        other = "c" * 40
+        breaker = json.dumps({"signature": "ValueError: #", "retry_at": iso(NOW)})
+        gate = lambda cand, outcome="rejected", reason="tests_failed": (
+            f"2026-10-08T00:00:00Z head={older} candidate={cand} "
+            f"outcome={outcome} reason={reason}\n")
+        red = [{"name": "t", "status": "COMPLETED", "conclusion": "FAILURE"}]
+        def setup(kind):
+            self.gh.base_checks.side_effect = None
+            self.gh.base_checks.return_value = [
+                {"name": "t", "status": "COMPLETED", "conclusion": "SUCCESS"}]
+            (state / "logs" / "update.log").write_text("")
+            for name in ("bad_sha",):
+                (state / name).unlink(missing_ok=True)
+            self.led.set_kv("launch_broken", "null")
+            self.led.set_kv("launch_broken:p", "null")
+            self.led.set_kv("launch_broken:q", "null")
+            if kind == "bad_sha":
+                (state / "bad_sha").write_text(merge)
+            elif kind == "global_breaker":
+                self.led.set_kv("launch_broken", breaker)
+            elif kind == "project_breaker":
+                self.led.set_kv("launch_broken:p", breaker)
+            elif kind == "gate":
+                (state / "logs" / "update.log").write_text(gate(merge))
+            elif kind == "gate_restore":
+                (state / "logs" / "update.log").write_text(
+                    gate(merge, "blocked", "tests_failed_restore_failed"))
+            elif kind == "red_ci":
+                self.gh.base_checks.return_value = red
+            elif kind == "other_bad_sha":
+                (state / "bad_sha").write_text(other)
+            elif kind == "other_project_breaker":
+                self.led.set_kv("launch_broken:q", breaker)
+            elif kind == "other_candidate_gate":
+                (state / "logs" / "update.log").write_text(gate(other))
+            elif kind == "superseded_gate":
+                (state / "logs" / "update.log").write_text(
+                    gate(merge) + gate(merge, "updated", "ci_and_tests_passed"))
+            elif kind == "malformed_log":
+                (state / "logs" / "update.log").write_text("garbage \x00 candidate=\n")
+            elif kind == "superseded_ci_attempt":
+                self.gh.base_checks.return_value = red + [
+                    {"name": "t", "status": "COMPLETED", "conclusion": "SUCCESS"}]
+            elif kind == "ci_pending":
+                self.gh.base_checks.return_value = [
+                    {"name": "t", "status": "IN_PROGRESS", "conclusion": ""}]
+            elif kind == "ci_malformed":
+                self.gh.base_checks.return_value = [None]
+            elif kind == "ci_provider_error":
+                self.gh.base_checks.side_effect = RuntimeError("private-payload")
+        blockers = {"bad_sha": "self_update_bad_sha",
+                    "global_breaker": "self_update_launch_breaker",
+                    "project_breaker": "self_update_launch_breaker",
+                    "gate": "self_update_gate_rejected",
+                    "gate_restore": "self_update_gate_rejected",
+                    "red_ci": "self_update_ci_failed"}
+        waits = ("other_bad_sha", "other_project_breaker", "other_candidate_gate",
+                 "superseded_gate", "malformed_log", "superseded_ci_attempt",
+                 "ci_pending", "ci_malformed", "ci_provider_error")
+        self.cfg["projects"]["p"]["post_merge"].update(
+            deploy_strategy="watch", live_strategy="mahler", live_command="")
+        codes = set()
+        with mock.patch("mahler.notify.send"):
+            for kind in tuple(blockers) + waits:
+                with self.subTest(kind=kind):
+                    self.led.con.execute("DELETE FROM post_merge_checks")
+                    self.register(sha=merge)
+                    self.tick()
+                    setup(kind)
+                    self.tick()
+                    row = self.row(sha=merge)
+                    if kind in blockers:
+                        self.assertEqual((row["status"], row["failure_code"]),
+                                         ("FAIL", blockers[kind]))
+                        codes.add(kind)
+                    else:
+                        self.assertEqual((row["status"], row["failure_code"]), ("pending", ""))
+                        self.assertNotIn("private-payload", row["summary"])
+        self.assertEqual(len(codes), len(blockers))
+
+    def test_blocker_failure_is_not_reopened_by_later_proof(self):
+        app, older, merge = self._setup_app_git()
+        state = Path(config.STATE)
+        (state / "launch_ok").write_text(older)
+        (state / "bad_sha").write_text(merge)
+        self.cfg["projects"]["p"]["post_merge"].update(
+            deploy_strategy="watch", live_strategy="mahler", live_command="")
+        self.register(sha=merge)
+        with mock.patch("mahler.notify.send"):
+            self.tick()
+            self.tick()
+            self.assertEqual(self.row(sha=merge)["failure_code"], "self_update_bad_sha")
+            (state / "bad_sha").unlink()
+            subprocess.run(["git", "checkout", "-q", "--detach", merge], cwd=app, check=True)
+            (state / "launch_ok").write_text(merge)
+            self.tick()
+        self.assertEqual(self.row(sha=merge)["status"], "FAIL")
+
+    def test_resume_does_not_settle_self_host_live_or_smoke_for_elapsed_time(self):
+        self.cfg["projects"]["p"]["post_merge"].update(
+            deploy_strategy="watch", live_strategy="mahler", live_command="")
+        self.tick()
+        self.assertEqual(self.row()["phase"], "live")
+        self.now = NOW + timedelta(days=2)
+        self.assertEqual(post_merge.resume(self.ctx, "p"), 0)
+        self.assertEqual(self.row()["status"], "pending")
+        self.led.update_post_merge_check("p", 1, SHA, expected_phase="live", phase="smoke",
+                                         live_sha=SHA, artifact_ref="mahler:" + SHA)
+        self.assertEqual(post_merge.resume(self.ctx, "p"), 0)
+        self.assertEqual((self.row()["status"], self.row()["phase"]), ("pending", "smoke"))
+
+    def test_installed_unproven_sha_and_mismatched_launch_ok_never_pass(self):
+        app, older, merge = self._setup_app_git()
+        state = Path(config.STATE)
+        subprocess.run(["git", "checkout", "-q", "--detach", merge], cwd=app, check=True)
+        self.cfg["projects"]["p"]["post_merge"].update(
+            deploy_strategy="watch", live_strategy="mahler", live_command="")
+        self.register(sha=merge)
+        self.tick()
+        for marker in (older, "d" * 40):
+            (state / "launch_ok").write_text(marker)
+            self.now += timedelta(seconds=9000)
+            self.tick()
+            self.tick()
+            row = self.row(sha=merge)
+            self.assertEqual((row["status"], row["phase"]), ("pending", "live"))
+            self.assertFalse(row["live_sha"])
+
     def test_transitioning_live_exact_proof_after_restart(self):
         app, marker, merge = self.transitioning_live()
         marker.write_text(merge)

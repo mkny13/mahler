@@ -970,7 +970,29 @@ are best-effort and never gate finalization or prompt construction.
 - **Post-merge timing and smoke (mahler#1272).** The `mahler` live strategy has
   a 3600-second deadline floor, covering the launcher's 60-second cadence and
   waiting for green CI before self-update; larger configured timeouts are kept.
-  Other strategies retain their configured timeout. `scripts/post_merge_smoke.py`
+  Other strategies retain their configured timeout. **Mahler-only exception
+  (mahler#2031):** the first launch after a merge has no finite bound (CI, the
+  launcher poll, its local unit gate, then the next run's `launch_ok`), so a
+  self-host `live`/`smoke` observation never fails on elapsed time. One rule,
+  `launch_health.observe_self_update`: verified launch proof (`exact_live`'s
+  launch_ok/installed-HEAD, ancestry, health and marker-stability fences,
+  unchanged) advances live to smoke and re-observes before PASS; a *confirmed
+  current blocker* fails with a stable code (`self_update_bad_sha`,
+  `self_update_launch_breaker` for the global or this project's breaker,
+  `self_update_gate_rejected` from the launcher's `tests_failed` /
+  `tests_failed_restore_failed` decision for a candidate containing the merge,
+  `self_update_ci_failed` for completed red CI on the merge SHA); anything else
+  is pending with a diagnostic summary (awaiting CI, awaiting daemon
+  self-update, or observation unavailable when evidence is missing, malformed
+  or a provider errors). Blockers take precedence over stale proof except CI,
+  which is consulted only while no proof exists; CI success or an installed
+  checkout never substitutes for launch proof. The stored deadline is kept for
+  schema compatibility but is not a self-host failure trigger; the one-time
+  deferral and the 2×CANARY_INTERVAL smoke ceiling are gone, existing pending
+  rows and old deferral markers follow the new rule unedited, and
+  `post-merge resume` does not settle such rows for elapsed time. Late reopen
+  of historical `timeout`/`awaiting_self_update` failures after real proof
+  remains as migration compatibility; blocker failures are never reopened. `scripts/post_merge_smoke.py`
   fetches `MAHLER_ARTIFACT_REF` over HTTPS without credentials or insecure redirects,
   with a short timeout, emitting the #617 tag/PASS report only for HTTP 2xx.
   Configure `smoke = "python3 /Users/mike/Mahler/scripts/post_merge_smoke.py"`
