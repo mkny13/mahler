@@ -87,7 +87,7 @@ class LaunchHealthTests(unittest.TestCase):
         ).stdout.strip()
         (home / "launch_ok").write_text(sha)
 
-        self.assertEqual(launch_health.exact_live(sha), "mahler:" + sha)
+        self.assertEqual(launch_health.exact_live(sha, timeout=30), "mahler:" + sha)
 
     def test_exact_live_does_not_fetch_from_origin(self):
         home = Path(self.tmp.name)
