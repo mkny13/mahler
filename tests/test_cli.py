@@ -5,9 +5,44 @@ from datetime import datetime, timezone
 import io
 import json
 import unittest
+from unittest.mock import Mock, patch
 
 from mahler.cli import build_parser
 from mahler.ledger import Ledger
+
+
+class TrelloPollCliTests(unittest.TestCase):
+    def test_command_routes_and_drains_without_scheduler_or_runner(self):
+        from mahler import config
+        from tests.test_trello import settings
+        from tests.test_trello_poll import action
+        import copy
+        cfg = copy.deepcopy(config.DEFAULTS)
+        cfg["trello"] = settings()
+        cfg["projects"] = {"x": {"repo": "x/y", "path": "/unused", "enabled": True}}
+        with closing(Ledger(":memory:")) as led:
+            led.upsert_item("x", 1, state="needs_you")
+            led.remember_trello_card("x", 1, "card1")
+            led.set_kv("trello_poll_cursor:board1", "2026-12-08T12:00:00+00:00")
+            client = Mock()
+            client.resolve.return_value = {"board_id": "board1", "lists": settings()["lists"]}
+            client.lists = settings()["lists"]
+            client.board_actions.return_value = [action(1, "synthetic answer")]
+            gh = Mock()
+            lock = Mock()
+            args = build_parser(cfg).parse_args(["trello-poll"])
+            with patch("mahler.scheduler.take_lock", return_value=lock), \
+                 patch("mahler.trello.Client", return_value=client), \
+                 patch("mahler.scheduler.Ctx.gh", return_value=gh), \
+                 patch("mahler.scheduler.main_tick") as tick, \
+                 patch("mahler.scheduler.schedule") as schedule, \
+                 patch("mahler.runner.launch") as launch:
+                self.assertIsNone(args.fn(args, cfg, led))
+            gh.comment.assert_called_once_with(1, "synthetic answer", agent=False)
+            tick.assert_not_called()
+            schedule.assert_not_called()
+            launch.assert_not_called()
+            lock.close.assert_called_once()
 
 
 class ScorecardTests(unittest.TestCase):

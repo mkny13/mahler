@@ -253,7 +253,7 @@ def _report(ctx, message):
         pass
 
 
-def drain(ctx):
+def drain(ctx, *, kind=None):
     """Isolate every failure, including bookkeeping failures.
 
     Recheck pending inside a write transaction: a cancelled snapshot must never
@@ -263,7 +263,10 @@ def drain(ctx):
     if ctx.dry_run:
         return
     try:
-        rows = ctx.led.due_actions()
+        rows = (ctx.led.due_actions() if kind is None else
+                ctx.led.q("SELECT * FROM console_actions WHERE status='pending' "
+                          "AND due_at<=? AND kind=? ORDER BY due_at,id LIMIT 20",
+                          (iso(ctx.led.now()), kind)))
     except Exception as exc:
         _report(ctx, f'console outbox unavailable: {redact.redact(str(exc))[:300]}')
         return

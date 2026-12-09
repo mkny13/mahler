@@ -158,6 +158,23 @@ class PassBudgetTests(unittest.TestCase):
 
 
 class TestTickHandoffIsolation(unittest.TestCase):
+    def test_poll_fallback_is_durable_and_throttles_failures(self):
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import patch
+        now = [datetime(2026, 12, 8, tzinfo=timezone.utc)]
+        led = Ledger(":memory:", clock=lambda: now[0])
+        self.addCleanup(led.close)
+        ctx = scheduler.Ctx({"trello": {"configured": True}}, led)
+        with patch("mahler.scheduler.trello_poll.poll", side_effect=RuntimeError("failure")) as poll:
+            with self.assertRaises(RuntimeError):
+                scheduler.trello_poll_fallback(ctx)
+            scheduler.trello_poll_fallback(ctx)
+            self.assertEqual(poll.call_count, 1)
+            now[0] += timedelta(minutes=10)
+            with self.assertRaises(RuntimeError):
+                scheduler.trello_poll_fallback(ctx)
+            self.assertEqual(poll.call_count, 2)
+
     def test_trello_failure_does_not_stop_sync_ship_or_digest(self):
         import copy
         from contextlib import ExitStack

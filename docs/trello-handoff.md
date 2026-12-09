@@ -31,6 +31,32 @@ Cautions: put real values only in the private `~/.mahler/config.toml`, keep it
 Mahler redacts them from its own output; treat anything else as exposed. If a token leaks,
 revoke it in Trello and issue a new one.
 
+## Outbound intake (option A)
+
+Option A uses outbound HTTPS polling only: no listeners, webhooks, registration or
+Tailscale Funnel. No model or agent is used. A separate one-shot launchd job runs at
+load and approximately every 15 seconds; the ordinary tick provides a fallback at most
+once per ten minutes. Polls and ticks share a lock, so a busy tick may delay a poll.
+
+After this change is merged, re-run `launcher/install.sh` on the mini and enable the
+separate job with `launchctl bootstrap gui/$(id -u) "$HOME/Library/LaunchAgents/local.mahler.trello-poll.plist"`.
+
+The installer preserves an existing private config. For an already loaded poll job,
+first run `launchctl bootout gui/$(id -u)/local.mahler.trello-poll`, then bootstrap it
+again. Logs are `~/.mahler/logs/trello-poll.out.log` and `trello-poll.err.log`.
+
+The first cycle records the newest action as a baseline, without replaying board
+history. Later cycles stage up to ten pages of 1000 actions, oldest first for routing;
+an overflowing tenth page or any failed fetch leaves the cursor unchanged and logs a
+safe error. Repeated actions are deduplicated. If the backlog exceeds the limit, operator
+intervention is needed; retries alone cannot consume that interval.
+
+To prevent loops, Mahler matches its recorded writes to board actions within a
+five-minute self-write window and does not route matched actions. A backward move of a
+mapped card raises needs-you. Comment-as-answer posts a nonempty comment of at most
+4000 characters on a mapped `needs_you` or `failed` item as its GitHub answer, through
+the existing outbox; other actions are recorded but do not start an agent.
+
 ## 4. Monthly Done clearing
 
 On the first tick seen in each local calendar month (including when the daemon was offline

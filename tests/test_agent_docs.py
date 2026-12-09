@@ -18,6 +18,12 @@ NAMED_DOCS = [
 
 
 class AgentDocsContractTests(unittest.TestCase):
+    def test_trello_intake_setup_and_safety_are_documented(self):
+        text = " ".join((REPO_ROOT / "docs/trello-handoff.md").read_text().lower().split())
+        for phrase in ("option a", "15 seconds", "ten minutes", "five-minute",
+                       "comment-as-answer", "launchctl", "webhooks", "funnel"):
+            self.assertIn(phrase, text)
+
     def test_instruction_files_are_byte_identical_and_within_budget(self):
         agents_path = REPO_ROOT / "AGENTS.md"
         claude_path = REPO_ROOT / "CLAUDE.md"

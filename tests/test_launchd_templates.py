@@ -70,6 +70,18 @@ def _assert_console_contract(test_case: unittest.TestCase, plist: dict, home: Pa
 
 
 class LaunchdTemplateTests(unittest.TestCase):
+    def test_trello_poll_template_contract(self):
+        home = Path("/tmp/synthetic home")
+        rendered = (TEMPLATE.parent / "local.mahler.trello-poll.plist").read_bytes().replace(
+            b"__HOME__", str(home).encode())
+        plist = plistlib.loads(rendered)
+        self.assertEqual(plist["Label"], "local.mahler.trello-poll")
+        self.assertEqual(plist["ProgramArguments"], [f"{home}/.mahler/app/bin/mahler", "trello-poll"])
+        self.assertTrue(plist["RunAtLoad"])
+        self.assertEqual(plist["StartInterval"], 15)
+        self.assertEqual(plist["StandardOutPath"], f"{home}/.mahler/logs/trello-poll.out.log")
+        self.assertEqual(plist["StandardErrorPath"], f"{home}/.mahler/logs/trello-poll.err.log")
+
     def test_console_template_renders_expected_contract(self) -> None:
         with tempfile.TemporaryDirectory(prefix="test path with spaces ") as home_text:
             home = Path(home_text)
