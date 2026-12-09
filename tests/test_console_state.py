@@ -233,7 +233,7 @@ class RecentProblemsTests(unittest.TestCase):
 
 class ScorecardCacheTests(unittest.TestCase):
     """mahler#532: the scorecard rescans all history, so pages that don't show
-    it skip it and the rest reuse it until a run changes or it goes stale."""
+    it skip it and the rest reuse it until it goes stale."""
 
     def setUp(self):
         from test_console import make_cfg
@@ -255,7 +255,7 @@ class ScorecardCacheTests(unittest.TestCase):
                 self.assertEqual(s['measured_routes'], [])
         table.assert_not_called()
 
-    def test_models_reuses_rows_until_a_run_changes_or_ttl(self):
+    def test_models_reuses_rows_across_run_changes_until_ttl(self):
         from datetime import timedelta
         with self.table() as table:
             state.build(self.cfg, self.led, section='models')
@@ -265,10 +265,10 @@ class ScorecardCacheTests(unittest.TestCase):
             self.led.create_run(project='p', number=1, role='build', platform='slot',
                                 epoch=1, status='ended', ended_at=iso(self.now), outcome='DONE')
             state.build(self.cfg, self.led, section='models')
-            self.assertEqual(table.call_count, 2)
+            self.assertEqual(table.call_count, 1)
             self.now += timedelta(seconds=state.SCORECARD_TTL + 1)
             state.build(self.cfg, self.led, section='models')
-            self.assertEqual(table.call_count, 3)
+            self.assertEqual(table.call_count, 2)
 
     def test_full_state_still_includes_measurements(self):
         s = state.build(self.cfg, self.led)
