@@ -253,8 +253,10 @@ def _banners(s):
 
 def _idle(s, phone):
     idle = s["idle"]
-    out = [f'<div class="idle"><span class="idle-h">{e(idle["headline"])}</span>']
+    out = [f'<div class="idle"><span class="idle-h">{e(s.get("running_headline") or idle["headline"])}</span>']
     for i, r in enumerate(idle["reasons"]):
+        bottlenecks = s.get("bottlenecks") or []
+        text = bottlenecks[i]["text"] if i < len(bottlenecks) else r["text"]
         cd = f'<span class="cd mono">{e(r["countdown"])}</span>' if r.get("countdown") else ""
         btn = ""
         if r.get("act"):
@@ -269,12 +271,12 @@ def _idle(s, phone):
         items = _why_items(r, i)
         if items:
             out.append(f'<div class="why" data-why="why-{i}">'
-                       f'<div class="line"><span class="txt">{e(r["text"])}</span>{tail}</div>'
+                       f'<div class="line"><span class="txt">{e(text)}</span>{tail}</div>'
                        f'{items}</div>')
         elif phone:
-            out.append(f'<div class="why"><span class="txt">{e(r["text"])}</span>{tail}</div>')
+            out.append(f'<div class="why"><span class="txt">{e(text)}</span>{tail}</div>')
         else:
-            out.append(f'<div class="why"><span class="txt">{e(r["text"])}</span>{cd}{btn}</div>')
+            out.append(f'<div class="why"><span class="txt">{e(text)}</span>{cd}{btn}</div>')
     out.append("</div>")
     return "".join(out)
 
@@ -532,7 +534,7 @@ def _desktop_overview(s):
                 cards.append(
                     f'<div class="needs" data-need="{e(n["id"])}">'
                     f'<div class="meta">{_a(n["url"], n["ref"])} · {e(n["meta"])}</div>'
-                    f'<div class="q">{e(n["question"])}</div>'
+                    f'{_need_copy(n)}'
                     f'{_answer_buttons(n)}'
                     f'{_answer_input(n, phone=False)}'
                     f'</div>'
@@ -692,7 +694,7 @@ def _phone_overview(s):
                 cards.append(
                     f'<div class="needs" data-need="{e(n["id"])}">'
                     f'<div class="lbl t-bad">Needs you · 1</div>'
-                    f'<div class="q">{e(n["question"])}</div>'
+                    f'{_need_copy(n)}'
                     f'{_answer_buttons(n)}'
                     f'{_answer_input(n, phone=True)}'
                     f'</div>'
@@ -1040,6 +1042,8 @@ def _d_now(s):
     if peak and peak["header"]:
         out.append(f'<div class="peakline">{e(peak["line"])}</div>')
     out.append(f'<div class="sect"><span class="lbl">Active runs · {len(s["runs"])}</span>')
+    if not s["idle"] and s.get("running_headline"):
+        out.append(f'<p class="foot-note">{e(s["running_headline"])}</p>')
     for r in s["runs"]:
         out.append(f'<button class="drun" data-open-run="{r["id"]}">'
                    f'<span class="ref mono">{e(r["ref"])}</span>'
@@ -1063,6 +1067,13 @@ def _d_now(s):
     out.append('<button class="link" data-go="history">History →</button></div>')
     out.append("</section>")
     return "".join(out)
+
+
+def _need_copy(n):
+    what = n.get("what") or n["question"]
+    why = n.get("why") or n["question"]
+    return (f'<div class="q">{e(what)}</div>'
+            + (f'<div class="meta">{e(why)}</div>' if why != what else ""))
 
 
 def _need_meta(n):
@@ -1105,7 +1116,7 @@ def _d_needs(s):
     out = ['<section class="view view-needs">', _banners(s)]
     for n in s["needs"]:
         content = (_answered(n) if n["pending"] else
-                   f'<div class="body"><span class="q">{e(n["question"])}</span>'
+                   f'<div class="body">{_need_copy(n)}'
                    f'{_need_meta(n)}{_need_details(n)}{_answer_input(n)}</div>{_answer_buttons(n)}')
         edge = "" if n["pending"] else _edge(n)
         out.append(f'<div class="need{edge}" data-need="{e(n["id"])}">{content}</div>')
@@ -1696,7 +1707,7 @@ def _d_side(s):
     if open_needs:
         first = max(open_needs, key=lambda n: n["waited_s"])
         out.append(f'<div class="needcard{_edge(first)}"><span class="lbl">Needs you · {s["needs_count"]}</span>'
-                   f'<span class="q">{e(first["question"])}</span>'
+                   f'{_need_copy(first)}'
                    f'<span class="meta">{_a(first["url"], first["ref"])} · {e(first["meta"])}</span>'
                    f'{_answer_buttons(first)}'
                    f'<button class="link" data-go="needs">All {s["needs_count"]} →</button></div>')
@@ -1783,6 +1794,7 @@ def _weekly_quota(s):
 def _d_capacity(s):
     """Capacity can show account quota pools or individual routing slots."""
     out = ['<section class="view view-capacity">',
+           f'<p class="foot-note">{e(s.get("capacity_headline") or s["capacity"])}</p>',
            '<div class="cap-toggle" role="group" aria-label="Capacity view">'
            '<button class="seg" data-capacity-mode="quota">By quota</button>'
            '<button class="seg" data-capacity-mode="capability">By capability</button>'
@@ -1893,7 +1905,7 @@ def _project_phone_needs(s):
                    f'<div class="row"><span class="meta">{_a(n["url"], n["ref"])}</span>'
                    f'<span class="pchip{" p1" if n["p1"] else ""}">{e(n["p"])}</span>'
                    f'<span class="meta" style="font-size:10.5px">{e(n["meta"])}</span></div>'
-                   f'<div class="q">{e(n["question"])}</div>{_need_details(n)}'
+                   f'{_need_copy(n)}{_need_details(n)}'
                    f'{_answer_buttons(n)}{_answer_input(n, phone=True)}</div>')
     if not s["needs"]:
         out.append('<div class="empty">Nothing waiting on you. Runs continue on their own.</div>')
@@ -2086,6 +2098,8 @@ def _p_now(s):
                 f'<span class="o">new · hide</span></span></button>')
     out.append(f'<div class="psect"><div class="runhead"><span style="display:flex;align-items:center;'
                f'gap:9px"><span class="lbl">Active runs · {len(s["runs"])}</span>{chip}</span></div>')
+    if not s["idle"] and s.get("running_headline"):
+        out.append(f'<p class="foot-note">{e(s["running_headline"])}</p>')
     if d["count"]:
         rows = "".join(f'<div class="dg"><span class="when mono">{e(r["when"])}</span>'
                        f'<span class="txt t-{"ink" if r["attention"] else "mut"}">'
@@ -2120,7 +2134,7 @@ def _p_triage(s):
                    f'<div class="row"><span class="meta">{_a(n["url"], n["ref"])}</span>'
                    f'<span class="pchip{" p1" if n["p1"] else ""}">{e(n["p"])}</span>'
                    f'<span class="meta" style="font-size:10.5px">{e(n["meta"])}</span></div>'
-                   f'<div class="q">{e(n["question"])}</div>'
+                   f'{_need_copy(n)}'
                    f'{_need_details(n)}{_answer_buttons(n)}{_answer_input(n, phone=True)}</div>')
     if not s["needs"]:
         out.append('<div class="empty" style="font-size:13.5px;padding:4px 0">Nothing waiting on '
@@ -2136,7 +2150,8 @@ def _p_triage(s):
 
 def _p_browse(s):
     out = ['<section class="tabv tabv-browse"><div class="pad">', _p_projects(s),
-           '<div class="psect"><span class="lbl">Quota · worst window</span>']
+           '<div class="psect"><span class="lbl">Quota · worst window</span>',
+           f'<p class="foot-note">{e(s.get("capacity_headline") or s["capacity"])}</p>']
     styles = []
     for q in s["quota"]:
         has_windows = q.get("windows") and q["metered"] and q["state"] not in ("backoff", "hold", "stale")

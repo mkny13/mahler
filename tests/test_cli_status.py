@@ -343,6 +343,39 @@ account = "work"
             finally:
                 led.close()
 
+    def test_status_warns_when_ledger_and_workspace_spend_diverge(self):
+        """mahler#2045: >25% ledger-vs-Admin-API divergence is surfaced."""
+        from mahler import api_credits
+        base = {"configured": True, "state": "ok", "blocking": None, "cycle_start": "2026-11-15T00:00",
+                "cycle_end": "2026-12-15T00:00", "burst_window": False, "grant_confirmed": True,
+                "grant_source": "hand-entered", "org_spend_usd": 57.58, "org_sampled_at": "t",
+                "pool_usd": 380.0, "safety_margin_usd": 5.0, "allowance_usd": 380.0,
+                "mahler_spend_usd": 0.0, "reserved_exposure_usd": 0.0, "unpriced_runs": 0,
+                "unresolved_other_grants": 0, "burst": False, "remaining_usd": 1.0, "keys": []}
+        def run(ledger_usd, ws):
+            snap = {**base, "ledger_spend_usd": ledger_usd, "workspace_spend_usd": ws}
+            cfg = {"platforms": {"p": {"api_credits": True, "enabled": True,
+                                       "credit_pool": {"group": "g"}}},
+                   "projects": {}, "accounts": {}}
+            buf = io.StringIO()
+            with tempfile.TemporaryDirectory() as tmp:
+                led = Ledger(os.path.join(tmp, "s.db"))
+                try:
+                    class Args:
+                        json = False
+                        project = None
+                    with patch("sys.stdout", buf), \
+                         patch.object(api_credits, "snapshot", return_value=snap), \
+                         patch.object(api_credits, "policy_text", return_value="x"):
+                        cli.cmd_status(Args(), cfg, led)
+                finally:
+                    led.close()
+            return buf.getvalue()
+        out = run(135.32, 32.04)
+        self.assertIn("WARNING    ledger spend $135.32 diverges from workspace spend $32.04", out)
+        self.assertNotIn("diverges", run(35.0, 32.04))
+        self.assertNotIn("diverges", run(135.32, None))
+
     def test_status_synthesized_and_no_active_grant(self):
         from mahler import api_credits, config
         cfg = config.resolve_platforms(config._merge(

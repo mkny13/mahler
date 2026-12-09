@@ -533,10 +533,11 @@ def _key(kind, group):
 
 def own_spend(led, peers, since, reserve):
     """Mahler's settled spend on `peers` this cycle. An ended run with no
-    price counts as `reserve`: its cost is unknown, not zero."""
+    price counts what the gateway reserved/settled for it, else `reserve`:
+    its cost is unknown, not zero."""
     if not peers:
         return 0.0, 0
-    rows = led.q("SELECT cost_usd, started_at, outcome FROM runs WHERE status='ended' "
+    rows = led.q("SELECT id, cost_usd, started_at, outcome FROM runs WHERE status='ended' "
                  f"AND platform IN ({','.join('?' * len(peers))})", tuple(peers))
     total, unpriced = 0.0, 0
     for row in rows:
@@ -551,8 +552,16 @@ def own_spend(led, peers, since, reserve):
             continue                     # never reached the agent
         cost = row["cost_usd"]
         if cost is None or not _finite(cost) or cost < 0:
-            unpriced += 1
-            total += reserve
+            # The gateway's per-request ledger knows what a run with no
+            # result event really spent; fall back to the reserve only when
+            # it recorded nothing (fail-closed, mahler#2045).
+            res = led.q1("SELECT COUNT(*) AS n, SUM(COALESCE(settled_usd, amount_usd)) AS s "
+                         "FROM credit_reservations WHERE run_id=?", (row["id"],))
+            if res and res["n"] and _finite(res["s"] or 0.0):
+                total += float(res["s"] or 0.0)
+            else:
+                unpriced += 1
+                total += reserve
         else:
             total += cost
     return total, unpriced
@@ -1194,6 +1203,8 @@ class _TokenStore:
         if value.startswith('{'):
             try:
                 auth = json.loads(value)
+                if auth.get('kind') == 'console-text':
+                    return auth if auth.get('account') != 'personal' else None
                 row = self.led.check_chat_worker(auth['turn_id'], auth['worker_token'])
                 session = self.led.chat_session(auth['session_id'])
                 if (row['session_id'] != session['id'] or session['account'] != auth['account']
@@ -1214,6 +1225,16 @@ class _TokenStore:
         digest = hashlib.sha256(token.encode()).hexdigest()
         self.led.set_kv(self._tok(digest), json.dumps(dict(session_id=session_id,
             turn_id=turn_id, worker_token=worker_token, account=account)))
+        return token
+
+    def register_console_text(self, account):
+        """A local token for the serve-owned console text worker (mahler#2047):
+        same metered reservation path as a discussion, no chat session."""
+        if account == 'personal':
+            raise ValueError('invalid console text credit binding')
+        token = secrets.token_urlsafe(24)
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        self.led.set_kv(self._tok(digest), json.dumps(dict(kind='console-text', account=account)))
         return token
 
     def revoke_discussion(self, token):
@@ -1354,7 +1375,9 @@ class Gateway:
                 "(Mahler: no confirmed grant covers now.)")
         attempt_key = secrets.token_hex(16)
         if discussion:
-            attempt_key = f"discussion:{discussion['session_id']}:{discussion['turn_id']}:{attempt_key}"
+            tag = ("console-text" if discussion.get('kind') == 'console-text'
+                   else f"discussion:{discussion['session_id']}:{discussion['turn_id']}")
+            attempt_key = f"{tag}:{attempt_key}"
         rid, info = self.led.reserve_credit(self.group, grant["id"], attempt_key, amount,
                                             grant["ceiling_usd"], run_id=run_id,
                                             expires_at=grant["end"])

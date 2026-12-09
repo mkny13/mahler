@@ -986,6 +986,20 @@ class DiscussionSupervisorTests(unittest.TestCase):
         server.return_value.server_close.assert_called_once()
 
 
+class LiveTextWorkerOwnershipTests(unittest.TestCase):
+    def test_serve_starts_and_closes_live_text_worker(self):
+        led = make_led()
+        self.addCleanup(led.close)
+        with mock.patch('mahler.discuss.Supervisor'), \
+                mock.patch('mahler.serve.live_text.Worker') as worker, \
+                mock.patch('mahler.serve.live_text.GatewayGenerator'), \
+                mock.patch('mahler.serve.ThreadingHTTPServer') as server:
+            server.return_value.serve_forever.side_effect = KeyboardInterrupt
+            serve.serve(make_cfg(), led, port=0, get_head=lambda: None)
+        worker.return_value.start.assert_called_once()
+        worker.return_value.close.assert_called_once()
+
+
 class RestartWaitsForRequestsTests(unittest.TestCase):
     def test_self_update_restart_finishes_requests_before_ledger_closes(self):
         # mahler#1219: a HEAD change shut the server down and cmd_serve closed
