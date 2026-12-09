@@ -655,6 +655,48 @@ class PostMergeTests(unittest.TestCase):
         self.gh.close_issue.assert_not_called()
         self.assertEqual(self.led.item("p", 99)["state"], "working")
 
+    @mock.patch("mahler.notify.send")
+    def test_shared_bug_stays_open_until_all_linked_checks_pass(self, ping):
+        self.gh.issue_state.return_value = "OPEN"
+        self.gh.close_issue.side_effect = lambda *args, **kwargs: setattr(
+            self.gh.issue_state, "return_value", "CLOSED")
+        policy = self.ctx.policy("p")
+        for number in (2, 3):
+            sha = f"{number:040x}"
+            self.led.create_post_merge_check("p", number, sha, policy, tag=sha)
+            self.led.update_post_merge_check("p", number, sha, expected_phase="deploy",
+                                            phase="live")
+            self.led.update_post_merge_check("p", number, sha, expected_phase="live",
+                                            phase="live", status="FAIL", failure_code="timeout")
+            self.report_failure(number)
+            self.led.set_kv(f"post-merge-remediation:p:{number}:{sha}", "done")
+        self.assertEqual(self.led.get_kv(f"post-merge-bug:p:3:{3:040x}"), "99")
+        self.led.set_state("p", 99, "working")
+        self.assertIsNotNone(self.led.claim("p", 99, "h", "run", 60)[0])
+        self.assertTrue(self.led.reopen_post_merge_live("p", 2, f"{2:040x}"))
+        self.assertTrue(self.led.update_post_merge_check(
+            "p", 2, f"{2:040x}", expected_phase="live", phase="smoke",
+            live_sha=f"{2:040x}", status="PASS", summary="PASS 2", evidence_ref="/e/2"))
+        with mock.patch.object(post_merge, "_deliver"), mock.patch.object(post_merge, "_advance"):
+            self.tick()
+            self.gh.close_issue.assert_not_called()
+            self.assertIsNotNone(self.led.lease("p", 99, live_only=False))
+            self.assertEqual(self.led.item("p", 99)["state"], "working")
+            self.assertFalse(self.led.get_kv(f"post-merge-bug-closed:p:2:{2:040x}"))
+
+            self.assertTrue(self.led.reopen_post_merge_live("p", 3, f"{3:040x}"))
+            self.tick()
+            self.gh.close_issue.assert_not_called()
+            self.assertIsNotNone(self.led.lease("p", 99, live_only=False))
+
+            self.assertTrue(self.led.update_post_merge_check(
+                "p", 3, f"{3:040x}", expected_phase="live", phase="smoke",
+                live_sha=f"{3:040x}", status="PASS", summary="PASS 3", evidence_ref="/e/3"))
+            self.tick()
+        self.gh.close_issue.assert_called_once()
+        self.assertIsNone(self.led.lease("p", 99, live_only=False))
+        self.assertEqual(self.led.item("p", 99)["state"], "done")
+
     def mahler_smoke(self, live):
         self.cfg["projects"]["p"]["post_merge"].update(
             deploy_strategy="watch", live_strategy="mahler", live_command="")

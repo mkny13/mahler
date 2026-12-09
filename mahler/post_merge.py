@@ -123,6 +123,13 @@ def _close_resolved_bug(ctx, row):
         bug = int(saved)
     except (ValueError, TypeError):
         return
+    active = ctx.led.q1(
+        "SELECT 1 FROM post_merge_checks c JOIN kv k ON "
+        "k.key = 'post-merge-bug:' || c.project || ':' || c.number || ':' || c.merge_sha "
+        "WHERE c.project=? AND k.value=? AND c.status IN ('FAIL','pending') LIMIT 1",
+        (project, saved))
+    if active:
+        return
     gh = ctx.gh(project)
     if gh.issue_state(bug) == "OPEN":
         evidence = row["evidence_ref"] or "n/a"
