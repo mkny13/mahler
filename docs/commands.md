@@ -45,7 +45,7 @@ no `/mahler undo` comment command.
 Run on the Mac mini (over `ssh` from other machines); needs the `[trello]` config.
 
 - `mahler board add "<title>" --source <label> --repo <owner/name> [--link URL]`: creates a session card in `In flight` with the label and prints its id.
-- `mahler board move <card-id> stuck|your-move|in-flight|done [--note TEXT] [--steps TEXT ...]`: moves a session card. `--note` (stuck only) records what is needed; repeatable `--steps` (your-move only) replace the `Your steps` checklist. Entering `stuck` or `your-move` sends one ntfy ping.
+- `mahler board move <card-id> stuck|your-move|in-flight|done [--note TEXT] [--steps TEXT ...]`: moves a session card. `--note` (stuck only) records what is needed; repeatable `--steps` (your-move only) replace the `Your steps` checklist. Entering `stuck` or `your-move` sends one ntfy ping. `done --force` also closes a Mahler-owned card, but only when its issue has finished and every required step on it is ticked.
 - `mahler board find "<text>"`: lists `id<TAB>list<TAB>name` for open and archived cards whose name or description contains the text.
 
 Errors are one line on stderr with exit 1. Details: [trello-handoff.md](trello-handoff.md).

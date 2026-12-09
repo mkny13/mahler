@@ -72,6 +72,9 @@ def render(recipe, **vars):
         "DONE: exactly one `## Manual steps for the owner` section in the "
         "final report or MAHLER_PR_BODY_FILE: `None` or a numbered list of concrete "
         "phone actions (where to tap, applicable URLs); no time estimates. "
+        "Start a step with `(optional)` when it only checks something already shipped "
+        "and nothing waits on it; untagged steps are required (a secret, deploy, "
+        "decision) and keep the owner's card in Your move until ticked. "
         "Fixes restate/replace prior steps. Separate from verification coverage."
     )
     with open(os.path.join(RECIPES, f"{recipe}.md"), encoding="utf-8") as fh:

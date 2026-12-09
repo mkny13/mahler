@@ -124,3 +124,12 @@ class RoutingTests(unittest.TestCase):
         outbox.drain(self.ctx)
         gh.comment.assert_called_once_with(1, 'Original answer', agent=False)
         self.assertEqual(self.led.q1('SELECT status FROM console_actions')[0], 'done')
+
+    def test_tick_on_mapped_card_is_routed_quietly(self):
+        self.led.set_state('x', 1, 'shipped')
+        self.event('t', kind='updateCheckItemStateOnCard', text=None,
+                   checkItem={'id': 'i', 'name': '#1: Set it', 'state': 'complete'},
+                   checklist={'id': 'k'})
+        self.route()
+        self.assertEqual(self.ctx.lines, [])
+        self.assertFalse(self.led.unrouted_board_events())

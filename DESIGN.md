@@ -3405,6 +3405,16 @@ gone cards are tolerated, and the `handoff_done_archived_month` key is set only 
 list enumerates empty, so a missed first day or a partial failure retries. Dry runs neither
 mutate Trello nor advance the key. Setup is in docs/trello-handoff.md.
 
+Required versus optional steps (mahler#2065): a builder's manual step is required unless
+it starts with `(optional)`. Only required steps put a finished card in Your move and fill
+its `Your steps` checklist; a finished item with only optional checks goes straight to Done
+with those checks listed in the description, so Your move holds only what blocks an
+outcome. Untagged steps default to required because a missed secret or deploy costs more
+than an extra card (couch-tour#967), and an unreadable handoff counts as one required step.
+When every required checklist item is ticked, the next reconcile moves the card to Done.
+`mahler board move <id> done --force` lets a session close a Mahler-owned card only when
+its issue has finished and no required step is left unticked.
+
 ### D58 — Outbound Trello intake (mahler#2024)
 
 Mike chose option A: one-shot outbound HTTPS polling, not a public listener, webhook
