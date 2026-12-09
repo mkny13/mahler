@@ -498,6 +498,8 @@ def _quota_usage_state(led, name, pconf, burst_lines=None, role=None):
                                   f"(in {fmt_countdown(until - now)})")
         return "soft", (f"on hold until {until.astimezone():%H:%M} "
                         f"(in {fmt_countdown(until - now)}) ({hold_label(led, name)})")
+    if led.get_kv(f"auth:signed_out:{name}"):
+        return "blocked", "signed out: sign in again"
     if pconf.get("api_credits"):
         # D41: dollars against the cycle's allowance or burst line, not a
         # percentage window; holds above still apply first.
