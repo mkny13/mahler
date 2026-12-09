@@ -533,10 +533,11 @@ def _key(kind, group):
 
 def own_spend(led, peers, since, reserve):
     """Mahler's settled spend on `peers` this cycle. An ended run with no
-    price counts as `reserve`: its cost is unknown, not zero."""
+    price counts what the gateway reserved/settled for it, else `reserve`:
+    its cost is unknown, not zero."""
     if not peers:
         return 0.0, 0
-    rows = led.q("SELECT cost_usd, started_at, outcome FROM runs WHERE status='ended' "
+    rows = led.q("SELECT id, cost_usd, started_at, outcome FROM runs WHERE status='ended' "
                  f"AND platform IN ({','.join('?' * len(peers))})", tuple(peers))
     total, unpriced = 0.0, 0
     for row in rows:
@@ -551,8 +552,16 @@ def own_spend(led, peers, since, reserve):
             continue                     # never reached the agent
         cost = row["cost_usd"]
         if cost is None or not _finite(cost) or cost < 0:
-            unpriced += 1
-            total += reserve
+            # The gateway's per-request ledger knows what a run with no
+            # result event really spent; fall back to the reserve only when
+            # it recorded nothing (fail-closed, mahler#2045).
+            res = led.q1("SELECT COUNT(*) AS n, SUM(COALESCE(settled_usd, amount_usd)) AS s "
+                         "FROM credit_reservations WHERE run_id=?", (row["id"],))
+            if res and res["n"] and _finite(res["s"] or 0.0):
+                total += float(res["s"] or 0.0)
+            else:
+                unpriced += 1
+                total += reserve
         else:
             total += cost
     return total, unpriced
