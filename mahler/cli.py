@@ -56,9 +56,9 @@ def cmd_tick(a, cfg, led):
 
 def cmd_trello_poll(a, cfg, led):
     from . import trello, trello_poll
-    lock = scheduler.take_lock()
+    lock = scheduler.take_trello_poll_lock()
     if lock is None:
-        print("mahler: another tick or poll is running; exiting")
+        print("mahler: another trello poll is running; exiting")
         return 0
     try:
         ctx = scheduler.Ctx(cfg, led)

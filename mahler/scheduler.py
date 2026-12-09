@@ -105,16 +105,22 @@ class Ctx:
                            priority=priority, tags=tags)
 
 
-def take_lock():
+def take_lock(path=None):
+    path = path or config.LOCK_PATH
     config.ensure_private_dir(config.STATE)   # 0700, even if created loose earlier (#75)
-    fh = open(config.LOCK_PATH, "w")
+    fh = open(path, "w")
     try:
         fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        os.chmod(config.LOCK_PATH, 0o600)     # creation is umask-masked (#75)
+        os.chmod(path, 0o600)                 # creation is umask-masked (#75)
     except BlockingIOError:
         fh.close()
         return None
     return fh
+
+
+def take_trello_poll_lock():
+    """Own lock so the 15 s poller never contends with a running tick."""
+    return take_lock(config.TRELLO_POLL_LOCK_PATH)
 
 
 class PassBudgetExceeded(BaseException):
