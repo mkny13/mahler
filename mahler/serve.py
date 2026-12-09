@@ -19,16 +19,19 @@ launchd plist template in launcher/ says how.
 
 import ipaddress
 import json
+import sqlite3
 import sys
 import threading
 import time
 from datetime import datetime, timezone
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import config, redact
 from .console import actions, page, state
+from .ledger import Ledger, _inflate
 from . import version as _version
 
 CLIENT_LOG_WINDOW_SECONDS = 60
@@ -89,6 +92,7 @@ class _Handler(BaseHTTPRequestHandler):
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         cls.client_log_limiter = _ClientLogLimiter()
+        cls.scorecard_lock = threading.Lock()
 
     def handle_one_request(self):
         # Reset for each request, including when a connection is reused.
@@ -124,10 +128,31 @@ class _Handler(BaseHTTPRequestHandler):
     def _json(self, status, obj):
         self._send(status, json.dumps(obj, default=_json_default), "application/json")
 
-    def _state(self, stats_range="week", section=None, project_scope=None, cfg=None):
+    def _state(self, stats_range="week", section=None, project_scope=None, cfg=None,
+               project_overlay=False):
         cfg = cfg or self.load_cfg()
-        return cfg, state.build(cfg, self.led, stats_range, section=section,
-                                project_scope=project_scope)
+        self._state_wait_ms = 0
+        if self.led.path == ":memory:":
+            waiting = time.monotonic()
+            with self.lock:
+                self._state_wait_ms = (time.monotonic() - waiting) * 1000
+                return cfg, state.build(cfg, self.led, stats_range, section=section,
+                                        project_scope=project_scope, project_overlay=project_overlay)
+        led = Ledger.__new__(Ledger)
+        led.path = self.led.path
+        led.clock = self.led.clock
+        led._console_read_only = True
+        led._console_cache_owner = self.led
+        led._console_cache_lock = self.scorecard_lock
+        led.con = sqlite3.connect(Path(led.path).resolve().as_uri() + "?mode=ro", uri=True,
+                                  isolation_level=None, timeout=10)
+        try:
+            led.con.row_factory = sqlite3.Row
+            led.con.create_function("mahler_inflate", 1, _inflate, deterministic=True)
+            return cfg, state.build(cfg, led, stats_range, section=section,
+                                    project_scope=project_scope, project_overlay=project_overlay)
+        finally:
+            led.close()
 
     def do_GET(self):
         request = urlsplit(self.path)
@@ -261,45 +286,47 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         try:
-            with self.lock:
-                query = parse_qs(request.query)
-                range_key = (query.get("range") or ["week"])[0]
-                if range_key == "custom":
-                    range_key = ((query.get("start") or [""])[0],
-                                 (query.get("end") or [""])[0])
-                cookies = SimpleCookie()
-                try:
-                    cookies.load(self.headers.get("Cookie", ""))
-                except Exception:
-                    pass
-                def preference(key, default=None):
-                    return (query.get(key) or [
-                        cookies["mahler_" + key].value if "mahler_" + key in cookies else default
-                    ])[0]
-                selected = dict(layout=preference("layout", "desktop"),
-                                view=preference("view"), tab=preference("tab"))
-                cfg = self.load_cfg()
-                requested_scope = (query.get("project") or [""])[0]
-                enabled = {p["name"] for p in config.enabled_projects(cfg)}
-                project_scope = requested_scope if requested_scope in enabled else None
-                if project_scope and "view" not in query and "tab" not in query:
-                    selected.update(view="overview", tab="overview")
-                # Only the rendered section's data is built; /api/state gets it all.
-                section = None if path == "/api/state" else (
-                    selected["tab"] if selected["layout"] == "phone" else selected["view"]) or ""
-                _, s = self._state(range_key, section, project_scope, cfg)
-                if path == "/":
-                    out, ctype = page.document(s, **selected), "text/html; charset=utf-8"
-                elif path == "/fragment":
-                    overlays = {
-                        key: (query.get(key) or [""])[0]
-                        for key in ("run", "revert", "bug", "capture", "release")
-                    }
-                    # `project` already means the scope, so the Projects detail has its own key
-                    overlays["project"] = (query.get("project_detail") or [""])[0]
-                    out, ctype = page.app(s, **selected, overlays=overlays), "text/html; charset=utf-8"
-                else:
-                    out, ctype = json.dumps(s, default=_json_default), "application/json"
+            query = parse_qs(request.query)
+            range_key = (query.get("range") or ["week"])[0]
+            if range_key == "custom":
+                range_key = ((query.get("start") or [""])[0],
+                             (query.get("end") or [""])[0])
+            cookies = SimpleCookie()
+            try:
+                cookies.load(self.headers.get("Cookie", ""))
+            except Exception:
+                pass
+            def preference(key, default=None):
+                return (query.get(key) or [
+                    cookies["mahler_" + key].value if "mahler_" + key in cookies else default
+                ])[0]
+            selected = dict(layout=preference("layout", "desktop"),
+                            view=preference("view"), tab=preference("tab"))
+            cfg = self.load_cfg()
+            requested_scope = (query.get("project") or [""])[0]
+            enabled = {p["name"] for p in config.enabled_projects(cfg)}
+            project_scope = requested_scope if requested_scope in enabled else None
+            if project_scope and "view" not in query and "tab" not in query:
+                selected.update(view="overview", tab="overview")
+            section = None if path == "/api/state" else (
+                selected["tab"] if selected["layout"] == "phone" else selected["view"]) or ""
+            overlays = {key: (query.get(key) or [""])[0]
+                        for key in ("run", "revert", "bug", "capture", "release")}
+            overlays["project"] = (query.get("project_detail") or [""])[0]
+            build_started = time.monotonic()
+            _, s = self._state(range_key, section, project_scope, cfg, bool(overlays["project"]))
+            build_ms = (time.monotonic() - build_started) * 1000 - self._state_wait_ms
+            render_started = time.monotonic()
+            if path == "/":
+                out, ctype = page.document(s, **selected), "text/html; charset=utf-8"
+            elif path == "/fragment":
+                out, ctype = page.app(s, **selected, overlays=overlays), "text/html; charset=utf-8"
+            else:
+                out, ctype = json.dumps(s, default=_json_default), "application/json"
+            render_ms = (time.monotonic() - render_started) * 1000
+            self._record_slow_request(path, self._state_wait_ms, None, section=section or (
+                s["landing"]["tab" if selected["layout"] == "phone" else "view"]
+                if section is not None else None), build_ms=build_ms, render_ms=render_ms)
         except Exception:
             self.send_error(500, "render failed")
             raise
@@ -382,19 +409,25 @@ class _Handler(BaseHTTPRequestHandler):
             raise
         self._json(200, {"ok": True, **(result or {})})
 
-    def _record_slow_request(self, path, wait_ms, action_ms):
-        """Best-effort telemetry for a POST delayed before or inside its action."""
+    def _record_slow_request(self, path, wait_ms, action_ms, *, section=None,
+                             build_ms=None, render_ms=None):
+        """Best-effort telemetry for slow console requests."""
         try:
-            if wait_ms is None or action_ms is None:
+            if wait_ms is None:
                 return
             threshold = self.load_cfg()["serve"].get("slow_request_ms", 3000)
-            if max(wait_ms, action_ms) <= threshold:
+            durations = [v for v in (wait_ms, action_ms, build_ms, render_ms) if v is not None]
+            if max(durations) <= threshold:
                 return
-            self.led.event("console_slow_request", detail={
+            detail = {
                 "path": redact.redact(path),
                 "wait_ms": wait_ms,
-                "action_ms": action_ms,
-            })
+            }
+            if action_ms is not None:
+                detail["action_ms"] = action_ms
+            else:
+                detail.update(section=section, build_ms=build_ms, render_ms=render_ms)
+            self.led.event("console_slow_request", detail=detail)
         except Exception:
             # Observability must never change the request's result.
             pass

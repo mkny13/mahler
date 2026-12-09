@@ -10,6 +10,7 @@ did not cover are listed at the end of that file.
 
 import json
 import re
+from contextlib import nullcontext
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -66,21 +67,19 @@ SCORECARD_SECTIONS = ("models", "capacity", "browse")  # views that show measure
 
 
 def scorecard_rows(cfg, led):
-    """scorecard.table rescans all run history (about a second on the live
-    ledger), so the console reuses it until a run starts or ends, the config
-    changes, or SCORECARD_TTL passes (mahler#532). The cache hangs off the
-    ledger, so separate ledgers never share one."""
+    """Reuse the measurement table for its TTL, independently of run churn."""
     from .. import scorecard
-    sig = (tuple(led.con.execute(
-        "SELECT count(*), max(id), max(ended_at) FROM runs").fetchone()),
-        json.dumps(cfg, sort_keys=True, default=str))
-    now = led.now()
-    cached = getattr(led, "_console_scorecard", None)
-    if cached and cached[0] == sig and 0 <= (now - cached[1]).total_seconds() < SCORECARD_TTL:
-        return cached[2]
-    rows = scorecard.table(led, cfg)
-    led._console_scorecard = (sig, now, rows)
-    return rows
+    sig = json.dumps(cfg, sort_keys=True, default=str)
+    owner = getattr(led, "_console_cache_owner", led)
+    lock = getattr(led, "_console_cache_lock", None)
+    with lock if lock is not None else nullcontext():
+        now = led.now()
+        cached = getattr(owner, "_console_scorecard", None)
+        if cached and cached[0] == sig and 0 <= (now - cached[1]).total_seconds() < SCORECARD_TTL:
+            return cached[2]
+        rows = scorecard.table(led, cfg)
+        owner._console_scorecard = (sig, led.now(), rows)
+        return rows
 
 
 class _RenderSnapshotLedger:
@@ -101,8 +100,11 @@ class _RenderSnapshotLedger:
 
     def clear_usage(self, platform, windows):
         windows = list(windows)
-        cleared = self._led.clear_usage(platform, windows)
         usage = self._usage.get(platform, {})
+        if getattr(self._led, "_console_read_only", False):
+            cleared = sum(window in usage for window in windows)
+        else:
+            cleared = self._led.clear_usage(platform, windows)
         for window in windows:
             usage.pop(window, None)
         return cleared
@@ -114,7 +116,8 @@ class _RenderSnapshotLedger:
 
     def set_kv(self, key, value):
         self._kv[key] = value
-        self._led.set_kv(key, value)
+        if not getattr(self._led, "_console_read_only", False):
+            self._led.set_kv(key, value)
 
     def paused(self):
         return self.get_kv("paused") == "1"
@@ -126,7 +129,12 @@ class _RenderSnapshotLedger:
 _UsageSnapshotLedger = _RenderSnapshotLedger
 
 
-def build(cfg, led, stats_range="week", section=None, project_scope=None):
+def build(cfg, led, stats_range="week", section=None, project_scope=None, project_overlay=False):
+    with config.cache_project_policies(cfg):
+        return _build(cfg, led, stats_range, section, project_scope, project_overlay)
+
+
+def _build(cfg, led, stats_range, section, project_scope, project_overlay):
     """The whole console as plain data (see docs/console/design.md, "Shared
     state model"). Client-only state — tab, theme, expanded groups — is not
     here; the page keeps that in the browser. `section` is the view or tab
@@ -162,7 +170,7 @@ def build(cfg, led, stats_range="week", section=None, project_scope=None):
     paused = led.paused()
     hot = _hot_holds(led, projects, now)
     releases_data = _releases(cfg, led, projects, now)
-    briefs = _briefs(cfg, led, projects, now)
+    briefs = _briefs(cfg, led, projects, now) if section in (None, "releases", "overview") else []
     s = {
         "paused": paused,
         "discussion_worker": led.get_kv("discussion:worker"),
@@ -204,7 +212,9 @@ def build(cfg, led, stats_range="week", section=None, project_scope=None):
         "digest": digest,
         "banners": _banners(cfg, led, paused, quota, hot, now),
         "projects": project_names,
-        "projects_atlas": _projects(cfg, led, now),
+        "projects_atlas": (_projects(cfg, led, now)
+                           if section in (None, "projects", "browse") or project_overlay
+                           else {"rows": [], "early": 0}),
         "capture": _capture(cfg, led, project_names, now),
         "settings": config.settings(cfg),
     }

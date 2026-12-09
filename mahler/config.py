@@ -7,6 +7,7 @@ dispatch (DESIGN D2).
 """
 
 import copy
+import contextvars
 import logging
 import math
 import os
@@ -14,6 +15,7 @@ import re
 import tempfile
 import tomllib
 from datetime import date, datetime, time
+from contextlib import contextmanager
 
 from . import api_credits
 
@@ -1750,11 +1752,28 @@ def run_env(cfg, account, base=None):
     return env
 
 
+_project_policy_cache = contextvars.ContextVar("project_policy_cache", default=None)
+
+
+@contextmanager
+def cache_project_policies(cfg):
+    token = _project_policy_cache.set((cfg, {}))
+    try:
+        yield
+    finally:
+        _project_policy_cache.reset(token)
+
+
 def project_policy(cfg, name):
     """Defaults overlaid with one project's own entry."""
+    cache = _project_policy_cache.get()
+    if cache is not None and cache[0] is cfg and name in cache[1]:
+        return cache[1][name]
     defaults = cfg.get("defaults") or {}
     pol = {**_merge(defaults, cfg.get("projects", {}).get(name, {})), "name": name}
     pol.setdefault("explore", DEFAULT_ACCOUNT in accounts_of(pol))
+    if cache is not None and cache[0] is cfg:
+        cache[1][name] = pol
     return pol
 
 
