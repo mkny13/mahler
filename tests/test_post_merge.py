@@ -1099,7 +1099,8 @@ class PostMergeTests(unittest.TestCase):
         (state / "launch_ok").write_text(older)
         (state / "logs").mkdir()
         other = "c" * 40
-        breaker = json.dumps({"signature": "ValueError: #", "retry_at": iso(NOW)})
+        breaker = json.dumps({"signature": "ValueError: #",
+                              "retry_at": iso(NOW + launch_health.CANARY_INTERVAL)})
         gate = lambda cand, outcome="rejected", reason="tests_failed": (
             f"2026-10-08T00:00:00Z head={older} candidate={cand} "
             f"outcome={outcome} reason={reason}\n")

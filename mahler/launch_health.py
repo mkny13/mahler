@@ -190,7 +190,9 @@ def observe_self_update(led, sha, *, project=None, timeout=5, env=None, ci=None)
                 state = _read(led, _key(scope), None)
             except ValueError:
                 state = None
-            if state:
+            # Persisted records survive expiry to schedule recovery canaries;
+            # only the retry hold used by allowed() is a current blocker.
+            if state and led.now() < parse(state["retry_at"]):
                 sig = redact(str(state.get("signature", "")) if isinstance(state, dict) else "")[:120]
                 return Observation(
                     "blocker", "self_update_launch_breaker",
