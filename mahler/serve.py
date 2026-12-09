@@ -30,7 +30,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import config, redact
-from .console import actions, page, state
+from .console import actions, live_text, page, state
 from .ledger import Ledger, RoutedLedger, _inflate
 from . import version as _version
 
@@ -479,6 +479,18 @@ def write_allowed_from(addr):
     return ip.is_loopback or any(ip in net for net in TAILNET)
 
 
+def _start_live_text(led):
+    """The background owner-text worker; never lets a setup problem stop serve."""
+    try:
+        generate = live_text.GatewayGenerator(config.load, led.path, led.now)
+        worker = live_text.Worker(led, config.load, generate, state.build)
+        worker.start()
+        return worker
+    except Exception as e:      # noqa: BLE001
+        sys.stderr.write(f"serve: live text worker not started: {type(e).__name__}\n")
+        return None
+
+
 def serve(cfg, led, host="127.0.0.1", port=8787,
           get_head=_default_get_head, check_interval=60):
     """Start the console server. Blocks until interrupted.
@@ -514,11 +526,14 @@ def serve(cfg, led, host="127.0.0.1", port=8787,
     from .discuss import Supervisor
     discussion = Supervisor(led.path)
     discussion.start()
+    text_worker = _start_live_text(led)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        if text_worker is not None:
+            text_worker.close()
         discussion.close()
         httpd.server_close()
     return 0

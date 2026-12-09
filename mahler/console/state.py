@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 from .. import api_credits, atlas, ci_blockers, config, digest as daily_digest, model_availability, presence, review, router, screenshots, waits, warmup
 from ..gh import dependency_ref, dependency_target
 from ..ledger import iso, parse, row_get
-from . import outbox
+from . import live_text, outbox
 
 RECENT_PROBLEMS_SHOWN = 5
 PROBLEM_KINDS = ("console_action_failed", "console_slow_request", "console_client_error")
@@ -219,6 +219,7 @@ def _build(cfg, led, stats_range, section, project_scope, project_overlay):
         "settings": config.settings(cfg),
     }
     s["idle"] = None if runs else _idle(cfg, led, s, hot, now)
+    live_text.apply(s, led)     # cache reads and templates only (mahler#2047)
     all_projects_landing = {
         "tab": "triage" if needs else "now",
         "view": "needs" if needs else "now",
