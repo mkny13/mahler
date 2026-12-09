@@ -3,7 +3,7 @@
 A map of the system as shipped. It describes what the code does today and points to the
 records that explain why. It does not repeat them:
 
-- [DESIGN.md](DESIGN.md) is the decision record (D1–D57). It keeps history, so older
+- [DESIGN.md](DESIGN.md) is the decision record (D1–D58). It keeps history, so older
   sections may describe a target that later decisions amended.
 - [ROADMAP.md](ROADMAP.md) says what is done, in progress, and planned.
 - [README.md](README.md) covers setup and operation.
@@ -30,6 +30,7 @@ the standard library only. It shells out to `git`, `gh` and the agent CLIs.
 | Component | Where | Role |
 |---|---|---|
 | Launcher | `launcher/` | Hand-installed. Runs one tick every 60 s under `launchd`, updates `~/.mahler/app` to a CI-green `origin/main`, and rolls back (D17). |
+| Trello intake | `mahler/trello_poll.py`, `mahler/board_events.py`, `mahler/trello.py` | Outbound one-shot poll every 15 s, ten-minute tick fallback, durable deduplication and token-free routing (D58). |
 | Scheduler | `mahler/scheduler.py` | The tick's entry: lock, `Ctx`, and the order of passes. |
 | Passes | `mahler/watchdog.py`, `mahler/sync.py`, `mahler/finalize.py`, `mahler/ship.py` (dependency and bot PRs in `mahler/dependency_prs.py`, CI-blocker detection in `mahler/ci_blocker_detect.py`, the dependency-vetting gate in `mahler/vet_gate.py`, red CI and reruns in `mahler/ci_failures.py`, the review gate, routing and stall waits in `mahler/review_gate.py`, review findings and review-triggered fixes in `mahler/review_fix.py`; split plan in `docs/plans/ship-split.md`), `mahler/tick.py`, `mahler/usage.py`, `mahler/warmup.py`, `mahler/resets.py`, `mahler/platform_audit.py` | One module per pass. |
 | Ledger | `mahler/ledger.py` | SQLite (WAL): execution state and leases. |
@@ -88,7 +89,8 @@ or temp dirs.
 `mahler tick` takes an exclusive lock (an overlapping tick exits at once), then runs these
 passes in order, each exception-safe per project:
 
-1. Reconcile timed project priority expiry (D51), then drain the console outbox.
+1. Reconcile timed project priority expiry (D51), run the due Trello fallback, route
+   pending board events, then drain the console outbox (D58).
 2. Compute account/quota-group Claude burst state (D23), then run the watchdog.
 3. Sync each enabled, reachable project: trust-gated issue intake, comment commands,
    replies, labels, dependencies and parents (D46). One project's failure is isolated.
@@ -186,7 +188,7 @@ item tracks draws a "PR nobody is shipping" ping.
 
 Top-level names accepted by `mahler --help` and its parser (2026-11-27):
 
-- `desktop`, `tick`, `status`, `events`, `scorecard`, `review-adjudicate`.
+- `desktop`, `tick`, `trello-poll`, `status`, `events`, `scorecard`, `review-adjudicate`.
 - `capacity`, `gateway`, `serve`, `hooks`, `warmup`, `usage`.
 - `claim`, `heartbeat`, `ship`, `release`, `lease-check`, `ledger-remote-op`.
 - `next-id`, `prioritize`, `atlas`, `pause`, `resume`, `unstick`.

@@ -54,6 +54,26 @@ def cmd_tick(a, cfg, led):
     return scheduler.main_tick(cfg, led, dry_run=a.dry_run, hot_hold=not a.no_hot_hold)
 
 
+def cmd_trello_poll(a, cfg, led):
+    from . import trello, trello_poll
+    lock = scheduler.take_lock()
+    if lock is None:
+        print("mahler: another tick or poll is running; exiting")
+        return 0
+    try:
+        ctx = scheduler.Ctx(cfg, led)
+        try:
+            trello_poll.poll(ctx)
+        except trello.TrelloError as exc:
+            print(f"mahler: {exc}", file=sys.stderr)
+            return 1
+        finally:
+            for line in ctx.lines:
+                print(line)
+    finally:
+        lock.close()
+
+
 def _event_cell(value, width):
     """Keep stored text (including terminal controls) inside one table cell."""
     text = " ".join("".join(c if c.isprintable() else " " for c in str(value or "")).split())
@@ -1393,6 +1413,7 @@ def build_parser(cfg=None):
     s.add_argument("--no-hot-hold", action="store_true",
                    help="ignore active Claude sessions in the project")
     s.set_defaults(fn=cmd_tick)
+    sub.add_parser("trello-poll", help="one outbound Trello intake cycle").set_defaults(fn=cmd_trello_poll)
 
     s = sub.add_parser("status", help="running work, items, quota, recent events")
     s.add_argument("--json", action="store_true")

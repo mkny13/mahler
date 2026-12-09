@@ -49,6 +49,7 @@ class LauncherInstallTests(unittest.TestCase):
             "launcher/install.sh",
             "launcher/mahler-launcher",
             "launcher/local.mahler.plist",
+            "launcher/local.mahler.trello-poll.plist",
             "config.example.toml",
         ):
             destination = self.source / relative
@@ -94,6 +95,10 @@ class LauncherInstallTests(unittest.TestCase):
         self.assertTrue(plist.is_file())
         self.assertNotIn("__HOME__", plist.read_text())
         self.assertIn(str(self.home), plist.read_text())
+        poll = self.home / "Library/LaunchAgents/local.mahler.trello-poll.plist"
+        self.assertTrue(poll.is_file())
+        self.assertNotIn("__HOME__", poll.read_text())
+        self.assertIn(str(self.home), poll.read_text())
         self.assertEqual(
             (self.home / ".mahler/config.toml").read_text(),
             (self.source / "config.example.toml").read_text(),
@@ -128,6 +133,7 @@ class LauncherInstallTests(unittest.TestCase):
             self._git("rev-parse", "origin/main", cwd=app),
         )
         self.assertEqual(config.read_text(), "custom = true\n")
+        self.assertTrue((self.home / "Library/LaunchAgents/local.mahler.trello-poll.plist").is_file())
         self.assertTrue((self.home / ".local/bin/mahler").is_symlink())
 
     def test_missing_source_artifact_fails(self):
