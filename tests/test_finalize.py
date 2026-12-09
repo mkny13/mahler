@@ -438,6 +438,46 @@ class RunTests(unittest.TestCase):
                     self.assertIsNone(finalize._prepare_ci_retry(e))
                 self.led.set_kv(key, None)
 
+    def test_ci_retry_rejection_records_event_naming_guard(self):
+        for case, guard in (("head", "head_mismatch"), ("dirty", "dirty_worktree"),
+                            ("spent", "spent"), ("cycle", "cycle_missing"),
+                            ("noruns", "no_retry_runs")):
+            with self.subTest(case=case):
+                key = self.ci_retry_fixture()
+                git = [self.gh.head, ""]
+                if case == "head":
+                    git[0] = "changed"
+                elif case == "dirty":
+                    git[1] = " M file"
+                elif case == "spent":
+                    self.led.set_kv(key, '{"done": true}')
+                elif case == "cycle":
+                    self.led.set_kv("red:x#5:88:" + self.gh.head + ":charged", None)
+                else:
+                    self.gh.ci_retry_runs = mock.Mock(return_value=[])
+                e = finalize.Ending(self.ctx, self.run, self.led.item("x", 5), self.ctx.policy("x"),
+                    {}, "cline", "BLOCKED", "CI-RETRY HTTP 429 from Maven Central", None, "BLOCKED")
+                with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                        mock.patch.object(runner, "git", side_effect=git):
+                    self.assertIsNone(finalize._prepare_ci_retry(e))
+                row = self.led.con.execute(
+                    "SELECT detail FROM events WHERE kind='ci_retry_rejected' ORDER BY id DESC LIMIT 1"
+                ).fetchone()
+                self.assertEqual(json.loads(row[0]), {"run": self.run_id, "guard": guard})
+                self.led.con.execute("DELETE FROM events WHERE kind='ci_retry_rejected'")
+                self.led.set_kv(key, None)
+
+    def test_registry_429_ci_retry_reruns_without_charging_attempt(self):
+        key = self.ci_retry_fixture()
+        Path(self.log).write_text(
+            "STATUS: BLOCKED CI-RETRY run 1 failed at dependency resolution with Maven Central HTTP 429\n")
+        with mock.patch.object(runner, "git", side_effect=[self.gh.head, ""]):
+            self.finalize()
+        item = self.led.item("x", 5)
+        self.assertEqual((item["state"], item["attempts"], item["esc_tier"], item["esc_fails"]),
+                         ("verifying", 0, 0, 0))
+        self.assertIsNotNone(self.led.get_kv(key))
+
     def test_ci_retry_accepts_and_refunds_when_prefix_ci_rerun_record_completed(self):
         key = self.ci_retry_fixture()
         self.led.set_kv(key, json.dumps({
