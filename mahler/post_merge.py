@@ -91,7 +91,9 @@ RECOVERY_WINDOW_SECONDS = 2 * 3600
 
 
 def _recoverable(policy, row):
+    from .ledger import SELF_UPDATE_BLOCKER_CODES
     return (policy.get("post_merge", {}).get("live_strategy") == "mahler"
+            and row["failure_code"] not in SELF_UPDATE_BLOCKER_CODES
             and (row["phase"] == "live"
                  or (row["phase"] == "smoke"
                      and row["failure_code"] in ("timeout", "awaiting_self_update"))))
@@ -148,7 +150,7 @@ def _close_resolved_bug(ctx, row):
 def _fail(ctx, row, code, policy=None):
     _change(ctx, row, status="FAIL", failure_code=code,
             summary=f"Post-merge {row['phase']}: {code}"
-                    + (f" ({row['summary']})" if row["summary"] and (row["phase"] == "live" or code == "awaiting_self_update")
+                    + (f" ({row['summary']})" if row["summary"] and (row["phase"] == "live" or code == "awaiting_self_update" or code.startswith("self_update_"))
                     else ""))
     policy = policy or (ctx.policy(row["project"]) if hasattr(ctx, "policy") else None)
     if policy:
@@ -333,8 +335,32 @@ def _poll(ctx, row, directory):
                 evidence_ref=str(report))
 
 
-def _observe_live(ctx, row, policy):
+def _observe_mahler(ctx, row, policy):
+    """Single self-host rule for live and smoke: proof, confirmed blocker, else pending.
+
+    Elapsed time never fails the check (DESIGN D11); the stored deadline is unused."""
     from . import config, launch_health
+    project, sha = row["project"], row["merge_sha"]
+
+    def ci():
+        return ctx.gh(project).base_checks(sha)
+    obs = launch_health.observe_self_update(
+        ctx.led, sha, project=project, timeout=5, ci=ci,
+        env=config.run_env(ctx.cfg, config.gh_account_of(policy)))
+    if obs.kind == "blocker":
+        _record_smoke_diagnostic(ctx, row, obs.summary)
+        _fail(ctx, {**dict(row), "summary": obs.summary}, obs.code)
+    elif obs.kind != "proof":
+        _record_smoke_diagnostic(ctx, row, obs.summary)
+        _change(ctx, row, summary=obs.summary)
+    elif row["phase"] == "live":
+        _change(ctx, row, phase="smoke", live_sha=sha, artifact_ref=obs.artifact)
+    else:
+        _write_mahler_pass(ctx, row, obs.artifact)
+
+
+def _observe_live(ctx, row, policy):
+    """github-strategy live observation (Mahler self-host uses _observe_mahler)."""
     from .gh import classify_deployment_lookup_error
     from .ledger import parse
     remaining = (parse(row["deadline_at"]) - ctx.led.now()).total_seconds()
@@ -342,41 +368,14 @@ def _observe_live(ctx, row, policy):
     reason = row["summary"] or "exact live identity not yet verified"
     artifact = None
     try:
-        if policy["post_merge"]["live_strategy"] == "mahler":
-            artifact = launch_health.exact_live(
-                row["merge_sha"], timeout=timeout,
-                env=config.run_env(ctx.cfg, config.gh_account_of(policy)))
-        else:
-            artifact, reason = ctx.gh(row["project"]).exact_preview(
-                row["merge_sha"], row["target"], timeout=timeout, return_reason=True)
+        artifact, reason = ctx.gh(row["project"]).exact_preview(
+            row["merge_sha"], row["target"], timeout=timeout, return_reason=True)
     except Exception as exc:
         # Provider/auth/JSON failures are retryable, without retaining payloads.
         reason = classify_deployment_lookup_error(exc)
-    waiting_key = (f"post-merge-self-update-observed:{row['project']}:"
-                   f"{row['number']}:{row['merge_sha']}")
-    if artifact is launch_health.AWAITING_SELF_UPDATE:
-        ctx.led.set_kv(waiting_key, "1")
-        if ctx.led.now() >= parse(row["deadline_at"]):
-            if not ctx.led.defer_post_merge_self_update(
-                    row["project"], row["number"], row["merge_sha"]):
-                _fail(ctx, {**dict(row), "summary": "awaiting daemon self-update"},
-                      "awaiting_self_update")
-        else:
-            _change(ctx, row, summary="awaiting daemon self-update")
-    elif isinstance(artifact, str) and artifact:
+    if isinstance(artifact, str) and artifact:
         _change(ctx, row, phase="smoke", live_sha=row["merge_sha"], artifact_ref=artifact)
     elif ctx.led.now() >= parse(row["deadline_at"]):
-        # Installing the new checkout precedes its first proven launch. During
-        # that gap exact_live must return None, but it must not erase an older
-        # daemon observation's eligibility for the existing one-time deferral.
-        # Keep this durable across intervening unknown polls and tick restarts;
-        # it grants time only, never live proof or another observation window.
-        if (artifact is None
-                and policy["post_merge"]["live_strategy"] == "mahler"
-                and ctx.led.get_kv(waiting_key) == "1"
-                and ctx.led.defer_post_merge_self_update(
-                    row["project"], row["number"], row["merge_sha"])):
-            return
         _fail(ctx, {**dict(row), "summary": row["summary"] or reason}, "timeout")
     else:
         _change(ctx, row, summary=reason)
@@ -402,45 +401,8 @@ def _record_smoke_diagnostic(ctx, row, reason):
                           detail={"reason": reason, "sha": row["merge_sha"]})
 
 
-def _pass_on_live_proof(ctx, row, policy):
-    """Re-observe the launch-proven artifact before retaining D10 evidence."""
-    from . import config, launch_health
-    from .ledger import iso, parse
-    deadline = parse(row["deadline_at"])
-    # A persisted smoke row can outlive its normal budget while the daemon
-    # waits for a canary. Anchor the ceiling to the phase, never to a retry.
-    self_update_deadline = max(
-        deadline, parse(row["phase_started_at"]) + 2 * launch_health.CANARY_INTERVAL)
-    deadline = self_update_deadline
-    remaining = (deadline - ctx.led.now()).total_seconds()
-    artifact = None
-    reason = "daemon not yet updated"
-    try:
-        artifact = launch_health.exact_live(
-            row["merge_sha"], timeout=min(5, max(.01, remaining / 2)) if remaining > 0 else 5,
-            env=config.run_env(ctx.cfg, config.gh_account_of(policy)))
-    except Exception as exc:
-        # Git/launcher failures are retryable; record the failure mode without
-        # retaining provider output, then retry on the next tick.
-        reason = f"exact live check failed: {type(exc).__name__}"
-    if artifact is launch_health.AWAITING_SELF_UPDATE:
-        if ctx.led.now() >= self_update_deadline:
-            try:
-                why = launch_health.self_update_blocker(ctx.led, row["merge_sha"])
-            except Exception:
-                why = "daemon not yet updated"
-            _record_smoke_diagnostic(ctx, row, why)
-            _fail(ctx, {**dict(row), "summary": why}, "awaiting_self_update")
-        else:
-            _change(ctx, row, summary="awaiting daemon self-update")
-        return
-    if not isinstance(artifact, str) or not artifact:
-        _record_smoke_diagnostic(ctx, row, reason)
-        if ctx.led.now() >= deadline:
-            _fail(ctx, row, "timeout")
-        else:
-            _change(ctx, row, summary=reason)
-        return
+def _write_mahler_pass(ctx, row, artifact):
+    from . import config
     observed = artifact.removeprefix("mahler:")
     identity = "exact" if observed == row["merge_sha"] else "descendant"
     directory = _directory(row)
@@ -456,12 +418,13 @@ def _pass_on_live_proof(ctx, row, policy):
 
 def _advance(ctx, row, policy):
     from .ledger import parse
+    if (row["phase"] in ("live", "smoke")
+            and policy["post_merge"]["live_strategy"] == "mahler"):
+        _observe_mahler(ctx, row, policy)
+        return
     if (row["phase"] == "live"
             and policy["post_merge"]["live_strategy"] != "command"):
         _observe_live(ctx, row, policy)
-        return
-    if row["phase"] == "smoke" and policy["post_merge"]["live_strategy"] == "mahler":
-        _pass_on_live_proof(ctx, row, policy)
         return
     if ctx.led.now() >= parse(row["deadline_at"]):
         _fail(ctx, row, "timeout")
@@ -620,6 +583,10 @@ def resume(ctx, project, source="command"):
     number of rows settled."""
     from .ledger import parse
     settled = 0
+    try:
+        self_host = ctx.policy(project)["post_merge"]["live_strategy"] == "mahler"
+    except Exception:
+        self_host = False
     with ctx.led._tx():
         ctx.led.set_kv(f"post_merge_paused:{project}", "0")
         for prefix in ("post_merge_diagnostic", "post_merge_permission_delivered",
@@ -630,6 +597,8 @@ def resume(ctx, project, source="command"):
                              (project,)):
             if ctx.led.now() < parse(row["deadline_at"]):
                 continue
+            if self_host and row["phase"] in ("live", "smoke"):
+                continue  # self-host waits have no elapsed-time failure (D11)
             ctx.led.set_kv(f"post-merge-remediation:{project}:{row['number']}:{row['merge_sha']}", "done")
             if _change(ctx, row, status="FAIL", failure_code="paused_expired",
                        summary="Post-merge deadline expired while paused"):

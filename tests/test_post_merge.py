@@ -38,6 +38,8 @@ class PostMergeTests(unittest.TestCase):
         self.gh.issue_comments.return_value = []
         self.gh.create_issue.return_value = "https://github.com/x/y/issues/99"
         self.gh.issue_by_marker.return_value = None
+        self.gh.base_checks.return_value = [
+            {"name": "t", "status": "COMPLETED", "conclusion": "SUCCESS"}]
         self.ctx.gh = mock.Mock(return_value=self.gh)
         self.projects = [{"name": "p"}]
         self.register()
@@ -772,37 +774,33 @@ class PostMergeTests(unittest.TestCase):
         self.assertEqual(len(self.led.q(
             "SELECT * FROM kv WHERE key LIKE 'post-merge-evidence:%'")), 1)
 
+
     @mock.patch("mahler.notify.send")
-    def test_mahler_smoke_reobserves_until_canary_ceiling(self, ping):
+    def test_mahler_smoke_reobserves_past_former_canary_ceiling(self, ping):
         self.mahler_smoke(SHA)
         deadline = self.row()["deadline_at"]
-        from mahler.ledger import parse
-        ceiling = max(parse(deadline), NOW + 2 * launch_health.CANARY_INTERVAL)
+        ceiling = NOW + 2 * launch_health.CANARY_INTERVAL
         self.now = ceiling - timedelta(seconds=4)
         with (
             mock.patch("mahler.launch_health.exact_live") as observe,
             mock.patch.object(post_merge.subprocess, "Popen") as launch,
         ):
-            for result in (None, RuntimeError("private output")):
+            for result in (None, RuntimeError("private output"), None):
                 observe.side_effect = result if isinstance(result, Exception) else None
                 observe.return_value = result
                 self.restart()
                 self.tick()
-                observe.assert_called_with(SHA, timeout=2, env=None)
                 row = self.row()
                 self.assertEqual((row["status"], row["phase"]), ("pending", "smoke"))
-                if result is None:
-                    self.assertEqual(row["summary"], "daemon not yet updated")
+                if isinstance(result, Exception):
+                    self.assertEqual(row["summary"],
+                                     f"observation unavailable: {type(result).__name__}")
+                    self.assertNotIn("private output", row["summary"])
                 else:
-                    self.assertEqual(
-                        row["summary"],
-                        f"exact live check failed: {type(result).__name__}")
+                    self.assertEqual(row["summary"], "daemon not yet updated")
                 self.assertEqual(row["deadline_at"], deadline)
                 self.assertFalse(row["evidence_ref"])
-                self.assertFalse(list(self.root.rglob("report.md")))
-            self.now = ceiling
-            self.tick()
-            self.assertEqual(self.row()["failure_code"], "timeout")
+                self.now = ceiling + timedelta(seconds=7200)
             launch.assert_not_called()
         self.assertFalse(self.led.q(
             "SELECT * FROM kv WHERE key LIKE 'post-merge-evidence:%'"))
@@ -848,43 +846,26 @@ class PostMergeTests(unittest.TestCase):
         self.tick()
         self.assertEqual(self.row(sha=merge_sha)["status"], "PASS")
 
-    @mock.patch("mahler.notify.send")
-    def test_awaiting_self_update_failure_names_unproven_checkout(self, ping):
-        # #1993: app checkout advanced to the merge but no launch rewrote
-        # launch_ok; the failure must say so, and still grant no live proof.
-        self.mahler_smoke(SHA)
-        state = Path(config.STATE)
-        (state / "app").mkdir(parents=True)
-        old = "b" * 40
-        (state / "launch_ok").write_text(old + "\n")
-        with mock.patch("mahler.launch_health.exact_live",
-                        return_value=launch_health.AWAITING_SELF_UPDATE), \
-                mock.patch("mahler.launch_health.subprocess.run") as run:
-            run.return_value = mock.Mock(returncode=0, stdout=SHA + "\n")
-            self.now = NOW + 2 * launch_health.CANARY_INTERVAL
-            self.tick()
-        row = self.row()
-        self.assertEqual((row["status"], row["failure_code"]), ("FAIL", "awaiting_self_update"))
-        self.assertIn("no launch has proven the new checkout", row["summary"])
-        self.assertIn("launch_ok bbbbbbb", row["summary"])
-        self.assertNotEqual(row["status"], "PASS")
 
     @mock.patch("mahler.notify.send")
-    def test_mahler_smoke_self_update_has_fixed_hard_ceiling(self, ping):
+    def test_awaiting_self_update_stays_pending_and_names_unproven_checkout(self, ping):
+        # #2031: an installed-but-unlaunched checkout is a pending stage at any age.
         self.mahler_smoke(SHA)
         with mock.patch("mahler.launch_health.exact_live",
-                        return_value=launch_health.AWAITING_SELF_UPDATE) as observe:
-            for seconds in (1801, 3599):
+                        return_value=launch_health.AWAITING_SELF_UPDATE):
+            for seconds in (1801, 3601, 7201):
                 self.now = NOW + timedelta(seconds=seconds)
+                self.restart()
                 self.tick()
-                self.assertEqual(self.row()["status"], "pending")
-            self.restart()
-            self.now = NOW + 2 * launch_health.CANARY_INTERVAL
-            self.tick()
-        self.assertEqual(observe.call_count, 3)
-        self.assertEqual(self.row()["status"], "FAIL")
-        self.assertEqual(self.row()["failure_code"], "awaiting_self_update")
+                row = self.row()
+                self.assertEqual((row["status"], row["phase"]), ("pending", "smoke"))
+                self.assertEqual(row["summary"], "awaiting daemon self-update")
+                self.assertFalse(row["failure_code"])
+        self.gh.create_issue.assert_not_called()
 
+    @mock.patch("mahler.notify.send")
+    def test_mahler_smoke_self_update_has_has_no_hard_ceiling(self, ping):
+        self.mahler_smoke(SHA)
         # exact_live returns None (a transient git/launch_ok mismatch during the
         # atomic swap window) for several ticks, then recovers to mahler:<sha>.
         # The smoke check defers without timing out before the extended ceiling.
@@ -949,71 +930,47 @@ class PostMergeTests(unittest.TestCase):
                             self.assertEqual(self.row()["phase"], "smoke")
                             self.assertEqual(self.row()["artifact_ref"], artifact)
 
-    def test_live_observation_missing_artifact_still_times_out_or_defers(self):
+
+    def test_live_observation_missing_artifact_github_times_out_mahler_waits(self):
         from mahler.ledger import parse
 
-        for strategy in ("mahler", "github"):
-            with self.subTest(strategy=strategy):
-                self.led.con.execute("DELETE FROM post_merge_checks")
-                self.cfg["projects"]["p"]["post_merge"].update(
-                    deploy_strategy="watch", live_strategy=strategy, live_command="")
-                self.register()
-                self.tick()
-                deadline = parse(self.row()["deadline_at"])
-                observer = (mock.patch("mahler.launch_health.exact_live", return_value=None)
-                            if strategy == "mahler" else
-                            mock.patch.object(self.gh, "exact_preview", return_value=(None, "")))
-                with observer:
-                    self.now = deadline
-                    self.tick()
-                if strategy == "mahler":
-                    waiting_key = ("post-merge-self-update-observed:p:1:" + SHA)
-                    self.assertEqual(self.led.get_kv(waiting_key), None)
-                self.assertEqual(self.row()["failure_code"], "timeout")
-
-                self.led.con.execute(
-                    "UPDATE post_merge_checks SET phase='live', status='pending', failure_code=''"
-                )
-                self.now = deadline
-                empty_observer = (mock.patch("mahler.launch_health.exact_live", return_value="")
-                                  if strategy == "mahler" else
-                                  mock.patch.object(self.gh, "exact_preview",
-                                                    return_value=("", "")))
-                with empty_observer:
-                    self.tick()
-                self.assertEqual(self.row()["failure_code"], "timeout")
-
-        self.led.con.execute("DELETE FROM post_merge_checks")
         self.cfg["projects"]["p"]["post_merge"].update(
-            deploy_strategy="watch", live_strategy="mahler", live_command="")
-        self.register()
+            deploy_strategy="watch", live_strategy="github", live_command="")
         self.tick()
         deadline = parse(self.row()["deadline_at"])
-        waiting_key = "post-merge-self-update-observed:p:1:" + SHA
-        self.led.set_kv(waiting_key, "1")
-        self.now = deadline
-        with mock.patch("mahler.launch_health.exact_live", return_value=None):
-            self.tick()
-        self.assertEqual(self.row()["status"], "pending")
-        self.assertEqual(self.row()["phase"], "live")
-        self.assertGreater(parse(self.row()["deadline_at"]), deadline)
+        for value in ((None, ""), ("", "")):
+            self.led.con.execute(
+                "UPDATE post_merge_checks SET phase='live', status='pending', failure_code=''")
+            self.now = deadline
+            with mock.patch.object(self.gh, "exact_preview", return_value=value):
+                self.tick()
+            self.assertEqual(self.row()["failure_code"], "timeout")
+
+        self.led.con.execute("DELETE FROM post_merge_checks")
+        self.cfg["projects"]["p"]["post_merge"].update(live_strategy="mahler")
+        self.now = NOW
+        self.register()
+        self.tick()
+        for value in (None, ""):
+            self.now = deadline + timedelta(seconds=7200)
+            with mock.patch("mahler.launch_health.exact_live", return_value=value):
+                self.tick()
+            self.assertEqual((self.row()["status"], self.row()["phase"]), ("pending", "live"))
+            self.assertFalse(self.row()["failure_code"])
+
 
     @mock.patch("mahler.notify.send")
-    def test_mahler_smoke_unverified_summary_keeps_phase_canary_ceiling(self, ping):
+    def test_mahler_smoke_unverified_summary_has_no_ceiling(self, ping):
         self.now = NOW + timedelta(seconds=1200)
         self.mahler_smoke(SHA)
-        ceiling = self.now + 2 * launch_health.CANARY_INTERVAL
         with mock.patch("mahler.launch_health.exact_live", return_value=None):
-            for seconds in (1799, 1800, 3600, 3601, 4799):
+            for seconds in (1799, 1800, 3600, 3601, 4799, 7201, 86400):
                 self.now = NOW + timedelta(seconds=seconds)
                 self.restart()
                 self.tick()
                 self.assertEqual(self.row()["status"], "pending")
                 self.assertEqual(self.row()["summary"], "daemon not yet updated")
                 self.assertFalse(self.row()["evidence_ref"])
-            self.now = ceiling
-            self.tick()
-        self.assertEqual(self.row()["failure_code"], "timeout")
 
     def test_failed_mahler_smoke_timeout_recovers_after_restart(self):
         self.mahler_smoke(SHA)
@@ -1109,31 +1066,22 @@ class PostMergeTests(unittest.TestCase):
         self.tick()
         self.assertEqual(self.row(merge)["status"], "PASS")
 
+
     @mock.patch("mahler.notify.send")
-    def test_transitioning_live_unavailable_has_terminal_deadline_and_late_recovery(self, ping):
+    def test_transitioning_live_unavailable_stays_pending_until_proof(self, ping):
         app, marker, merge = self.transitioning_live()
         from mahler.ledger import parse
         deadline = parse(self.row(merge)["deadline_at"])
         marker.unlink()
-        for when in (deadline - timedelta(seconds=1), deadline):
+        for when in (deadline, deadline + timedelta(seconds=7200)):
             self.now = when
             self.restart()
             self.tick()
             row = self.row(merge)
-            self.assertEqual(row["status"], "pending" if when < deadline else "FAIL")
-            self.assertEqual(row["phase"], "live")
+            self.assertEqual((row["status"], row["phase"], row["failure_code"]),
+                             ("pending", "live", ""))
             self.assertFalse(row["evidence_ref"])
-            self.assertEqual(parse(row["deadline_at"]), deadline)
-        self.assertEqual(row["failure_code"], "timeout")
-        self.assertEqual(len(self.led.q(
-            "SELECT * FROM events WHERE kind='post_merge_self_update_deferred'")), 1)
-        self.restart()
-        self.tick()
-        self.assertEqual(self.row(merge)["status"], "FAIL")
         marker.write_text(merge)
-        self.tick()
-        self.assertEqual((self.row(merge)["status"], self.row(merge)["phase"]),
-                         ("pending", "live"))
         self.tick()
         self.tick()
         self.assertEqual(self.row(merge)["status"], "PASS")
@@ -1160,7 +1108,7 @@ class PostMergeTests(unittest.TestCase):
         row = self.row(sha=merge_sha)
         self.assertEqual((row["status"], row["phase"]), ("pending", "live"))
         self.assertEqual(row["summary"], "awaiting daemon self-update")
-        self.assertGreater(row["deadline_at"], original_deadline)
+        self.assertEqual(row["deadline_at"], original_deadline)
         self.gh.create_issue.assert_not_called()
         self.restart()
 
@@ -1177,40 +1125,32 @@ class PostMergeTests(unittest.TestCase):
         row = self.row(sha=merge_sha)
         self.assertEqual(row["status"], "PASS")
 
-    def test_mahler_self_update_deferral_eventual_timeout(self):
+
+    def test_mahler_self_update_never_fails_on_elapsed_time(self):
         app, older_sha, merge_sha = self._setup_app_git()
         (Path(config.STATE) / "launch_ok").write_text(older_sha)
-
         self.cfg["projects"]["p"]["post_merge"].update(
             deploy_strategy="watch", live_strategy="mahler", live_command="")
         self.register(sha=merge_sha)
-
         self.tick()
         self.tick()
-        row = self.row(sha=merge_sha)
         from mahler.ledger import parse
-        # First deadline passes -> defers
-        self.now = parse(row["deadline_at"]) + timedelta(seconds=1)
-        self.tick()
-        row = self.row(sha=merge_sha)
-        self.assertEqual(row["status"], "pending")
+        for _ in range(3):
+            self.now = parse(self.row(sha=merge_sha)["deadline_at"]) + timedelta(seconds=7200)
+            self.tick()
+            row = self.row(sha=merge_sha)
+            self.assertEqual((row["status"], row["failure_code"]), ("pending", ""))
 
-        # Second deadline passes -> fails with awaiting_self_update
-        self.now = parse(row["deadline_at"]) + timedelta(seconds=1)
-        self.tick()
-        row = self.row(sha=merge_sha)
-        self.assertEqual(row["status"], "FAIL")
-        self.assertEqual(row["failure_code"], "awaiting_self_update")
-
-    def test_mahler_live_unknown_identity_still_times_out(self):
+    def test_mahler_live_unknown_identity_stays_pending(self):
         self.cfg["projects"]["p"]["post_merge"].update(
             deploy_strategy="watch", live_strategy="mahler", live_command="")
         self.tick()
         from mahler.ledger import parse
-        self.now = parse(self.row()["deadline_at"])
+        self.now = parse(self.row()["deadline_at"]) + timedelta(seconds=7200)
         with mock.patch("mahler.launch_health.exact_live", return_value=None):
             self.tick()
-        self.assertEqual(self.row()["failure_code"], "timeout")
+        self.assertEqual((self.row()["status"], self.row()["phase"]), ("pending", "live"))
+        self.assertEqual(self.row()["summary"], "daemon not yet updated")
 
     def test_awaiting_self_update_is_not_reprobe_success(self):
         self.cfg["projects"]["p"]["post_merge"].update(
