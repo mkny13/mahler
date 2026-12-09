@@ -19,6 +19,7 @@ import uuid
 
 from . import atlas, backup, capacity, config, digest, failures, handoff, janitor, notify, platform_audit, practices_audit, review_stall
 from .console import outbox
+from . import board_events
 from .gh import project_client, GHError
 from .ledger import iso
 from .finalize import ensure_needs_you_comments, recheck_blocked
@@ -191,6 +192,7 @@ def tick(ctx):
     ctx._scorecard_rows = None
     projects = [p for p in config.enabled_projects(ctx.cfg) if _project_ok(ctx, p)]
     run_pass(ctx, "reconcile_priority_boost", lambda: reconcile_priority_boost(ctx))
+    run_pass(ctx, "board_events.route_pending", lambda: board_events.route_pending(ctx))
     run_pass(ctx, "outbox.drain", lambda: outbox.drain(ctx))
     # D23: compute burst lines before the watchdog examines running runs.
     run_pass(ctx, "compute_burst", lambda: compute_burst(ctx, projects))
