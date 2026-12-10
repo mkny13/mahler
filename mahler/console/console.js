@@ -862,6 +862,11 @@
     }
     if (act === "atlas_issue_undo") { return { id: Number(el.getAttribute("data-id")) }; }
     if (act === "atlas_state_undo") { return { id: Number(el.getAttribute("data-id")) }; }
+    if (act === "attention_undo") { return { id: Number(el.getAttribute("data-id")) }; }
+    if (act === "attention") {
+      return { project: el.getAttribute("data-project"), number: Number(el.getAttribute("data-number")),
+        op: el.getAttribute("data-op"), expect: el.getAttribute("data-expect") };
+    }
     if (act === "answer_undo") { return { id: Number(el.getAttribute("data-id")) }; }
     if (act === "answer") {
       var input = el.parentElement.querySelector("input");
