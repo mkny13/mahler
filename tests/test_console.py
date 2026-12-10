@@ -140,8 +140,9 @@ class SettingsPageTests(unittest.TestCase):
     def test_desktop_and_phone_render_complete_settings_forms(self):
         doc = console_snapshot.document(state.build(self.cfg, self.led))
 
-        self.assertIn('<button class="rail-i" data-go="settings">', doc)
-        self.assertIn('class="btn settings-head-link" data-go="settings"', doc)
+        self.assertIn('<button class="more-i" data-go="settings">Settings</button>', doc)
+        self.assertNotIn('settings-head-link', doc)       # no duplicate header button (mahler#2048)
+        self.assertNotIn('settings-link', doc)
         self.assertIn('data-tab-go="settings">Settings</button>', doc)
         self.assertIn('<section class="view view-settings">', doc)
         self.assertIn('<section class="tabv tabv-settings">', doc)
@@ -348,9 +349,9 @@ class NeedsTests(unittest.TestCase):
 
     def test_landing_prefers_triage_when_something_needs_you(self):
         cfg, led = make_cfg(), make_led()
-        self.assertEqual(state.build(cfg, led)["landing"], {"tab": "now", "view": "now"})
+        self.assertEqual(state.build(cfg, led)["landing"], {"tab": "running", "view": "running"})
         led.upsert_item("mahler", 9, title="q", state="needs_you")
-        self.assertEqual(state.build(cfg, led)["landing"], {"tab": "triage", "view": "needs"})
+        self.assertEqual(state.build(cfg, led)["landing"], {"tab": "needs", "view": "needs"})
 
 
 class BacklogTests(unittest.TestCase):
@@ -540,10 +541,10 @@ class StaleNoteTests(unittest.TestCase):
         s = state.build(make_cfg(), led)
         note = ('<span class="stale-note mono" role="status" '
                 'data-stale-note="Couldn&#x27;t refresh · showing {time}" hidden></span>')
-        desktop = page.app(s, "desktop", "now", "now")
-        phone = page._phone(s, "now")
+        desktop = page.app(s, "desktop", "running", "running")
+        phone = page._phone(s, "running")
         self.assertIn(note, desktop[desktop.index('class="dhead"'):])
-        self.assertIn(note, phone[phone.index('class="phead"'):phone.index('class="tabs"')])
+        self.assertIn(note, phone[phone.index('class="phead"'):phone.index('class="pbody"')])
         self.assertIn("{time}", state.STALE_NOTE)
 
 
@@ -781,9 +782,9 @@ class StatsTests(unittest.TestCase):
     def test_page_has_desktop_and_mobile_stats_with_range_controls(self):
         doc = console_snapshot.document(state.build(self.cfg, self.led))
 
-        self.assertIn('<button class="rail-i" data-go="stats">', doc)
+        self.assertIn('<button class="more-i" data-go="stats">Stats</button>', doc)
         self.assertIn('<section class="view view-stats">', doc)
-        self.assertIn('<button class="tab" data-tab-go="stats">', doc)
+        self.assertIn('<button class="more-i" data-tab-go="stats">Stats</button>', doc)
         self.assertIn('class="tabv tabv-stats"', doc)
         for key, label in state.STATS_RANGES:
             self.assertIn(f'data-stats-range="{key}">{label}</button>', doc)
@@ -1485,7 +1486,7 @@ class PageTests(unittest.TestCase):
         doc = console_snapshot.document(state.build(self.cfg, self.led))
         self.assertIn('<div class="dk">', doc)
         self.assertIn('<div class="ph">', doc)
-        self.assertIn('data-view="needs" data-tab="triage"', doc)
+        self.assertIn('data-view="needs" data-tab="needs"', doc)
         self.assertIn("Pick &lt;b&gt;one&lt;/b&gt;?", doc)
         self.assertNotIn("<script>alert", doc)
         self.assertIn('href="https://github.com/mkny13/mahler/issues/9"', doc)
@@ -1580,11 +1581,11 @@ class UatStateTests(unittest.TestCase):
         self.assertNotIn("uat_count", s)
         self.assertEqual(len(s["uat"]), 1)
         self.assertEqual(s["uat"][0]["pending"], "uat_fail")
-        self.assertEqual(s["landing"], {"tab": "now", "view": "now"})   # nothing to act on
+        self.assertEqual(s["landing"], {"tab": "running", "view": "running"})   # nothing to act on
 
     def test_shipments_do_not_change_landing(self):
         self.assertEqual(state.build(self.cfg, self.led)["landing"],
-                         {"tab": "now", "view": "now"})
+                         {"tab": "running", "view": "running"})
 
 
 class UatPageTests(unittest.TestCase):
@@ -1612,8 +1613,8 @@ class UatPageTests(unittest.TestCase):
         self.assertIn('data-open-bug="mahler#9"', frag)
         self.assertNotIn(">Pass</button>", frag)
         self.assertIn(">Fail</button>", frag)
-        self.assertIn('data-view="now" data-tab="now"', self.doc())
-        self.assertIn('<span>What changed</span>',
+        self.assertIn('data-view="running" data-tab="running"', self.doc())
+        self.assertIn('<span>Built</span>',
                       self.doc())                                # the rail badge
 
     def test_the_bug_sheet_is_in_the_page_and_wired(self):
@@ -1838,7 +1839,7 @@ class ConsoleHashTests(unittest.TestCase):
         self.assertIn('data-need="mahler#9"', doc)
         self.assertIn('data-need="groundwork#81"', doc)
         self.assertIn('class="view view-needs"', doc)
-        self.assertIn('class="tabv tabv-triage"', doc)
+        self.assertIn('class="tabv tabv-needs"', doc)
 
     def test_the_script_handles_the_needs_you_hash(self):
         doc = self.page([("mahler", 9, "Which key?")])
@@ -3373,7 +3374,7 @@ class RecentProblemsRenderingTests(unittest.TestCase):
         self.assertIn('&lt;script&gt;', desktop)
         self.assertNotIn('<script>bad()', desktop)
         self.assertIn('/issues/508', desktop)
-        self.assertNotIn('Recent problems', page._phone(snapshot, "now"))
+        self.assertNotIn('Recent problems', page._phone(snapshot, "running"))
         self.assertNotIn('recent-problems', page._d_side(snapshot))
         self.assertNotIn('recent-problems', page._banners(snapshot))
 
@@ -3455,8 +3456,8 @@ class ProjectScopePageTests(unittest.TestCase):
         self.addCleanup(led.close)
         unscoped = state.build(cfg, led)
 
-        for layout, navigation in (("desktop", {"view": "now"}),
-                                   ("phone", {"tab": "now"})):
+        for layout, navigation in (("desktop", {"view": "running"}),
+                                   ("phone", {"tab": "running"})):
             with self.subTest(layout=layout):
                 html = page.app(unscoped, layout, **navigation)
                 self.assertIn('data-project-scope-switcher', html)
@@ -4082,8 +4083,8 @@ class ProjectsPageTests(unittest.TestCase):
         html = page.app(self.s, "desktop", view="projects")
         for label in ("Idea", "Prototype", "Onboarded", "Building", "Steady"):
             self.assertIn(label, html)
-        self.assertRegex(html, r'data-go="projects"><span>Projects</span><span class="mono t-\w+">3</span>')
-        self.assertLess(html.index('data-go="backlog"'), html.index('data-go="projects"'))
+        self.assertIn('data-go="more"', html)             # Projects lives under More
+        self.assertLess(html.index('data-go="backlog"'), html.index('data-go="more"'))
         self.assertIn('data-phase="idea"', html)
         self.assertIn("–", html)
         for pill in ("Early", "Not in Mahler", "Building + steady", "Work", "All"):
@@ -4112,10 +4113,10 @@ class ProjectsPageTests(unittest.TestCase):
         self.assertNotIn('.projects[data-layout="board"] .pboard { display: grid;', page.CSS)
 
     def test_board_not_on_phone(self):
-        self.assertNotIn("pboard", page.app(self.s, "phone", tab="browse"))
+        self.assertNotIn("pboard", page.app(self.s, "phone", tab="projects"))
 
     def test_phone_browse(self):
-        html = page.app(self.s, "phone", tab="browse")
+        html = page.app(self.s, "phone", tab="projects")
         self.assertIn("ideaa", html)
         self.assertIn("pproj", html)
         self.assertIn("–", html)
@@ -4132,13 +4133,13 @@ class ProjectsPageTests(unittest.TestCase):
 
     def test_background_badge_only_for_managed_background_project(self):
         self.assertNotIn("bg-badge", page.app(self.s, "desktop", view="projects"))
-        self.assertNotIn("bg-badge", page.app(self.s, "phone", tab="browse"))
+        self.assertNotIn("bg-badge", page.app(self.s, "phone", tab="projects"))
         self.cfg["projects"]["mahler"]["background"] = True
         s = state.build(self.cfg, self.led)
         desktop = page.app(s, "desktop", view="projects")
         # 3 managed list rows + 3 managed board cards + 1 incubator card; unmanaged never
         self.assertEqual(desktop.count(">background</span>"), 3 + 3 + 1)
-        self.assertEqual(page.app(s, "phone", tab="browse").count(">background</span>"), 3 + 1)
+        self.assertEqual(page.app(s, "phone", tab="projects").count(">background</span>"), 3 + 1)
         for row in s["projects_atlas"]["rows"]:
             self.assertEqual(row["background"], bool(row["managed"]))
 
@@ -4161,7 +4162,7 @@ class ProjectsPageTests(unittest.TestCase):
 
     def test_incubator_cards_both_layouts(self):
         for html in (page.app(self.s, "desktop", view="projects"),
-                     page.app(self.s, "phone", tab="browse")):
+                     page.app(self.s, "phone", tab="projects")):
             self.assertEqual(html.count('<article class="pcard"'), 3)
             self.assertNotIn('data-card-key="buildd"', html)
             self.assertNotIn('data-card-key="steadye"', html)
@@ -4231,7 +4232,7 @@ class AtlasStateTests(unittest.TestCase):
         self.assertEqual(self.atlas.states(self.led), {})
         a = self.build()
         self.assertEqual(a["rows"][0]["pending_state"]["id"], id)
-        for layout, kw in (("desktop", {"view": "projects"}), ("phone", {"tab": "browse"})):
+        for layout, kw in (("desktop", {"view": "projects"}), ("phone", {"tab": "projects"})):
             html = page.app(state.build(self.cfg, self.led), layout, **kw)
             self.assertIn("Parking…", html)
             self.assertIn(f'data-act="atlas_state_undo" data-id="{id}"', html)
@@ -4256,7 +4257,7 @@ class AtlasStateTests(unittest.TestCase):
         a = self.build()
         self.assertEqual([r["key"] for r in a["incubator"]], ["ideaa"])
         self.assertEqual(a["counts"]["prototype"], 0)
-        for layout, kw in (("desktop", {"view": "projects"}), ("phone", {"tab": "browse"})):
+        for layout, kw in (("desktop", {"view": "projects"}), ("phone", {"tab": "projects"})):
             html = page.app(state.build(self.cfg, self.led), layout, **kw)
             self.assertIn('data-proj-filter="parked">Parked &amp; archived', html)
             self.assertIn('data-held-key="protob"', html)
@@ -4451,7 +4452,7 @@ class AtlasIssueTests(unittest.TestCase):
         self.assertIn("Files in ideas.", html)
         self.assertIn("Files in mahler.", html)
         self.assertIn('data-keep="atlas_issue:ideaa:file_issue"', html)
-        phone = page.app(state.build(self.cfg, self.led), "phone", tab="browse")
+        phone = page.app(state.build(self.cfg, self.led), "phone", tab="projects")
         self.assertIn('class="pissue-title"', phone)
 
     def test_pending_undo_and_cancel(self):
@@ -4859,3 +4860,172 @@ class ConsoleQueryBudgetTests(unittest.TestCase):
                     result = state.build(cfg, led, section="capacity")
                     self.assertEqual(result["quota"], quota)
                     self.assertEqual(result["weekly_quota"], weekly)
+
+
+class SixJobShellTests(unittest.TestCase):
+    """mahler#2048: Running, Needs you, Capacity, Bottlenecks, Backlog, Built, More."""
+
+    PRIMARY = ["Running", "Needs you", "Capacity", "Bottlenecks", "Backlog", "Built", "More"]
+    MORE = ["Projects", "Releases", "Stats", "Models", "Event stream", "Settings"]
+
+    def setUp(self):
+        self.cfg, self.led = make_cfg(), make_led()
+        self.addCleanup(self.led.close)
+
+    def run_fixture(self, est=20, elapsed=5, number=41):
+        rid = self.led.create_run(project="mahler", number=number, role="build",
+                                  platform="claude-opus", epoch=3, est_mins=est)
+        self.led.claim("mahler", number, f"run:{rid}", "auto", 10,
+                       platform="claude-opus", run_id=rid)
+        self.led.upsert_item("mahler", number, title="Fix the login page")
+        self.led.clock.t += timedelta(minutes=elapsed)
+        return rid
+
+    def labels(self, html, attr, cls):
+        found = re.findall(rf'<button class="{cls}" {attr}="[^"]+"><span>([^<]+)</span>', html)
+        return found
+
+    def test_desktop_rail_and_phone_bar_have_exactly_the_seven_choices(self):
+        s = state.build(self.cfg, self.led)
+        desktop = page.app(s, "desktop", view="running")
+        phone = page.app(s, "phone", tab="running")
+        self.assertEqual(self.labels(desktop, "data-go", "rail-i"), self.PRIMARY)
+        self.assertEqual(self.labels(phone, "data-tab-go", "tab"), self.PRIMARY)
+        self.assertNotIn("settings-head-link", desktop)
+        self.assertNotIn("settings-link", phone)
+        self.assertEqual(desktop.count('data-go="settings"'), 0)   # not on the main screen
+
+    def test_more_lists_the_six_secondary_screens(self):
+        s = state.build(self.cfg, self.led)
+        desk = page.app(s, "desktop", view="more")
+        phone = page.app(s, "phone", tab="more")
+        for html, attr in ((desk, "data-go"), (phone, "data-tab-go")):
+            self.assertEqual(re.findall(rf'<button class="more-i" {attr}="[^"]+">([^<]+)</button>', html),
+                             self.MORE)
+        for key, label in page.MORE:        # each secondary screen still renders in both layouts
+            for layout, kw in (("desktop", {"view": key}), ("phone", {"tab": key})):
+                html = page.app(s, layout, **kw)
+                self.assertIn(f'data-rendered-section="{key}"', html)
+
+    def test_every_view_and_tab_renders_from_a_fixture(self):
+        self.run_fixture()
+        s = state.build(self.cfg, self.led)
+        for key, _ in page.PRIMARY + page.MORE:
+            for layout, kw in (("desktop", {"view": key}), ("phone", {"tab": key})):
+                with self.subTest(key=key, layout=layout):
+                    self.assertIn(f'data-rendered-section="{key}"', page.app(s, layout, **kw))
+
+    def test_legacy_selection_falls_back_to_the_landing_view(self):
+        s = state.build(self.cfg, self.led)
+        self.assertEqual(page.selection(s, "desktop", view="now"), ("desktop", "running"))
+        self.assertEqual(page.selection(s, "phone", tab="triage"), ("phone", "running"))
+        self.assertEqual(page.selection(s, "phone", tab="browse"), ("phone", "running"))
+
+    def test_running_row_shows_who_what_and_progress_without_warning(self):
+        self.run_fixture(est=20, elapsed=5)
+        s = state.build(self.cfg, self.led)
+        row = s["running_view"]["rows"][0]
+        self.assertFalse(row["over"])
+        for layout, kw in (("desktop", {"view": "running"}), ("phone", {"tab": "running"})):
+            html = page.app(s, layout, **kw)
+            self.assertIn("Fix the login page", html)
+            self.assertIn("mahler#41", html)
+            self.assertIn(f'{row["who"]} · {row["doing"]}', html)
+            self.assertIn("5 of about 20 min", html)
+            self.assertNotIn('class="rrow over"', html)
+            self.assertNotIn("past the estimate", html)
+
+    def test_running_row_warns_only_after_the_estimate(self):
+        self.run_fixture(est=10, elapsed=25)
+        s = state.build(self.cfg, self.led)
+        self.assertTrue(s["running_view"]["rows"][0]["over"])
+        html = page.app(s, "desktop", view="running")
+        self.assertIn('class="rrow over"', html)
+        self.assertIn("15 min past the estimate", html)
+
+    def test_running_technical_names_live_only_in_details(self):
+        self.run_fixture()
+        s = state.build(self.cfg, self.led)
+        html = page.app(s, "desktop", view="running")
+        primary = re.sub(r"<details.*?</details>", "", html, flags=re.S)
+        self.assertIn("claude-opus · building", html)
+        self.assertNotIn("claude-opus", primary)
+        self.assertNotIn("epoch", primary)
+        self.assertNotIn("lease held", primary)
+        self.assertNotIn("no lease", primary)
+
+    def test_idle_sentence_uses_idle_reason_and_exact_ready_count(self):
+        for n in range(1, 5):
+            self.led.upsert_item("mahler", n, state="ready")
+        s = state.build(self.cfg, self.led)
+        sentence = s["running_view"]["idle"]
+        self.assertTrue(sentence.startswith("Nothing is running"))
+        self.assertIn("4 items are ready.", sentence)
+        self.assertEqual(s["running_view"]["ready"], 4)
+        for layout, kw in (("desktop", {"view": "running"}), ("phone", {"tab": "running"})):
+            html = page.app(s, layout, **kw)
+            self.assertEqual(html.count('class="idle-sentence"'), 1)
+            self.assertIn("4 items are ready.", html)
+
+    def test_idle_with_one_or_no_ready_items(self):
+        self.assertIn("Nothing is ready.", state.build(self.cfg, self.led)["running_view"]["idle"])
+        self.led.upsert_item("mahler", 1, state="ready")
+        self.assertIn("1 item is ready.", state.build(self.cfg, self.led)["running_view"]["idle"])
+
+    def accounts(self, s):
+        return {r["name"]: r for r in s["capacity_view"]["rows"]}
+
+    def test_capacity_maps_accounts_to_the_four_pills(self):
+        all_fresh(self.led)
+        fresh(self.led, "copilot", "monthly", 99, resets_in=timedelta(days=10))
+        self.run_fixture()
+        s = state.build(self.cfg, self.led)
+        pills = {r["name"]: r["pill"] for r in s["capacity_view"]["rows"]}
+        self.assertEqual(pills["claude"], "working")
+        self.assertEqual(pills["copilot"], "resting")
+        self.assertIn("ready", pills.values())
+        self.assertTrue(set(pills.values()) <= set(state.ACCOUNT_STATES))
+        resting = self.accounts(s)["copilot"]
+        self.assertTrue(resting["line"])
+        self.assertIsNotNone(resting["until"])
+        self.assertIn("free now", s["capacity_view"]["line"])
+
+    def test_no_reading_accounts_hide_behind_a_toggle(self):
+        s = state.build(self.cfg, self.led)             # no usage readings at all
+        view = s["capacity_view"]
+        quiet = [r for r in view["rows"] if r["pill"] == "no reading"]
+        self.assertTrue(quiet)
+        self.assertEqual(view["hidden"], len(quiet))
+        html = page.app(s, "desktop", view="capacity")
+        outside = re.sub(r'<details class="need-details cap-noreading".*?</details>\s*(?=<details|$)',
+                         "", html, flags=re.S)
+        inside = html[html.index('cap-noreading'):]
+        for r in quiet:
+            self.assertIn(f'<span class="cap-name">{r["name"]}</span>', inside)
+        self.assertIn("with no recent reading", html)
+        self.assertNotIn('data-account-state="no reading"', outside.split('cap-noreading')[0])
+
+    def test_capacity_primary_copy_has_no_quota_jargon(self):
+        all_fresh(self.led, pct=96)
+        s = state.build(self.cfg, self.led)
+        html = page.app(s, "desktop", view="capacity")
+        primary = re.sub(r"<details.*?</details>", "", html, flags=re.S)
+        body = primary[primary.index('class="view view-capacity"'):]
+        for jargon in ("soft", "weekly", "5h", "backoff", "no_credit", "stale", "PR #", "%", ".py"):
+            self.assertNotIn(jargon, body)
+        self.assertRegex(primary, r'class="pill t-\w+">(resting|ready|working)')
+
+    def test_warm_renders_of_running_and_capacity_are_fast_and_make_no_provider_calls(self):
+        import time
+        from mahler.console import live_text
+        all_fresh(self.led)
+        self.run_fixture()
+        boom = AssertionError("provider called during a render")
+        with mock.patch.object(live_text.Worker, "run_once", side_effect=boom, create=True), \
+                mock.patch("urllib.request.urlopen", side_effect=boom):
+            state.build(self.cfg, self.led)             # priming render
+            for view in ("running", "capacity"):
+                for _ in range(10):
+                    start = time.monotonic()
+                    page.app(state.build(self.cfg, self.led), "desktop", view=view)
+                    self.assertLess(time.monotonic() - start, 1.0)

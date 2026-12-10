@@ -39,7 +39,7 @@ class ShipmentHistoryTests(unittest.TestCase):
         self.led.set_uat_verdict("mahler", 4, "pass")
         self.led.report_shipment_failure("mahler", 5, 99, "broken")
         snapshot = self.snapshot()
-        self.assertEqual(snapshot["landing"], {"tab": "now", "view": "now"})
+        self.assertEqual(snapshot["landing"], {"tab": "running", "view": "running"})
         self.assertNotIn("uat_count", snapshot)
         for html in (page._d_test(snapshot), page._p_needs(snapshot)):
             for text in ("Automated completion", "Quiet period completed", "Historical pass recorded", "Defect reported", "If you notice: &lt;script&gt;optional&lt;/script&gt;"):

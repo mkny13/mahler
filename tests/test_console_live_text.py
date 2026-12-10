@@ -84,14 +84,14 @@ class RenderTests(unittest.TestCase):
                 [("desktop", "needs"), ("phone", "needs"),
                  ("desktop", "overview"), ("phone", "overview")]
                 if scope else
-                [("desktop", "needs"), ("phone", "triage"),
-                 ("desktop", "capacity"), ("phone", "browse"),
-                 ("desktop", "now"), ("phone", "now")]
+                [("desktop", "needs"), ("phone", "needs"),
+                 ("desktop", "capacity"), ("phone", "capacity"),
+                 ("desktop", "running"), ("phone", "running")]
             )
             for layout, section in routes:
                 kinds = ([live_text.NEEDS_WHAT, live_text.NEEDS_WHY]
-                         if section in ("needs", "triage", "overview") else
-                         [live_text.CAPACITY_HEADLINE] if section in ("capacity", "browse") else
+                         if section in ("needs", "overview") else
+                         [live_text.CAPACITY_HEADLINE] if section in ("capacity",) else
                          [live_text.RUNNING_HEADLINE, live_text.BOTTLENECK])
                 with self.subTest(scope=scope, layout=layout, section=section):
                     rendered = page.app(s, layout, view=section, tab=section)
@@ -102,7 +102,7 @@ class RenderTests(unittest.TestCase):
         s = state.build(make_cfg(), self.led)
         s["needs"][0]["question"] = "Which option should we use?"
         live_text.apply(s, self.led)
-        for layout, section in (("desktop", "needs"), ("phone", "triage")):
+        for layout, section in (("desktop", "needs"), ("phone", "needs")):
             with self.subTest(layout=layout):
                 rendered = page.app(s, layout, view=section, tab=section)
                 self.assertIn("Needs you item", rendered)
@@ -137,7 +137,7 @@ class RenderTests(unittest.TestCase):
         for layout in ("desktop", "phone"):
             with self.subTest(layout=layout):
                 self.assertIn("Work is in progress.",
-                              page.app(s, layout, view="now", tab="now"))
+                              page.app(s, layout, view="running", tab="running"))
 
     def test_redaction_keeps_secrets_and_transcripts_out(self):
         self.led.upsert_item("mahler", 10, title=f"Fix {SECRET}", state="needs_you", priority=1)

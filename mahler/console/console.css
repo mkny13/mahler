@@ -759,7 +759,6 @@ a { color: var(--acc); text-decoration: none; }
 .stale-note { font-size: 11px; color: var(--warn); white-space: nowrap; }
 .stale-note[hidden] { display: none; }
 .dhead .stale-note { margin-left: auto; }
-.dhead .stale-note:not([hidden]) + .settings-head-link { margin-left: 0; }
 .phead .stale-note:not([hidden]) { display: block; margin-top: 6px; white-space: normal; }
 
 /* Project Overview & Shipping Pipeline (mahler#1122) */
@@ -962,7 +961,6 @@ details.explain li { margin-bottom: 5px; }
 :root[data-view="bottlenecks"] .view-bottlenecks,
 :root[data-view="built"] .view-built,
 :root[data-view="more"] .view-more { display: flex; }
-.dtitle { margin-right: auto; }
 .rrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 12px 0;
         border-bottom: 1px solid var(--line); }
 .rrow .title { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }

@@ -219,7 +219,9 @@ def _build(cfg, led, stats_range, section, project_scope, project_overlay):
         "settings": config.settings(cfg),
     }
     s["idle"] = None if runs else _idle(cfg, led, s, hot, now)
-    s["running_view"] = _running_view(s, now)
+    ready = (0 if runs else sum(len(v) for v in _pending(
+        cfg, led, list(config.enabled_projects(cfg))).values()))
+    s["running_view"] = _running_view(s, ready)
     s["capacity_view"] = _capacity_view(s, now)
     live_text.apply(s, led)     # cache reads and templates only (mahler#2047)
     _settle_headlines(s)
@@ -2412,12 +2414,12 @@ def _idle(cfg, led, s, hot, now):
     n_pending = sum(len(v) for v in pending.values())
     if not n_pending:
         if reasons:
-            return {"headline": "Nothing is running.", "reasons": reasons, "ready": 0}
+            return {"headline": "Nothing is running.", "reasons": reasons}
         # with nothing queued, quota and peak hours aren't what holds anything
         waiting = any(led.items(p["name"], ["verifying"]) for p in projects)
         return {"headline": "Nothing is running.", "reasons": [{"text": (
             "Nothing is waiting to start — finished changes are waiting on CI." if waiting
-            else "The backlog is empty — nothing to work on.")}], "ready": 0}
+            else "The backlog is empty — nothing to work on.")}]}
     schedule_holds = _schedule_holds(led, now)
     if s["paused"]:
         reasons.append({"text": "You paused everything, so nothing new starts.",
@@ -2436,7 +2438,7 @@ def _idle(cfg, led, s, hot, now):
     if not reasons and schedule_holds is None:
         reasons.append({"text": f"{n_pending} item(s) queued, but no platform has "
                                 f"headroom for them right now."})
-    return {"headline": _idle_headline(reasons), "reasons": reasons, "ready": n_pending}
+    return {"headline": _idle_headline(reasons), "reasons": reasons}
 
 
 # ---------- the six-job shell: Running and Capacity (mahler#2048) ----------
@@ -2451,7 +2453,7 @@ def _lower_first(text):
     return text[:1].lower() + text[1:] if text and not text[:2].isupper() else text
 
 
-def _running_view(s, now):
+def _running_view(s, ready):
     """Owner-facing Running rows and the idle sentence. Technical identifiers
     (run id, platform, epoch, lease) stay in each row's `details`."""
     rows = []
@@ -2462,21 +2464,21 @@ def _running_view(s, now):
             "tone": r["tone"],
             "timing": (f"{r['mins'] - r['est']} min past the estimate" if r["tone"] == "warn"
                        else f"{r['mins']} of about {r['est']} min"),
-            "details": [r["meta"], f"{r['platform']} · {r['status']}", r["timing"]],
+            "details": [r["meta"], f"{r['platform']} · {r['role_label']}", r["status"], r["timing"]],
         })
     idle = s.get("idle")
     sentence = None
     if idle:
-        n = idle.get("ready", 0)
-        ready = (f"{n} item{'s are' if n != 1 else ' is'} ready." if n
+        n = ready
+        ready_txt = (f"{n} item{'s are' if n != 1 else ' is'} ready." if n
                  else "Nothing is ready.")
         reasons = _binding_reasons(idle["reasons"])
         if reasons and n:
             why = _lower_first(reasons[0]["text"].rstrip("."))
-            sentence = f"Nothing is running: {why}. {ready}"
+            sentence = f"Nothing is running: {why}. {ready_txt}"
         else:
-            sentence = f"Nothing is running. {ready}"
-    return {"rows": rows, "idle": sentence, "ready": (idle or {}).get("ready", 0),
+            sentence = f"Nothing is running. {ready_txt}"
+    return {"rows": rows, "idle": sentence, "ready": ready,
             "details": [r["text"] for r in (idle or {}).get("reasons", [])]}
 
 

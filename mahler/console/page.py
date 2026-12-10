@@ -1037,7 +1037,12 @@ def _running_body(s, phone):
     rv = s["running_view"]
     out = [_conductor_waits(s)]
     peak = s["peak"]
-    if peak and peak["header"]:
+    if peak and peak["header"] and phone:
+        tone = "acc" if peak["overridden"] else "warn"
+        out.append(f'<button class="peakrow" data-act="{_peak_act(peak)}">'
+                   f'<span class="txt">{e(peak["line"])}</span>'
+                   f'<span class="mono t-{tone}">{e(peak["action"])}</span></button>')
+    elif peak and peak["header"]:
         out.append(f'<div class="peakline">{e(peak["line"])}</div>')
     out.append('<div class="sect running-rows">')
     for r in rv["rows"]:
@@ -1048,7 +1053,9 @@ def _running_body(s, phone):
                    f'<span class="bar"><span class="f-{r["tone"]}" style="width:{r["progress"]}%">'
                    f'</span></span>'
                    f'<span class="timing mono t-{r["tone"]}">{e(r["timing"])}</span>'
-                   f'<button class="link" data-open-run="{r["id"]}">Details</button></div>')
+                   f'<details class="need-details" data-need-details="run-{r["id"]}"><summary>Details</summary>'
+                   + "".join(f'<p class="foot-note">{e(d)}</p>' for d in r["details"] if d)
+                   + f'<button class="link" data-open-run="{r["id"]}">Open run</button></details></div>')
     if rv["idle"]:
         out.append(f'<p class="idle-sentence">{e(rv["headline"])}</p>')
         if s["idle"] and s["idle"]["reasons"]:
