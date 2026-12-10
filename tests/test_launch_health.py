@@ -13,7 +13,7 @@ from datetime import timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from mahler import config, launch_health, runner, scheduler, tick
+from mahler import config, launch_health, runner, scheduler, tick, waits
 from mahler.console.state import _idle
 from mahler.ledger import Ledger
 from tests.test_schedule import NOW, item, mk_cfg, proj
@@ -379,6 +379,37 @@ class LaunchHealthTests(unittest.TestCase):
             self.assertTrue(tick.start(self.ctx, 'a', self.led.item('a', 1), 'fix', 'claude'))
         self.assertEqual(self.led.item('a', 1)['state'], 'working')
         self.assertIsNone(self.state('launch_broken:a'))
+
+    def test_transient_eintr_never_opens_breakers_or_pings(self):
+        for err in (runner.TransientGitError("git fetch --quiet: fatal: Unable to read current working directory: Interrupted system call"),
+                    runner.TransientClonePreflightError("clone config inaccessible (transient); inspect local core.worktree"),
+                    runner.GitError("git ls-files: Interrupted system call")):
+            for n in (1, 2):
+                self.prep.side_effect = err
+                for project in ('a',):
+                    self.assertFalse(self.start(project, n))
+            self.assertIsNone(self.state())
+            self.assertIsNone(self.state('launch_broken:a'))
+        self.ctx.ping.assert_not_called()
+        for n in (1, 2):
+            self.assertNotEqual(self.led.item('a', n)['state'], 'parked')
+
+    def test_transient_item_waits_instead_of_parking(self):
+        self.prep.side_effect = runner.TransientGitError("git fetch: Interrupted system call")
+        for _ in range(5):
+            self.assertFalse(self.start('a', 1))
+            self.now += timedelta(hours=3)
+        self.assertEqual(self.led.item('a', 1)['state'], 'waiting')
+        self.assertEqual(waits.load(self.led, 'a', 1)['cause'], 'launch')
+        self.assertTrue(waits.load(self.led, 'a', 1)['transient'])
+        self.assertIsNone(self.state('launch_broken:a'))
+        self.ctx.ping.assert_not_called()
+
+    def test_real_clone_preflight_error_still_opens_project_breaker(self):
+        self.prep.side_effect = runner.ClonePreflightError("clone config is a symlink; inspect local core.worktree")
+        self.assertFalse(self.start('a', 1))
+        self.assertIsNotNone(self.state('launch_broken:a'))
+        self.assertEqual(self.ctx.ping.call_count, 1)
 
     def test_unrelated_clone_fetch_failures_do_not_promote(self):
         self.prep.side_effect = runner.GitError("git fetch --quiet: fatal: Invalid path '/tmp/gone': No such file or directory")

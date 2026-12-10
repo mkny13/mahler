@@ -1135,7 +1135,8 @@ def _item_launch_backoff(ctx, project, n, item, error):
     cur = led.item(project, n)
     if not cur or cur["state"] not in ("ready", "waiting", "verifying", "working"):
         return
-    if count >= LAUNCH_FAIL_LIMIT:
+    transient = launch_health.is_transient(error)
+    if count >= LAUNCH_FAIL_LIMIT and not transient:
         waits.clear(led, project, n)
         reason = f"launch failed {count} times: {str(error)[:200]}"
         led.set_state(project, n, "parked", reason)
@@ -1149,6 +1150,10 @@ def _item_launch_backoff(ctx, project, n, item, error):
                f"{str(error)[:200]}", resume=resume)
     wait = waits.load(led, project, n)       # exponential: 15 min, then 30 min, ...
     wait["checks"] = count - 1
+    if transient:
+        wait["transient"] = True
+        count = min(count, LAUNCH_FAIL_LIMIT - 1)
+        wait["checks"] = count - 1
     wait["next_at"] = iso(led.now() + waits.backoff(count))
     led.set_kv(waits.key(project, n), json.dumps(wait))
 
