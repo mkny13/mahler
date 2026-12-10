@@ -14,6 +14,7 @@ import os
 import re
 import sys
 import signal
+import threading
 import time
 import uuid
 
@@ -134,6 +135,46 @@ class PassBudgetExceeded(BaseException):
         )
 
 
+# mahler#2073: SIGALRM only unwinds a pass whose syscall returns. A call parked
+# in the kernel (a blocked open() on a stuck path) never does, and the tick then
+# holds tick.lock forever. This guard thread watches the innermost pass deadline
+# and, HARD_STALL_GRACE seconds past it, pings the owner and exits the process so
+# the kernel drops the lock and launchd starts a fresh tick.
+HARD_STALL_GRACE = 120
+STALL_EXIT_CODE = 75            # EX_TEMPFAIL: the launcher counts it as a failed tick
+_hard = {"deadline": None, "name": None}
+
+
+def _stall_guard(cfg, stop, *, poll=5.0, exit_fn=os._exit, clock=time.monotonic):
+    while not stop.wait(poll):
+        deadline, name = _hard["deadline"], _hard["name"]
+        if deadline is None or clock() < deadline:
+            continue
+        msg = (f"tick stalled past its budget in pass={name}; exiting so launchd "
+               f"restarts the tick and tick.lock is released (mahler#2073)")
+        try:
+            print(msg, flush=True)
+            print(msg, file=sys.stderr, flush=True)
+        except Exception:               # noqa: BLE001 — the exit must still happen
+            pass
+        try:
+            notify.send(cfg, "Mahler tick was stuck — restarted it",
+                        f"Pass {name} never returned; the tick exited to free its lock.",
+                        priority="high", tags="warning")
+        except Exception:               # noqa: BLE001
+            pass
+        exit_fn(STALL_EXIT_CODE)
+        return
+
+
+def start_stall_guard(cfg, **kw):
+    """Start the guard; returns the Event that stops it."""
+    stop = threading.Event()
+    threading.Thread(target=_stall_guard, args=(cfg, stop), kwargs=kw,
+                     name="mahler-stall-guard", daemon=True).start()
+    return stop
+
+
 def run_pass(ctx, name, action, *, budget=300, reap=True, propagate=False):
     """Bound a main-thread conductor pass without a competing ledger thread.
 
@@ -160,6 +201,8 @@ def run_pass(ctx, name, action, *, budget=300, reap=True, propagate=False):
         raise PassBudgetExceeded(operation)
     signal.signal(signal.SIGALRM, stalled)
     old_timer = signal.setitimer(signal.ITIMER_REAL, budget)
+    outer_hard = dict(_hard)
+    _hard.update(deadline=started + budget + HARD_STALL_GRACE, name=name)
     failed = False
     try:
         return action()
@@ -173,6 +216,7 @@ def run_pass(ctx, name, action, *, budget=300, reap=True, propagate=False):
             raise
         ctx.say(f"{name}: pass failed — {exc}")
     finally:
+        _hard.update(outer_hard)
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
         if old_timer[0]:
@@ -343,6 +387,7 @@ def main_tick(cfg, led, dry_run=False, hot_hold=True):
     if lock is None:
         print("mahler: another tick is running; exiting")
         return 0
+    guard = start_stall_guard(cfg)
     try:
         try:
             ctx = Ctx(cfg, led, dry_run=dry_run, hot_hold=hot_hold)
@@ -358,4 +403,5 @@ def main_tick(cfg, led, dry_run=False, hot_hold=True):
         sys.stdout.flush()
         return rc
     finally:
+        guard.set()
         lock.close()

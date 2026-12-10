@@ -1458,9 +1458,13 @@ def _save_work(e):
                                       env=config.run_env(ctx.cfg, config.gh_account_of(e.pol)))
             e.keep_worktree = e.push_failed = False
             break
-        except runner.GitError as err:
+        except (runner.GitError, OSError) as err:
+            # _FsTimeout is an OSError: a stalled snapshot keeps the worktree and
+            # is retried by the next tick, never again in this one (mahler#2073).
             e.keep_worktree = e.push_failed = True
             ctx.say(f"{e.project}#{e.number}: snapshot failed, keeping worktree — {err}")
+            if isinstance(err, TimeoutError):
+                break
             if attempt + 1 < SNAPSHOT_TRIES:
                 time.sleep(SNAPSHOT_RETRY_DELAY)
     if (not e.saved and not e.keep_worktree and not e.stale

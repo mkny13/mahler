@@ -192,9 +192,14 @@ def git(repo, *args, env=None, check=True, input=None, timeout=300):
     operation = command[0] if command else "git"
     if command[:2] == ["worktree", "add"]:
         operation = "worktree_add"
+    # Never let git wait on a person (mahler#2073): no inherited stdin and no
+    # credential prompt, so an unattended call can only finish or time out.
+    env = dict(os.environ if env is None else env)
+    env.setdefault("GIT_TERMINAL_PROMPT", "0")
     try:
         r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True,
-                           env=env, input=input, timeout=timeout)
+                           env=env, input=input, timeout=timeout,
+                           stdin=subprocess.DEVNULL if input is None else None)
     except subprocess.TimeoutExpired:
         raise _FsTimeout(operation, repo, timeout) from None
     if check and r.returncode != 0:
@@ -1459,50 +1464,85 @@ def setup_tail(run, lines=20):
     return redact.redact(tail)
 
 
-def snapshot(repo, wt, run_id, number, base, env=None):
+SNAPSHOT_BUDGET_SECONDS = 180   # whole snapshot, well inside the 300 s pass budget
+
+
+def snapshot(repo, wt, run_id, number, base, env=None, budget=None):
     """Save everything a run left — commits *and* uncommitted/untracked files —
     to refs/heads/mahler/snapshot/<n>-run<id>, without touching the worktree,
     its index, or the stash. `env` is the project's git-hosting account (D25/D26);
-    None inherits this machine's own. -> dict or None when there was nothing new."""
+    None inherits this machine's own. -> dict or None when there was nothing new.
+
+    Every git call shares one deadline (mahler#2073): a snapshot that stalls
+    raises _FsTimeout so finalize keeps the worktree and retries next tick,
+    instead of holding the tick lock."""
     if not os.path.isdir(wt):
         return None
+    deadline = time.monotonic() + (SNAPSHOT_BUDGET_SECONDS if budget is None else budget)
+
+    def left():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise _FsTimeout("snapshot", wt, SNAPSHOT_BUDGET_SECONDS if budget is None else budget)
+        return min(_GIT_TIMEOUT_SECONDS, remaining)
+
+    def g(*args, **kw):
+        return git(wt, *args, timeout=left(), **kw)
     idx = os.path.join(config.RUNS_DIR, str(run_id), "snapshot.index")
-    index_entries = git(wt, "ls-files", "-v", "-z")
+    index_entries = g("ls-files", "-v", "-z")
     skipped = [entry[2:] for entry in index_entries.split("\0")
                if entry[:2] in ("S ", "s ")]
     env = dict(env or os.environ, GIT_INDEX_FILE=idx)
     try:
-        head = git(wt, "rev-parse", "HEAD")
-        git(wt, "read-tree", "HEAD", env=env)
+        head = g("rev-parse", "HEAD")
+        g("read-tree", "HEAD", env=env)
         # read-tree loses the real index flags that hide D44-suppressed lessons.
         # Carry them over before add sees the deliberately missing files.
         if skipped:
-            git(wt, "update-index", "--skip-worktree", "-z", "--stdin",
+            g("update-index", "--skip-worktree", "-z", "--stdin",
                 input="\0".join(skipped) + "\0", env=env)
-        git(wt, "add", "-A", env=env)
+        g("add", "-A", env=env)
+        suppressed = _read_regular(
+            os.path.join(config.RUNS_DIR, str(run_id), "lessons-suppressed")).splitlines()
         try:
-            with open(os.path.join(config.RUNS_DIR, str(run_id), "lessons-suppressed"),
-                      encoding="utf-8") as fh:
-                suppressed = fh.read().splitlines()
-        except FileNotFoundError:
-            suppressed = []
-        lessons_mod.restore_suppressed(wt, f"origin/{base}", suppressed, env=env)
-        tree = git(wt, "write-tree", env=env)
+            lessons_mod.restore_suppressed(wt, f"origin/{base}", suppressed, env=env,
+                                           timeout=left())
+        except subprocess.TimeoutExpired:
+            raise _FsTimeout("restore_suppressed", wt, _GIT_TIMEOUT_SECONDS) from None
+        except subprocess.CalledProcessError as err:
+            raise GitError(f"restore suppressed lessons: exit {err.returncode}") from None
+        tree = g("write-tree", env=env)
         sha = head
-        if tree != git(wt, "rev-parse", "HEAD^{tree}"):
-            sha = git(wt, "commit-tree", tree, "-p", head, "-m",
+        if tree != g("rev-parse", "HEAD^{tree}"):
+            sha = g("commit-tree", tree, "-p", head, "-m",
                       f"mahler: snapshot of run {run_id} (uncommitted work)", env=env)
-        ahead = int(git(wt, "rev-list", "--count", f"origin/{base}..{sha}") or 0)
+        ahead = int(g("rev-list", "--count", f"origin/{base}..{sha}") or 0)
         if ahead == 0:
             return None
         ref = f"mahler/snapshot/{number}-run{run_id}"
-        git(wt, "push", "--quiet", "--no-verify", "--force", "origin", f"{sha}:refs/heads/{ref}",
+        g("push", "--quiet", "--no-verify", "--force", "origin", f"{sha}:refs/heads/{ref}",
             env=env)
-        stat = git(wt, "diff", "--shortstat", f"origin/{base}...{sha}", check=False)
+        stat = g("diff", "--shortstat", f"origin/{base}...{sha}", check=False)
         return {"ref": ref, "sha": sha[:9], "ahead": ahead, "stat": stat}
     finally:
-        if os.path.exists(idx):
+        try:
             os.remove(idx)
+        except FileNotFoundError:
+            pass
+
+
+def _read_regular(path):
+    """Text of a small regular file, or '' when missing. Opened non-blocking and
+    refused unless regular, so a FIFO or device left at the path can never park
+    the tick in open() (mahler#2073)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return ""
+    with os.fdopen(fd, "r", encoding="utf-8") as fh:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise GitError(f"{path}: not a regular file")
+        return fh.read()
 
 
 def no_work_base(wt, base, env=None):
