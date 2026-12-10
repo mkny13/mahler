@@ -482,6 +482,27 @@ class ClaudeSignedOutTests(unittest.TestCase):
                 self.assertNotEqual(router.usage_state(self.led, "claude-work", self.pc)[1],
                                     "signed out: sign in again")
 
+    def test_successful_usage_clears_sign_out_when_auth_status_is_unavailable(self):
+        self.assertEqual(self.refresh("signed_out").call_count, 1)
+        samples = [("5h", 10.0, None), ("weekly", 10.0, None)]
+        send = self.refresh("unavailable", samples)
+        send.assert_not_called()
+        self.assertFalse(self.led.get_kv("auth:signed_out:claude-work"))
+        self.assertFalse(self.led.get_kv("notified:signed-out:claude:work"))
+        self.assertEqual(router.usage_state(self.led, "claude-work", self.pc)[0], "ok")
+        self.assertEqual(self.refresh("signed_out").call_count, 1)
+
+    def test_signed_out_diagnosis_takes_precedence_over_active_hold(self):
+        self.led.set_kv("auth:signed_out:claude-work", self.now.isoformat())
+        self.led.record_usage("claude-work", router.HOLD, 100.0,
+                              (self.now + timedelta(hours=1)).isoformat())
+        self.assertEqual(router.usage_state(self.led, "claude-work", self.pc),
+                         ("blocked", "signed out: sign in again"))
+        row = next(r for r in state._quota(self.cfg, self.led, None)
+                   if r["name"] == "claude-work")
+        self.assertEqual((row["label"], row["detail"]),
+                         ("signed out", "signed out: sign in again"))
+
     def test_oauth_status_classifies_credentials(self):
         def status(data):
             with tempfile.TemporaryDirectory() as d:

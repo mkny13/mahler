@@ -474,6 +474,12 @@ def refresh_usage(ctx, projects):
                           _claude_fix(cfg, account))
         free = platforms.oauth_usage(**source) if source else []   # zero tokens
         if free:
+            # A successful usage response proves that this login is usable even
+            # when the separate keychain read was transiently unavailable.
+            # Clear both the routing block and its notification latch so a
+            # later real sign-out can alert again.
+            note_auth(cfg, led, name, "claude", account, False,
+                      _claude_fix(cfg, account))
             record_claude_usage(ctx, free, check_human=True, platform=name)
             led.set_kv(f"probe:oauth:{name}", iso(led.now()))
             continue
@@ -604,4 +610,3 @@ def refresh_cline_holds(cfg, led, force=False):
                      else platforms.probe_cline(pconf, env=env))
         if probe is True:
             holds.clear(cfg, led, name, by="probe")
-
