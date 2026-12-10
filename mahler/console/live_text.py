@@ -78,9 +78,9 @@ def template(kind, facts):
     if kind == CAPACITY_HEADLINE:
         return f.get("line") or "No capacity reading yet."
     if kind == NEEDS_WHAT:
-        return f.get("what") or f.get("title") or f.get("ref") or "An item needs you."
+        return f.get("what_t") or f.get("title") or f.get("ref") or "An item needs you."
     if kind == NEEDS_WHY:
-        return f.get("why") or f.get("question") or "It is waiting on you."
+        return f.get("why_t") or f.get("question") or "It is waiting on you."
     if kind == BOTTLENECK:
         return f.get("text") or "Something is holding work back."
     raise ValueError(f"unknown text kind {kind!r}")
@@ -128,7 +128,7 @@ def store(led, kind, facts, text):
 
 def _needs_facts(need):
     return {k: need.get(k) for k in ("ref", "title", "question", "state", "meta",
-                                     "what", "why", "tag")}
+                                     "what_t", "why_t", "tag")}
 
 
 def collect(s):

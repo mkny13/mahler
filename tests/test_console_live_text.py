@@ -59,7 +59,7 @@ class RenderTests(unittest.TestCase):
         gen.assert_not_called()
         self.assertTrue(s["running_headline"])
         self.assertTrue(s["capacity_headline"])
-        self.assertEqual(s["needs"][0]["what"], "Needs you item")
+        self.assertEqual(s["needs"][0]["what"], "\u201cNeeds you item\u201d is waiting for your answer.")
         self.assertTrue(s["needs"][0]["why"])
 
     def test_cached_text_is_used_and_changed_facts_miss(self):
@@ -173,7 +173,7 @@ class WorkerTests(unittest.TestCase):
         self.assertTrue(entered.wait(5))
         n = len(calls)
         s = state.build(self.cfg, self.led)             # returns while provider blocked
-        self.assertEqual(s["needs"][0]["what"], "Needs you item")
+        self.assertEqual(s["needs"][0]["what"], "\u201cNeeds you item\u201d is waiting for your answer.")
         self.assertEqual(len(calls), n)
         gate.set()
         t.join(10)
@@ -201,7 +201,7 @@ class WorkerTests(unittest.TestCase):
         n = len(calls)
         w.run_once()
         self.assertEqual(len(calls), n)                 # backed off
-        self.assertEqual(state.build(self.cfg, self.led)["needs"][0]["what"], "Needs you item")
+        self.assertEqual(state.build(self.cfg, self.led)["needs"][0]["what"], "\u201cNeeds you item\u201d is waiting for your answer.")
 
     def test_unavailable_stops_the_pass(self):
         calls = []

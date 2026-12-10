@@ -990,7 +990,8 @@ def _attention_card(kind, id, *, what, why, actions, details, project="", number
             "last_comment": last_comment or "No comment cached yet.",
             "question": question or what, "pending": pending, "options": options or [],
             "p": p, "p1": p1, "state": state, "edge": edge, "waited_s": waited_s,
-            "meta": meta, "what": what, "why": why, "actions": actions,
+            "meta": meta, "what": what, "why": why, "what_t": what, "why_t": why,
+            "actions": actions,
             "details": [d for d in details if d]}
 
 

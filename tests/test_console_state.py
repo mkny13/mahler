@@ -1255,8 +1255,8 @@ class OwnerAttentionTests(unittest.TestCase):
         self.assertEqual(s["needs_count"], len(cards))
         self.assertEqual(len({c["id"] for c in cards}), len(cards))
         for c in cards:
-            self.assertTrue(c["what"] and c["why"], c["id"])
-            self.assertTrue(2 <= len(c["actions"]) <= 4, (c["id"], c["actions"]))
+            self.assertTrue(c["what"] and c["why"], "card copy missing")
+            self.assertTrue(2 <= len(c["actions"]) <= 4, "two to four controls")
         for layout, sel in (("desktop", {"view": "needs"}), ("phone", {"tab": "needs"})):
             html = page.app(s, layout, **sel)
             self.assertEqual(html.count('data-need="'), len(cards))
@@ -1389,7 +1389,7 @@ class BottleneckTests(unittest.TestCase):
         self.assertEqual(rows, self.rows())
         for r in rows:
             self.assertTrue(r["text"])
-            self.assertTrue(1 <= len(r["actions"]) <= 2, r)
+            self.assertTrue(1 <= len(r["actions"]) <= 2, "one or two controls")
             self.assertIsInstance(r["details"], list)
         ranks = [(-r["severity"], -r["recency"], -r["affected"], r["id"]) for r in rows]
         self.assertEqual(ranks, sorted(ranks))
