@@ -1168,6 +1168,80 @@ def _merge_recorded_ownership(rows, run_id=None):
             rows[pid]["run_id"] = marker
 
 
+# One lsof invocation scans the kernel's whole open-file table, so cost is per
+# call, not per named file: name markers in batches (mahler#2084). The batch
+# keeps argv far below ARG_MAX.
+_LSOF_BATCH = 512
+# A marker nobody holds whose run wrapper wrote its exit status this long ago
+# can never gain a holder again (only spawn opens it, and spawn recreates it
+# with O_CREAT on a resume), so it is pruned to keep the set bounded.
+_MARKER_RETENTION_SECONDS = 24 * 3600
+_MARKER_LEFTOVERS = ("process-marker", "process-tracker-gate", "process-tracker-ready")
+
+
+def _marker_holders(paths):
+    """-> ({pid: {marker, ...}}, complete) for processes holding `paths` open.
+
+    A batch lsof cannot answer is skipped and makes `complete` False, so a
+    caller never mistakes an unanswered batch for "no holders"."""
+    holders = {}
+    complete = True
+    by_name = {str(path): path.parent.name for path in paths}
+    names = list(by_name)
+    for start in range(0, len(names), _LSOF_BATCH):
+        batch = names[start:start + _LSOF_BATCH]
+        try:
+            result = subprocess.run(
+                ["/usr/sbin/lsof", "-Fpn", "--", *batch],
+                capture_output=True, text=True, timeout=30,
+                env=dict(os.environ, LC_ALL="C"))
+        except (OSError, subprocess.SubprocessError):
+            complete = False
+            continue
+        # 1 means some named file is held by nobody (or vanished).
+        if result.returncode not in (0, 1):
+            complete = False
+            continue
+        pid = None
+        for line in result.stdout.splitlines():
+            if line.startswith("p"):
+                try:
+                    pid = int(line[1:])
+                except ValueError:
+                    pid = None
+            elif line.startswith("n") and pid is not None:
+                name = line[1:]
+                marker = by_name.get(name)
+                if marker is None:
+                    parent = Path(name).parent
+                    if Path(name).name == "process-marker" and parent.name.isdigit():
+                        marker = parent.name
+                if marker is not None:
+                    holders.setdefault(pid, set()).add(marker)
+    return holders, complete
+
+
+def _prune_stale_markers(paths, held, now=None):
+    """Remove markers (and launch leftovers) of long-finished, unheld runs."""
+    now = time.time() if now is None else now
+    for path in paths:
+        if path.parent.name in held:
+            continue
+        try:
+            finished = (path.parent / "exit").stat().st_mtime
+        except OSError:
+            continue        # still running, or never launched: keep
+        if now - finished < _MARKER_RETENTION_SECONDS:
+            continue
+        for name in _MARKER_LEFTOVERS:
+            try:
+                (path.parent / name).unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                break
+
+
 def _merge_open_marker_ownership(rows, run_id=None):
     """Attach Darwin ownership proved by a process's open per-run marker.
 
@@ -1175,40 +1249,36 @@ def _merge_open_marker_ownership(rows, run_id=None):
     macOS. An inherited open file is still kernel state, remains observable
     after setsid/reparenting, and cannot accidentally claim an unrelated
     process merely because it uses the same worktree.
+
+    All markers are checked with one lsof call per batch, never one per
+    marker; the full pass also prunes markers of long-finished runs that no
+    process holds, so the set does not grow with every run ever made.
     """
     if run_id is None:
-        paths = Path(config.RUNS_DIR).glob("[0-9]*/process-marker")
+        candidates = Path(config.RUNS_DIR).glob("[0-9]*/process-marker")
     else:
         marker = str(run_id)
         if not re.fullmatch(r"[0-9]+", marker):
             return
-        paths = [Path(config.RUNS_DIR) / marker / "process-marker"]
-    claims = {}
-    for path in paths:
+        candidates = [Path(config.RUNS_DIR) / marker / "process-marker"]
+    paths = []
+    for path in candidates:
         try:
-            if not path.is_file() or path.is_symlink():
-                continue
-            marker = path.parent.name
-            result = subprocess.run(
-                ["/usr/sbin/lsof", "-Fn", "--", str(path)],
-                capture_output=True, text=True, timeout=10,
-                env=dict(os.environ, LC_ALL="C"))
-            if result.returncode not in (0, 1):
-                continue
-            for line in result.stdout.splitlines():
-                if not line.startswith("p"):
-                    continue
-                try:
-                    pid = int(line[1:])
-                except ValueError:
-                    continue
-                if pid in rows and rows[pid]["uid"] == os.getuid():
-                    claims.setdefault(pid, set()).add(marker)
-        except (OSError, subprocess.SubprocessError):
+            if path.is_file() and not path.is_symlink():
+                paths.append(path)
+        except OSError:
             continue
+    if not paths:
+        return
+    holders, complete = _marker_holders(paths)
+    claims = {pid: markers for pid, markers in holders.items()
+              if pid in rows and rows[pid]["uid"] == os.getuid()}
     for pid, markers in claims.items():
         if len(markers) == 1 and rows[pid].get("run_id") is None:
             rows[pid]["run_id"] = next(iter(markers))
+    if run_id is None and complete:
+        # Any holder, of any uid, keeps its marker.
+        _prune_stale_markers(paths, {m for markers in holders.values() for m in markers})
 
 
 def _compact_ownership(run_id, rows=None):
