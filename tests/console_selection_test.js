@@ -4,8 +4,8 @@ const fs = require("fs");
 const vm = require("vm");
 const source = fs.readFileSync("mahler/console/console.js", "utf8");
 const slice = (a, b) => source.slice(source.indexOf(a), source.indexOf(b));
-let attrs = {"data-view": "capture", "data-tab": "now", "data-project-scope": "",
-  "data-all-view": "needs", "data-all-tab": "triage"}, inputs = [], form = null;
+let attrs = {"data-view": "capture", "data-tab": "running", "data-project-scope": "",
+  "data-all-view": "needs", "data-all-tab": "needs"}, inputs = [], form = null;
 let requests = [], swaps = 0, applied = 0, revisionNotes = 0, resize;
 let pendingIssues = [];
 const browserWindow = {
@@ -53,20 +53,21 @@ vm.runInContext(slice("  var REFRESH_MS", "  var POST_TIMEOUT_MS") +
   slice("  function counts()", "  function openNeedDetails") +
   slice("  var layoutMedia", "  var mermaidPromise") +
   slice("  function setView", "  // refresh() swaps") +
-  slice("  function discardPendingIssueIds(container, keep) {", "  function markSeen()"), context);
+  slice("  function discardPendingIssueIds(container, keep) {", "  function markSeen()") +
+  slice("  var PROJECT_SECTIONS", "  normalizeSelection();\n"), context);
 async function finish(promise, html) {
   requests.at(-1).finish(html);
   await promise;
 }
 (async () => {
   inputs = [input("unsent")];
-  let first = context.setView("now");
-  assert.equal(attrs["data-view"], "now"); // highlight switches before fetch
+  let first = context.setView("running");
+  assert.equal(attrs["data-view"], "running"); // highlight switches before fetch
   assert.equal(swaps, 0); // previous content stays
   let second = context.setView("models");
   assert(requests.at(-1).url.includes("layout=desktop&view=models"));
   await finish(second, "models");
-  requests[0].finish("now"); await first;
+  requests[0].finish("running"); await first;
   assert.equal(swaps, 1, "stale navigation must never replace the latest view");
   await finish(context.setView("capture"), "capture");
   assert.equal(inputs[0].value, "unsent", "draft survives leaving and returning");
@@ -90,8 +91,8 @@ async function finish(promise, html) {
   let n = requests.length;
   await context.refresh();
   assert.equal(requests.length, n, "poll preserves unsaved settings");
-  await finish(context.setView("now"), "now");
-  await finish(context.refresh(), "now");
+  await finish(context.setView("running"), "running");
+  await finish(context.refresh(), "running");
   await finish(context.setView("settings"), "settings");
   assert.strictEqual(form, edited, "route order and unsaved settings survive navigation");
   context.openBug = "mahler#9";
@@ -101,14 +102,14 @@ async function finish(promise, html) {
   media.matches = true;
   resize();
   assert(requests.at(-1).url.includes("layout=phone"));
-  assert.equal(context.document.cookie, "mahler_tab=now; Path=/; SameSite=Strict");
+  assert.equal(context.document.cookie, "mahler_tab=running; Path=/; SameSite=Strict");
   requests.at(-1).finish("phone");
   await new Promise(resolve => setImmediate(resolve));
-  await finish(context.setTab("triage"), "triage");
-  assert.equal(attrs["data-tab"], "triage");
+  await finish(context.setTab("needs"), "needs");
+  assert.equal(attrs["data-tab"], "needs");
   assert(applied >= revisionNotes);
   const priorApplies = applied, priorSwaps = swaps;
-  await finish(context.refresh(true), "triage");
+  await finish(context.refresh(true), "needs");
   assert.equal(swaps, priorSwaps);
   assert.equal(applied, priorApplies + 1, "reopening an unchanged overlay restores visibility");
 
@@ -121,14 +122,14 @@ async function finish(promise, html) {
   assert.equal(swaps, keptSwaps, "a failed refresh never replaces the section");
   assert.equal(staleNotes[0].hidden, false, "a failed refresh shows the stale note");
   assert.match(staleNotes[0].textContent, /^Couldn't refresh · showing \d\d:\d\d$/);
-  await finish(context.refresh(), "triage");
+  await finish(context.refresh(), "needs");
   assert.equal(staleNotes[0].hidden, true, "the next good refresh hides the stale note");
 
   // A slow switch dims the old section after 150 ms and clears when it lands.
-  let slow = context.setTab("triage");
+  let slow = context.setTab("needs");
   await new Promise(resolve => setTimeout(resolve, 200));
   assert.equal(context.app.busy, true, "a slow view switch shows it is loading");
-  await finish(slow, "triage");
+  await finish(slow, "needs");
   assert.equal(context.app.busy, false, "loading state clears when the view arrives");
 
   let toProject = context.setProjectScope("project / one");
@@ -141,7 +142,7 @@ async function finish(promise, html) {
   let toAll = context.setProjectScope("");
   assert.equal(new URL(browserWindow.location.href).search, "");
   assert.equal(attrs["data-view"], "needs");
-  assert.equal(attrs["data-tab"], "triage");
+  assert.equal(attrs["data-tab"], "needs");
   assert(!requests.at(-1).url.includes("&project="));
   await finish(toAll, "needs");
 
@@ -223,6 +224,41 @@ async function finish(promise, html) {
   click(mkEl({"data-close-project": ""}));
   assert.equal(context.openProject, null);
 
+  // The six jobs + More (mahler#2048): stored legacy names fall back safely and a
+  // refresh keeps each of the seven new selections on both layouts.
+  const SEVEN = ["running", "needs", "capacity", "bottlenecks", "backlog", "built", "more"];
+  for (const legacy of ["now", "triage", "browse", "bogus", ""]) {
+    attrs["data-project-scope"] = ""; attrs["data-view"] = legacy; attrs["data-tab"] = legacy;
+    context.normalizeSelection();
+    assert.equal(attrs["data-view"], "running", `legacy view ${legacy} falls back`);
+    assert.equal(attrs["data-tab"], "running", `legacy tab ${legacy} falls back`);
+  }
+  for (const name of [...SEVEN, "projects", "releases", "stats", "models", "history", "settings"]) {
+    attrs["data-view"] = name; attrs["data-tab"] = name;
+    context.normalizeSelection();
+    assert.equal(attrs["data-view"], name); assert.equal(attrs["data-tab"], name);
+  }
+  attrs["data-project-scope"] = "project-x"; attrs["data-view"] = "running"; attrs["data-tab"] = "more";
+  context.normalizeSelection();
+  assert.equal(attrs["data-view"], "overview", "a job view is not valid in project scope");
+  assert.equal(attrs["data-tab"], "overview");
+  attrs["data-project-scope"] = "";
+  for (const name of SEVEN) {
+    media.matches = false; resize();
+    requests.at(-1).finish("x"); await new Promise(resolve => setImmediate(resolve));
+    await finish(context.setView(name), name);
+    assert(requests.at(-1).url.includes("layout=desktop&view=" + name));
+    await finish(context.refresh(true), name);
+    assert.equal(attrs["data-view"], name, `desktop refresh keeps ${name}`);
+    media.matches = true; resize();
+    requests.at(-1).finish("x"); await new Promise(resolve => setImmediate(resolve));
+    await finish(context.setTab(name), name);
+    await finish(context.refresh(true), name);
+    assert.equal(attrs["data-tab"], name, `phone refresh keeps ${name}`);
+    assert(requests.at(-1).url.includes("tab=" + name));
+  }
+
+  await finish(context.setTab("needs"), "needs"); // telemetry below reports the phone Needs you tab
   // Telemetry excludes short tasks and works without the optional heap API.
   let callback, reports = [];
   context.PerformanceObserver = function (cb) {
@@ -239,7 +275,7 @@ async function finish(promise, html) {
   assert.equal(reports.length, 1);
   assert.equal(reports[0][0], "/api/client_log");
   assert.equal(reports[0][1].layout, "phone");
-  assert.equal(reports[0][1].view, "triage");
+  assert.equal(reports[0][1].view, "needs");
   assert.equal(reports[0][1].heap_bytes, null);
   assert.equal(reports[0][1].minutes_since_load, 2);
   assert.equal(reports[0][1].fragment_bytes, 5);

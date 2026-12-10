@@ -2157,6 +2157,23 @@ is [docs/console/design.md](docs/console/design.md): desktop `3a`, phone `2a`, c
   clears either.
 - The event stream is a view one click away, never ambient. Banners appear only in Triage
   and Needs you, one expanded at a time.
+- **Six jobs and More (mahler#2043, #2048).** The primary navigation follows the owner's
+  recurring questions, not internal surfaces: Running, Needs you, Capacity, Bottlenecks,
+  Backlog, Built, then More. Desktop shows them as the left rail; the phone shows the same
+  seven as a bottom tab bar. More holds Projects, Releases, Stats, Models, Event stream and
+  Settings, unchanged; there is no second Settings control in the header. A stored view the
+  console no longer has falls back to the landing job (Needs you when something waits, else
+  Running).
+- **Plain English first, details second.** In Running and Capacity the primary copy is
+  owner-facing: who is doing what, progress against the estimate (warning colour only once
+  past it), and per account one pill (working, ready, resting, no reading) with a why-and-
+  until line. Technical identifiers (platform, epoch, lease, quota windows, state names)
+  appear only inside each row's Details. Accounts with no recent reading are hidden behind
+  a toggle. The idle sentence is built from the `_idle` reasons plus the exact count of
+  ready items.
+- **Live text is cached, never generated in a render.** The Running and Capacity headlines
+  are cache reads (D43, mahler#2047) with these plain-English sentences as the template, so
+  a render does no provider call and warm renders stay well under a second.
 
 ### D28 — Wait for GitHub to confirm a requested merge
 
