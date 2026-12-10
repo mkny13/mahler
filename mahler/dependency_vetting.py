@@ -42,6 +42,10 @@ class TransientVettingError(VettingError):
 
 
 def is_transient_error(exc_or_detail):
+    if getattr(exc_or_detail, "transient", False) is True:
+        return True
+    if "interrupted system call" in str(exc_or_detail).lower():
+        return True
     if isinstance(exc_or_detail, VettingError):
         return bool(getattr(exc_or_detail, "transient", False))
     if isinstance(exc_or_detail, VettingDetail):

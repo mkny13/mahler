@@ -35,6 +35,23 @@ class ClonePreflightError(GitError):
     """A primary clone's local configuration cannot safely be inspected/repaired."""
 
 
+class TransientGitError(GitError):
+    """Git kept failing with EINTR (Interrupted system call); host flakiness, not breakage."""
+    transient = True
+
+
+class TransientClonePreflightError(ClonePreflightError):
+    """Clone config was briefly inaccessible (EINTR/timeout); distinct from a poisoned config."""
+    transient = True
+
+
+_RETRY_BACKOFF = (0.2, 0.5)
+
+
+def is_eintr_error(text):
+    return "interrupted system call" in str(text or "").lower()
+
+
 def clone_preflight(ctx, project, *, env=None):
     """Repair only a missing external core.worktree in an ordinary primary clone.
 
@@ -57,13 +74,28 @@ def clone_preflight(ctx, project, *, env=None):
         child_env.pop(key, None)
 
     def command(*args):
-        try:
-            result = subprocess.run(["git", "config", "--file", str(cfg),
-                                     "--no-includes", *args], cwd=repo.anchor, env=child_env,
-                                    capture_output=True, text=True, timeout=10)
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise ClonePreflightError("clone config inaccessible; inspect local core.worktree") from exc
-        return result
+        last = None
+        for attempt in range(len(_RETRY_BACKOFF) + 1):
+            if attempt:
+                time.sleep(_RETRY_BACKOFF[attempt - 1])
+            try:
+                result = subprocess.run(["git", "config", "--file", str(cfg),
+                                         "--no-includes", *args], cwd=repo.anchor,
+                                        env=child_env, capture_output=True, text=True,
+                                        timeout=10)
+            except (PermissionError, FileNotFoundError) as exc:
+                raise ClonePreflightError(
+                    "clone config inaccessible; inspect local core.worktree") from exc
+            except (OSError, subprocess.SubprocessError) as exc:
+                last = exc
+                continue
+            if result.returncode and is_eintr_error(result.stderr or result.stdout):
+                last = result
+                continue
+            return result
+        raise TransientClonePreflightError(
+            "clone config inaccessible (transient); inspect local core.worktree"
+        ) from (last if isinstance(last, BaseException) else None)
 
     def values(key, *options):
         result = command(*options, "--get-all", key)
@@ -196,14 +228,24 @@ def git(repo, *args, env=None, check=True, input=None, timeout=300):
     # credential prompt, so an unattended call can only finish or time out.
     env = dict(os.environ if env is None else env)
     env.setdefault("GIT_TERMINAL_PROMPT", "0")
-    try:
-        r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True,
-                           env=env, input=input, timeout=timeout,
-                           stdin=subprocess.DEVNULL if input is None else None)
-    except subprocess.TimeoutExpired:
-        raise _FsTimeout(operation, repo, timeout) from None
+    for attempt in range(len(_RETRY_BACKOFF) + 1):
+        if attempt:
+            time.sleep(_RETRY_BACKOFF[attempt - 1])
+        try:
+            r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True,
+                               env=env, input=input, timeout=timeout,
+                               stdin=subprocess.DEVNULL if input is None else None)
+        except subprocess.TimeoutExpired:
+            raise _FsTimeout(operation, repo, timeout) from None
+        except InterruptedError:
+            if attempt < len(_RETRY_BACKOFF):
+                continue
+            raise TransientGitError(f"git {' '.join(args[:3])}: Interrupted system call") from None
+        if r.returncode and is_eintr_error(r.stderr or r.stdout) and attempt < len(_RETRY_BACKOFF):
+            continue
+        break
     if check and r.returncode != 0:
-        raise GitError(f"git {' '.join(args[:3])}: "
+        raise (TransientGitError if is_eintr_error(r.stderr or r.stdout) else GitError)(f"git {' '.join(args[:3])}: "
                        f"{redact.redact((r.stderr or r.stdout).strip())[:400]}")
     return r.stdout.strip()
 
