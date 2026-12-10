@@ -728,6 +728,26 @@ class PrepareAccountEnvTests(unittest.TestCase):
                 runner.clone_preflight(self.ctx, "acme")
         self.assertNotIsInstance(cm.exception, runner.TransientClonePreflightError)
 
+    def test_git_eintr_retries_preserve_unattended_subprocess_options(self):
+        interrupted = subprocess.CompletedProcess([], 128, "", "Interrupted system call")
+        ok = subprocess.CompletedProcess([], 0, "fine\n", "")
+        for input_value in (None, "payload"):
+            with self.subTest(input=input_value):
+                env = {"CUSTOM": "value"}
+                with mock.patch.object(runner.subprocess, "run", side_effect=[interrupted, ok]) as run, \
+                        mock.patch.object(runner.time, "sleep"):
+                    self.assertEqual(runner.git("/x", "status", env=env,
+                                                input=input_value, timeout=12), "fine")
+                self.assertEqual(run.call_count, 2)
+                for call in run.call_args_list:
+                    self.assertEqual(call.kwargs["env"],
+                                     {"CUSTOM": "value", "GIT_TERMINAL_PROMPT": "0"})
+                    self.assertEqual(call.kwargs["stdin"],
+                                     subprocess.DEVNULL if input_value is None else None)
+                    self.assertEqual(call.kwargs["input"], input_value)
+                    self.assertEqual(call.kwargs["timeout"], 12)
+                self.assertEqual(env, {"CUSTOM": "value"})
+
     def test_git_retries_eintr(self):
         eintr = subprocess.CompletedProcess([], 128, "", "fatal: Unable to read current working directory: Interrupted system call")
         ok = subprocess.CompletedProcess([], 0, "fine\n", "")
@@ -1631,6 +1651,129 @@ class MarkerDescriptorTests(unittest.TestCase):
         self.assertTrue(out_file.exists())
         child_stdin_ino = int(out_file.read_text().strip())
         self.assertEqual(child_stdin_ino, marker_path.stat().st_ino)
+
+
+class OpenMarkerOwnershipCostTests(unittest.TestCase):
+    """mahler#2084: one lsof per batch of markers, never one per marker."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.runs = Path(self.tmp.name) / "runs"
+        self.runs.mkdir()
+        patcher = mock.patch.object(config, "RUNS_DIR", str(self.runs))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.tmp.cleanup)
+
+    def _marker(self, run_id, exit_age=None):
+        run_dir = self.runs / str(run_id)
+        run_dir.mkdir()
+        (run_dir / "process-marker").touch()
+        if exit_age is not None:
+            status = run_dir / "exit"
+            status.write_text("0\n")
+            then = time.time() - exit_age
+            os.utime(status, (then, then))
+        return run_dir
+
+    def _fake_lsof(self, held, calls, returncode=None):
+        def run(args, **kwargs):
+            calls.append(args)
+            self.assertEqual(args[:3], ["/usr/sbin/lsof", "-Fpn", "--"])
+            out = []
+            for name in args[3:]:
+                marker = Path(name).parent.name
+                for pid, markers in held.items():
+                    if marker in markers:
+                        out += [f"p{pid}", "f0", f"n{name}"]
+            code = returncode if returncode is not None else (0 if out else 1)
+            return subprocess.CompletedProcess(args, code, "\n".join(out) + "\n", "")
+        return run
+
+    def test_many_markers_cost_a_bounded_number_of_lsof_calls(self):
+        count = 2500
+        for run_id in range(10000, 10000 + count):
+            self._marker(run_id)
+        rows = {4242: {"pid": 4242, "uid": os.getuid(), "run_id": None},
+                4343: {"pid": 4343, "uid": os.getuid() + 1, "run_id": None}}
+        calls = []
+        fake = self._fake_lsof({4242: {"11234"}, 4343: {"10007"}}, calls)
+        with mock.patch.object(runner.subprocess, "run", side_effect=fake):
+            runner._merge_open_marker_ownership(rows)
+        self.assertLessEqual(len(calls), -(-count // runner._LSOF_BATCH))
+        self.assertEqual(sum(len(c) - 3 for c in calls), count)
+        self.assertEqual(rows[4242]["run_id"], "11234")
+        self.assertIsNone(rows[4343]["run_id"], "another uid's process is never claimed")
+
+    def test_ambiguous_holder_is_not_claimed(self):
+        self._marker(1)
+        self._marker(2)
+        rows = {7: {"pid": 7, "uid": os.getuid(), "run_id": None}}
+        with mock.patch.object(runner.subprocess, "run",
+                               side_effect=self._fake_lsof({7: {"1", "2"}}, [])):
+            runner._merge_open_marker_ownership(rows)
+        self.assertIsNone(rows[7]["run_id"])
+
+    def test_full_pass_prunes_only_old_unheld_finished_markers(self):
+        day = runner._MARKER_RETENTION_SECONDS
+        old = self._marker(1, exit_age=day + 60)
+        (old / "process-tracker-gate").touch()
+        (old / "agent.log").write_text("kept")
+        recent = self._marker(2, exit_age=60)
+        running = self._marker(3)
+        held_old = self._marker(4, exit_age=day + 60)
+        rows = {9: {"pid": 9, "uid": os.getuid() + 1, "run_id": None}}
+        with mock.patch.object(runner.subprocess, "run",
+                               side_effect=self._fake_lsof({9: {"4"}}, [])):
+            runner._merge_open_marker_ownership(rows)
+        self.assertFalse((old / "process-marker").exists())
+        self.assertFalse((old / "process-tracker-gate").exists())
+        self.assertTrue((old / "agent.log").exists(), "only ownership leftovers go")
+        for kept in (recent, running, held_old):
+            with self.subTest(run=kept.name):
+                self.assertTrue((kept / "process-marker").exists())
+
+        calls = []
+        with mock.patch.object(runner.subprocess, "run",
+                               side_effect=self._fake_lsof({}, calls)):
+            runner._merge_open_marker_ownership({})
+        self.assertEqual(sum(len(c) - 3 for c in calls), 3, "pruned markers are not rescanned")
+
+    def test_failed_lsof_prunes_nothing(self):
+        old = self._marker(1, exit_age=runner._MARKER_RETENTION_SECONDS * 2)
+        with mock.patch.object(runner.subprocess, "run",
+                               side_effect=self._fake_lsof({}, [], returncode=2)):
+            runner._merge_open_marker_ownership({})
+        self.assertTrue((old / "process-marker").exists())
+        with mock.patch.object(runner.subprocess, "run",
+                               side_effect=subprocess.TimeoutExpired("lsof", 30)):
+            runner._merge_open_marker_ownership({})
+        self.assertTrue((old / "process-marker").exists())
+
+    def test_single_run_pass_never_prunes(self):
+        old = self._marker(5, exit_age=runner._MARKER_RETENTION_SECONDS * 2)
+        calls = []
+        with mock.patch.object(runner.subprocess, "run",
+                               side_effect=self._fake_lsof({}, calls)):
+            runner._merge_open_marker_ownership({}, run_id=5)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue((old / "process-marker").exists())
+
+    @unittest.skipUnless(sys.platform == "darwin" and os.path.exists("/usr/sbin/lsof"),
+                         "needs Darwin lsof")
+    def test_real_lsof_batch_finds_holder(self):
+        for run_id in range(100, 140):
+            self._marker(run_id)
+        marker = self.runs / "117" / "process-marker"
+        with open(marker, "rb") as fh:
+            holder = subprocess.Popen(["/bin/sleep", "30"], stdin=fh)
+        try:
+            rows = {holder.pid: {"pid": holder.pid, "uid": os.getuid(), "run_id": None}}
+            runner._merge_open_marker_ownership(rows)
+            self.assertEqual(rows[holder.pid]["run_id"], "117")
+        finally:
+            holder.kill()
+            holder.wait()
 
 
 class DetachedProcessReapingTests(unittest.TestCase):

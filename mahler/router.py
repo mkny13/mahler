@@ -484,6 +484,8 @@ def _quota_usage_state(led, name, pconf, burst_lines=None, role=None):
     usage = led.usage(name)
     hold = usage.pop(HOLD, None)
     hold_until = _ts(hold.get("resets_at")) if hold else None
+    if led.get_kv(f"auth:signed_out:{name}"):
+        return "blocked", "signed out: sign in again"
     if hold_until and hold_until > now:
         # not a quota reading: the platform can't start runs right now (a run
         # sat silent at startup, or its model was rejected). Soft, so a run

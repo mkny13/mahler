@@ -46,8 +46,26 @@ def _is_out_of_scope_or_later(line_text):
     return bool(_PLAN_LATER_OR_OUT_OF_SCOPE.search(line_text))
 
 
-def plan_blockers(body):
-    """Find explicit prerequisites and forbidden requests in actionable sections."""
+def _is_self_ref(dep, project, number, projects):
+    """Does a parsed plan ref name the item itself (mahler#2055)?"""
+    if number is None:
+        return False
+    if isinstance(dep, int):
+        return dep == number
+    if dep["number"] != number or project is None:
+        return False
+    if projects:
+        return dependency_target(dep, project, projects) == (project, number)
+    repo = dep["repo"].casefold()
+    return project.casefold() in (repo, repo.rsplit("/", 1)[-1])
+
+
+def plan_blockers(body, project=None, number=None, projects=None):
+    """Find explicit prerequisites and forbidden requests in actionable sections.
+
+    With the item's own `number` (and `project`), references to the item
+    itself are not prerequisites: a plan may quote its own issue number
+    (groundwork#556 looped 32 sorts on its own #556, mahler#2055)."""
     dependencies, policy = [], []
     declared = depends_of(body)
     section = None
@@ -65,6 +83,8 @@ def plan_blockers(body):
                     continue
                 ref = match.group()
                 parsed = depends_of("Depends on: " + ref)[0]
+                if _is_self_ref(parsed, project, number, projects):
+                    continue
                 if parsed not in declared and ref not in dependencies:
                     dependencies.append(ref)
         if section == "plan" and not re.search(
@@ -119,8 +139,8 @@ def _reaches_in_depends_graph(led, projects, start, goal):
 def prepare_plan(ctx, project, number, body, open_nums=None):
     """Repair known local open prerequisites; return body, dependencies and replan note."""
     gh = ctx.gh(project)
-    findings = plan_blockers(body)
     projects = config.enabled_projects(ctx.cfg)
+    findings = plan_blockers(body, project, number, projects)
     parents = {item["number"]: item["parent"] for item in ctx.led.items(project)}
     parent = part_of(body)
     additions, unresolved = [], []
@@ -128,6 +148,8 @@ def prepare_plan(ctx, project, number, body, open_nums=None):
     for ref in findings["dependencies"]:
         dep = depends_of("Depends on: " + ref)[0]
         target = dependency_target(dep, project, projects)
+        if target == (project, number):
+            continue
         if target is not None and target in declared_targets:
             continue
         if target is None or target[0] != project:
@@ -226,7 +248,8 @@ def sync(ctx, project):
         for item in led.items(project)))
     plan_key = f"plan_admission_format:{project}"
     plan_repair = (led.get_kv(plan_key) != "1" and any(
-        item["state"] == "ready" and any(plan_blockers(item["issue_body"]).values())
+        item["state"] == "ready" and any(plan_blockers(item["issue_body"], project, item["number"],
+                          config.enabled_projects(ctx.cfg)).values())
         for item in led.items(project)))
     # An active CI hold whose tracker issue Mahler never imported (filed without
     # the scope label) needs a full poll to admit and label it (mahler#1314).

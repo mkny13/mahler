@@ -152,6 +152,41 @@ class CodexRefreshTests(unittest.TestCase):
             usage.refresh_codex(self.cfg, self.led, "codex", force=True)
         probe.assert_not_called()
 
+    def test_signed_out_codex_alerts_once_shows_and_clears(self):
+        (Path(self.work) / "auth.json").unlink()
+        pc = self.cfg["platforms"]["codex-work"]
+        with mock.patch.object(usage.notify, "send") as send:
+            for _ in range(3):
+                self.refresh()
+                self.now += timedelta(minutes=16)
+        send.assert_called_once()
+        self.assertIn(f"CODEX_HOME={self.work} codex login", send.call_args.args[2])
+        self.assertEqual(router.usage_state(self.led, "codex-work", pc),
+                         ("blocked", "signed out: sign in again"))
+        row = next(r for r in state._quota(self.cfg, self.led, None) if r["name"] == "codex-work")
+        self.assertEqual((row["label"], row["detail"]), ("signed out", "signed out: sign in again"))
+        self.assertEqual(self.led.usage("codex-work"), {})
+        (Path(self.work) / "auth.json").write_text("{}")
+        with mock.patch.object(usage.notify, "send") as send:
+            self.refresh()
+        send.assert_not_called()
+        self.assertEqual(router.usage_state(self.led, "codex-work", pc)[0], "ok")
+        (Path(self.work) / "auth.json").write_text(json.dumps({"auth_mode": "chatgpt", "tokens": {}}))
+        self.now += timedelta(minutes=16)
+        with mock.patch.object(usage.notify, "send") as send:
+            self.refresh()
+        send.assert_called_once()        # re-alerts after recovery
+
+    def test_codex_auth_status(self):
+        home = Path(self.tmp.name) / "h"
+        home.mkdir()
+        self.assertEqual(platforms.codex_auth_status(str(home)), "signed_out")
+        for text, want in (("", "signed_out"), ("nope", "signed_out"), ("{}", "ok"),
+                           ('{"auth_mode":"chatgpt"}', "signed_out"),
+                           ('{"auth_mode":"chatgpt","tokens":{"a":"b"}}', "ok")):
+            (home / "auth.json").write_text(text)
+            self.assertEqual(platforms.codex_auth_status(str(home)), want, text)
+
     def test_blocked_personal_and_reset_credits_visible_then_recover(self):
         self.refresh(platforms._codex_usage(response(blocked=True, personal=True)))
         pc = self.cfg["platforms"]["codex"]
@@ -177,13 +212,30 @@ class CodexRefreshTests(unittest.TestCase):
 
     def test_personal_does_not_inherit_work_home(self):
         del self.cfg["accounts"]["personal"]
-        with mock.patch.dict(os.environ, {"CODEX_HOME": self.work, "OPENAI_API_KEY": "secret"}), \
-                mock.patch.object(usage.os.path, "isfile", return_value=True), \
+        home = Path(self.tmp.name) / ".codex"
+        home.mkdir()
+        (home / "auth.json").write_text("{}")
+        with mock.patch.dict(os.environ, {"HOME": self.tmp.name, "CODEX_HOME": self.work,
+                                         "OPENAI_API_KEY": "secret"}), \
+                mock.patch.object(usage.notify, "send"), \
                 mock.patch.object(platforms, "probe_codex", return_value=[]) as probe:
             usage.refresh_codex(self.cfg, self.led, "codex")
         env = probe.call_args.kwargs["env"]
-        self.assertEqual(env["CODEX_HOME"], os.path.expanduser("~/.codex"))
+        self.assertEqual(env["CODEX_HOME"], str(Path(self.tmp.name) / ".codex"))
         self.assertNotIn("OPENAI_API_KEY", env)
+
+    def test_signed_out_personal_does_not_use_work_login(self):
+        del self.cfg["accounts"]["personal"]
+        with mock.patch.dict(os.environ, {"HOME": self.tmp.name, "CODEX_HOME": self.work}), \
+                mock.patch.object(usage.notify, "send") as send, \
+                mock.patch.object(platforms, "probe_codex") as probe:
+            usage.refresh_codex(self.cfg, self.led, "codex")
+        probe.assert_not_called()
+        send.assert_called_once()
+        self.assertIn("codex login", send.call_args.args[2])
+        self.assertEqual(router.usage_state(self.led, "codex", self.cfg["platforms"]["codex"]),
+                         ("blocked", "signed out: sign in again"))
+        self.assertFalse(self.led.get_kv("auth:signed_out:codex-work"))
 
     def test_notify_when_codex_exhausted_and_cleared_on_recovery(self):
         with mock.patch("mahler.notify.send") as notify_send:
