@@ -14,7 +14,7 @@ from contextlib import nullcontext
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from .. import api_credits, atlas, ci_blockers, config, digest as daily_digest, model_availability, presence, review, router, screenshots, waits, warmup
+from .. import api_credits, atlas, ci_blockers, config, desktop, digest as daily_digest, model_availability, presence, review, router, screenshots, waits, warmup
 from ..gh import dependency_ref, dependency_target
 from ..ledger import iso, parse, row_get
 from . import live_text, outbox
@@ -1927,6 +1927,10 @@ def _banners(cfg, led, paused, quota, hot, now):
                             f"stopped. Check the Mac mini for a macOS permission dialog — it "
                             f"blocks the agent with no output.",
                     "action": "How to fix", "href": DESIGN_D8})
+    holder = desktop.stray_lock_escalation(now)
+    if holder:
+        out.append({"kind": "DESKTOP LOCK STUCK", "tone": "bad",
+                    "text": desktop.stray_lock_text(holder)})
     return out
 
 

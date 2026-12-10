@@ -585,6 +585,95 @@ class ProcessTests(unittest.TestCase):
             self.assertEqual([f for f in os.listdir(self.state)
                               if f.startswith("desktop.lock.alert.")], [])
 
+    # mahler#2057: an orphaned allow-listed GUI daemon is released, others escalate.
+    def ledger(self):
+        from mahler.ledger import Ledger
+        led = Ledger(":memory:")
+        self.addCleanup(led.close)
+        return led
+
+    def reclaim_events(self, led):
+        return [dict(r) for r in led.q("SELECT kind, detail FROM events "
+                                       "WHERE kind='desktop_lock_reclaimed'")]
+
+    def test_orphaned_emulator_holder_is_sigtermed_and_lock_reclaimed(self):
+        holder = self.hold_lock_externally()
+        led = self.ledger()
+        with patch.object(config, "STATE", self.state), \
+                patch.object(desktop, "_proc_info", return_value=(1, "/sdk/emulator/emulator")), \
+                patch.object(desktop, "check", return_value="free"), \
+                patch.object(desktop.notify, "send", return_value=True) as send:
+            self.assertEqual(desktop.run_check(1, None, cfg={}, led=led), "free")
+        self.assertEqual(holder.wait(timeout=10), -signal.SIGTERM)
+        send.assert_not_called()
+        events = self.reclaim_events(led)
+        self.assertEqual(len(events), 1)
+        self.assertIn('"how": "SIGTERM"', events[0]["detail"])
+        self.assertIn(str(holder.pid), events[0]["detail"])
+
+    def test_orphaned_adb_holder_is_released_with_kill_server(self):
+        holder = self.hold_lock_externally()
+        led = self.ledger()
+        real_run = subprocess.run
+        calls = []
+
+        def fake_run(argv, *a, **kw):
+            if argv[1:] == ["kill-server"]:
+                calls.append(argv)
+                holder.kill()
+                holder.wait()
+                return subprocess.CompletedProcess(argv, 0)
+            return real_run(argv, *a, **kw)
+        with patch.object(config, "STATE", self.state), \
+                patch.object(desktop, "_proc_info", return_value=(1, "/sdk/platform-tools/adb")), \
+                patch.object(desktop.subprocess, "run", side_effect=fake_run), \
+                patch.object(desktop, "check", return_value="free"), \
+                patch.object(desktop.notify, "send", return_value=True):
+            self.assertEqual(desktop.run_check(1, None, cfg={}, led=led), "free")
+        self.assertEqual(calls, [["/sdk/platform-tools/adb", "kill-server"]])
+        self.assertIn('"how": "adb kill-server"', self.reclaim_events(led)[0]["detail"])
+
+    def test_non_orphan_or_unlisted_holder_is_never_killed(self):
+        holder = self.hold_lock_externally()
+        led = self.ledger()
+        for info in ((4321, "/sdk/platform-tools/adb"), (1, "/usr/bin/python3"), (None, None)):
+            with patch.object(config, "STATE", self.state), \
+                    patch.object(desktop, "_proc_info", return_value=info), \
+                    patch.object(desktop.os, "kill") as kill, \
+                    patch.object(desktop.notify, "send", return_value=True):
+                with self.assertRaises(desktop.Deferred):
+                    desktop.run_check(1, None, cfg={}, led=led)
+                kill.assert_not_called()
+        self.assertIsNone(holder.poll())
+        self.assertEqual(self.reclaim_events(led), [])
+
+    def test_stray_holder_escalates_after_threshold_with_one_line_fix(self):
+        holder = self.hold_lock_externally()
+        with patch.object(config, "STATE", self.state), \
+                patch.object(desktop, "_proc_info", return_value=(1, "/usr/bin/python3")), \
+                patch.object(desktop.notify, "send", return_value=True):
+            with self.assertRaises(desktop.Deferred):
+                desktop.run_check(1, None, cfg={})
+            now = datetime.now().astimezone()
+            self.assertIsNone(desktop.stray_lock_escalation(now))
+            later = datetime.fromtimestamp(time.time() + 3 * 3600).astimezone()
+            esc = desktop.stray_lock_escalation(later)
+            self.assertEqual((esc["pid"], esc["fix"]), (holder.pid, f"kill {holder.pid}"))
+            self.assertGreaterEqual(esc["hours"], 2.9)
+            holder.kill()
+            holder.wait()
+            self.assertIsNone(desktop.stray_lock_escalation(later))  # holder gone
+
+    def test_pre_2057_marker_escalates_from_its_mtime_with_adb_fix(self):
+        marker = os.path.join(self.state, "desktop.lock.alert.0123456789abcdef")
+        Path(marker).write_text(f"{os.getpid()} adb\n")
+        old = time.time() - 5 * 3600
+        os.utime(marker, (old, old))
+        with patch.object(config, "STATE", self.state):
+            esc = desktop.stray_lock_escalation()
+        self.assertEqual((esc["pid"], esc["cmd"], esc["fix"]),
+                         (os.getpid(), "adb", "adb kill-server"))
+
     def test_sigterm_is_forwarded_and_status_reported(self):
         start, cmd = self.child_script("fwd", 30)
         first = self.wrapper("a", *cmd)

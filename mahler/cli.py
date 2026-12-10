@@ -232,6 +232,7 @@ def cmd_status(a, cfg, led):
     blockers = _parked_blockers(cfg, led, getattr(a, "project", None))
     now = led.now()
     update_stall = _daemon_update_stall(now)
+    lock_holder = desktop.stray_lock_escalation(now)
     if not a.json:
         for warning in platforms.effort_warnings(cfg) + config.routing_warnings(cfg):
             print(warning)
@@ -240,6 +241,8 @@ def cmd_status(a, cfg, led):
             print(f"WARNING: daemon update stalled — {update_stall['commits_behind']} commits "
                   f"behind fetched origin/main, blocked for {minutes // 60}h {minutes % 60}m; "
                   f"{update_stall['reason']}: {update_stall['action']}.")
+        if lock_holder:
+            print(f"WARNING: {desktop.stray_lock_text(lock_holder)}")
     if a.json:
         ests = led.estimates()
         runs = [dict(r) for r in led.active_runs()]
@@ -278,6 +281,7 @@ def cmd_status(a, cfg, led):
                 "calibration_factor": led.calibration_factor(),
             },
             **({"daemon_update_stall": update_stall} if update_stall else {}),
+            **({"desktop_lock_holder": lock_holder} if lock_holder else {}),
         }, indent=2, default=str))
         return 0
     def item_url(project, number, it=None):

@@ -551,5 +551,50 @@ class DaemonUpdateStatusTests(unittest.TestCase):
         self.assertNotIn("daemon update stalled", self.status())
 
 
+class StrayDesktopLockStatusTests(unittest.TestCase):
+    """mahler#2057: a long-held stray desktop lock is a status warning with its fix."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = tmp.name
+        state = patch.object(cli.config, "STATE", tmp.name)
+        state.start()
+        self.addCleanup(state.stop)
+        self.led = Ledger(":memory:")
+        self.addCleanup(self.led.close)
+        self.now = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
+        clock = patch.object(self.led, "now", return_value=self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.cfg = {"defaults": {}, "platforms": {}, "projects": {}}
+
+    def marker(self, hours):
+        Path(self.state, "desktop.lock.alert.feedfacefeedface").write_text(json.dumps({
+            "pid": os.getpid(), "cmd": "adb", "fix": "adb kill-server", "pinged": True,
+            "first_seen": (self.now - timedelta(hours=hours)).timestamp()}))
+
+    def status(self, json_output=False):
+        buf = io.StringIO()
+        with patch("sys.stdout", buf):
+            self.assertEqual(cli.cmd_status(
+                SimpleNamespace(json=json_output, project=None), self.cfg, self.led), 0)
+        return buf.getvalue()
+
+    def test_warning_and_json_after_two_hours(self):
+        self.marker(3)
+        self.assertIn(f"WARNING: PID {os.getpid()} (adb) has held the desktop lock for 3h",
+                      self.status())
+        self.assertIn("Fix on the Mac mini: adb kill-server", self.status())
+        holder = json.loads(self.status(json_output=True))["desktop_lock_holder"]
+        self.assertEqual((holder["pid"], holder["fix"], holder["hours"]),
+                         (os.getpid(), "adb kill-server", 3.0))
+
+    def test_quiet_before_two_hours(self):
+        self.marker(1)
+        self.assertNotIn("desktop lock", self.status())
+        self.assertNotIn("desktop_lock_holder", json.loads(self.status(json_output=True)))
+
+
 if __name__ == "__main__":
     unittest.main()
