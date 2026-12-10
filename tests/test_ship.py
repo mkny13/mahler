@@ -4304,9 +4304,24 @@ class ShipTests(unittest.TestCase):
                 mock.patch.object(runner, "remove_worktree"):
             finalize.finalize(self.ctx, run)
         item = self.led.item("x", 5)
-        self.assertEqual((item["state"], item["attempts"]), ("ready", 1))
+        # mahler#2058: an item with an open PR goes back to verifying, not an idle ready.
+        self.assertEqual((item["state"], item["attempts"]), ("verifying", 1))
         self.assertIn("attempt 1 failed", self.last_event())
         ping.assert_not_called()
+
+    def test_failed_fix_on_open_pr_with_high_tier_is_not_left_idle_in_ready(self):
+        self.led.upsert_item("x", 5, esc_tier=3, esc_fails=1)
+        run = self.fix_run()
+        with open(self.log, "w") as fh:
+            fh.write("STATUS: BLOCKED CI-RETRY run 1 failed at dependency resolution with HTTP 429\n")
+        with mock.patch.object(self.ctx, "ping"), mock.patch.object(self.ctx, "say"), \
+                mock.patch.object(runner, "remove_worktree"):
+            finalize.finalize(self.ctx, run)
+        item = self.led.item("x", 5)
+        self.assertEqual(item["state"], "verifying")
+        self.assertNotEqual(item["state"], "ready")
+        events = [r["kind"] for r in self.led.con.execute("SELECT kind FROM events").fetchall()]
+        self.assertIn("ci_retry_rejected", events)
 
     # ---------- pending CI times out to needs-you (mahler#18, part of #14) ----------
 

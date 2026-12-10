@@ -530,7 +530,7 @@ def _closed_pr(ctx, project, item, pr, view):
                 return
             snapshot = led.get_kv(f"ship_snapshot:{project}#{n}")
             led.upsert_item(project, n, pr=None, branch=snapshot or item["branch"])
-            retry_or_fail(ctx, project, n, item, None, reason)
+            retry_or_fail(ctx, project, n, led.item(project, n), None, reason)
     ctx.say(f"{project}#{n}: {reason} — {'would go to ' if ctx.dry_run else ''}{action}")
     if not ctx.dry_run:
         led.release(project, n, holder=CONDUCTOR)
