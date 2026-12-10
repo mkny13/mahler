@@ -430,6 +430,24 @@ class LaunchHealthTests(unittest.TestCase):
         self.assertIsNone(self.state('launch_broken:b'))
         self.ctx.ping.assert_not_called()
 
+    def test_transient_https_fallback_does_not_open_global_breaker(self):
+        denied = subprocess.CompletedProcess([], 128, "", "Permission denied (publickey)")
+        url = subprocess.CompletedProcess([], 0, "git@github.com:o/r.git", "")
+        transient = subprocess.CompletedProcess([], 128, "", "Unable to read current working directory")
+        def result(command, **kwargs):
+            return url if "get-url" in command else transient if "-c" in command else denied
+        with patch.object(runner.subprocess, "run", side_effect=result), \
+                patch.object(runner.time, "sleep"):
+            with self.assertRaises(runner.GitError) as error:
+                runner.fetch_origin("/r", "--prune", "origin")
+        self.prep.side_effect = error.exception
+        self.assertFalse(self.start('a', 1))
+        self.assertFalse(self.start('b', 1))
+        self.assertIsNone(self.state())
+        self.assertIsNone(self.state('launch_broken:a'))
+        self.assertIsNone(self.state('launch_broken:b'))
+        self.ctx.ping.assert_not_called()
+
     def test_clone_promotion_restores_provisional_pr_wait(self):
         self.prep.side_effect = runner.GitError("git fetch --quiet: fatal: Invalid path '/tmp/gone': No such file or directory")
         self.led.set_state('a', 1, 'verifying', 'pr open')
