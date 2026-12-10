@@ -1207,3 +1207,216 @@ class ProjectsAtlasStateTests(unittest.TestCase):
         with mock.patch.object(atlas, "scan", side_effect=AssertionError("scan")):
             out = state.build(self.cfg, self.led)
         self.assertEqual(out["projects_atlas"]["early"], 1)
+
+
+class OwnerAttentionTests(unittest.TestCase):
+    """One canonical owner_attention collection (mahler#2049)."""
+    TAGS = {"Question", "Stuck", "Idea on hold", "Paused by you"}
+
+    def setUp(self):
+        from test_serve import make_cfg
+        self.cfg = make_cfg()
+        self.cfg["projects"]["mahler"]["hot_hold"] = True
+        self.now = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
+        self.led = Ledger(":memory:", clock=lambda: self.now)
+        self.addCleanup(self.led.close)
+
+    def seed_all_kinds(self):
+        led = self.led
+        led.upsert_item("mahler", 1, title="Pick a scope", state="needs_you")
+        led.set_state("mahler", 1, "needs_you", "Drive scope: drive.readonly or drive.file?")
+        led.upsert_item("mahler", 2, title="Verify broke", state="failed")
+        led.set_state("mahler", 2, "failed", "verify failed after build")
+        led.upsert_item("mahler", 3, title="Set aside", state="parked")
+        led.set_state("mahler", 3, "parked", "you parked it")
+        led.set_kv(config.project_pause_key("mahler"), "1")
+        led.set_kv("atlas:scan", json.dumps({"scanned_at": iso(self.now), "projects": [
+            {"key": "idea1", "name": "idea1", "managed": False, "project": None, "work": False,
+             "path": "/p/idea1", "phase": "idea", "first_seen": iso(self.now),
+             "last_touched": iso(self.now), "sessions": 0, "commits": None, "desc": "d",
+             "open": None, "done": None, "runs7": None}]}))
+        from mahler import atlas
+        atlas.set_state(led, "idea1", "parked", iso(self.now))
+
+    def build(self):
+        with mock.patch.object(state.presence, "last_claude_edit",
+                               return_value=state.presence.Activity(
+                                   self.now - timedelta(minutes=4), "/repo/ops")):
+            return state.build(self.cfg, self.led)
+
+    def test_every_kind_one_collection_and_badge_matches_cards(self):
+        self.seed_all_kinds()
+        s = self.build()
+        cards = s["owner_attention"]
+        self.assertEqual({c["tag"] for c in cards}, self.TAGS)
+        self.assertEqual(s["needs"], cards)
+        self.assertEqual(s["needs_count"], len(cards))
+        self.assertEqual(len({c["id"] for c in cards}), len(cards))
+        for c in cards:
+            self.assertTrue(c["what"] and c["why"], c["id"])
+            self.assertTrue(2 <= len(c["actions"]) <= 4, (c["id"], c["actions"]))
+        for layout, sel in (("desktop", {"view": "needs"}), ("phone", {"tab": "needs"})):
+            html = page.app(s, layout, **sel)
+            self.assertEqual(html.count('data-need="'), len(cards))
+            self.assertIn("need-details", html)
+
+    def test_twelve_stuck_items_all_render(self):
+        for n in range(1, 13):
+            st = "failed" if n % 2 else "parked"
+            self.led.upsert_item("mahler", n, title=f"Stuck {n}", state=st)
+            self.led.set_state("mahler", n, st, "ci failed")
+        s = self.build()
+        self.assertEqual(s["needs_count"], 12)
+        self.assertEqual(sum(c["tag"] == "Stuck" for c in s["needs"]), 12)
+        self.assertEqual(s["stuck_rate"]["open"], 12)
+
+    def test_duplicate_signals_for_one_item_collapse(self):
+        card = {"id": "mahler#2", "kind": "stuck"}
+        self.assertEqual(state._dedupe_attention([card, dict(card), {"id": "x"}]),
+                         [card, {"id": "x"}])
+
+    def test_stuck_actions_queue_with_undo_stale_and_idempotent_event(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from mahler.console import outbox
+        self.seed_all_kinds()
+        card = next(c for c in self.build()["needs"] if c["id"] == "mahler#2")
+        ops = [a.get("op") for a in card["actions"]]
+        self.assertTrue({"retry", "accept", "drop"} <= set(ops))
+        self.assertTrue(any(a.get("talk") for a in card["actions"]))
+        body = {"project": "mahler", "number": 2, "op": "retry", "expect": "failed"}
+        res = actions.attention(self.cfg, self.led, body)
+        row = self.led.pending_actions("attention")[0]
+        self.assertEqual(row["due_at"], iso(self.now + timedelta(seconds=60)))
+        self.assertEqual(self.led.item("mahler", 2)["state"], "failed")   # nothing yet
+        pending = next(c for c in self.build()["needs"] if c["id"] == "mahler#2")["pending"]
+        self.assertEqual(pending["undo"], "attention_undo")
+        actions.attention_undo(self.cfg, self.led, {"id": res["id"]})
+        self.assertEqual(self.led.pending_actions("attention"), [])
+        with self.assertRaises(actions.ActionError):
+            actions.attention_undo(self.cfg, self.led, {"id": res["id"]})
+        with self.assertRaises(actions.ActionError):                     # stale at queue time
+            actions.attention(self.cfg, self.led, {**body, "expect": "parked"})
+        actions.attention(self.cfg, self.led, body)
+        row = self.led.pending_actions("attention")[0]
+        ctx = SimpleNamespace(cfg=self.cfg, led=self.led, gh=Mock())
+        self.assertEqual(outbox.attention(ctx, row, json.loads(row["payload"]))[0], "done")
+        self.assertEqual(self.led.item("mahler", 2)["state"], "ready")
+        # replay is stale now: skipped, no second event
+        self.assertEqual(outbox.attention(ctx, row, json.loads(row["payload"]))[0], "skipped")
+        evs = self.led.q("SELECT * FROM events WHERE kind='attention_applied'")
+        self.assertEqual(len(evs), 1)
+        # drop closes on GitHub; accept hides the card until the state changes
+        actions.attention(self.cfg, self.led, {"project": "mahler", "number": 3,
+                                               "op": "accept", "expect": "parked"})
+        row = self.led.pending_actions("attention")[0]
+        self.assertEqual(outbox.attention(ctx, row, json.loads(row["payload"]))[0], "done")
+        self.assertNotIn("mahler#3", {c["id"] for c in self.build()["needs"]})
+        actions.attention(self.cfg, self.led, {"project": "mahler", "number": 1,
+                                               "op": "drop", "expect": "needs_you"})
+        row = self.led.pending_actions("attention")[0]
+        self.assertEqual(outbox.attention(ctx, row, json.loads(row["payload"]))[0], "done")
+        ctx.gh.return_value.close_issue.assert_called_once()
+
+    def test_talk_it_through_is_non_mutating_chat_control(self):
+        self.seed_all_kinds()
+        html = page.app(self.build(), "desktop", view="needs")
+        self.assertIn("data-discuss", html)
+        self.assertEqual(self.led.pending_actions(), [])
+
+    def test_template_copy_without_provider_and_with_bad_cache(self):
+        from mahler.console import live_text
+        self.seed_all_kinds()
+        with mock.patch.object(live_text.GatewayGenerator, "__call__",
+                               side_effect=AssertionError("provider call")), \
+             mock.patch("urllib.request.urlopen", side_effect=AssertionError("network")):
+            first = self.build()
+            page.app(first, "desktop", view="needs")
+        for c in first["needs"]:      # poison every cache slot with unusable text
+            for kind in (live_text.NEEDS_WHAT, live_text.NEEDS_WHY):
+                self.led.set_kv(live_text.cache_key(kind, live_text.input_hash(
+                    kind, live_text._needs_facts(c))), json.dumps(
+                        {"kind": kind, "text": "<script>bad</script>"}))
+        second = self.build()
+        key = lambda s: [(c["id"], c["what"], c["why"], c["actions"]) for c in s["needs"]]
+        self.assertEqual(key(first), key(second))
+        self.assertEqual(first["needs_count"], second["needs_count"])
+
+
+class BottleneckTests(unittest.TestCase):
+    FAMILIES = {"hold", "idle", "stuck", "backlog", "dependency", "quota", "maintenance"}
+
+    def setUp(self):
+        from test_serve import make_cfg
+        self.cfg = make_cfg()
+        self.now = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
+        self.led = Ledger(":memory:", clock=lambda: self.now)
+        self.addCleanup(self.led.close)
+
+    def seed(self):
+        led = self.led
+        led.upsert_item("mahler", 1, title="Blocker", state="working")
+        led.upsert_item("mahler", 2, title="Waits", state="ready", depends=json.dumps([1]))
+        led.upsert_item("mahler", 3, title="Waits too", state="ready", depends=json.dumps([1]))
+        for n in (2, 3):
+            led.con.execute("UPDATE items SET state_changed_at=? WHERE number=?",
+                            (iso(self.now - timedelta(days=5)), n))
+        for i in range(4):
+            led.event("state", "mahler", 10 + i, "working -> failed (CI red)")
+        led.event("state", "mahler", 20, "working -> done")
+        led.record_backlog("mahler", 10, at=self.now - timedelta(days=6))
+        led.record_backlog("mahler", 20, at=self.now)
+        led.set_kv("schedule_holds", json.dumps({"at": iso(self.now), "holds": [
+            {"kind": "overlap", "project": "mahler", "number": 2, "area": "console"},
+            {"kind": "overlap", "project": "mahler", "number": 3, "area": "console"}]}))
+        led.set_kv(config.project_pause_key("mahler"), "1")
+        led.set_kv("maintenance:mahler:guidance:last_filed_at",
+                   iso(self.now - timedelta(days=90)))
+
+    def rows(self):
+        from mahler.console import state
+        return state.build(self.cfg, self.led)["bottleneck_rows"]
+
+    def test_bounded_deterministic_and_valid_actions(self):
+        self.seed()
+        rows = self.rows()
+        self.assertTrue(1 <= len(rows) <= 6)
+        self.assertLessEqual({r["family"] for r in rows}, self.FAMILIES)
+        self.assertGreaterEqual(len({r["family"] for r in rows}), 4)
+        self.assertEqual(rows, self.rows())
+        for r in rows:
+            self.assertTrue(r["text"])
+            self.assertTrue(1 <= len(r["actions"]) <= 2, r)
+            self.assertIsInstance(r["details"], list)
+        ranks = [(-r["severity"], -r["recency"], -r["affected"], r["id"]) for r in rows]
+        self.assertEqual(ranks, sorted(ranks))
+        dup = [r["id"] for r in rows]
+        self.assertEqual(len(dup), len(set(dup)))
+
+    def test_every_family_has_a_producer(self):
+        self.seed()
+        from mahler.console import state
+        s = state.build(self.cfg, self.led)
+        self.assertGreaterEqual(len({r["family"] for r in s["bottleneck_all"]}), 5)
+
+    def test_text_cannot_change_rank_or_actions_and_no_provider(self):
+        from mahler.console import live_text
+        self.seed()
+        base = self.rows()
+        for r in base:
+            self.led.set_kv(live_text.cache_key(live_text.BOTTLENECK, live_text.input_hash(
+                live_text.BOTTLENECK, {"text": r["template"]})), json.dumps(
+                    {"kind": live_text.BOTTLENECK, "text": "Totally different words."}))
+        with mock.patch.object(live_text.GatewayGenerator, "__call__",
+                               side_effect=AssertionError("provider")):
+            changed = self.rows()
+        strip = lambda rows: [(r["id"], r["family"], r["actions"]) for r in rows]
+        self.assertEqual(strip(base), strip(changed))
+        self.assertTrue(any(r["text"] == "Totally different words." for r in changed))
+
+    def test_renders_on_both_layouts(self):
+        self.seed()
+        s = state.build(self.cfg, self.led)
+        for layout, sel in (("desktop", {"view": "bottlenecks"}), ("phone", {"tab": "bottlenecks"})):
+            html = page.app(s, layout, **sel)
+            self.assertEqual(html.count('data-bottleneck="'), len(s["bottleneck_rows"]))
