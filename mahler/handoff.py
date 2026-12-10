@@ -59,18 +59,68 @@ def _descendants(items, root):
     return sorted(out, key=lambda it: it["number"])
 
 
-def steps_of(item):
+OPTIONAL_TAG = "(optional)"
+_OPTIONAL = re.compile(
+    r"(?:\(optional\)|\[optional\]|\**optional\**\s*:\**|\**optional\**\s+[-\u2013\u2014])\s*", re.I)
+_REQUIRED = re.compile(
+    r"(?:\(required\)|\[required\]|\**required\**\s*:\**|\**required\**\s+[-\u2013\u2014])\s*", re.I)
+UNREADABLE_STEP = ("Read the builder's manual steps in the run log: the handoff "
+                   "could not be parsed")
+
+
+def classify_step(text):
+    """Return (optional, text) for one manual step (mahler#2065).
+
+    A step is required unless it is explicitly tagged optional: an untagged step may be a
+    secret or a deploy, so it must never be filed as done unseen.
+    """
+    text = text.strip()
+    m = _OPTIONAL.match(text)
+    if m and text[m.end():].strip():
+        return True, text[m.end():].strip()
+    m = _REQUIRED.match(text)
+    if m and text[m.end():].strip():
+        return False, text[m.end():].strip()
+    return False, text
+
+
+def normalize_step(text):
+    optional, body = classify_step(text)
+    return f"{OPTIONAL_TAG} {body}" if optional else body
+
+
+def _classified(item):
     text = item["manual_steps"] or ""
-    return [m[1].strip() for line in text.splitlines()
-            if (m := re.fullmatch(r"\d+\.\s+(\S.*)", line.strip()))]
+    steps = [m[1].strip() for line in text.splitlines()
+             if (m := re.fullmatch(r"\d+\.\s+(\S.*)", line.strip()))]
+    if not steps and text.strip().startswith("The builder's manual-steps section could not"):
+        return [(False, UNREADABLE_STEP)]           # finalize.MANUAL_STEPS_UNREADABLE
+    return [classify_step(s) for s in steps]
 
 
-def combined_steps(root, descendants):
+def steps_of(item):
+    """Required steps only: these, and only these, put a card in Your move."""
+    return [s for optional, s in _classified(item) if not optional]
+
+
+def optional_steps_of(item):
+    return [s for optional, s in _classified(item) if optional]
+
+
+def _gather(root, descendants, fn):
     out = []
     for it in sorted([root, *descendants], key=lambda i: i["number"]):
         if it["state"] in FINISHED:
-            out += [f"#{it['number']}: {s}" for s in steps_of(it)]
+            out += [f"#{it['number']}: {s}" for s in fn(it)]
     return out
+
+
+def combined_steps(root, descendants):
+    return _gather(root, descendants, steps_of)
+
+
+def combined_optional(root, descendants):
+    return _gather(root, descendants, optional_steps_of)
 
 
 def _one_line(text, limit=200):
@@ -113,6 +163,11 @@ def render(ctx, root, descendants, need):
     if descendants:
         done = sum(1 for d in descendants if d["state"] in FINISHED)
         lines.append(f"Progress: {done}/{len(descendants)}")
+    if root["state"] in FINISHED:
+        optional = combined_optional(root, descendants)
+        if optional:
+            lines.append("Optional checks (nothing waits on these):")
+            lines += [f"- {_one_line(s, 300)}" for s in optional]
     lines.append(marker(url))
     name = _one_line(root["title"] or f"#{root['number']}", 150)
     return f"{name} ({root['project']}#{root['number']})", "\n".join(lines)
@@ -123,7 +178,7 @@ def _eligible(ctx, root, descendants, now):
         return False
     if root["state"] not in FINISHED:
         return True
-    if combined_steps(root, descendants):
+    if combined_steps(root, descendants) or combined_optional(root, descendants):
         return True
     changed = parse(root["state_changed_at"]) if root["state_changed_at"] else None
     return bool(changed and now - changed <= RECENT)
@@ -168,6 +223,16 @@ def _sync_checklist(client, card_id, steps):
     checklist = client.create_checklist(card_id, CHECKLIST)
     for step in steps:
         client.add_check_item(card_id, checklist["id"], step)
+
+
+def _steps_all_checked(client, card_id, steps):
+    """True when the card's one Your steps checklist lists exactly these steps, all ticked."""
+    existing = [c for c in client.get_checklists(card_id) if c.get("name") == CHECKLIST]
+    if len(existing) != 1:
+        return False
+    items = existing[0].get("checkItems") or []
+    return ([i.get("name") for i in items] == steps
+            and all(i.get("state") == "complete" for i in items))
 
 
 def _owner_moved_back(ctx, root, current):
@@ -222,6 +287,9 @@ def reconcile_root(ctx, client, root, items):
             rec.pop("expect", None)
             _save(led, project, n, rec)
             return
+    if want == "Your move" and current == "Your move" and steps and _steps_all_checked(
+            client, card_id, steps):
+        want = "Done"                             # owner ticked every required step
     pin = rec.get("pin")
     if pin and ORDER.index(want) <= ORDER.index(pin):
         want = current                            # stay where the owner put it

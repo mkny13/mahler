@@ -53,6 +53,10 @@ def _apply(ctx, event):
                 'action_id': event['action_id'], 'card_id': event['card_id'],
                 'list_id': event['list_id']})
             return
+    elif kind == 'updateCheckItemStateOnCard' and item is not None:
+        # A ticked required step: the next reconcile reads the checklist and moves the
+        # card to Done once every required step is ticked (mahler#2065). No remote reads here.
+        return
     elif kind == 'commentCard' and item is not None:
         text = event['text']
         if (item['state'] in ('needs_you', 'failed') and isinstance(text, str)

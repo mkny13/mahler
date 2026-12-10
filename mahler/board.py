@@ -57,8 +57,10 @@ def add(client, title, source, repo, link=None):
     return card["id"]
 
 
-def move(cfg, client, card_id, target, note=None, steps=()):
+def move(cfg, client, card_id, target, note=None, steps=(), force=False, led=None):
     list_name = LISTS[target]
+    if force and list_name != "Done":
+        raise BoardError("--force only applies when moving to done")
     if steps and list_name != "Your move":
         raise BoardError("--steps only applies when moving to your-move")
     if note and list_name != "Stuck":
@@ -68,6 +70,8 @@ def move(cfg, client, card_id, target, note=None, steps=()):
     except ValueError:
         raise BoardError("invalid card id")
     if not _is_session(card):
+        if force:
+            return _force_done(client, card, led)
         raise BoardError("not a session card: refusing to move a card Mahler or someone else owns")
     if card.get("closed"):
         raise BoardError("card is archived")
@@ -82,6 +86,35 @@ def move(cfg, client, card_id, target, note=None, steps=()):
             _ping(cfg, card, list_name, note)
     if steps:
         handoff._sync_checklist(client, card_id, [_line(s) for s in steps])
+
+
+def _force_done(client, card, led):
+    """Close a Mahler-owned card whose issue finished with nothing required left (mahler#2065)."""
+    if led is None:
+        raise BoardError("--force needs the ledger")
+    if card.get("closed"):
+        raise BoardError("card is archived")
+    row = led.q1("SELECT project,root_issue FROM trello_cards WHERE card_id=?", (card["id"],))
+    if row is None:
+        raise BoardError("--force only closes cards Mahler maps to an issue")
+    project, n = row["project"], row["root_issue"]
+    root = led.item(project, n)
+    if root is None or root["state"] not in handoff.FINISHED:
+        raise BoardError(f"{project}#{n} is not finished: refusing to close its card")
+    items = led.items(project)
+    required = handoff.combined_steps(root, handoff._descendants(items, n))
+    if required and not handoff._steps_all_checked(client, card["id"], required):
+        raise BoardError(f"{project}#{n} still has required owner steps: tick them on the card first")
+    current = {v: k for k, v in client.lists.items()}.get(card.get("idList"))
+    if current != "Done":
+        rec = handoff._load(led, project, n)
+        rec.update(list=current, expect="Done")
+        handoff._save(led, project, n, rec)
+        client.move_card(card["id"], "Done")
+        rec.update(list="Done")
+        rec.pop("expect", None)
+        rec.pop("pin", None)
+        handoff._save(led, project, n, rec)
 
 
 def _ping(cfg, card, list_name, note):
@@ -105,7 +138,7 @@ def find(client, text):
     return out
 
 
-def run(a, cfg, client=None):
+def run(a, cfg, client=None, led=None):
     """CLI entry; returns an exit code and never prints credentials."""
     try:
         client = client or make_client(cfg)
@@ -113,7 +146,8 @@ def run(a, cfg, client=None):
         if a.board_cmd == "add":
             print(add(client, a.title, a.source, a.repo, a.link))
         elif a.board_cmd == "move":
-            move(cfg, client, a.card_id, a.list, a.note, a.steps or ())
+            move(cfg, client, a.card_id, a.list, a.note, a.steps or (),
+                 force=getattr(a, "force", False), led=led)
         else:
             for row in find(client, a.text):
                 print(row)

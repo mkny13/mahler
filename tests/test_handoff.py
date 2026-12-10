@@ -66,8 +66,16 @@ class Fake:
 
     def get_checklists(self, cid):
         self._go("checklists")
-        return [{"id": k, "name": v["name"], "checkItems": [{"name": i} for i in v["items"]]}
+        return [{"id": k, "name": v["name"],
+                 "checkItems": [{"name": i, "state": "complete" if i in v.get("ticked", ())
+                                 else "incomplete"} for i in v["items"]]}
                 for k, v in self.checklists.items() if v["card"] == cid]
+
+    def tick_items(self, cid, names):
+        """The owner ticks checklist items on the card."""
+        for v in self.checklists.values():
+            if v["card"] == cid:
+                v.setdefault("ticked", set()).update(names)
 
     def create_checklist(self, cid, name):
         self._go("mkchecklist")
@@ -398,3 +406,87 @@ class MonthlyDoneArchive(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RequiredVersusOptional(Base):
+    """mahler#2065: only required owner steps hold a card in Your move."""
+
+    def checklist(self, n=1):
+        return [i["name"] for c in self.fake.get_checklists(self.led.trello_card("x", n))
+                for i in c["checkItems"]]
+
+    def test_only_optional_checks_go_to_done_listed_in_description(self):
+        self.item(1, "shipped", manual_steps="1. (optional) Try it on the phone")
+        self.tick()
+        self.assertEqual(self.listname(), "Done")
+        self.assertIn("- #1: Try it on the phone", self.card()["desc"])
+        self.assertIn("Optional checks", self.card()["desc"])
+        self.assertEqual(self.checklist(), [])
+        self.assertNotIn("Your move — x #1", self.pings)
+
+    def test_required_steps_put_card_in_your_move_with_only_them_checklisted(self):
+        self.item(1, "shipped",
+                  manual_steps="1. Set the API_KEY secret\n2. (optional) Open the app")
+        self.tick()
+        self.assertEqual(self.listname(), "Your move")
+        self.assertEqual(self.checklist(), ["#1: Set the API_KEY secret"])
+        self.assertIn("- #1: Open the app", self.card()["desc"])
+        self.assertIn("Your move — x #1", self.pings)
+
+    def test_untagged_and_unreadable_steps_count_as_required(self):
+        from mahler import finalize
+        self.item(1, "shipped", manual_steps="1. Try it on the phone")
+        self.item(2, "shipped", manual_steps=finalize.MANUAL_STEPS_UNREADABLE)
+        self.tick()
+        self.assertEqual(self.listname(1), "Your move")
+        self.assertEqual(self.listname(2), "Your move")
+        self.assertEqual(self.checklist(2), ["#2: " + handoff.UNREADABLE_STEP])
+
+    def test_ticking_every_required_step_moves_card_to_done(self):
+        self.item(1, "shipped", manual_steps="1. Set secret A\n2. Set secret B\n"
+                                             "3. (optional) Look at it")
+        self.tick()
+        cid = self.led.trello_card("x", 1)
+        self.fake.tick_items(cid, ["#1: Set secret A"])
+        self.tick()
+        self.assertEqual(self.listname(), "Your move")
+        self.fake.tick_items(cid, ["#1: Set secret B"])
+        self.tick()
+        self.assertEqual(self.listname(), "Done")
+        self.assertEqual(self.pings.count("Your move — x #1"), 1)
+        self.tick()
+        self.assertEqual(self.listname(), "Done")
+
+    def test_goal_combines_required_and_optional_from_finished_children(self):
+        self.item(1, "shipped", labels='["type:goal"]', manual_steps="None")
+        self.item(2, "shipped", parent=1, manual_steps="1. [optional] Check page")
+        self.item(3, "shipped", parent=1, manual_steps="1. Required: Deploy it")
+        self.tick()
+        self.assertEqual(self.listname(), "Your move")
+        self.assertEqual(self.checklist(), ["#3: Deploy it"])
+        self.assertIn("- #2: Check page", self.card()["desc"])
+
+
+class StepClassification(unittest.TestCase):
+    def test_tags(self):
+        cases = {"(optional) Try it": (True, "Try it"),
+                 "[Optional] Try it": (True, "Try it"),
+                 "Optional: Try it": (True, "Try it"),
+                 "**Optional:** Try it": (True, "Try it"),
+                 "Optional — try it": (True, "try it"),
+                 "Required: Set the secret": (False, "Set the secret"),
+                 "(required) Deploy": (False, "Deploy"),
+                 "Set the secret": (False, "Set the secret"),
+                 "Optionally, nothing": (False, "Optionally, nothing"),
+                 "(optional)": (False, "(optional)")}
+        for text, want in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(handoff.classify_step(text), want)
+
+    def test_parser_normalizes_tags(self):
+        from mahler import finalize
+        report = ("## Manual steps for the owner\n"
+                  "1. Required: Set the secret\n"
+                  "2. **Optional:** Try it on the phone\n")
+        self.assertEqual(finalize.parse_manual_steps(report),
+                         "1. Set the secret\n2. (optional) Try it on the phone")

@@ -158,3 +158,68 @@ class BoardTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ForceDone(unittest.TestCase):
+    """mahler#2065: `board move <id> done --force` for Mahler-owned cards."""
+
+    def setUp(self):
+        reg = patch.object(redact, "_REGISTERED", set())
+        reg.start()
+        self.addCleanup(reg.stop)
+        self.cfg = copy.deepcopy(config.DEFAULTS)
+        self.led = Ledger(":memory:")
+        self.addCleanup(self.led.close)
+        self.fake = Fake()
+        p = patch("mahler.notify.send", lambda *a, **k: True)
+        p.start()
+        self.addCleanup(p.stop)
+        self.cid = self.fake.create_card("Your move", "T1 (x#1)", "Mahler issue: u")["id"]
+        self.led.remember_trello_card("x", 1, self.cid)
+
+    def run_cmd(self, force=True):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = board.run(args(board_cmd="move", card_id=self.cid, list="done", force=force),
+                             self.cfg, client=self.fake, led=self.led)
+        return code, err.getvalue()
+
+    def where(self):
+        return {v: k for k, v in LISTS.items()}[self.fake.cards[self.cid]["idList"]]
+
+    def test_without_force_still_refused(self):
+        self.led.upsert_item("x", 1, state="shipped", manual_steps="None")
+        code, err = self.run_cmd(force=False)
+        self.assertEqual((code, self.where()), (1, "Your move"))
+        self.assertIn("not a session card", err)
+
+    def test_refuses_unfinished_issue_or_unticked_required_step(self):
+        self.led.upsert_item("x", 1, state="working")
+        code, err = self.run_cmd()
+        self.assertEqual((code, self.where()), (1, "Your move"))
+        self.assertIn("not finished", err)
+        self.led.upsert_item("x", 1, state="shipped", manual_steps="1. Set the secret")
+        code, err = self.run_cmd()
+        self.assertEqual((code, self.where()), (1, "Your move"))
+        self.assertIn("required owner steps", err)
+
+    def test_closes_finished_card_with_only_optional_or_ticked_steps(self):
+        self.led.upsert_item("x", 1, state="shipped", manual_steps="1. (optional) Look")
+        self.assertEqual(self.run_cmd(), (0, ""))
+        self.assertEqual(self.where(), "Done")
+        self.assertEqual(handoff._load(self.led, "x", 1).get("list"), "Done")
+
+    def test_closes_when_required_steps_all_ticked(self):
+        self.led.upsert_item("x", 1, state="shipped", manual_steps="1. Set the secret")
+        handoff._sync_checklist(self.fake, self.cid, ["#1: Set the secret"])
+        self.fake.tick_items(self.cid, ["#1: Set the secret"])
+        self.assertEqual(self.run_cmd(), (0, ""))
+        self.assertEqual(self.where(), "Done")
+
+    def test_force_only_for_done(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = board.run(args(board_cmd="move", card_id=self.cid, list="stuck", force=True),
+                             self.cfg, client=self.fake, led=self.led)
+        self.assertEqual(code, 1)
+        self.assertIn("--force only applies", err.getvalue())

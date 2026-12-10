@@ -75,7 +75,13 @@ Trello connector.
 Lists and labels are looked up by name on the board (`--source` picks the label, e.g.
 `Session · mini`). Session cards carry a `Mahler session card` line; the reconciler never
 reads or edits them, and `move` refuses cards without that line. Entering `stuck` or
-`your-move` sends one ntfy ping. From the work laptop run `ssh mac-mini 'mahler board …'`.
+`your-move` sends one ntfy ping. `move <id> done --force` closes a Mahler-owned card once
+its issue has finished and no required step is left unticked.
+
+Mahler's own cards: a builder step tagged `(optional)` is a check of something already
+shipped. Only untagged (required) steps put a finished card in Your move; a card with only
+optional checks goes to Done with them listed in its description, and a Your move card
+moves to Done by itself once every `Your steps` item is ticked (DESIGN D57). From the work laptop run `ssh mac-mini 'mahler board …'`.
 If the mini is unreachable, append the card (title, source, repo, target list, steps) to
 `~/.claude/active-items-pending.md` under a "Builds board" heading.
 
