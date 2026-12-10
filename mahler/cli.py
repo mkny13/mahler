@@ -1107,7 +1107,7 @@ def cmd_notify(a, cfg, led):
 
 
 def cmd_board(a, cfg, led):
-    return board_mod.run(a, cfg)
+    return board_mod.run(a, cfg, led=led)
 
 
 def cmd_labels(a, cfg, led):
@@ -1601,6 +1601,9 @@ def build_parser(cfg=None):
     b.add_argument("list", choices=["in-flight", "stuck", "your-move", "done"])
     b.add_argument("--note", help="stuck: one line saying what is needed")
     b.add_argument("--steps", action="append", help="your-move: a manual step (repeatable)")
+    b.add_argument("--force", action="store_true",
+                   help="done: close a Mahler-owned card whose issue finished with no "
+                        "required steps left (mahler#2065)")
     b = bsub.add_parser("find", help="search open and archived cards by name or description")
     b.add_argument("text")
     s.set_defaults(fn=cmd_board)
