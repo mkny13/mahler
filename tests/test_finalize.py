@@ -441,7 +441,8 @@ class RunTests(unittest.TestCase):
     def test_ci_retry_rejection_records_event_naming_guard(self):
         for case, guard in (("head", "head_mismatch"), ("dirty", "dirty_worktree"),
                             ("spent", "spent"), ("cycle", "cycle_missing"),
-                            ("noruns", "no_retry_runs")):
+                            ("noruns", "no_retry_runs"),
+                            ("stale", "stale"), ("interrupted", "interrupted")):
             with self.subTest(case=case):
                 key = self.ci_retry_fixture()
                 git = [self.gh.head, ""]
@@ -453,10 +454,16 @@ class RunTests(unittest.TestCase):
                     self.led.set_kv(key, '{"done": true}')
                 elif case == "cycle":
                     self.led.set_kv("red:x#5:88:" + self.gh.head + ":charged", None)
+                elif case in ("stale", "interrupted"):
+                    pass
                 else:
                     self.gh.ci_retry_runs = mock.Mock(return_value=[])
                 e = finalize.Ending(self.ctx, self.run, self.led.item("x", 5), self.ctx.policy("x"),
                     {}, "cline", "BLOCKED", "CI-RETRY HTTP 429 from Maven Central", None, "BLOCKED")
+                if case == "stale":
+                    e.stale = True
+                elif case == "interrupted":
+                    e.reason = "timeout"
                 with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
                         mock.patch.object(runner, "git", side_effect=git):
                     self.assertIsNone(finalize._prepare_ci_retry(e))
@@ -466,6 +473,15 @@ class RunTests(unittest.TestCase):
                 self.assertEqual(json.loads(row[0]), {"run": self.run_id, "guard": guard})
                 self.led.con.execute("DELETE FROM events WHERE kind='ci_retry_rejected'")
                 self.led.set_kv(key, None)
+
+    def test_non_ci_retry_blocked_records_no_ci_retry_rejected_event(self):
+        self.ci_retry_fixture()
+        e = finalize.Ending(self.ctx, self.run, self.led.item("x", 5), self.ctx.policy("x"),
+            {}, "cline", "BLOCKED", "needs credentials", None, "BLOCKED")
+        e.stale = True
+        self.assertIsNone(finalize._prepare_ci_retry(e))
+        self.assertIsNone(self.led.con.execute(
+            "SELECT 1 FROM events WHERE kind='ci_retry_rejected'").fetchone())
 
     def test_registry_429_ci_retry_reruns_without_charging_attempt(self):
         key = self.ci_retry_fixture()
