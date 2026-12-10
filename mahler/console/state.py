@@ -613,6 +613,9 @@ def _quota_row(cfg, led, peak, name, members, builders, active_by_platform):
     if model_availability.blocked(led, name, pconf):
         row.update(label="model config", tone="warn", width=100,
                    detail=model_availability.GUIDANCE)
+    elif led.get_kv(f"auth:signed_out:{name}"):
+        row.update(state="signed_out", label="signed out", tone="bad", width=100,
+                   detail="signed out: sign in again")
     elif state == "no_credit" and hold_until and hold_until > now:
         row.update(state="no_credit", until=hold_until, label="credits", tone="bad", width=100,
                    detail=f"out of credits, next try {_hhmm(hold_until)}")
@@ -819,6 +822,8 @@ def _capacity_line(quota):
                         + (f" until {_hhmm(q['until'])}" if q["until"] else ""))
         elif q["state"] == "hold":
             held.append(f"{q['name']} is on hold until {_hhmm(q['until'])}")
+        elif q["state"] == "signed_out":
+            held.append(f"{q['name']} is signed out: sign in again")
         elif q["state"] == "stale":
             held.append(f"{q['name']} has no fresh quota reading")
         else:

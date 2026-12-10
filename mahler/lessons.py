@@ -354,17 +354,23 @@ def _remove_all(wt, res):
         res["fatal"] = True
 
 
-def restore_suppressed(wt, base, paths, env):
-    """Restore suppressed base paths into the caller's index, never the worktree."""
+def restore_suppressed(wt, base, paths, env, timeout=120):
+    """Restore suppressed base paths into the caller's index, never the worktree.
+    `timeout` bounds the whole call, not each git command (mahler#2073)."""
+    import time
+    deadline = time.monotonic() + timeout
+
+    def left():
+        return max(0.001, deadline - time.monotonic())
     for path in paths:
         present = subprocess.run(
-            ["git", "-C", wt, "ls-tree", "-z", base, "--", path],
-            env=env, capture_output=True, check=True, timeout=120)
+            ["git", "-C", wt, "ls-tree", "-z", base, "--", path], stdin=subprocess.DEVNULL,
+            env=env, capture_output=True, check=True, timeout=left())
         if present.stdout:
             subprocess.run(
                 ["git", "-C", wt, "restore", "--staged", "--ignore-skip-worktree-bits",
-                 f"--source={base}", "--", path],
-                env=env, capture_output=True, check=True, timeout=120)
+                 f"--source={base}", "--", path], stdin=subprocess.DEVNULL,
+                env=env, capture_output=True, check=True, timeout=left())
 
 
 def catalog(kind, lessons):

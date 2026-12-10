@@ -110,10 +110,9 @@ the skipped work. Never call a skip a pass or invent CI coverage. When the GUI r
 the deliverable, commit what you have and end with
 `STATUS: BLOCKED desktop gate: GATE-DENIED <reason>`. Headless tests need no gate.
 10. **No protected folders** like `~/Documents` — they can hang on macOS privacy dialogs.
-11. **Use `mahler next-id`.** For shared sequential IDs, run `mahler next-id <project>
-<prefix>` to avoid collisions.
-12. **Stay in your worktree.** Never run `git reset` or `git checkout` outside it, to
-avoid wiping other sessions' work.
+11. **Use `mahler next-id <project> <prefix>`** for shared sequential IDs.
+12. **Stay in your worktree.** Never run `git reset` or `git checkout` outside it.
+Never run `mahler claim/heartbeat/release`: the conductor holds this run's lease.
 **D44.** Only after a concrete error recovery or an owner/reviewer
 correction — never for routine successful work — consider reusable, non-obvious lessons beyond checks. First search `.agents/skills/lesson-*`; match: patch that file. Create `.agents/skills/lesson-<name>/SKILL.md` only if none applies.
 Frontmatter: `name`, `description`, `metadata` (`mahler-id`, `created`, `updated`, `source`).

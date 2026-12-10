@@ -424,3 +424,109 @@ class ClaudeResetSpendTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClaudeSignedOutTests(unittest.TestCase):
+    """mahler#2054: a signed-out login is alerted once, not left 'stale'."""
+
+    def setUp(self):
+        self.now = datetime(2026, 12, 9, tzinfo=timezone.utc)
+        self.led = Ledger(":memory:", clock=lambda: self.now)
+        self.addCleanup(self.led.close)
+        self.cfg = config.resolve_platforms(config._merge(copy.deepcopy(config.DEFAULTS), {
+            "routing": {"build": ["claude-work"], "sort": [], "plan": []},
+            "platforms": {"claude-work": {"from": "claude", "account": "work"}},
+            "accounts": {"work": {"env": {"CLAUDE_CONFIG_DIR": "~/.claude-work"},
+                                  "claude_keychain_service": "Claude Code-credentials-x",
+                                  "routing": {"build": ["claude-work"]}}},
+            "projects": {"p": {"accounts": ["work"]}}}))
+        self.led.upsert_item("p", 1, state="ready", priority=2)
+        self.ctx = scheduler.Ctx(self.cfg, self.led, dry_run=True)
+        self.projects = [config.project_policy(self.cfg, "p")]
+        self.pc = self.cfg["platforms"]["claude-work"]
+
+    def refresh(self, status, samples=()):
+        self.now += timedelta(minutes=10)
+        with mock.patch.object(usage, "refresh_codex"), \
+                mock.patch.object(platforms, "claude_oauth_status", return_value=status), \
+                mock.patch.object(platforms, "oauth_usage", return_value=list(samples)), \
+                mock.patch.object(platforms, "probe_claude", return_value=[]), \
+                mock.patch.object(platforms, "probe_copilot", return_value=[]), \
+                mock.patch.object(platforms, "probe_agy", return_value={}), \
+                mock.patch.object(router, "peak_state", return_value=(False, None)), \
+                mock.patch.object(usage.notify, "send") as send:
+            usage.refresh_usage(self.ctx, self.projects)
+        return send
+
+    def test_signed_out_alerts_once_shows_and_recovers(self):
+        self.assertEqual(self.refresh("signed_out").call_count, 1)
+        self.assertEqual(self.refresh("signed_out").call_count, 0)
+        self.assertEqual(router.usage_state(self.led, "claude-work", self.pc),
+                         ("blocked", "signed out: sign in again"))
+        rows = state._quota(self.cfg, self.led, None)
+        self.assertTrue(rows and all(r["label"] == "signed out"
+                                     and r["detail"] == "signed out: sign in again" for r in rows))
+        send = self.refresh("ok", [("5h", 10.0, None), ("weekly", 10.0, None)])
+        send.assert_not_called()
+        self.assertEqual(router.usage_state(self.led, "claude-work", self.pc)[0], "ok")
+        send = self.refresh("signed_out")
+        send.assert_called_once()
+        self.assertIn("CLAUDE_CONFIG_DIR=~/.claude-work claude", send.call_args.args[2])
+        self.assertIn("/login", send.call_args.args[2])
+
+    def test_expired_unavailable_and_network_error_are_not_signed_out(self):
+        for status in ("expired", "unavailable", "ok"):
+            with self.subTest(status=status):
+                self.assertEqual(self.refresh(status).call_count, 0)
+                self.assertFalse(self.led.get_kv("auth:signed_out:claude-work"))
+                self.assertNotEqual(router.usage_state(self.led, "claude-work", self.pc)[1],
+                                    "signed out: sign in again")
+
+    def test_successful_usage_clears_sign_out_when_auth_status_is_unavailable(self):
+        self.assertEqual(self.refresh("signed_out").call_count, 1)
+        samples = [("5h", 10.0, None), ("weekly", 10.0, None)]
+        send = self.refresh("unavailable", samples)
+        send.assert_not_called()
+        self.assertFalse(self.led.get_kv("auth:signed_out:claude-work"))
+        self.assertFalse(self.led.get_kv("notified:signed-out:claude:work"))
+        self.assertEqual(router.usage_state(self.led, "claude-work", self.pc)[0], "ok")
+        self.assertEqual(self.refresh("signed_out").call_count, 1)
+
+    def test_signed_out_diagnosis_takes_precedence_over_active_hold(self):
+        self.led.set_kv("auth:signed_out:claude-work", self.now.isoformat())
+        self.led.record_usage("claude-work", router.HOLD, 100.0,
+                              (self.now + timedelta(hours=1)).isoformat())
+        self.assertEqual(router.usage_state(self.led, "claude-work", self.pc),
+                         ("blocked", "signed out: sign in again"))
+        row = next(r for r in state._quota(self.cfg, self.led, None)
+                   if r["name"] == "claude-work")
+        self.assertEqual((row["label"], row["detail"]),
+                         ("signed out", "signed out: sign in again"))
+
+    def test_oauth_status_classifies_credentials(self):
+        def status(data):
+            with tempfile.TemporaryDirectory() as d:
+                path = Path(d) / ".credentials.json"
+                if data is not None:
+                    path.write_text(data if isinstance(data, str) else json.dumps(data))
+                return platforms.claude_oauth_status(None, str(path))
+        future = (datetime.now(timezone.utc).timestamp() + 3600) * 1000
+        self.assertEqual(status(None), "signed_out")
+        self.assertEqual(status(""), "signed_out")
+        self.assertEqual(status({}), "signed_out")
+        self.assertEqual(status({"claudeAiOauth": {}}), "signed_out")
+        self.assertEqual(status({"claudeAiOauth": {"accessToken": "", "refreshToken": ""}}), "signed_out")
+        self.assertEqual(status({"claudeAiOauth": {"refreshToken": "r"}}), "expired")
+        self.assertEqual(status({"claudeAiOauth": {"accessToken": "a", "expiresAt": 1}}), "expired")
+        self.assertEqual(status({"claudeAiOauth": {"accessToken": "a", "expiresAt": future}}), "ok")
+
+    def test_oauth_status_keychain_cases(self):
+        def run(rc, out="", exc=None):
+            with mock.patch.object(platforms.subprocess, "run", side_effect=exc,
+                                   return_value=mock.Mock(returncode=rc, stdout=out)):
+                return platforms.claude_oauth_status("svc")
+        self.assertEqual(run(44), "signed_out")
+        self.assertEqual(run(0, ""), "signed_out")
+        self.assertEqual(run(0, "garbage"), "signed_out")
+        self.assertEqual(run(36), "unavailable")
+        self.assertEqual(run(0, exc=platforms.subprocess.TimeoutExpired("security", 10)), "unavailable")

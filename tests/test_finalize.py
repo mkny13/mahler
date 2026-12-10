@@ -1190,6 +1190,20 @@ class RunTests(unittest.TestCase):
         self.assertEqual(states, ["inbox", "inbox", "needs_you"])
         self.assertEqual(len(pings), 1)
 
+    def test_three_identical_dependency_rewrite_bounces_park_needs_you(self):
+        # mahler#2055: only policy notes were capped; dependency notes looped forever.
+        note = "Rewrite the plan or declare valid dependencies for: #556"
+        states = []
+        for _ in range(3):
+            item = self.led.item("x", 5)
+            ending = finalize.Ending(self.ctx, {**self.run, "role": "sort"}, item,
+                                     self.ctx.policy("x"), {}, "cline", "READY", "", None, "READY")
+            ending.plan_check = (None, [], note)
+            with mock.patch.object(ending, "ping"):
+                finalize._sorted_ready(ending)
+            states.append(self.led.item("x", 5)["state"])
+        self.assertEqual(states, ["inbox", "inbox", "needs_you"])
+
     def test_intervening_delivered_yield_breaks_blocker_sequence(self):
         reason = "Awaiting source evidence"
         Path(self.log).write_text(f"STATUS: YIELDED {reason}\n")
@@ -2675,6 +2689,21 @@ class RunTests(unittest.TestCase):
         self.assertEqual((run["status"], run["outcome"]), ("ended", "DONE"))
         self.assertIn("snapshot failed, keeping worktree", "\n".join(self.ctx.lines))
         self.assertIn("Couldn't push a snapshot", self.gh.comments[-1])
+
+    def test_snapshot_timeout_keeps_worktree_without_retrying_this_tick(self):
+        with open(self.log, "w") as fh:
+            fh.write("## Manual steps for the owner\nNone\nSTATUS: DONE wired the exporter\n")
+        stalled = runner._FsTimeout("snapshot", "/wt", 180)
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                mock.patch.object(runner, "snapshot", side_effect=stalled) as snap, \
+                mock.patch.object(runner, "remove_worktree") as rm, \
+                mock.patch.object(finalize.time, "sleep") as sleep, \
+                mock.patch.object(self.ctx, "ping"):
+            finalize.finalize(self.ctx, self.run)
+        snap.assert_called_once()            # mahler#2073: no in-tick retry of a hang
+        sleep.assert_not_called()
+        rm.assert_not_called()
+        self.assertIn("snapshot failed, keeping worktree", "\n".join(self.ctx.lines))
 
     def test_handoff_comment_failure_does_not_break_finalize(self):
         with open(self.log, "w") as fh:

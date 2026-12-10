@@ -192,9 +192,14 @@ def git(repo, *args, env=None, check=True, input=None, timeout=300):
     operation = command[0] if command else "git"
     if command[:2] == ["worktree", "add"]:
         operation = "worktree_add"
+    # Never let git wait on a person (mahler#2073): no inherited stdin and no
+    # credential prompt, so an unattended call can only finish or time out.
+    env = dict(os.environ if env is None else env)
+    env.setdefault("GIT_TERMINAL_PROMPT", "0")
     try:
         r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True,
-                           env=env, input=input, timeout=timeout)
+                           env=env, input=input, timeout=timeout,
+                           stdin=subprocess.DEVNULL if input is None else None)
     except subprocess.TimeoutExpired:
         raise _FsTimeout(operation, repo, timeout) from None
     if check and r.returncode != 0:
@@ -1163,6 +1168,80 @@ def _merge_recorded_ownership(rows, run_id=None):
             rows[pid]["run_id"] = marker
 
 
+# One lsof invocation scans the kernel's whole open-file table, so cost is per
+# call, not per named file: name markers in batches (mahler#2084). The batch
+# keeps argv far below ARG_MAX.
+_LSOF_BATCH = 512
+# A marker nobody holds whose run wrapper wrote its exit status this long ago
+# can never gain a holder again (only spawn opens it, and spawn recreates it
+# with O_CREAT on a resume), so it is pruned to keep the set bounded.
+_MARKER_RETENTION_SECONDS = 24 * 3600
+_MARKER_LEFTOVERS = ("process-marker", "process-tracker-gate", "process-tracker-ready")
+
+
+def _marker_holders(paths):
+    """-> ({pid: {marker, ...}}, complete) for processes holding `paths` open.
+
+    A batch lsof cannot answer is skipped and makes `complete` False, so a
+    caller never mistakes an unanswered batch for "no holders"."""
+    holders = {}
+    complete = True
+    by_name = {str(path): path.parent.name for path in paths}
+    names = list(by_name)
+    for start in range(0, len(names), _LSOF_BATCH):
+        batch = names[start:start + _LSOF_BATCH]
+        try:
+            result = subprocess.run(
+                ["/usr/sbin/lsof", "-Fpn", "--", *batch],
+                capture_output=True, text=True, timeout=30,
+                env=dict(os.environ, LC_ALL="C"))
+        except (OSError, subprocess.SubprocessError):
+            complete = False
+            continue
+        # 1 means some named file is held by nobody (or vanished).
+        if result.returncode not in (0, 1):
+            complete = False
+            continue
+        pid = None
+        for line in result.stdout.splitlines():
+            if line.startswith("p"):
+                try:
+                    pid = int(line[1:])
+                except ValueError:
+                    pid = None
+            elif line.startswith("n") and pid is not None:
+                name = line[1:]
+                marker = by_name.get(name)
+                if marker is None:
+                    parent = Path(name).parent
+                    if Path(name).name == "process-marker" and parent.name.isdigit():
+                        marker = parent.name
+                if marker is not None:
+                    holders.setdefault(pid, set()).add(marker)
+    return holders, complete
+
+
+def _prune_stale_markers(paths, held, now=None):
+    """Remove markers (and launch leftovers) of long-finished, unheld runs."""
+    now = time.time() if now is None else now
+    for path in paths:
+        if path.parent.name in held:
+            continue
+        try:
+            finished = (path.parent / "exit").stat().st_mtime
+        except OSError:
+            continue        # still running, or never launched: keep
+        if now - finished < _MARKER_RETENTION_SECONDS:
+            continue
+        for name in _MARKER_LEFTOVERS:
+            try:
+                (path.parent / name).unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                break
+
+
 def _merge_open_marker_ownership(rows, run_id=None):
     """Attach Darwin ownership proved by a process's open per-run marker.
 
@@ -1170,40 +1249,36 @@ def _merge_open_marker_ownership(rows, run_id=None):
     macOS. An inherited open file is still kernel state, remains observable
     after setsid/reparenting, and cannot accidentally claim an unrelated
     process merely because it uses the same worktree.
+
+    All markers are checked with one lsof call per batch, never one per
+    marker; the full pass also prunes markers of long-finished runs that no
+    process holds, so the set does not grow with every run ever made.
     """
     if run_id is None:
-        paths = Path(config.RUNS_DIR).glob("[0-9]*/process-marker")
+        candidates = Path(config.RUNS_DIR).glob("[0-9]*/process-marker")
     else:
         marker = str(run_id)
         if not re.fullmatch(r"[0-9]+", marker):
             return
-        paths = [Path(config.RUNS_DIR) / marker / "process-marker"]
-    claims = {}
-    for path in paths:
+        candidates = [Path(config.RUNS_DIR) / marker / "process-marker"]
+    paths = []
+    for path in candidates:
         try:
-            if not path.is_file() or path.is_symlink():
-                continue
-            marker = path.parent.name
-            result = subprocess.run(
-                ["/usr/sbin/lsof", "-Fn", "--", str(path)],
-                capture_output=True, text=True, timeout=10,
-                env=dict(os.environ, LC_ALL="C"))
-            if result.returncode not in (0, 1):
-                continue
-            for line in result.stdout.splitlines():
-                if not line.startswith("p"):
-                    continue
-                try:
-                    pid = int(line[1:])
-                except ValueError:
-                    continue
-                if pid in rows and rows[pid]["uid"] == os.getuid():
-                    claims.setdefault(pid, set()).add(marker)
-        except (OSError, subprocess.SubprocessError):
+            if path.is_file() and not path.is_symlink():
+                paths.append(path)
+        except OSError:
             continue
+    if not paths:
+        return
+    holders, complete = _marker_holders(paths)
+    claims = {pid: markers for pid, markers in holders.items()
+              if pid in rows and rows[pid]["uid"] == os.getuid()}
     for pid, markers in claims.items():
         if len(markers) == 1 and rows[pid].get("run_id") is None:
             rows[pid]["run_id"] = next(iter(markers))
+    if run_id is None and complete:
+        # Any holder, of any uid, keeps its marker.
+        _prune_stale_markers(paths, {m for markers in holders.values() for m in markers})
 
 
 def _compact_ownership(run_id, rows=None):
@@ -1389,50 +1464,85 @@ def setup_tail(run, lines=20):
     return redact.redact(tail)
 
 
-def snapshot(repo, wt, run_id, number, base, env=None):
+SNAPSHOT_BUDGET_SECONDS = 180   # whole snapshot, well inside the 300 s pass budget
+
+
+def snapshot(repo, wt, run_id, number, base, env=None, budget=None):
     """Save everything a run left — commits *and* uncommitted/untracked files —
     to refs/heads/mahler/snapshot/<n>-run<id>, without touching the worktree,
     its index, or the stash. `env` is the project's git-hosting account (D25/D26);
-    None inherits this machine's own. -> dict or None when there was nothing new."""
+    None inherits this machine's own. -> dict or None when there was nothing new.
+
+    Every git call shares one deadline (mahler#2073): a snapshot that stalls
+    raises _FsTimeout so finalize keeps the worktree and retries next tick,
+    instead of holding the tick lock."""
     if not os.path.isdir(wt):
         return None
+    deadline = time.monotonic() + (SNAPSHOT_BUDGET_SECONDS if budget is None else budget)
+
+    def left():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise _FsTimeout("snapshot", wt, SNAPSHOT_BUDGET_SECONDS if budget is None else budget)
+        return min(_GIT_TIMEOUT_SECONDS, remaining)
+
+    def g(*args, **kw):
+        return git(wt, *args, timeout=left(), **kw)
     idx = os.path.join(config.RUNS_DIR, str(run_id), "snapshot.index")
-    index_entries = git(wt, "ls-files", "-v", "-z")
+    index_entries = g("ls-files", "-v", "-z")
     skipped = [entry[2:] for entry in index_entries.split("\0")
                if entry[:2] in ("S ", "s ")]
     env = dict(env or os.environ, GIT_INDEX_FILE=idx)
     try:
-        head = git(wt, "rev-parse", "HEAD")
-        git(wt, "read-tree", "HEAD", env=env)
+        head = g("rev-parse", "HEAD")
+        g("read-tree", "HEAD", env=env)
         # read-tree loses the real index flags that hide D44-suppressed lessons.
         # Carry them over before add sees the deliberately missing files.
         if skipped:
-            git(wt, "update-index", "--skip-worktree", "-z", "--stdin",
+            g("update-index", "--skip-worktree", "-z", "--stdin",
                 input="\0".join(skipped) + "\0", env=env)
-        git(wt, "add", "-A", env=env)
+        g("add", "-A", env=env)
+        suppressed = _read_regular(
+            os.path.join(config.RUNS_DIR, str(run_id), "lessons-suppressed")).splitlines()
         try:
-            with open(os.path.join(config.RUNS_DIR, str(run_id), "lessons-suppressed"),
-                      encoding="utf-8") as fh:
-                suppressed = fh.read().splitlines()
-        except FileNotFoundError:
-            suppressed = []
-        lessons_mod.restore_suppressed(wt, f"origin/{base}", suppressed, env=env)
-        tree = git(wt, "write-tree", env=env)
+            lessons_mod.restore_suppressed(wt, f"origin/{base}", suppressed, env=env,
+                                           timeout=left())
+        except subprocess.TimeoutExpired:
+            raise _FsTimeout("restore_suppressed", wt, _GIT_TIMEOUT_SECONDS) from None
+        except subprocess.CalledProcessError as err:
+            raise GitError(f"restore suppressed lessons: exit {err.returncode}") from None
+        tree = g("write-tree", env=env)
         sha = head
-        if tree != git(wt, "rev-parse", "HEAD^{tree}"):
-            sha = git(wt, "commit-tree", tree, "-p", head, "-m",
+        if tree != g("rev-parse", "HEAD^{tree}"):
+            sha = g("commit-tree", tree, "-p", head, "-m",
                       f"mahler: snapshot of run {run_id} (uncommitted work)", env=env)
-        ahead = int(git(wt, "rev-list", "--count", f"origin/{base}..{sha}") or 0)
+        ahead = int(g("rev-list", "--count", f"origin/{base}..{sha}") or 0)
         if ahead == 0:
             return None
         ref = f"mahler/snapshot/{number}-run{run_id}"
-        git(wt, "push", "--quiet", "--no-verify", "--force", "origin", f"{sha}:refs/heads/{ref}",
+        g("push", "--quiet", "--no-verify", "--force", "origin", f"{sha}:refs/heads/{ref}",
             env=env)
-        stat = git(wt, "diff", "--shortstat", f"origin/{base}...{sha}", check=False)
+        stat = g("diff", "--shortstat", f"origin/{base}...{sha}", check=False)
         return {"ref": ref, "sha": sha[:9], "ahead": ahead, "stat": stat}
     finally:
-        if os.path.exists(idx):
+        try:
             os.remove(idx)
+        except FileNotFoundError:
+            pass
+
+
+def _read_regular(path):
+    """Text of a small regular file, or '' when missing. Opened non-blocking and
+    refused unless regular, so a FIFO or device left at the path can never park
+    the tick in open() (mahler#2073)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return ""
+    with os.fdopen(fd, "r", encoding="utf-8") as fh:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise GitError(f"{path}: not a regular file")
+        return fh.read()
 
 
 def no_work_base(wt, base, env=None):

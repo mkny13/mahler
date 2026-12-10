@@ -2154,7 +2154,7 @@ def _p_browse(s):
            f'<p class="foot-note">{e(s.get("capacity_headline") or s["capacity"])}</p>']
     styles = []
     for q in s["quota"]:
-        has_windows = q.get("windows") and q["metered"] and q["state"] not in ("backoff", "hold", "stale")
+        has_windows = q.get("windows") and q["metered"] and q["state"] not in ("backoff", "hold", "stale", "signed_out")
         if has_windows:
             pname = e(q["name"])
             styles.append(
@@ -2167,11 +2167,11 @@ def _p_browse(s):
 
     for q in s["quota"]:
         tick = ""
-        if q["metered"] and q["state"] not in ("backoff", "hold"):
+        if q["metered"] and q["state"] not in ("backoff", "hold", "signed_out"):
             tick = f'<span class="tick" style="left:{min(q["soft_pct"], 100):.0f}%"></span>'
 
         # Holds and stale readings can retain windows; show their explanation.
-        has_windows = q.get("windows") and q["metered"] and q["state"] not in ("backoff", "hold", "stale")
+        has_windows = q.get("windows") and q["metered"] and q["state"] not in ("backoff", "hold", "stale", "signed_out")
         if has_windows:
             win_rows = []
             for w in q["windows"]:
