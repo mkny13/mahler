@@ -30,6 +30,7 @@ RUNS_DIR = os.environ.get("MAHLER_RUNS_DIR") or DEFAULT_RUNS_DIR
 WORKTREES = os.path.join(STATE, "worktrees")
 ATTACHMENTS_DIR = os.path.join(STATE, "attachments")
 LOCK_PATH = os.path.join(STATE, "tick.lock")
+TRELLO_POLL_LOCK_PATH = os.path.join(STATE, "trello-poll.lock")
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAHLER_BIN = os.path.join(REPO_ROOT, "bin", "mahler")
 
