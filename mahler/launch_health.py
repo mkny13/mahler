@@ -392,6 +392,9 @@ def failed(ctx, project, number, run_id, error):
         and any(message in str(error).lower() for message in
                 ("fatal: invalid path", "fatal: not a git repository",
                  "fatal: bad config", "fatal: unable to read config")))
+    transient_fetch = (isinstance(error, runner.GitError)
+                       and str(error).startswith("git fetch ")
+                       and runner.is_transient_git_error(error))
     failures.append(dict(signature=sig, project=project, number=number, clone=clone,
                          at=iso(led.now()), run=run_id))
     failures = failures[-50:]
@@ -420,7 +423,7 @@ def failed(ctx, project, number, run_id, error):
                     led.set_state(project, match["number"], waiting["resume"], "clone incident")
                     waits.clear(led, project, match["number"])
         scope, matches = project, local_matches
-    elif clone:
+    elif clone or transient_fetch:
         return False  # provisional item failure; never trip the global breaker
     elif len({(f["project"], f["number"]) for f in global_matches if not f.get("clone")}) >= 2:
         scope, matches = None, global_matches

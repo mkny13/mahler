@@ -254,7 +254,27 @@ _SSH_DENIED = "permission denied (publickey)"
 _SSH_PREFIXES = ("git@github.com:", "ssh://git@github.com/")
 
 
+_TRANSIENT_GIT = ("interrupted system call", "unable to read current working directory")
+_TRANSIENT_RETRIES = 2
+_TRANSIENT_SLEEP = 0.5
+
+
+def is_transient_git_error(err):
+    return any(m in str(err).lower() for m in _TRANSIENT_GIT)
+
+
 def fetch_origin(repo, *args, env=None, timeout=300):
+    """Fetch, retrying transient EINTR-style git failures (mahler#2083)."""
+    for attempt in range(_TRANSIENT_RETRIES + 1):
+        try:
+            return _fetch_origin_once(repo, *args, env=env, timeout=timeout)
+        except GitError as e:
+            if attempt >= _TRANSIENT_RETRIES or not is_transient_git_error(e):
+                raise
+            time.sleep(_TRANSIENT_SLEEP)
+
+
+def _fetch_origin_once(repo, *args, env=None, timeout=300):
     """``git fetch`` from origin. If origin is a GitHub SSH URL and SSH auth is denied,
     retry once over HTTPS with the gh credential, scoped to this command (mahler#1523)."""
     try:

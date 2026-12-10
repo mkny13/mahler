@@ -1956,6 +1956,21 @@ class FetchOriginSshFallbackTests(unittest.TestCase):
             except runner.GitError as e:
                 return calls, e
 
+    EINTR = runner.GitError("git fetch --quiet --prune: fatal: Unable to read "
+                            "current working directory: Interrupted system call")
+
+    def test_transient_eintr_is_retried_then_succeeds(self):
+        with mock.patch.object(runner.time, "sleep"):
+            calls, out = self.run_fetch([self.EINTR, ""])
+        self.assertEqual(out, "")
+        self.assertEqual(len(calls), 2)
+
+    def test_persistent_eintr_fails_after_three_attempts(self):
+        with mock.patch.object(runner.time, "sleep"):
+            calls, err = self.run_fetch([self.EINTR] * 3)
+        self.assertIsInstance(err, runner.GitError)
+        self.assertEqual(len(calls), 3)
+
     def test_ssh_denied_retries_over_https_with_gh_credential(self):
         calls, out = self.run_fetch([self.DENIED, ""])
         self.assertEqual(out, "")
