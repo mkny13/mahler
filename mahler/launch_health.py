@@ -373,8 +373,17 @@ def allowed(ctx, project, number, consume=False):
     return True
 
 
+def is_transient(error):
+    """Host flakiness (EINTR on a loaded external volume): never a launch incident."""
+    return (isinstance(error, (runner.TransientGitError, runner.TransientClonePreflightError))
+            or getattr(error, "transient", False) is True
+            or "interrupted system call" in str(error).lower())
+
+
 def failed(ctx, project, number, run_id, error):
     led = ctx.led
+    if is_transient(error):
+        return False
     sig = signature(error)
     failures = _read(led, "launch_failures", [])
     clone = isinstance(error, runner.ClonePreflightError) or (

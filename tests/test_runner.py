@@ -691,6 +691,62 @@ class PrepareAccountEnvTests(unittest.TestCase):
         self.assertIn("already-green", normal)
         self.assertNotIn("claim mode", normal)
 
+    def test_clone_preflight_retries_eintr_then_transient(self):
+        self.ctx.led = Ledger(":memory:")
+        self.addCleanup(self.ctx.led.close)
+        real_run = subprocess.run
+        calls = []
+        def flaky(*args, **kwargs):
+            if "--file" in args[0]:
+                calls.append(1)
+                raise subprocess.TimeoutExpired(args[0], 10)
+            return real_run(*args, **kwargs)
+        with mock.patch.object(runner.subprocess, "run", side_effect=flaky), \
+                mock.patch.object(runner.time, "sleep") as nap:
+            with self.assertRaises(runner.TransientClonePreflightError) as cm:
+                runner.clone_preflight(self.ctx, "acme")
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(nap.call_count, 2)
+        self.assertTrue(cm.exception.transient)
+        # one EINTR then success recovers
+        state = {"n": 0}
+        def once(*args, **kwargs):
+            if "--file" in args[0] and state["n"] == 0:
+                state["n"] += 1
+                return subprocess.CompletedProcess(args[0], 128, "", "error: Interrupted system call")
+            return real_run(*args, **kwargs)
+        with mock.patch.object(runner.subprocess, "run", side_effect=once), \
+                mock.patch.object(runner.time, "sleep"):
+            runner.clone_preflight(self.ctx, "acme")
+        # permission errors and symlinks stay non-transient
+        def denied(*args, **kwargs):
+            if "--file" in args[0]:
+                raise PermissionError("no")
+            return real_run(*args, **kwargs)
+        with mock.patch.object(runner.subprocess, "run", side_effect=denied):
+            with self.assertRaises(runner.ClonePreflightError) as cm:
+                runner.clone_preflight(self.ctx, "acme")
+        self.assertNotIsInstance(cm.exception, runner.TransientClonePreflightError)
+
+    def test_git_retries_eintr(self):
+        eintr = subprocess.CompletedProcess([], 128, "", "fatal: Unable to read current working directory: Interrupted system call")
+        ok = subprocess.CompletedProcess([], 0, "fine\n", "")
+        with mock.patch.object(runner.subprocess, "run", side_effect=[eintr, ok]) as run, \
+                mock.patch.object(runner.time, "sleep"):
+            self.assertEqual(runner.git("/x", "status"), "fine")
+        self.assertEqual(run.call_count, 2)
+        with mock.patch.object(runner.subprocess, "run", side_effect=[eintr] * 3) as run, \
+                mock.patch.object(runner.time, "sleep"):
+            with self.assertRaises(runner.TransientGitError):
+                runner.git("/x", "status")
+        self.assertEqual(run.call_count, 3)
+        bad = subprocess.CompletedProcess([], 128, "", "fatal: Invalid path")
+        with mock.patch.object(runner.subprocess, "run", side_effect=[bad]) as run:
+            with self.assertRaises(runner.GitError) as cm:
+                runner.git("/x", "status")
+        self.assertNotIsInstance(cm.exception, runner.TransientGitError)
+        self.assertEqual(run.call_count, 1)
+
     def test_clone_preflight_exclusions_and_failed_write(self):
         self.ctx.led = Ledger(":memory:")
         self.addCleanup(self.ctx.led.close)

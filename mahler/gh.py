@@ -155,11 +155,22 @@ def is_missing_issue_error(exc):
 def _git(path, *args, env=None):
     """Git in a project checkout, for the pushes the conductor owns (D18).
     Goes through the same credential setup as the run's own pushes."""
-    try:
-        r = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True,
-                           timeout=90, env=env)
-    except (subprocess.SubprocessError, OSError) as e:
-        raise GHError(f"git {' '.join(args[:3])}: {_safe_error(str(e), env)}") from None
+    for attempt in range(3):
+        if attempt:
+            time.sleep((0.2, 0.5)[attempt - 1])
+        try:
+            r = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True,
+                               timeout=90, env=env)
+        except InterruptedError as e:
+            if attempt < 2:
+                continue
+            raise GHError(f"git {' '.join(args[:3])}: {_safe_error(str(e), env)}") from None
+        except (subprocess.SubprocessError, OSError) as e:
+            raise GHError(f"git {' '.join(args[:3])}: {_safe_error(str(e), env)}") from None
+        if (r.returncode and attempt < 2
+                and "interrupted system call" in (r.stderr or r.stdout or "").lower()):
+            continue
+        break
     if r.returncode != 0:
         raise GHError(f"git {' '.join(args[:3])}: "
                       f"{_safe_error((r.stderr or r.stdout).strip(), env)[:400]}")
