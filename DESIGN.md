@@ -2741,6 +2741,12 @@ in the risks list): agents may now drive the GUI, but only through the gate.
   When the lock is busy and no live `mahler desktop run` wrapper holds it, the gate reports
   the holding process's PID and command (via `lsof` inspection), and a single ntfy alert is
   sent per holder until the lock is released (deduplicated via a marker file in `config.STATE`).
+  A holder that is an orphan (ppid 1) on the GUI-test daemon allow-list (`adb`, `simctl`,
+  `emulator`, `qemu-system-*`) is released by the gate itself (`adb kill-server`, else
+  SIGTERM), the lock is re-taken and a `desktop_lock_reclaimed` event is logged; the tick's
+  blocked recheck then re-readies items parked on GATE-DENIED. Any other holder is never
+  killed: once it has held the lock for `STRAY_LOCK_ESCALATE_HOURS` (2) it becomes a bad
+  Needs-you banner and a `mahler status` warning with the exact one-line fix (mahler#2057).
 - **Fail closed.** A missing, malformed, negative, ambiguous, failed or timed-out (5 s) probe,
   an unsupported host, bad config or an unknown project denies.
 - **Launch-only.** The idle reading is taken once at launch: synthetic test input may reset
@@ -3404,6 +3410,16 @@ the sole operation allowed to affect non-Mahler cards. Work is bounded per tick,
 gone cards are tolerated, and the `handoff_done_archived_month` key is set only after the
 list enumerates empty, so a missed first day or a partial failure retries. Dry runs neither
 mutate Trello nor advance the key. Setup is in docs/trello-handoff.md.
+
+Required versus optional steps (mahler#2065): a builder's manual step is required unless
+it starts with `(optional)`. Only required steps put a finished card in Your move and fill
+its `Your steps` checklist; a finished item with only optional checks goes straight to Done
+with those checks listed in the description, so Your move holds only what blocks an
+outcome. Untagged steps default to required because a missed secret or deploy costs more
+than an extra card (couch-tour#967), and an unreadable handoff counts as one required step.
+When every required checklist item is ticked, the next reconcile moves the card to Done.
+`mahler board move <id> done --force` lets a session close a Mahler-owned card only when
+its issue has finished and no required step is left unticked.
 
 ### D58 — Outbound Trello intake (mahler#2024)
 

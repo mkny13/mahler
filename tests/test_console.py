@@ -1041,6 +1041,19 @@ class BannerTests(unittest.TestCase):
         all_fresh(led)
         self.assertEqual(self.kinds(cfg, led), [])
 
+    def test_stray_desktop_lock_is_a_needs_you_banner_with_fix(self):
+        # mahler#2057
+        cfg, led = make_cfg(), make_led()
+        all_fresh(led)
+        held = {"pid": 36634, "cmd": "adb", "hours": 77.0, "fix": "adb kill-server",
+                "first_seen": "2026-12-06T05:02:00+00:00"}
+        with mock.patch.object(state.desktop, "stray_lock_escalation", return_value=held):
+            banners = state.build(cfg, led)["banners"]
+        self.assertEqual([(b["kind"], b["tone"]) for b in banners],
+                         [("DESKTOP LOCK STUCK", "bad")])
+        self.assertIn("PID 36634 (adb) has held the desktop lock for 77h", banners[0]["text"])
+        self.assertIn("Fix on the Mac mini: adb kill-server", banners[0]["text"])
+
     def test_severity_order(self):
         cfg = make_cfg(projects={"mahler": {"hot_hold": True}})
         led = make_led()                      # nothing fresh: every builder is over

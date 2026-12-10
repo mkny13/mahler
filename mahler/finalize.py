@@ -13,7 +13,7 @@ import time
 import tomllib
 from datetime import datetime, timedelta, timezone
 
-from . import ci_blockers, cline_free, config, desktop, failures, no_change, platforms, prompt, review, router, runner, waits
+from . import ci_blockers, cline_free, config, desktop, failures, handoff, no_change, platforms, prompt, review, router, runner, waits
 from .gh import GHError, checks_state
 from .ledger import CONDUCTOR, iso, parse, row_get
 from .usage import quota_peers, record_claude_usage
@@ -139,7 +139,7 @@ def parse_manual_steps(report):
             raise ValueError("manual steps contain a malformed numbered action")
     if not steps:
         raise ValueError("manual steps list is empty")
-    return "\n".join(f"{i}. {step}" for i, step in enumerate(steps, 1))
+    return "\n".join(f"{i}. {handoff.normalize_step(step)}" for i, step in enumerate(steps, 1))
 
 
 def _manual_steps_recorded(e):
@@ -648,7 +648,8 @@ def _gui_gate_open(ctx, project):
         pol = ctx.policy(project)
         window = config.parse_gui_window(pol["gui_window"])
         cfg = getattr(ctx, "cfg", None) or config.load()
-        return True, desktop.run_check(pol["gui_idle_minutes"], window, scheduled=True, cfg=cfg)
+        return True, desktop.run_check(pol["gui_idle_minutes"], window, scheduled=True,
+                                             cfg=cfg, led=ctx.led)
     except desktop.Deferred as exc:
         return False, str(exc)
     except (KeyError, ValueError) as exc:

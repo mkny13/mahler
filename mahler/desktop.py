@@ -7,13 +7,17 @@ preferred-window check, then runs the command in the foreground. The wrapper
 holds the lock itself and never passes the descriptor to the child (close_fds),
 so a daemon the command leaves behind (adb) cannot keep the lock after the
 wrapper exits. A busy lock with no live wrapper holder is reported by PID and
-command and pinged once.
+command and pinged once. An orphaned (ppid 1) allow-listed GUI-test daemon that
+holds it is released (`adb kill-server`, or SIGTERM) and the lock re-taken; any
+other holder that persists past STRAY_LOCK_ESCALATE_HOURS becomes a needs-you
+item with its one-line fix (mahler#2057).
 """
 
 import argparse
 import fcntl
 import glob
 import hashlib
+import json
 import os
 import plistlib
 import re
@@ -22,7 +26,7 @@ import signal
 import subprocess
 import sys
 import time
-from datetime import datetime, time as dtime
+from datetime import datetime, time as dtime, timezone
 
 from . import config, notify
 
@@ -34,6 +38,12 @@ EX_DEFERRED = 75   # EX_TEMPFAIL: gate closed or lock held; nothing was launched
 DENIED_MARKER = "GATE-DENIED"
 IOREG_TIMEOUT = 5
 LOCK_NAME = "desktop.lock"
+STRAY_LOCK_ESCALATE_HOURS = 2
+RECLAIM_WAIT = 2.0  # seconds to wait for a released daemon to drop the lock
+# Known GUI-test daemons the gate may release when orphaned (ppid 1) holding the
+# lock: executable basename -> how. Anything else is only reported (mahler#2057).
+RECLAIMABLE = {"adb": "adb kill-server", "simctl": "SIGTERM", "emulator": "SIGTERM",
+               "qemu-system-aarch64": "SIGTERM", "qemu-system-x86_64": "SIGTERM"}
 _IDLE_RE = re.compile(r'"HIDIdleTime"\s*=\s*(\S+)')
 
 
@@ -337,20 +347,56 @@ def _alert_marker(pid, cmd):
     return os.path.join(config.STATE, f"desktop.lock.alert.{key}")
 
 
-def _send_lock_alert(cfg, pid, cmd):
-    """Ping once per stray holder; a marker file dedupes until the lock frees."""
-    marker = _alert_marker(pid, cmd)
-    if os.path.exists(marker):
-        return
+def _lock_fix(pid, cmd):
+    """The exact one-line command that frees the lock from this holder."""
+    name = os.path.basename((cmd or "").split()[0]) if cmd else ""
+    return "adb kill-server" if name == "adb" else f"kill {pid}"
+
+
+def _read_marker(path):
+    """-> dict(pid, cmd, first_seen, pinged) from an alert marker, or None.
+    Pre-#2057 markers hold "pid cmd"; their mtime stands in for first_seen."""
     try:
-        sent = notify.send(cfg, f"Desktop lock held by PID {pid}",
-                           message=f"{cmd} (PID {pid}) holds the desktop lock and is not a "
-                                   "GUI run wrapper; GUI runs are denied until it exits.",
-                           priority="high")
-        if sent is not False:
-            with open(marker, "w") as mf:
-                mf.write(f"{pid} {cmd}\n")
-    except Exception:
+        with open(path) as mf:
+            raw = mf.read()
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return None
+    try:
+        data = json.loads(raw)
+        if isinstance(data, dict) and isinstance(data.get("pid"), int):
+            data.setdefault("first_seen", mtime)
+            return data
+    except ValueError:
+        pass
+    pid, _, cmd = raw.strip().partition(" ")
+    if not pid.isdigit():
+        return None
+    return {"pid": int(pid), "cmd": cmd, "first_seen": mtime, "pinged": True}
+
+
+def _send_lock_alert(cfg, pid, cmd):
+    """Ping once per stray holder; a marker file dedupes until the lock frees
+    and records when the holder was first seen, for escalation."""
+    marker = _alert_marker(pid, cmd)
+    rec = _read_marker(marker) if os.path.exists(marker) else None
+    if rec is None:
+        rec = {"pid": pid, "cmd": cmd, "first_seen": time.time(),
+               "fix": _lock_fix(pid, cmd), "pinged": False}
+    if not rec.get("pinged"):
+        try:
+            sent = notify.send(cfg, f"Desktop lock held by PID {pid}",
+                               message=f"{cmd} (PID {pid}) holds the desktop lock and is not a "
+                                       "GUI run wrapper; GUI runs are denied until it exits. "
+                                       f"Fix: {_lock_fix(pid, cmd)}",
+                               priority="high")
+            rec["pinged"] = sent is not False
+        except Exception:
+            pass
+    try:
+        with open(marker, "w") as mf:
+            json.dump(rec, mf)
+    except OSError:
         pass
 
 
@@ -362,29 +408,157 @@ def _clear_lock_alert_markers():
             pass
 
 
-def _busy(cfg):
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def stray_lock_escalation(now=None, min_hours=STRAY_LOCK_ESCALATE_HOURS):
+    """Read-only: the longest-standing stray lock holder that is still alive
+    and has held the lock for at least `min_hours`, as dict(pid, cmd, hours,
+    first_seen, fix), else None. Never raises."""
+    try:
+        ts = now.timestamp() if now is not None else time.time()
+        best = None
+        for path in glob.glob(os.path.join(config.STATE, "desktop.lock.alert.*")):
+            rec = _read_marker(path)
+            if not rec or not _pid_alive(rec["pid"]):
+                continue
+            hours = (ts - float(rec["first_seen"])) / 3600
+            if hours < min_hours or (best and best["hours"] >= hours):
+                continue
+            best = {"pid": rec["pid"], "cmd": rec.get("cmd") or "", "hours": round(hours, 1),
+                    "first_seen": datetime.fromtimestamp(float(rec["first_seen"]),
+                                                         tz=timezone.utc).isoformat(),
+                    "fix": rec.get("fix") or _lock_fix(rec["pid"], rec.get("cmd"))}
+        return best
+    except Exception:
+        return None
+
+
+def stray_lock_text(holder):
+    """Owner-facing sentence for a stray_lock_escalation() result."""
+    return (f"PID {holder['pid']} ({holder['cmd'] or 'unknown'}) has held the desktop lock "
+            f"for {holder['hours']:g}h, so every GUI run and smoke test is denied. "
+            f"Fix on the Mac mini: {holder['fix']}")
+
+
+def _proc_info(pid):
+    """-> (ppid, executable) for `pid`, or (None, None) if unknown."""
+    try:
+        proc = subprocess.run(["ps", "-p", str(pid), "-o", "ppid=", "-o", "comm="],
+                              capture_output=True, text=True, timeout=5)
+        ppid, _, comm = proc.stdout.strip().partition(" ")
+        if proc.returncode == 0 and ppid.isdigit():
+            return int(ppid), comm.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    try:
+        with open(f"/proc/{pid}/stat") as sf:
+            stat = sf.read()
+        comm = stat[stat.index("(") + 1:stat.rindex(")")]
+        return int(stat[stat.rindex(")") + 2:].split()[1]), comm
+    except (OSError, ValueError, IndexError):
+        return None, None
+
+
+def _reclaimable(pid):
+    """-> (how, executable) when `pid` is an orphaned allow-listed GUI daemon."""
+    ppid, exe = _proc_info(pid)
+    how = RECLAIMABLE.get(os.path.basename(exe or ""))
+    if ppid != 1 or how is None:
+        return None, None
+    return how, exe
+
+
+def _reclaim(pid, cmd, led=None):
+    """Release the lock from an orphaned allow-listed GUI daemon and re-take it.
+    -> the locked fd, or None (holder not eligible, or it kept the lock)."""
+    how, exe = _reclaimable(pid)
+    if how is None:
+        return None
+    if how == "adb kill-server":
+        adb = exe if os.path.isabs(exe) else (shutil.which("adb") or exe)
+        try:
+            subprocess.run([adb, "kill-server"], capture_output=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    fd = _wait_for_lock(RECLAIM_WAIT if how != "SIGTERM" else 0)
+    if fd is None and _reclaimable(pid)[0] is not None:   # re-verify before signalling
+        how = how + " + SIGTERM" if how != "SIGTERM" else how
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+        fd = _wait_for_lock(RECLAIM_WAIT)
+    if fd is None:
+        return None
+    _clear_lock_alert_markers()
+    if led is not None:
+        try:
+            led.event("desktop_lock_reclaimed",
+                      detail={"pid": pid, "cmd": cmd, "exe": exe, "how": how})
+        except Exception:
+            pass
+    return fd
+
+
+def _wait_for_lock(seconds):
+    deadline = time.monotonic() + seconds
+    while True:
+        fd = _open_lock()
+        if fd is not None or time.monotonic() >= deadline:
+            return fd
+        time.sleep(0.1)
+
+
+class _StateLedger:
+    """Opens the state ledger only when an event is logged (CLI reclaims)."""
+
+    def event(self, kind, **kw):
+        from .ledger import Ledger
+        led = Ledger(config.DB_PATH)
+        try:
+            led.event(kind, **kw)
+        finally:
+            led.close()
+
+
+def _acquire(cfg, led=None):
+    """Take the lock, reclaiming it from an orphaned GUI daemon if needed;
+    raise Deferred naming any other holder."""
+    fd = _open_lock()
+    if fd is not None:
+        return fd
     pid, cmd = _who_holds_lock()
     if pid is None:
-        return _lock_busy()
+        raise _lock_busy()
+    fd = _reclaim(pid, cmd, led)
+    if fd is not None:
+        return fd
     _send_lock_alert(cfg if cfg is not None else config.load(), pid, cmd)
-    return _lock_busy(pid, cmd)
+    raise _lock_busy(pid, cmd)
 
 
-def run_check(minutes, window, scheduled=False, probe=None, now=None, cfg=None):
-    """Advisory: lock available + gate open; reserves nothing."""
-    fd = _open_lock()
-    if fd is None:
-        raise _busy(cfg)
-    os.close(fd)
+def run_check(minutes, window, scheduled=False, probe=None, now=None, cfg=None, led=None):
+    """Advisory: lock available + gate open; reserves nothing. May reclaim the
+    lock from an orphaned GUI daemon (logged to `led` when given)."""
+    os.close(_acquire(cfg, led))
     _clear_lock_alert_markers()
     return check(minutes, window, scheduled, probe, now)
 
 
-def run_command(argv, minutes, window, scheduled=False, probe=None, now=None, cfg=None):
+def run_command(argv, minutes, window, scheduled=False, probe=None, now=None, cfg=None,
+                led=None):
     """Lock, check once, run `argv` in the foreground, return its exit status."""
-    fd = _open_lock()
-    if fd is None:
-        raise _busy(cfg)
+    fd = _acquire(cfg, led)
     try:
         _clear_lock_alert_markers()
         _, shielded = _check(minutes, window, scheduled, probe, now, None, None)
@@ -454,8 +628,9 @@ def main(argv, cfg=None, probe=None, now=None):
         return EX_INVALID
     try:
         if a.mode == "run":
-            return run_command(command, minutes, window, a.scheduled, probe, now, cfg)
-        print(run_check(minutes, window, a.scheduled, probe, now, cfg))
+            return run_command(command, minutes, window, a.scheduled, probe, now, cfg,
+                               _StateLedger())
+        print(run_check(minutes, window, a.scheduled, probe, now, cfg, _StateLedger()))
         return EX_OK
     except Deferred as e:
         print(f"mahler desktop: {DENIED_MARKER} {e}", file=sys.stderr)

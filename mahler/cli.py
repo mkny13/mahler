@@ -232,6 +232,7 @@ def cmd_status(a, cfg, led):
     blockers = _parked_blockers(cfg, led, getattr(a, "project", None))
     now = led.now()
     update_stall = _daemon_update_stall(now)
+    lock_holder = desktop.stray_lock_escalation(now)
     if not a.json:
         for warning in platforms.effort_warnings(cfg) + config.routing_warnings(cfg):
             print(warning)
@@ -240,6 +241,8 @@ def cmd_status(a, cfg, led):
             print(f"WARNING: daemon update stalled — {update_stall['commits_behind']} commits "
                   f"behind fetched origin/main, blocked for {minutes // 60}h {minutes % 60}m; "
                   f"{update_stall['reason']}: {update_stall['action']}.")
+        if lock_holder:
+            print(f"WARNING: {desktop.stray_lock_text(lock_holder)}")
     if a.json:
         ests = led.estimates()
         runs = [dict(r) for r in led.active_runs()]
@@ -278,6 +281,7 @@ def cmd_status(a, cfg, led):
                 "calibration_factor": led.calibration_factor(),
             },
             **({"daemon_update_stall": update_stall} if update_stall else {}),
+            **({"desktop_lock_holder": lock_holder} if lock_holder else {}),
         }, indent=2, default=str))
         return 0
     def item_url(project, number, it=None):
@@ -1107,7 +1111,7 @@ def cmd_notify(a, cfg, led):
 
 
 def cmd_board(a, cfg, led):
-    return board_mod.run(a, cfg)
+    return board_mod.run(a, cfg, led=led)
 
 
 def cmd_labels(a, cfg, led):
@@ -1601,6 +1605,9 @@ def build_parser(cfg=None):
     b.add_argument("list", choices=["in-flight", "stuck", "your-move", "done"])
     b.add_argument("--note", help="stuck: one line saying what is needed")
     b.add_argument("--steps", action="append", help="your-move: a manual step (repeatable)")
+    b.add_argument("--force", action="store_true",
+                   help="done: close a Mahler-owned card whose issue finished with no "
+                        "required steps left (mahler#2065)")
     b = bsub.add_parser("find", help="search open and archived cards by name or description")
     b.add_argument("text")
     s.set_defaults(fn=cmd_board)

@@ -1256,6 +1256,26 @@ class RunTests(unittest.TestCase):
         self.assertEqual((item["state"], item["attempts"]), ("ready", 0))
         self.assertIsNone(self.led.get_kv("blocked:x#5"))
 
+    def test_gate_denied_busy_item_re_readied_once_stray_adb_is_reclaimed(self):
+        # mahler#2057: an orphaned adb holding desktop.lock parked GUI work for days.
+        reason = ("desktop gate: GATE-DENIED busy: PID 36634 (adb) holds the desktop lock "
+                  "but is not a `mahler desktop run` wrapper")
+        self.blocked_done(reason)
+        self.assertEqual(self.led.item("x", 5)["state"], "parked")
+        fds = iter([None, os.open(os.devnull, os.O_RDONLY)])
+        with mock.patch.object(config, "STATE", self.tmp), \
+                mock.patch.object(desktop, "_open_lock", side_effect=lambda: next(fds)), \
+                mock.patch.object(desktop, "_who_holds_lock", return_value=(36634, "adb")), \
+                mock.patch.object(desktop, "_proc_info", return_value=(1, "/sdk/adb")), \
+                mock.patch.object(desktop.subprocess, "run") as run, \
+                mock.patch.object(desktop, "check", return_value="free: idle 40m >= 15m"):
+            finalize.recheck_blocked(self.ctx, [{"name": "x"}])
+        run.assert_called_once()
+        self.assertEqual(run.call_args[0][0], ["/sdk/adb", "kill-server"])
+        self.assertEqual(self.led.item("x", 5)["state"], "ready")
+        self.assertEqual(len(self.led.q("SELECT 1 FROM events "
+                                        "WHERE kind='desktop_lock_reclaimed'")), 1)
+
     def test_gui_deferred_pr_fix_run_refunds_its_launch_charge(self):
         # Review of PR #1174: ship.py charges a PR fix run at launch, so a closed
         # gate must give that charge back and let the relaunch charge once.
