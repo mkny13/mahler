@@ -25,7 +25,7 @@ class ShipmentHistoryTests(unittest.TestCase):
         self.assertEqual([s["project"] for s in snapshot["sessions"]], ["groundwork", "mahler"])
         for session in snapshot["sessions"]:
             self.assertEqual([r["number"] for r in session["changes"]], list(range(24, 4, -1)))
-        for html in (page._d_test(snapshot), page._p_triage(snapshot)):
+        for html in (page._d_test(snapshot), page._p_needs(snapshot)):
             self.assertEqual(html.count('data-uat='), 40)
             self.assertEqual(html.count('class="uat-session"'), 2)
             self.assertNotIn('data-uat="old', html)
@@ -41,7 +41,7 @@ class ShipmentHistoryTests(unittest.TestCase):
         snapshot = self.snapshot()
         self.assertEqual(snapshot["landing"], {"tab": "now", "view": "now"})
         self.assertNotIn("uat_count", snapshot)
-        for html in (page._d_test(snapshot), page._p_triage(snapshot)):
+        for html in (page._d_test(snapshot), page._p_needs(snapshot)):
             for text in ("Automated completion", "Quiet period completed", "Historical pass recorded", "Defect reported", "If you notice: &lt;script&gt;optional&lt;/script&gt;"):
                 self.assertIn(text, html)
             self.assertEqual(html.count("If you notice:"), 1)
@@ -61,7 +61,7 @@ class ShipmentHistoryTests(unittest.TestCase):
         for template in ("https://staging.example/", "https://staging.example/{number}", "https://staging.example/{pr}"):
             self.cfg = make_cfg(projects={"mahler": {"uat_url": template, "uat_url_label": "Try app"}})
             snapshot = self.snapshot()
-            for html in (page._d_test(snapshot), page._p_triage(snapshot)):
+            for html in (page._d_test(snapshot), page._p_needs(snapshot)):
                 self.assertIn('href="' + template.replace('{number}', '1').replace('{pr}', '101') + '"', html)
                 self.assertEqual(html.count('>Try app'), 1 if template.endswith('/') else 2)
 
@@ -126,7 +126,7 @@ class ShipmentScreenshotTests(unittest.TestCase):
         self.assertEqual(rows[1]["sha"], "f" * 40)
         self.assertTrue(set(x["id"] for x in rows[1]["screenshots"]).isdisjoint(
             x["id"] for x in rows[2]["screenshots"]))
-        for html in (page._d_test(snapshot), page._p_triage(snapshot)):
+        for html in (page._d_test(snapshot), page._p_needs(snapshot)):
             self.assertEqual(html.count('<img '), 11)
             self.assertEqual(html.count('class="screenshot-gallery"'), 2)
             self.assertEqual(html.count('>Fail</button>'), 2)
@@ -148,7 +148,7 @@ class ShipmentScreenshotTests(unittest.TestCase):
                  dict(original, merge_sha="c" * 40)]
         for final in cases:
             self.led.set_kv(key, json.dumps(final))
-            for html in (page._d_test(self.snapshot()), page._p_triage(self.snapshot())):
+            for html in (page._d_test(self.snapshot()), page._p_needs(self.snapshot())):
                 self.assertNotIn('screenshot-gallery', html)
                 self.assertNotIn('<img ', html)
         self.led.set_kv(key, json.dumps(original))
@@ -161,7 +161,7 @@ class ShipmentScreenshotTests(unittest.TestCase):
         image = self.snapshot()["uat"][0]["screenshots"][0]
         (directory / "0.png").unlink()
         self.assertIsNone(state.screenshot_image(self.cfg, self.led, image["id"]))
-        for html in (page._d_test(self.snapshot()), page._p_triage(self.snapshot())):
+        for html in (page._d_test(self.snapshot()), page._p_needs(self.snapshot())):
             self.assertIn("Screenshots unavailable.", html)
             self.assertNotIn('<img ', html)
             self.assertIn('>Fail</button>', html)
@@ -202,7 +202,7 @@ class PostMergeStatusTests(unittest.TestCase):
     def views(self):
         snap = state.build(self.cfg, self.led)
         change = snap["sessions"][0]["changes"][0]
-        return change["post_merge"], (page._d_test(snap), page._p_triage(snap))
+        return change["post_merge"], (page._d_test(snap), page._p_needs(snap))
 
     def test_no_check_shows_no_status(self):
         pm, htmls = self.views()

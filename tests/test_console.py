@@ -289,11 +289,11 @@ class UrgencyEdgeTests(unittest.TestCase):
         self.assertIn('class="need edge-bad" data-need="mahler#10"', desk)
         self.assertIn('class="bl edge-bad"', desk)
         self.assertIn('class="needcard edge-', desk)
-        phone = page._p_triage(s) + page._p_browse(s)
+        phone = page._p_needs(s) + (page._p_capacity(s) + page._p_projects_tab(s) + page._p_backlog(s))
         self.assertIn('pneed edge-warn" data-need="mahler#9"', phone)
         self.assertIn('class="pbl edge-warn"', phone)
-        self.assertNotIn("edge-", page._d_now(s).split("recent-problems")[0])
-        self.assertNotIn("edge-", page._p_now(s))
+        self.assertNotIn("edge-", page._d_running(s).split("recent-problems")[0])
+        self.assertNotIn("edge-", page._p_running(s))
         for tone in ("warn", "bad"):
             self.assertIn(f".edge-{tone} {{ border-left: 3px solid var(--{tone})", page.CSS)
 
@@ -727,7 +727,7 @@ class BrowseQuotaPageTests(unittest.TestCase):
                 self.assertEqual(q["state"], expected_state)
                 self.assertTrue(q["windows"])
                 s["quota"] = [q]
-                html = page._p_browse(s)
+                html = (page._p_capacity(s) + page._p_projects_tab(s) + page._p_backlog(s))
                 self.assertIn(f'<span class="detail">{page.e(q["detail"])}</span>', html)
                 self.assertNotIn('class="pq-win"', html)
                 self.assertNotIn('pq-toggle', html)
@@ -1393,7 +1393,7 @@ class ActionTests(unittest.TestCase):
         snapshot = state.build(cfg, led)
 
         desktop = page._d_capacity(snapshot)
-        phone = page._p_browse(snapshot)
+        phone = (page._p_capacity(snapshot) + page._p_projects_tab(snapshot) + page._p_backlog(snapshot))
         button = 'data-act="unhold" data-platform="cline-free">Unhold</button>'
         self.assertIn(button, desktop)
         self.assertIn(button, phone)
@@ -1646,7 +1646,7 @@ class UatPageTests(unittest.TestCase):
                        "pending": None}],
              "uat_count": 1, "banners": [],
              "capture": {"recent": [], "projects": []}}
-        html = page._p_triage(s)
+        html = page._p_needs(s)
         self.assertIn('mahler#239</a> · merged 20:01', html)
         self.assertNotIn('mahler#239merged', html)
 
@@ -3367,7 +3367,7 @@ class RecentProblemsRenderingTests(unittest.TestCase):
         led.event('console_client_error', 'mahler', 508, '<script>bad()</script>')
         snapshot = state.build(make_cfg(), led)
         self.assertEqual(len(snapshot['recent_problems']), 1)
-        desktop = page._d_now(snapshot)
+        desktop = page._d_running(snapshot)
         self.assertIn('Recent problems · 24 hours', desktop)
         self.assertIn('data-go="history"', desktop)
         self.assertIn('&lt;script&gt;', desktop)
@@ -3382,7 +3382,7 @@ class RecentProblemsRenderingTests(unittest.TestCase):
         self.addCleanup(led.close)
         snapshot = state.build(make_cfg(), led)
         self.assertEqual(snapshot['recent_problems'], [])
-        self.assertIn('No recent problems.', page._d_now(snapshot))
+        self.assertIn('No recent problems.', page._d_running(snapshot))
 
 
 class AttachmentResourceTests(unittest.TestCase):

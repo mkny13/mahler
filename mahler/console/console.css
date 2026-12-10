@@ -78,7 +78,6 @@ a { color: var(--acc); text-decoration: none; }
                   text-align: center; }
 .scope-global-note { color: var(--mut); font-size: 10.5px; line-height: 1.45; }
 .rail-foot .scope-global-note { margin-bottom: 10px; }
-:root[data-view="now"] .rail-i[data-go="now"],
 :root[data-view="needs"] .rail-i[data-go="needs"],
 :root[data-view="test"] .rail-i[data-go="test"],
 :root[data-view="capture"] .rail-i[data-go="capture"],
@@ -105,7 +104,7 @@ a { color: var(--acc); text-decoration: none; }
          align-items: center; gap: 12px; min-height: 57px; }
 .dtitle { font-weight: 600; font-size: 15px; line-height: 1; }
 .vt { display: none; }
-:root[data-view="now"] .vt-now, :root[data-view="needs"] .vt-needs,
+:root[data-view="needs"] .vt-needs,
 :root[data-view="test"] .vt-test, :root[data-view="capture"] .vt-capture,
 :root[data-view="backlog"] .vt-backlog, :root[data-view="projects"] .vt-projects, :root[data-view="releases"] .vt-releases,
 :root[data-view="capacity"] .vt-capacity, :root[data-view="stats"] .vt-stats,
@@ -113,14 +112,11 @@ a { color: var(--acc); text-decoration: none; }
 :root[data-view="overview"] .vt-overview { display: inline; }
 .peak-btn { margin-left: auto; display: flex; align-items: center; gap: 9px; border: 1px solid var(--line);
             border-radius: 4px; padding: 0 10px; min-height: 32px; }
-.settings-head-link { margin-left: auto; }
-.settings-head-link + .peak-btn { margin-left: 0; }
-:root[data-view="settings"] .settings-head-link { color: var(--acc); border-color: var(--acc); background: var(--accq); }
 .peak-btn .txt { font-size: 12px; color: var(--mut); white-space: nowrap; }
 .peak-btn .mono { font-size: 11px; white-space: nowrap; }
 .dbody { padding: 16px 20px 22px; }
 .view { display: none; flex-direction: column; gap: 16px; }
-:root[data-view="now"] .view-now, :root[data-view="needs"] .view-needs,
+:root[data-view="needs"] .view-needs,
 :root[data-view="test"] .view-test, :root[data-view="capture"] .view-capture,
 :root[data-view="backlog"] .view-backlog, :root[data-view="projects"] .view-projects, :root[data-view="releases"] .view-releases,
 :root[data-view="capacity"] .view-capacity, :root[data-view="stats"] .view-stats,
@@ -371,20 +367,22 @@ a { color: var(--acc); text-decoration: none; }
 .phead-btns .btn { min-height: 36px; }
 .phead-btns .theme { min-width: 44px; font-size: 12px; color: var(--mut); }
 .phead-btns .pause { font-size: 13px; padding: 0 12px; }
-.phead-btns .settings-link { font-size: 12px; padding: 0 8px; }
 .project-phead .scope-wrap, .phead .scope-wrap { flex: 1; }
 .project-phead .scope-switcher, .phead .scope-switcher { width: 100%; }
 .project-phead .scope-global-note { padding: 0 14px 8px; }
-:root[data-tab="settings"] .settings-link { color: var(--acc); border-color: var(--acc); background: var(--accq); }
 .tabs { display: flex; gap: 4px; }
 .project-tabs { overflow-x: auto; }
 .project-tabs .tab { flex: 0 0 auto; padding: 0 8px; font-size: 13px; }
 .tab { flex: 1; min-height: 46px; border-bottom: 2px solid transparent; display: flex;
        align-items: center; justify-content: center; gap: 6px; font-size: 15px; color: var(--mut); }
 .tab .mono { font-size: 10px; }
-:root[data-tab="now"] .tab[data-tab-go="now"], :root[data-tab="triage"] .tab[data-tab-go="triage"],
-:root[data-tab="releases"] .tab[data-tab-go="releases"],
-:root[data-tab="browse"] .tab[data-tab-go="browse"], :root[data-tab="stats"] .tab[data-tab-go="stats"] {
+:root[data-tab="running"] .tab[data-tab-go="running"], :root[data-tab="needs"] .tabbar .tab[data-tab-go="needs"],
+:root[data-tab="capacity"] .tab[data-tab-go="capacity"], :root[data-tab="bottlenecks"] .tab[data-tab-go="bottlenecks"],
+:root[data-tab="backlog"] .tabbar .tab[data-tab-go="backlog"], :root[data-tab="built"] .tab[data-tab-go="built"],
+:root[data-tab="more"] .tab[data-tab-go="more"], :root[data-tab="projects"] .tab[data-tab-go="more"],
+:root[data-tab="releases"] .tabbar .tab[data-tab-go="more"], :root[data-tab="stats"] .tabbar .tab[data-tab-go="more"],
+:root[data-tab="models"] .tab[data-tab-go="more"], :root[data-tab="history"] .tabbar .tab[data-tab-go="more"],
+:root[data-tab="settings"] .tab[data-tab-go="more"] {
   border-bottom-color: var(--ink); color: var(--ink); font-weight: 600; }
 :root[data-tab="overview"] .project-tabs .tab[data-tab-go="overview"],
 :root[data-tab="needs"] .project-tabs .tab[data-tab-go="needs"],
@@ -395,9 +393,10 @@ a { color: var(--acc); text-decoration: none; }
   border-bottom-color: var(--ink); color: var(--ink); font-weight: 600;
 }
 .tabv { display: none; }
-:root[data-tab="now"] .tabv-now, :root[data-tab="triage"] .tabv-triage,
-:root[data-tab="releases"] .tabv-releases,
-:root[data-tab="browse"] .tabv-browse, :root[data-tab="stats"] .tabv-stats,
+:root[data-tab="running"] .tabv-running, :root[data-tab="capacity"] .tabv-capacity,
+:root[data-tab="bottlenecks"] .tabv-bottlenecks, :root[data-tab="built"] .tabv-built,
+:root[data-tab="more"] .tabv-more, :root[data-tab="projects"] .tabv-projects,
+:root[data-tab="releases"] .tabv-releases, :root[data-tab="stats"] .tabv-stats,
 :root[data-tab="settings"] .tabv-settings { display: block; }
 :root[data-tab="overview"] .tabv-overview, :root[data-tab="needs"] .tabv-needs,
 :root[data-tab="backlog"] .tabv-backlog, :root[data-tab="history"] .tabv-history {
@@ -940,3 +939,59 @@ details.explain li { margin-bottom: 5px; }
 
 .pm { display: flex; flex-direction: column; gap: 2px; align-self: center; font-size: 13px; }
 .pm-label { font-weight: 600; }
+
+/* Six jobs + More (DESIGN D27, mahler#2048) */
+:root[data-view="running"] .rail-i[data-go="running"],
+:root[data-view="capacity"] .rail-i[data-go="capacity"],
+:root[data-view="bottlenecks"] .rail-i[data-go="bottlenecks"],
+:root[data-view="built"] .rail-i[data-go="built"],
+:root[data-view="more"] .rail-i[data-go="more"],
+:root[data-view="projects"] .rail:not(.project-scope .rail) .rail-i[data-go="more"],
+:root[data-view="releases"] .rail:not(.project-scope .rail) .rail-i[data-go="more"],
+:root[data-view="stats"] .rail:not(.project-scope .rail) .rail-i[data-go="more"],
+:root[data-view="models"] .rail:not(.project-scope .rail) .rail-i[data-go="more"],
+:root[data-view="history"] .rail:not(.project-scope .rail) .rail-i[data-go="more"],
+:root[data-view="settings"] .rail:not(.project-scope .rail) .rail-i[data-go="more"] {
+  background: var(--bg); border-left-color: var(--acc); color: var(--ink); font-weight: 600;
+}
+:root[data-view="running"] .vt-running,
+:root[data-view="bottlenecks"] .vt-bottlenecks,
+:root[data-view="built"] .vt-built,
+:root[data-view="more"] .vt-more { display: inline; }
+:root[data-view="running"] .view-running,
+:root[data-view="bottlenecks"] .view-bottlenecks,
+:root[data-view="built"] .view-built,
+:root[data-view="more"] .view-more { display: flex; }
+.dtitle { margin-right: auto; }
+.rrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 12px 0;
+        border-bottom: 1px solid var(--line); }
+.rrow .title { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.rrow .who { grid-column: 1 / -1; color: var(--mut); font-size: 13px; }
+.rrow .bar { grid-column: 1 / -1; display: block; height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
+.rrow .bar > span { display: block; height: 100%; }
+.rrow .timing { grid-column: 1; font-size: 12px; }
+.rrow.over .timing { color: var(--warn); }
+.idle-sentence, .cap-headline { margin: 0 0 8px; font-size: 15px; line-height: 1.5; }
+.cap-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 12px 0;
+           border-bottom: 1px solid var(--line); align-items: center; }
+.cap-name { font-weight: 600; font-size: 14px; }
+.cap-line { grid-column: 1 / -1; color: var(--mut); font-size: 13px; }
+.cap-row .need-details { grid-column: 1 / -1; }
+.cap-row .pill { font-size: 11px; text-transform: lowercase; border: 1px solid currentColor; border-radius: 10px; padding: 1px 9px; }
+.cap-noreading { margin-top: 10px; }
+.more-list { display: flex; flex-direction: column; }
+.more-i { text-align: left; min-height: 48px; padding: 12px 4px; font-size: 15px;
+          border-bottom: 1px solid var(--line); color: var(--ink); }
+.tabbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; gap: 0; background: var(--surf);
+          border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
+.tabbar .tab { flex: 1 1 0; min-width: 0; min-height: 52px; flex-direction: column; gap: 1px; padding: 4px 1px;
+               font-size: 10.5px; border-bottom: 0; border-top: 2px solid transparent; }
+.tabbar .tab .mono { min-height: 12px; }
+:root[data-tab="running"] .tabbar .tab[data-tab-go="running"], :root[data-tab="needs"] .tabbar .tab[data-tab-go="needs"],
+:root[data-tab="capacity"] .tabbar .tab[data-tab-go="capacity"], :root[data-tab="bottlenecks"] .tabbar .tab[data-tab-go="bottlenecks"],
+:root[data-tab="backlog"] .tabbar .tab[data-tab-go="backlog"], :root[data-tab="built"] .tabbar .tab[data-tab-go="built"],
+:root[data-tab="more"] .tabbar .tab[data-tab-go="more"], :root[data-tab="projects"] .tabbar .tab[data-tab-go="more"],
+:root[data-tab="releases"] .tabbar .tab[data-tab-go="more"], :root[data-tab="stats"] .tabbar .tab[data-tab-go="more"],
+:root[data-tab="models"] .tabbar .tab[data-tab-go="more"], :root[data-tab="history"] .tabbar .tab[data-tab-go="more"],
+:root[data-tab="settings"] .tabbar .tab[data-tab-go="more"] { border-top-color: var(--ink); }
+.ph:has(.tabbar) .pbody { padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
