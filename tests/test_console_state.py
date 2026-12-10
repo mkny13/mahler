@@ -768,11 +768,13 @@ class ProjectOverviewStateTests(unittest.TestCase):
         self.assertEqual(kpis["next_item"], "#33")
 
         # 4. Waiting on owner with age
-        self.assertEqual(kpis["waiting_on_you"], 1)
+        # Parked work now waits on the owner too (mahler#2049): the same
+        # inventory as the Needs-you cards, so the counts agree.
+        self.assertEqual(kpis["waiting_on_you"], 2)
         self.assertEqual(kpis["waiting_age"], "2h 10m")
 
         # 5. Other blocked count
-        self.assertEqual(kpis["blocked_otherwise"], 2)
+        self.assertEqual(kpis["blocked_otherwise"], 1)
 
         # 6. Done in 7 days and last shipped age
         self.assertEqual(kpis["done_7d"], 7)
@@ -1216,7 +1218,6 @@ class OwnerAttentionTests(unittest.TestCase):
     def setUp(self):
         from test_serve import make_cfg
         self.cfg = make_cfg()
-        self.cfg["projects"]["mahler"]["hot_hold"] = True
         self.now = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
         self.led = Ledger(":memory:", clock=lambda: self.now)
         self.addCleanup(self.led.close)
@@ -1239,6 +1240,7 @@ class OwnerAttentionTests(unittest.TestCase):
         atlas.set_state(led, "idea1", "parked", iso(self.now))
 
     def build(self):
+        self.cfg["projects"]["mahler"]["hot_hold"] = True
         with mock.patch.object(state.presence, "last_claude_edit",
                                return_value=state.presence.Activity(
                                    self.now - timedelta(minutes=4), "/repo/ops")):
@@ -1265,7 +1267,8 @@ class OwnerAttentionTests(unittest.TestCase):
             st = "failed" if n % 2 else "parked"
             self.led.upsert_item("mahler", n, title=f"Stuck {n}", state=st)
             self.led.set_state("mahler", n, st, "ci failed")
-        s = self.build()
+        s = state.build(self.cfg, self.led)   # hot_hold stays off here
+        self.assertEqual({c["tag"] for c in s["needs"]}, {"Stuck"}, [c["id"] for c in s["needs"]])
         self.assertEqual(s["needs_count"], 12)
         self.assertEqual(sum(c["tag"] == "Stuck" for c in s["needs"]), 12)
         self.assertEqual(s["stuck_rate"]["open"], 12)
@@ -1309,12 +1312,12 @@ class OwnerAttentionTests(unittest.TestCase):
         # drop closes on GitHub; accept hides the card until the state changes
         actions.attention(self.cfg, self.led, {"project": "mahler", "number": 3,
                                                "op": "accept", "expect": "parked"})
-        row = self.led.pending_actions("attention")[0]
+        row = self.led.pending_actions("attention")[-1]
         self.assertEqual(outbox.attention(ctx, row, json.loads(row["payload"]))[0], "done")
         self.assertNotIn("mahler#3", {c["id"] for c in self.build()["needs"]})
         actions.attention(self.cfg, self.led, {"project": "mahler", "number": 1,
                                                "op": "drop", "expect": "needs_you"})
-        row = self.led.pending_actions("attention")[0]
+        row = self.led.pending_actions("attention")[-1]
         self.assertEqual(outbox.attention(ctx, row, json.loads(row["payload"]))[0], "done")
         ctx.gh.return_value.close_issue.assert_called_once()
 

@@ -8,13 +8,14 @@ Copy comes from docs/console/design.md, which is final; sentences the design
 did not cover are listed at the end of that file.
 """
 
+import hashlib
 import json
 import re
 from contextlib import nullcontext
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from .. import api_credits, atlas, ci_blockers, config, desktop, digest as daily_digest, model_availability, presence, review, router, screenshots, waits, warmup
+from .. import api_credits, atlas, ci_blockers, config, desktop, digest as daily_digest, failures, model_availability, presence, review, router, screenshots, waits, warmup
 from ..gh import dependency_ref, dependency_target
 from ..ledger import iso, parse, row_get
 from . import live_text, outbox
@@ -161,14 +162,14 @@ def _build(cfg, led, stats_range, section, project_scope, project_overlay):
     for run in runs:
         active_by_platform.setdefault(run["platform"], []).append(run)
     quota = _quota(cfg, led, peak, active_by_platform)
-    needs = _needs(cfg, led, projects, now)
+    paused = led.paused()
+    hot = _hot_holds(led, projects, now)
+    needs = _owner_attention(cfg, led, projects, hot, paused, now)
     uat = _uat(cfg, led, projects)
     backlog = _backlog(cfg, led, projects)
     dep_graph = {g["project"]: _graph(g["items"]) for g in backlog if len(g["items"]) > 1}
     events = _events(cfg, led, project_scope)
     digest = _digest(cfg, led, now, project_scope)
-    paused = led.paused()
-    hot = _hot_holds(led, projects, now)
     releases_data = _releases(cfg, led, projects, now)
     briefs = _briefs(cfg, led, projects, now) if section in (None, "releases", "overview") else []
     s = {
@@ -181,6 +182,7 @@ def _build(cfg, led, stats_range, section, project_scope, project_overlay):
         "priority_boost": priority_boost,
         "runs": runs,
         "needs": needs,
+        "owner_attention": needs,
         "conductor_waits": [dict(row, ref=f"{row['project']}#{row['number']}",
                                   url=_issue_url(cfg, row["project"], row["number"]))
                             for row in daily_digest.conductor_waits(led)
@@ -219,8 +221,12 @@ def _build(cfg, led, stats_range, section, project_scope, project_overlay):
         "settings": config.settings(cfg),
     }
     s["idle"] = None if runs else _idle(cfg, led, s, hot, now)
+    if s.get("stuck_rate") is not None:
+        s["stuck_rate"]["open"] = sum(c["kind"] == "stuck" for c in s["needs"])
     ready = (0 if runs else sum(len(v) for v in _pending(
         cfg, led, list(config.enabled_projects(cfg))).values()))
+    s["bottleneck_all"] = _rank_bottlenecks(_bottleneck_candidates(cfg, led, s, hot, now))
+    s["bottleneck_rows"] = [dict(r) for r in s["bottleneck_all"][:BOTTLENECK_LIMIT]]
     s["running_view"] = _running_view(s, ready)
     s["capacity_view"] = _capacity_view(s, now)
     live_text.apply(s, led)     # cache reads and templates only (mahler#2047)
@@ -238,6 +244,7 @@ def _build(cfg, led, stats_range, section, project_scope, project_overlay):
     if project_scope:
         s["runs"] = [row for row in runs if row["ref"].startswith(project_scope + "#")]
         s["needs"] = [row for row in needs if row["project"] == project_scope]
+        s["owner_attention"] = s["needs"]
         s["needs_count"] = sum(row["pending"] is None for row in s["needs"])
         s["projects"] = [project_scope]
         s["conductor_waits"] = [row for row in s["conductor_waits"]
@@ -265,6 +272,8 @@ def _build(cfg, led, stats_range, section, project_scope, project_overlay):
         s["banners"] = [row for row in s["banners"]
                         if row.get("project") == project_scope]
         s["landing"] = {"tab": "overview", "view": "overview"}
+        s["bottleneck_rows"] = [r for r in s["bottleneck_all"]
+                                if r["project"] in (None, project_scope)][:BOTTLENECK_LIMIT]
         s["overview"] = _project_overview_state(cfg, led, project_scope, s, now)
         s["project_overview"] = s["overview"]
     return s
@@ -942,15 +951,90 @@ def _legacy_question_options(question):
     return question[:match.start()].rstrip(), choices[:3]
 
 
+ATTENTION_TAGS = {"question": "Question", "stuck": "Stuck",
+                  "idea_hold": "Idea on hold", "paused": "Paused by you"}
+_ATTENTION_RANK = {"question": 0, "stuck": 0, "paused": 1, "idea_hold": 2}
+_FAIL_WHY = {
+    "verify_failed": "The project's own checks did not pass after the change was built.",
+    "ci_failed": "The automatic checks on the change failed.",
+    "review_rejected": "The independent review turned the change down.",
+    "pr_closed": "The change was closed without being merged.",
+    "setup_failed": "The workspace could not be set up for the agent.",
+    "hung": "The agent stopped responding.", "timeout": "The agent ran out of time.",
+    "silent": "The agent stopped reporting progress.",
+    "crashed": "The agent exited unexpectedly.",
+    "blocked": "The agent reported it could not continue.",
+    "yielded": "The agent handed the work back unfinished.",
+    "push_failed": "The finished work could not be uploaded.",
+    "dependency": "It depends on something that is not ready.",
+}
+STUCK_OPS = (("retry", "Retry"), ("accept", "Leave it"), ("drop", "Drop it"))
+
+
+def _dedupe_attention(cards):
+    """One card per stable id; the first signal wins."""
+    seen, out = set(), []
+    for card in cards:
+        if card["id"] not in seen:
+            seen.add(card["id"])
+            out.append(card)
+    return out
+
+
+def _attention_card(kind, id, *, what, why, actions, details, project="", number=0,
+                    ref="", url=None, title="", state="", waited_s=0.0, body="",
+                    last_comment="", question="", pending=None, p1=False, p="p2",
+                    meta="", options=None, edge=""):
+    return {"id": id, "kind": kind, "tag": ATTENTION_TAGS[kind], "project": project,
+            "number": number, "ref": ref, "url": url, "title": title, "body": body,
+            "last_comment": last_comment or "No comment cached yet.",
+            "question": question or what, "pending": pending, "options": options or [],
+            "p": p, "p1": p1, "state": state, "edge": edge, "waited_s": waited_s,
+            "meta": meta, "what": what, "why": why, "actions": actions,
+            "details": [d for d in details if d]}
+
+
+def _talk():
+    return {"label": "Talk it through", "talk": True}
+
+
+def _item_pending(led):
+    """{(project, number): pending queued decision} for answers and stuck actions."""
+    out = {}
+    for r in led.pending_actions("answer"):
+        out[(r["project"], r["number"])] = {
+            "id": r["id"], "text": json.loads(r["payload"])["text"], "undo": "answer_undo"}
+    for r in led.pending_actions("attention"):
+        payload = json.loads(r["payload"])
+        label = dict(STUCK_OPS).get(payload.get("op"), "Done")
+        out[(r["project"], r["number"])] = {"id": r["id"], "text": label,
+                                            "undo": "attention_undo"}
+    return out
+
+
+def _acked(led, project, n, it):
+    return led.get_kv(f"attention_ack:{project}#{n}") == (it["state_changed_at"] or "")
+
+
+def _stuck_actions(it):
+    acts = [{"label": label, "act": "attention", "op": op,
+             "data": {"op": op, "expect": it["state"]}} for op, label in STUCK_OPS]
+    return acts + [_talk()]
+
+
 def _needs(cfg, led, projects, now):
+    """Item-backed cards: questions, failed and parked work."""
     names = {p["name"] for p in projects}
-    pending = {(r["project"], r["number"]): {"id": r["id"], "text": json.loads(r["payload"])["text"]}
-               for r in led.pending_actions("answer")}
+    pending = _item_pending(led)
     out = []
-    for it in led.items(states=ATTENTION_STATES):
+    for it in led.items(states=ATTENTION_STATES + ("parked",)):
         if it["project"] not in names:
             continue
         project, n = it["project"], it["number"]
+        if it["state"] == "parked" and _acked(led, project, n, it):
+            continue
+        if it["state"] == "failed" and _acked(led, project, n, it):
+            continue
         since = parse(it["state_changed_at"])
         waited = now - since if since else timedelta(0)
         meta = [f"waiting {_dur(waited)}"]
@@ -961,25 +1045,110 @@ def _needs(cfg, led, projects, now):
         if it["state"] == "needs_you" and not options:
             question, legacy_options = _legacy_question_options(question)
             options = [{"label": option, "text": option} for option in legacy_options]
-        out.append({
-            "id": _ref(project, n), "project": project, "number": n,
-            "ref": _ref(project, n), "url": _issue_url(cfg, project, n),
-            "title": it["title"] or "",
-            "body": row_get(it, "issue_body", ""),
-            "last_comment": led.get_kv(f"console-comment:{project}#{n}") or "No comment cached yet.",
-            "question": question,
-            "pending": pending.get((project, n)),
-            "options": ([{"label": "Retry", "text": "/mahler go"},
-                         {"label": "Park it", "text": "/mahler park"}]
-                        if it["state"] == "failed" else options),
-            "p": f"p{it['priority']}", "p1": it["priority"] == 1,
-            "state": it["state"], "edge": _edge(it["state"]),
-            "waited_s": waited.total_seconds(),
-            "meta": " · ".join(meta),
-        })
-    out.sort(key=lambda x: (not x["p1"], -x["waited_s"]))
+        title = it["title"] or _ref(project, n)
+        details = [f"{_ref(project, n)} · {it['state']}", f"p{it['priority']}", " · ".join(meta)]
+        if it["pr"]:
+            details.append(f"PR #{it['pr']}")
+        if it["state"] == "needs_you":
+            kind = "question"
+            what = f"“{title}” is waiting for your answer."
+            why = question or "The agent needs a decision only you can make."
+            acts = [{"label": o["label"], "act": "answer", "data": {"text": o["text"]}}
+                    for o in options[:3]]
+            if not acts:
+                acts = [{"label": "Park it", "act": "answer", "data": {"text": "/mahler park"}}]
+            acts.append(_talk())
+        else:
+            kind = "stuck"
+            cls = failures.failure_class(question)
+            tries = f" after {it['attempts']} tries" if (it["attempts"] or 0) >= 2 else ""
+            if it["state"] == "parked":
+                what = f"“{title}” is parked."
+                why = (_FAIL_WHY.get(cls) if cls != "unknown" else None) or (
+                    "It was set aside and nothing will pick it up until you decide.")
+            else:
+                what = f"“{title}” stopped{tries}."
+                why = _FAIL_WHY.get(cls) or "It hit a problem the system could not fix on its own."
+            details.append(question)
+            acts = _stuck_actions(it)
+        out.append(_attention_card(
+            kind, _ref(project, n), what=what, why=why, actions=acts, details=details,
+            project=project, number=n, ref=_ref(project, n), url=_issue_url(cfg, project, n),
+            title=it["title"] or "", state=it["state"], waited_s=waited.total_seconds(),
+            body=row_get(it, "issue_body", ""),
+            last_comment=led.get_kv(f"console-comment:{project}#{n}"), question=question,
+            pending=pending.get((project, n)), p=f"p{it['priority']}", p1=it["priority"] == 1,
+            meta=" · ".join(meta), options=options, edge=_edge(it["state"])))
     return out
 
+
+def _owner_pause_cards(cfg, led, projects, hot, paused, now):
+    out = []
+    go = {"label": "See the backlog", "go": "backlog"}
+    if paused:
+        out.append(_attention_card(
+            "paused", "paused:all", what="You paused everything.",
+            why="Nothing new starts until you resume.",
+            actions=[{"label": "Resume all", "act": "resume"}, go],
+            details=["global pause"], state="paused", meta="paused", edge="warn"))
+    for p in projects:
+        name = p["name"]
+        if led.get_kv(config.project_pause_key(name)) == "1":
+            out.append(_attention_card(
+                "paused", f"paused:{name}", what=f"You paused {name}.",
+                why="No new work starts there until you resume it.",
+                actions=[{"label": "Resume", "act": "resume_project", "data": {"project": name}}, go],
+                details=[f"{name} · project pause"], project=name, state="paused",
+                meta="paused", edge="warn"))
+    for h in hot:
+        name = h["project"]
+        out.append(_attention_card(
+            "paused", f"hold:{name}", what=f"Your Claude session is holding builds in {name}.",
+            why=f"New builds wait until {h['hold_minutes']} minutes after you stop working there.",
+            actions=[{"label": "End the hold", "act": "end_session", "data": {"project": name}}, go],
+            details=[_hot_hold_text(h)], project=name, state="hold", meta="session hold",
+            edge="warn"))
+    return out
+
+
+def _idea_cards(led, pending_atlas):
+    from .. import atlas
+    parked = {k: v for k, v in atlas.states(led).items() if v["state"] == "parked"}
+    if not parked:
+        return []
+    recs = {r.get("key"): r for r in atlas.load(led)}
+    out = []
+    for key in sorted(parked):
+        rec = recs.get(key)
+        if rec is None:
+            continue
+        name = rec.get("name") or key
+        out.append(_attention_card(
+            "idea_hold", f"idea:{key}", what=f"{name} is on hold.",
+            why="You parked this idea, so it stays out of the way until you bring it back.",
+            actions=[{"label": "Bring it back", "act": "atlas_state",
+                      "data": {"key": key, "state": "restore"}},
+                     {"label": "Archive it", "act": "atlas_state",
+                      "data": {"key": key, "state": "archive"}}],
+            details=[key, rec.get("path"), rec.get("desc")], title=name, state="parked",
+            pending=pending_atlas.get(key), meta="on hold"))
+    return out
+
+
+def _owner_attention(cfg, led, projects, hot, paused, now):
+    """The one inventory of everything waiting on the owner."""
+    atlas_pending = {}
+    for r in led.pending_actions("atlas_state"):
+        payload = json.loads(r["payload"])
+        atlas_pending[payload.get("key")] = {
+            "id": r["id"], "text": {"restore": "Bring it back", "archive": "Archive it",
+                                    "park": "Park it"}.get(payload.get("state"), "Done"),
+            "undo": "atlas_state_undo"}
+    cards = _dedupe_attention(
+        _needs(cfg, led, projects, now) + _owner_pause_cards(cfg, led, projects, hot, paused, now)
+        + _idea_cards(led, atlas_pending))
+    cards.sort(key=lambda c: (_ATTENTION_RANK[c["kind"]], not c["p1"], -c["waited_s"], c["id"]))
+    return cards
 
 
 def _shipment_capture(led, row, policy):
@@ -1866,6 +2035,136 @@ def _net_backlog(cfg, led, projects, now):
                      "scope": (f"Counts only issues labelled {label}, the ones Mahler manages."
                                if label else None)})
     return {"title": NET_BACKLOG_TITLE, "explain": NET_BACKLOG_EXPLAIN, "rows": rows}
+
+
+# ---------- weekly bottlenecks (mahler#2049) ----------
+
+BOTTLENECK_LIMIT = 6
+_HOLD_PHRASES = {
+    "overlap": "other work in the same area is already running",
+    "capacity": "the project is at its limit of parallel runs",
+    "ci_blocker": "a repo-wide CI failure is blocking new work",
+    "hot_hold": "you have been working there",
+    "lease_host": "the project's lease host is unavailable",
+    "route": "no available platform can take them",
+}
+_GO_BACKLOG = {"label": "Open the backlog", "go": "backlog"}
+
+
+def _bottleneck(id, family, severity, recency, affected, text, actions, details,
+                project=None):
+    return {"id": id, "family": family, "severity": severity, "recency": recency,
+            "affected": affected, "text": text, "template": text, "actions": actions[:2],
+            "details": [d for d in details if d], "project": project}
+
+
+def _bottleneck_candidates(cfg, led, s, hot, now):
+    at = now.timestamp()
+    out = []
+    # 1. hold reasons from the scheduler snapshot, duplicates aggregated by kind+project
+    holds = _schedule_holds(led, now) or []
+    groups = {}
+    for h in holds:
+        groups.setdefault((h.get("kind") or "other", h.get("project") or ""), []).append(h)
+    for (kind, project), rows in sorted(groups.items()):
+        phrase = _HOLD_PHRASES.get(kind, "something is holding them")
+        n = len(rows)
+        refs = sorted({_ref(project, h["number"]) for h in rows if h.get("number")})
+        acts = [_GO_BACKLOG]
+        if kind == "hot_hold":
+            acts = [{"label": "End the hold", "act": "end_session", "data": {"project": project}}]
+        out.append(_bottleneck(f"hold:{kind}:{project}", "hold", 2, at, n,
+                               f"{n} hold{'s' if n != 1 else ''} in {project}: {phrase}.",
+                               acts, [f"kind {kind}", ", ".join(refs)], project or None))
+    # 2. idle reasons: why nothing is running
+    seen = set()
+    for r in (s.get("idle") or {}).get("reasons") or []:
+        text = r.get("text")
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        acts = []
+        if r.get("act"):
+            data = {}
+            if r.get("platforms"):
+                data["platforms"] = ",".join(r["platforms"])
+            if r.get("project"):
+                data["project"] = r["project"]
+            acts.append({"label": r["action"], "act": r["act"], "data": data})
+        acts.append(_GO_BACKLOG)
+        out.append(_bottleneck("idle:" + hashlib.sha1(text.encode()).hexdigest()[:10], "idle",
+                               3 if r.get("act") else 2, at, 1, text, acts,
+                               [r.get("countdown")], r.get("project")))
+    # 3. stuck rate and causes
+    rate = s.get("stuck_rate") or {}
+    for cause, n in sorted((rate.get("causes") or {}).items()):
+        over = rate.get("percent") is not None and rate["percent"] >= 5
+        out.append(_bottleneck(
+            f"stuck:{cause}", "stuck", 3 if over and n >= 2 else 2 if n >= 2 else 1, at, n,
+            f"{n} change{'s' if n != 1 else ''} got stuck this week. "
+            + _FAIL_WHY.get(cause, "The cause was not recognised."),
+            [{"label": "Review stuck work", "go": "needs"}],
+            [f"cause {cause}", f"{rate.get('stuck')} stuck / {rate.get('done')} done in 7 days"]))
+    # 4. net backlog trend
+    for row in (s.get("net_backlog") or {}).get("rows") or []:
+        week = next((w for w in row["windows"] if w["key"] == "7d"), None)
+        if week and week["net"] > 0:
+            out.append(_bottleneck(
+                f"backlog:{row['project']}", "backlog", 3 if week["net"] >= 10 else 2, at,
+                week["net"],
+                f"{row['project']}'s backlog grew by {week['net']} this week: issues arrive "
+                "faster than they close.", [_GO_BACKLOG],
+                [f"7d net {week['text']}", row.get("trend_caption")], row["project"]))
+    # 5. items blocked on a slow dependency
+    slow = {}
+    for p in config.enabled_projects(cfg):
+        open_numbers = {i["number"] for i in led.items(p["name"])}
+        for it in led.items(p["name"], ["ready", "inbox", "parent"]):
+            changed = parse(it["state_changed_at"])
+            try:
+                deps = [d for d in json.loads(row_get(it, "depends") or "[]")
+                        if isinstance(d, int) and d in open_numbers]
+            except (ValueError, TypeError):
+                deps = []
+            if deps and changed and now - changed >= timedelta(days=2):
+                slow.setdefault((p["name"], deps[0]), []).append((it["number"], changed))
+    for (project, dep), rows in sorted(slow.items()):
+        out.append(_bottleneck(
+            f"dependency:{project}#{dep}", "dependency", 2,
+            max(c for _, c in rows).timestamp(), len(rows),
+            f"{len(rows)} item{'s' if len(rows) != 1 else ''} in {project} have waited days "
+            f"on #{dep}.", [_GO_BACKLOG],
+            [", ".join(_ref(project, n) for n, _ in sorted(rows))], project))
+    # 6. stale quota readings
+    stale = sorted(q["name"] for q in s.get("quota") or [] if q.get("state") == "stale")
+    if stale:
+        out.append(_bottleneck(
+            "quota:stale", "quota", 2, at, len(stale),
+            f"{_join(stale)} {'has' if len(stale) == 1 else 'have'} no fresh quota reading, "
+            "so Mahler counts them as full.", [{"label": "Open Capacity", "go": "capacity"}],
+            [", ".join(stale)]))
+    # 7. starved maintenance passes
+    for p in config.enabled_projects(cfg):
+        pol = config.maintenance_policy(cfg, p["name"])
+        if not pol["enabled"]:
+            continue
+        starved = []
+        for name in pol["passes"]:
+            last = parse(led.maintenance_checkpoint(p["name"], name)["last_filed_at"])
+            if last and now - last >= timedelta(days=2 * pol["cadence_days"]):
+                starved.append(name)
+        if starved:
+            out.append(_bottleneck(
+                f"maintenance:{p['name']}", "maintenance", 1, at, len(starved),
+                f"{len(starved)} upkeep pass{'es' if len(starved) != 1 else ''} in "
+                f"{p['name']} are long overdue because other work keeps going first.",
+                [_GO_BACKLOG], [", ".join(sorted(starved))], p["name"]))
+    return out
+
+
+def _rank_bottlenecks(candidates):
+    return sorted(candidates, key=lambda r: (-r["severity"], -r["recency"], -r["affected"],
+                                             r["id"]))
 
 
 # ---------- banners and idle reasons ----------
@@ -2808,7 +3107,8 @@ def _blocked_overview_rows(cfg, led, project, items, s, now):
 
     # 1. Owner questions (needs_you and failed)
     for it in s.get("needs", []):
-        if it["project"] == project and it["pending"] is None:
+        if (it["project"] == project and it["pending"] is None
+                and it["state"] in ATTENTION_STATES):
             n = it["number"]
             seen.add(n)
             rows.append({
@@ -3009,7 +3309,10 @@ def _project_overview_state(cfg, led, project, s, now):
 
     blocked_rows = _blocked_overview_rows(cfg, led, project, open_items, s, now)
     blocked_numbers = {r["number"] for r in blocked_rows}
-    blocked_otherwise = sum(1 for r in blocked_rows if r["reason"] != "needs you")
+    attention_numbers = {n["number"] for n in s["needs"]
+                         if n["project"] == project and n["pending"] is None}
+    blocked_otherwise = sum(1 for r in blocked_rows if r["reason"] != "needs you"
+                            and r["number"] not in attention_numbers)
 
     queued_rows = _queued_overview_rows(cfg, led, project, open_items, blocked_numbers)
     next_item = f"#{queued_rows[0]['number']}" if queued_rows else None

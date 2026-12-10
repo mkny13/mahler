@@ -78,9 +78,9 @@ def template(kind, facts):
     if kind == CAPACITY_HEADLINE:
         return f.get("line") or "No capacity reading yet."
     if kind == NEEDS_WHAT:
-        return f.get("title") or f.get("ref") or "An item needs you."
+        return f.get("what") or f.get("title") or f.get("ref") or "An item needs you."
     if kind == NEEDS_WHY:
-        return f.get("question") or "It is waiting on you."
+        return f.get("why") or f.get("question") or "It is waiting on you."
     if kind == BOTTLENECK:
         return f.get("text") or "Something is holding work back."
     raise ValueError(f"unknown text kind {kind!r}")
@@ -127,7 +127,8 @@ def store(led, kind, facts, text):
 # -- facts, taken only from console state that is already built --
 
 def _needs_facts(need):
-    return {k: need.get(k) for k in ("ref", "title", "question", "state", "meta")}
+    return {k: need.get(k) for k in ("ref", "title", "question", "state", "meta",
+                                     "what", "why", "tag")}
 
 
 def collect(s):
@@ -154,6 +155,9 @@ def collect(s):
         bottlenecks.append(entry)
         slots.append((BOTTLENECK, {"text": reason.get("text")},
                       lambda t, e=entry: e.__setitem__("text", t)))
+    for row in s.get("bottleneck_rows") or []:
+        slots.append((BOTTLENECK, {"text": row["template"]},
+                      lambda t, r=row: r.__setitem__("text", t)))
     return slots
 
 
