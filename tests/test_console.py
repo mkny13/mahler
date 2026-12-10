@@ -253,8 +253,9 @@ class UrgencyEdgeTests(unittest.TestCase):
 
     def test_state_decides_the_edge_for_needs_and_backlog(self):
         s = state.build(self.cfg, self.led)
+        # Parked work now waits on the owner too (mahler#2049) but is not urgent.
         self.assertEqual({n["ref"]: n["edge"] for n in s["needs"]},
-                         {"mahler#9": "warn", "mahler#10": "bad"})
+                         {"mahler#9": "warn", "mahler#10": "bad", "mahler#12": ""})
         rows = {i["ref"]: i["edge"] for g in s["backlog"] for i in g["items"]}
         self.assertEqual(rows, {"mahler#9": "warn", "mahler#10": "bad", "mahler#11": "",
                                 "mahler#12": "", "mahler#13": ""})
@@ -3698,7 +3699,7 @@ class ProjectOverviewPageTests(unittest.TestCase):
         self.assertIn("open", html)
         self.assertIn("−3 in 7d", html)
         self.assertIn("2 active", html)
-        self.assertIn("1 on you", html)
+        self.assertIn("2 on you", html)    # the question and the parked item (mahler#2049)
         self.assertIn("Needs you", html)
         self.assertIn('data-act="answer"', html)
         self.assertIn("Active", html)

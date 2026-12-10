@@ -1004,7 +1004,7 @@ def _item_pending(led):
     out = {}
     for r in led.pending_actions("answer"):
         out[(r["project"], r["number"])] = {
-            "id": r["id"], "text": json.loads(r["payload"])["text"], "undo": "answer_undo"}
+            "id": r["id"], "text": json.loads(r["payload"])["text"]}
     for r in led.pending_actions("attention"):
         payload = json.loads(r["payload"])
         label = dict(STUCK_OPS).get(payload.get("op"), "Done")
@@ -1046,6 +1046,9 @@ def _needs(cfg, led, projects, now):
         if it["state"] == "needs_you" and not options:
             question, legacy_options = _legacy_question_options(question)
             options = [{"label": option, "text": option} for option in legacy_options]
+        if it["state"] == "failed":
+            options = [{"label": "Retry", "text": "/mahler go"},
+                       {"label": "Park it", "text": "/mahler park"}]
         title = it["title"] or _ref(project, n)
         details = [f"{_ref(project, n)} · {it['state']}", f"p{it['priority']}", " · ".join(meta)]
         if it["pr"]:
@@ -2145,13 +2148,15 @@ def _bottleneck_candidates(cfg, led, s, hot, now):
             "so Mahler counts them as full.", [{"label": "Open Capacity", "go": "capacity"}],
             [", ".join(stale)]))
     # 7. starved maintenance passes
+    filed = {r["key"]: r["value"] for r in led.q(
+        "SELECT key, value FROM kv WHERE key LIKE 'maintenance:%:last_filed_at'")}
     for p in config.enabled_projects(cfg):
         pol = config.maintenance_policy(cfg, p["name"])
         if not pol["enabled"]:
             continue
         starved = []
         for name in pol["passes"]:
-            last = parse(led.maintenance_checkpoint(p["name"], name)["last_filed_at"])
+            last = parse(filed.get(led._maintenance_timestamp_key(p["name"], name)))
             if last and now - last >= timedelta(days=2 * pol["cadence_days"]):
                 starved.append(name)
         if starved:

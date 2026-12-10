@@ -1212,7 +1212,7 @@ def _answer_buttons(n):
 
 
 def _answer_input(n, phone=False):
-    if n["kind"] != "question":
+    if n.get("state") not in ("needs_you", "failed"):
         return ""
     placeholder = "or say something…" if phone else "or type an answer…"
     return (f'<div class="reply"><input maxlength="4000" aria-label="Answer {e(n["ref"])}" '
