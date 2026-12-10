@@ -60,6 +60,38 @@ class PlanBlockerTests(unittest.TestCase):
             "- Add credential validation tests.\n## Done when\n- [ ] Tests pass\n"),
             {"dependencies": [], "policy": []})
 
+    def test_self_references_are_not_dependencies(self):
+        """mahler#2055: groundwork#556 quoted its own number on a line with a
+        dependency word and was bounced back to inbox 32 times."""
+        body = ("## Plan\n- Write a report starting \"(issue #556)\"; it lands in docs.\n"
+                "- groundwork#556 is closed by the merged PR.\n"
+                "- mkny13/groundwork#556 lands with this PR.\n"
+                "## Done when\n- [ ] #556 closed with merged PR\n"
+                "- [ ] #233 closed with merged PR\n")
+        projects = [{"name": "groundwork", "repo": "mkny13/groundwork", "enabled": True}]
+        self.assertEqual(sync.plan_blockers(body, "groundwork", 556, projects)["dependencies"],
+                         ["#233"])
+        # without projects config, project#N and owner/repo#N still match by name
+        self.assertEqual(sync.plan_blockers(body, "groundwork", 556)["dependencies"], ["#233"])
+        # another project's #556 is still a dependency; 1-arg callers unchanged
+        self.assertIn("other#556", sync.plan_blockers(
+            body + "- [ ] other#556 merged\n", "groundwork", 556, projects)["dependencies"])
+        self.assertEqual(sync.plan_blockers(body)["dependencies"],
+                         ["#556", "groundwork#556", "mkny13/groundwork#556", "#233"])
+
+    def test_prepare_plan_ignores_self_reference(self):
+        ctx = mock.MagicMock()
+        ctx.cfg = {"projects": {"groundwork": {"repo": "mkny13/groundwork"}}}
+        ctx.dry_run = False
+        ctx.led.items.return_value = []
+        ctx.led.item.return_value = None
+        ctx.led.get_kv.return_value = None
+        body = ("## Plan\n- Report \"(issue #556)\" lands in docs.\n"
+                "## Done when\n- [ ] groundwork#556 closed with merged PR\n")
+        out, deps, note = sync.prepare_plan(ctx, "groundwork", 556, body, open_nums={556})
+        self.assertEqual((out, deps, note), (body, [], ""))
+        ctx.gh.return_value.edit_issue_body.assert_not_called()
+
     def test_non_actions_and_quoted_history_do_not_block(self):
         body = ("> Read issue comments.\n## Problem / goal\nFetch issue comments.\n"
                 "## Plan\n- Implement fetching issue comments in the application.\n"
