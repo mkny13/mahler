@@ -384,6 +384,62 @@ class TestInteractiveLeaseCommands(unittest.TestCase):
         self.assertIn("allowed", out.getvalue())
 
 
+    RUN_ENV = {"MAHLER_RUN_ID": "17596", "MAHLER_PROJECT": "testproj",
+               "MAHLER_ISSUE": "7", "MAHLER_EPOCH": "1"}
+
+    def _run_lease(self):
+        lease, _ = self.led.claim("testproj", 7, "run:17596", "auto", 60)
+        self.assertIsNotNone(lease)
+        return self.led.lease("testproj", 7)
+
+    def _call(self, fn, args, env):
+        out = io.StringIO()
+        with patch.dict(os.environ, env), contextlib.redirect_stdout(out):
+            rc = fn(args, self.cfg, self.led)
+        return rc, out.getvalue()
+
+    def test_lease_commands_inside_a_run_never_preempt_it(self):
+        """mahler#2056: an agent in a run that runs `mahler claim` on its own
+        item must not take the lease from the run (movebreak#160)."""
+        before = self._run_lease()
+        own = ("testproj", 7)
+        cases = ((cli.cmd_claim, SimpleNamespace(item=own, holder="you", steal=False)),
+                 (cli.cmd_claim, SimpleNamespace(item=own, holder="you", steal=True)),
+                 (cli.cmd_heartbeat, SimpleNamespace(item=own, holder="you")),
+                 (cli.cmd_release, SimpleNamespace(target=own, holder="you")),
+                 (cli.cmd_release, SimpleNamespace(target="testproj#7", holder="you")))
+        for fn, args in cases:
+            with self.subTest(fn=fn.__name__, args=args):
+                rc, out = self._call(fn, args, self.RUN_ENV)
+                self.assertEqual(rc, 0)
+                self.assertIn("no-op", out)
+                self.assertEqual(dict(self.led.lease("testproj", 7)), dict(before))
+        self.assertEqual(self.led.lease("testproj", 7)["holder"], "run:17596")
+
+    def test_lease_commands_inside_a_run_refuse_other_items(self):
+        before = self._run_lease()
+        other = ("testproj", 8)
+        envs = (self.RUN_ENV,
+                {**self.RUN_ENV, "MAHLER_PROJECT": "otherproj"},
+                {"MAHLER_RUN_ID": "17596"})
+        cases = ((cli.cmd_claim, SimpleNamespace(item=other, holder="you", steal=True)),
+                 (cli.cmd_heartbeat, SimpleNamespace(item=other, holder="you")),
+                 (cli.cmd_release, SimpleNamespace(target=other, holder="you")))
+        for env in envs:
+            for fn, args in cases:
+                with self.subTest(env=env, fn=fn.__name__):
+                    rc, out = self._call(fn, args, env)
+                    self.assertEqual(rc, 1)
+                    self.assertIn("refused", out)
+                    self.assertIsNone(self.led.lease("testproj", 8))
+        # a mismatched project on the run's own number is also refused
+        rc, out = self._call(cli.cmd_claim,
+                             SimpleNamespace(item=("testproj", 7), holder="you", steal=True),
+                             {**self.RUN_ENV, "MAHLER_PROJECT": "otherproj"})
+        self.assertEqual(rc, 1)
+        self.assertEqual(dict(self.led.lease("testproj", 7)), dict(before))
+
+
 class TestLedgerTestHookRoot(unittest.TestCase):
     def test_root_comes_from_edited_file_not_hook_location(self):
         import importlib.util
