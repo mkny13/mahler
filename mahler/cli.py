@@ -673,8 +673,34 @@ def cmd_usage(a, cfg, led):
     return 0
 
 
+def _autonomous_run_guard(action, project, n):
+    """Lease commands from inside a Mahler run (mahler#2056). The conductor
+    already holds the run's lease; an agent that follows the interactive rule
+    and runs `mahler claim` would otherwise preempt its own run and get its
+    result dropped as stale. Returns an exit code to stop with, or None when
+    not inside a run (MAHLER_RUN_ID / MAHLER_ISSUE unset)."""
+    run_id = os.environ.get("MAHLER_RUN_ID")
+    issue = os.environ.get("MAHLER_ISSUE")
+    if not (run_id or issue):
+        return None
+    run_project = os.environ.get("MAHLER_PROJECT")
+    who = f"run {run_id}" if run_id else "this Mahler run"
+    if issue and str(issue) == str(n) and (not run_project or run_project == project):
+        print(f"mahler {action}: no-op — you are inside autonomous {who} on {project}#{n}; "
+              "the conductor already holds its lease. Don't run mahler claim/heartbeat/"
+              "release in a run.")
+        return 0
+    own = f"{run_project or '?'}#{issue}" if issue else "no item"
+    print(f"mahler {action}: refused — you are inside autonomous {who} ({own}); "
+          f"a run may not take or change the lease on {project}#{n}.")
+    return 1
+
+
 def cmd_claim(a, cfg, led):
     project, n = a.item
+    guarded = _autonomous_run_guard("claim", project, n)
+    if guarded is not None:
+        return guarded
     pol = config.project_policy(cfg, project)
     lease, info = led.claim(project, n, f"interactive:{a.holder}", "interactive",
                             pol["interactive_lease_minutes"], steal=a.steal)
@@ -709,6 +735,9 @@ def cmd_claim(a, cfg, led):
 
 def cmd_heartbeat(a, cfg, led):
     project, n = a.item
+    guarded = _autonomous_run_guard("heartbeat", project, n)
+    if guarded is not None:
+        return guarded
     pol = config.project_policy(cfg, project)
     cur = led.lease(project, n)
     ok = bool(cur) and led.heartbeat(project, n, f"interactive:{a.holder}", cur["epoch"],
@@ -861,6 +890,9 @@ def cmd_release(a, cfg, led):
             project, n = target
         else:
             project, n = ref(target)
+        guarded = _autonomous_run_guard("release", project, n)
+        if guarded is not None:
+            return guarded
         holder = getattr(a, "holder", None) or default_holder()
         ok = led.release(project, n, holder=f"interactive:{holder}",
                          to_state="ready", why=f"released by {holder}")
