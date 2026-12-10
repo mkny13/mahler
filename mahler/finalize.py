@@ -648,7 +648,8 @@ def _gui_gate_open(ctx, project):
         pol = ctx.policy(project)
         window = config.parse_gui_window(pol["gui_window"])
         cfg = getattr(ctx, "cfg", None) or config.load()
-        return True, desktop.run_check(pol["gui_idle_minutes"], window, scheduled=True, cfg=cfg)
+        return True, desktop.run_check(pol["gui_idle_minutes"], window, scheduled=True,
+                                             cfg=cfg, led=ctx.led)
     except desktop.Deferred as exc:
         return False, str(exc)
     except (KeyError, ValueError) as exc:

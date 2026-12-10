@@ -2741,6 +2741,12 @@ in the risks list): agents may now drive the GUI, but only through the gate.
   When the lock is busy and no live `mahler desktop run` wrapper holds it, the gate reports
   the holding process's PID and command (via `lsof` inspection), and a single ntfy alert is
   sent per holder until the lock is released (deduplicated via a marker file in `config.STATE`).
+  A holder that is an orphan (ppid 1) on the GUI-test daemon allow-list (`adb`, `simctl`,
+  `emulator`, `qemu-system-*`) is released by the gate itself (`adb kill-server`, else
+  SIGTERM), the lock is re-taken and a `desktop_lock_reclaimed` event is logged; the tick's
+  blocked recheck then re-readies items parked on GATE-DENIED. Any other holder is never
+  killed: once it has held the lock for `STRAY_LOCK_ESCALATE_HOURS` (2) it becomes a bad
+  Needs-you banner and a `mahler status` warning with the exact one-line fix (mahler#2057).
 - **Fail closed.** A missing, malformed, negative, ambiguous, failed or timed-out (5 s) probe,
   an unsupported host, bad config or an unknown project denies.
 - **Launch-only.** The idle reading is taken once at launch: synthetic test input may reset
