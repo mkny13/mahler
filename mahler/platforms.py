@@ -758,6 +758,67 @@ def _claude_oauth(keychain_service, credentials_file):
         return {}
 
 
+def claude_oauth_status(keychain_service="Claude Code-credentials", credentials_file=None):
+    """-> 'ok' | 'expired' | 'signed_out' | 'unavailable'. 'signed_out' only when
+    the entry is missing/empty or holds neither accessToken nor refreshToken;
+    an expired access token Claude Code will refresh, or a transient keychain
+    failure, never counts (mahler#2054)."""
+    try:
+        if credentials_file:
+            try:
+                with open(credentials_file, encoding="utf-8") as fh:
+                    data = json.load(fh)
+            except (FileNotFoundError, ValueError):
+                return "signed_out"
+        elif not keychain_service:
+            return "unavailable"
+        else:
+            raw = subprocess.run(["security", "find-generic-password", "-s",
+                                  keychain_service, "-w"],
+                                 capture_output=True, text=True, timeout=10)
+            if raw.returncode == 44 or (raw.returncode == 0 and not raw.stdout.strip()):
+                return "signed_out"
+            if raw.returncode != 0:
+                return "unavailable"
+            try:
+                data = json.loads(raw.stdout)
+            except ValueError:
+                return "signed_out"
+    except (subprocess.SubprocessError, OSError):
+        return "unavailable"
+    oauth = data.get("claudeAiOauth") if isinstance(data, dict) else None
+    oauth = oauth if isinstance(oauth, dict) else {}
+    access, refresh = oauth.get("accessToken"), oauth.get("refreshToken")
+    has_access = isinstance(access, str) and bool(access)
+    has_refresh = isinstance(refresh, str) and bool(refresh)
+    if not has_access and not has_refresh:
+        return "signed_out"
+    if claude_oauth_token(keychain_service, credentials_file) is None:
+        return "expired"
+    return "ok"
+
+
+def codex_auth_status(home):
+    """'signed_out' when auth.json is missing, empty, unparseable or explicitly
+    logged out (chatgpt mode with no tokens); else 'ok'."""
+    try:
+        with open(os.path.join(home, "auth.json"), encoding="utf-8") as fh:
+            raw = fh.read()
+    except OSError:
+        return "signed_out"
+    if not raw.strip():
+        return "signed_out"
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return "signed_out"
+    if not isinstance(data, dict):
+        return "signed_out"
+    if data.get("auth_mode") == "chatgpt" and not data.get("tokens"):
+        return "signed_out"
+    return "ok"
+
+
 def claude_oauth_token(keychain_service="Claude Code-credentials", credentials_file=None):
     """The login's current OAuth access token, or None when missing or expired.
     Held only in memory by the caller; never logged or written (D25)."""

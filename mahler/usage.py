@@ -101,6 +101,8 @@ def _usage_needs_refresh(led, name, pconf):
         checked = parse(led.get_kv(f"copilot:no-quota:{name}"))
         if checked:
             return led.now() - checked >= timedelta(minutes=pconf.get("stale_minutes", 15))
+    if led.get_kv(f"auth:signed_out:{name}"):
+        return True      # cheap auth re-check, so a fresh login is noticed (#2054)
     state, _ = router.usage_state(led, name, pconf)
     if state == "stale":
         return True
@@ -169,6 +171,40 @@ def codex_env(cfg, account):
     return env
 
 
+def signed_out_peers(cfg, name):
+    return [p for p in quota_peers(cfg, name)]
+
+
+def note_auth(cfg, led, name, kind, account, signed_out, fix):
+    """Record/clear the signed-out state for a login and alert once per
+    sign-out (mahler#2054). Cleared when the login recovers."""
+    peers = signed_out_peers(cfg, name)
+    notified = f"notified:signed-out:{kind}:{account}"
+    if not signed_out:
+        for peer in peers:
+            led.set_kv(f"auth:signed_out:{peer}", "")
+        led.set_kv(notified, "")
+        return
+    for peer in peers:
+        led.set_kv(f"auth:signed_out:{peer}", led.get_kv(f"auth:signed_out:{peer}") or iso(led.now()))
+    if not led.get_kv(notified):
+        notify.send(cfg, f"{kind.title()} login signed out ({account})",
+                    f"{name} ({account}) has no usable {kind} login, so it has no usage "
+                    f"reading and Mahler treats it as full. Fix: {fix}",
+                    priority="high", tags="warning")
+        led.set_kv(notified, iso(led.now()))
+
+
+def _claude_fix(cfg, account):
+    d = ((cfg.get("accounts", {}).get(account) or {}).get("env") or {}).get("CLAUDE_CONFIG_DIR")
+    return (f"run `CLAUDE_CONFIG_DIR={d} claude`" if d else "run `claude`") + ", then `/login`"
+
+
+def _codex_fix(cfg, account):
+    d = ((cfg.get("accounts", {}).get(account) or {}).get("env") or {}).get("CODEX_HOME")
+    return f"run `CODEX_HOME={d} codex login`" if d else "run `codex login`"
+
+
 def _clear_codex_alert(led, account):
     for key in (f"codex:unsupported-shape:{account}",
                 f"codex:unsupported-shape:first:{account}",
@@ -189,6 +225,16 @@ def refresh_codex(cfg, led, name, force=False):
     account = config.account_of(pc)
     alert_key = f"codex:unsupported-shape:{account}"
     env = codex_env(cfg, account)
+    own_env = (cfg.get("accounts", {}).get(account) or {}).get("env") or {}
+    if env is None and (account == config.DEFAULT_ACCOUNT or own_env.get("CODEX_HOME")):
+        home = os.path.expanduser(str(own_env.get("CODEX_HOME") or "~/.codex"))
+        note_auth(cfg, led, name, "codex", account,
+                  platforms.codex_auth_status(home) == "signed_out", _codex_fix(cfg, account))
+    elif env is not None and env.get("CODEX_HOME"):
+        signed_out = platforms.codex_auth_status(env["CODEX_HOME"]) == "signed_out"
+        note_auth(cfg, led, name, "codex", account, signed_out, _codex_fix(cfg, account))
+        if signed_out:
+            return
     if env is None:
         return
     samples = platforms.probe_codex(env=env)
@@ -421,8 +467,19 @@ def refresh_usage(ctx, projects):
         # the line" and Claude simply won't start.
         peak_active, _ = router.peak_state(cfg, led)
         source = claude_oauth_source(cfg, pconf)
+        if source:
+            auth = platforms.claude_oauth_status(**source)
+            if auth != "unavailable":
+                note_auth(cfg, led, name, "claude", account, auth == "signed_out",
+                          _claude_fix(cfg, account))
         free = platforms.oauth_usage(**source) if source else []   # zero tokens
         if free:
+            # A successful usage response proves that this login is usable even
+            # when the separate keychain read was transiently unavailable.
+            # Clear both the routing block and its notification latch so a
+            # later real sign-out can alert again.
+            note_auth(cfg, led, name, "claude", account, False,
+                      _claude_fix(cfg, account))
             record_claude_usage(ctx, free, check_human=True, platform=name)
             led.set_kv(f"probe:oauth:{name}", iso(led.now()))
             continue
@@ -553,4 +610,3 @@ def refresh_cline_holds(cfg, led, force=False):
                      else platforms.probe_cline(pconf, env=env))
         if probe is True:
             holds.clear(cfg, led, name, by="probe")
-
