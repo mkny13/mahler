@@ -2676,6 +2676,21 @@ class RunTests(unittest.TestCase):
         self.assertIn("snapshot failed, keeping worktree", "\n".join(self.ctx.lines))
         self.assertIn("Couldn't push a snapshot", self.gh.comments[-1])
 
+    def test_snapshot_timeout_keeps_worktree_without_retrying_this_tick(self):
+        with open(self.log, "w") as fh:
+            fh.write("## Manual steps for the owner\nNone\nSTATUS: DONE wired the exporter\n")
+        stalled = runner._FsTimeout("snapshot", "/wt", 180)
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                mock.patch.object(runner, "snapshot", side_effect=stalled) as snap, \
+                mock.patch.object(runner, "remove_worktree") as rm, \
+                mock.patch.object(finalize.time, "sleep") as sleep, \
+                mock.patch.object(self.ctx, "ping"):
+            finalize.finalize(self.ctx, self.run)
+        snap.assert_called_once()            # mahler#2073: no in-tick retry of a hang
+        sleep.assert_not_called()
+        rm.assert_not_called()
+        self.assertIn("snapshot failed, keeping worktree", "\n".join(self.ctx.lines))
+
     def test_handoff_comment_failure_does_not_break_finalize(self):
         with open(self.log, "w") as fh:
             fh.write("reached quota\n")
