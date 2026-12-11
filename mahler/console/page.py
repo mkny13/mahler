@@ -539,8 +539,7 @@ def _desktop_overview(s):
             else:
                 cards.append(
                     f'<div class="needs" data-need="{e(n["id"])}">'
-                    f'<div class="meta">{_a(n["url"], n["ref"])} · {e(n["meta"])}</div>'
-                    f'{_need_copy(n)}'
+                    f'{_need_copy(n)}{_need_details(n)}'
                     f'{_answer_buttons(n)}'
                     f'{_answer_input(n, phone=False)}'
                     f'</div>'
@@ -700,7 +699,7 @@ def _phone_overview(s):
                 cards.append(
                     f'<div class="needs" data-need="{e(n["id"])}">'
                     f'<div class="lbl t-bad">Needs you · 1</div>'
-                    f'{_need_copy(n)}'
+                    f'{_need_copy(n)}{_need_details(n)}'
                     f'{_answer_buttons(n)}'
                     f'{_answer_input(n, phone=True)}'
                     f'</div>'
@@ -1009,6 +1008,7 @@ def _stuck_rate(s):
     return (f'<section class="sect"><h3 class="lbl">Stuck rate · 7 days</h3><div class="rows">'
             f'<div class="row"><div class="body">{rate["stuck"]} stuck / {rate["done"]} done = '
             f'{e(pct)} (target &lt; 5%)<div class="meta">by cause: {e(causes)}</div></div></div>'
+            f'<div class="row"><div class="body">stuck and waiting on you now: {rate.get("open", 0)}</div></div>'
             f'<div class="row"><div class="body">asks for you: {rate.get("asks", 0)}'
             f'<div class="meta">recovered: {rate.get("recovered", 0)}</div></div></div>'
             '</div></section>')
@@ -1124,14 +1124,33 @@ def _p_capacity(s):
             f'{_p_browse_quota(s)}</div></section>')
 
 
+def _bottleneck_cards(s):
+    rows = s.get("bottleneck_rows") or []
+    if not rows:
+        return '<span class="empty">Nothing is slowing work down this week.</span>'
+    out = []
+    for r in rows:
+        controls = "".join(_control(a, {"project": r.get("project") or "", "number": 0,
+                                        "title": "", "kind": "bottleneck"})
+                           for a in r["actions"])
+        facts = "".join(f"<li>{e(d)}</li>" for d in r["details"])
+        out.append(
+            f'<div class="need bn" data-bottleneck="{e(r["id"])}">'
+            f'<div class="body"><div class="q">{e(r["text"])}</div>'
+            f'<details class="need-details"><summary>Details</summary>'
+            f'<div class="need-detail-content"><ul class="facts">{facts}'
+            f'<li>{e(r["family"])} · {r["affected"]} affected</li></ul></div></details></div>'
+            f'<div class="answers">{controls}</div></div>')
+    return "".join(out)
+
+
 def _d_bottlenecks(s):
-    return ('<section class="view view-bottlenecks"><p class="foot-note">'
-            'What is holding work back shows here.</p></section>')
+    return f'<section class="view view-bottlenecks">{_bottleneck_cards(s)}</section>'
 
 
 def _p_bottlenecks(s):
-    return ('<section class="tabv tabv-bottlenecks"><div class="pad"><p class="foot-note">'
-            'What is holding work back shows here.</p></div></section>')
+    return (f'<section class="tabv tabv-bottlenecks"><div class="pad">'
+            f'{_bottleneck_cards(s)}</div></section>')
 
 
 def _more_list(s, attr):
@@ -1159,25 +1178,41 @@ def _p_built(s):
 def _need_copy(n):
     what = n.get("what") or n["question"]
     why = n.get("why") or n["question"]
-    return (f'<div class="q">{e(what)}</div>'
-            + (f'<div class="meta">{e(why)}</div>' if why != what else ""))
+    return (f'<span class="tag tag-{e(n["kind"])}">{e(n["tag"])}</span>'
+            f'<div class="q">{e(what)}</div>'
+            + (f'<div class="meta why">{e(why)}</div>' if why != what else ""))
 
 
 def _need_meta(n):
-    return (f'<span class="meta">{_a(n["url"], n["ref"])} · {e(n["p"])} · '
-            f'{e(n["meta"])}</span>')
+    return ""
+
+
+def _control(a, n):
+    """One card control. Every control maps to an existing console action."""
+    label = e(a["label"])
+    if a.get("talk"):
+        context = (n["title"] + chr(10) + (n.get("body") or "")[:8000] + chr(10)
+                   + n.get("question", "") + chr(10) + n.get("last_comment", ""))
+        return (f'<button class="btn" data-discuss data-project="{e(n["project"])}" '
+                f'data-number="{n["number"]}" data-title="{e(n["title"])}" '
+                f'data-context="{e(context)}">{label}</button>')
+    if a.get("go"):
+        return f'<button class="btn" data-go="{e(a["go"])}">{label}</button>'
+    data = dict(a.get("data") or {})
+    if a["act"] in ("answer", "attention"):
+        data = {"project": n["project"], "number": n["number"], **data}
+    attrs = "".join(f' data-{e(k)}="{e(v)}"' for k, v in data.items())
+    return f'<button class="btn" data-act="{e(a["act"])}"{attrs}>{label}</button>'
 
 
 def _answer_buttons(n):
-    return '<div class="answers">' + ''.join(
-        f'<button class="btn{ " btn-pri" if i == 0 else ""}" data-act="answer" '
-        f'data-project="{e(n["project"])}" data-number="{n["number"]}" '
-        f'data-text="{e(o["text"])}">{e(o["label"])}</button>'
-        for i, o in enumerate(n["options"])) + (f'<button class="btn" data-discuss data-project="{e(n["project"])}" '
-        f'data-number="{n["number"]}" data-title="{e(n["title"])}" data-context="{e(n["title"] + chr(10) + (n.get("body") or "")[:8000] + chr(10) + n.get("question", "") + chr(10) + n.get("last_comment", ""))}">Talk it through</button></div>')
+    controls = "".join(_control(a, n) for a in n["actions"])
+    return f'<div class="answers">{controls}</div>'
 
 
 def _answer_input(n, phone=False):
+    if n.get("state") not in ("needs_you", "failed") or len(n["actions"]) >= 4:
+        return ""
     placeholder = "or say something…" if phone else "or type an answer…"
     return (f'<div class="reply"><input maxlength="4000" aria-label="Answer {e(n["ref"])}" '
             f'data-keep="need:{e(n["id"])}" placeholder="{placeholder}">'
@@ -1186,17 +1221,23 @@ def _answer_input(n, phone=False):
 
 
 def _need_details(n):
+    facts = "".join(f'<li>{e(d)}</li>' for d in n.get("details", []))
+    link = f'<li>{_a(n["url"], n["ref"])}</li>' if n.get("url") else ""
+    context = (f'<span class="need-detail-title">{e(n["title"])}</span>'
+               f'<div class="need-detail-body">{e(n["body"])}</div>'
+               f'<h4>Last relevant comment</h4><div class="need-detail-body">'
+               f'{e(n.get("last_comment", "No comment cached yet."))}</div>'
+               if n.get("body") or n["kind"] in ("question", "stuck") else "")
     return (f'<details class="need-details" data-need-details="{e(n["id"])}">'
-            f'<summary>Issue context</summary><div class="need-detail-content">'
-            f'<span class="need-detail-title">{e(n["title"])}</span>'
-            f'<div class="need-detail-body">{e(n["body"])}</div>'
-            f'<h4>Last relevant comment</h4><div class="need-detail-body">{e(n.get("last_comment", "No comment cached yet."))}</div></div></details>')
+            f'<summary>Details</summary><div class="need-detail-content">'
+            f'<ul class="facts">{facts}{link}</ul>{context}</div></details>')
 
 
 def _answered(n):
-    return (f'<div class="answered"><span>You said: {e(n["pending"]["text"])}</span>'
-            f'<button class="link" data-act="answer_undo" '
-            f'data-id="{n["pending"]["id"]}">Undo</button></div>')
+    pend = n["pending"]
+    return (f'<div class="answered"><span>You said: {e(pend["text"])}</span>'
+            f'<button class="link" data-act="{e(pend.get("undo", "answer_undo"))}" '
+            f'data-id="{pend["id"]}">Undo</button></div>')
 
 
 def _d_needs(s):
@@ -1795,9 +1836,9 @@ def _d_side(s):
         first = max(open_needs, key=lambda n: n["waited_s"])
         out.append(f'<div class="needcard{_edge(first)}"><span class="lbl">Needs you · {s["needs_count"]}</span>'
                    f'{_need_copy(first)}'
-                   f'<span class="meta">{_a(first["url"], first["ref"])} · {e(first["meta"])}</span>'
-                   f'{_answer_buttons(first)}'
-                   f'<button class="link" data-go="needs">All {s["needs_count"]} →</button></div>')
+                   f'{_need_details(first)}'
+                   f'{_answer_buttons(first)}</div>'
+                   f'<button class="link" data-go="needs">All {s["needs_count"]} →</button>')
     # Backlog and Capacity have their own views; repeating them here made
     # every page pay for them (mahler#532).
     out.append('<div class="sblock"><button class="link" data-go="history">Event stream →</button>'
@@ -1989,9 +2030,6 @@ def _project_phone_needs(s):
             out.append(f'<div class="pneed" data-need="{e(n["id"])}">{_answered(n)}</div>')
             continue
         out.append(f'<div class="pneed{" p1" if n["p1"] else ""}{_edge(n)}" data-need="{e(n["id"])}">'
-                   f'<div class="row"><span class="meta">{_a(n["url"], n["ref"])}</span>'
-                   f'<span class="pchip{" p1" if n["p1"] else ""}">{e(n["p"])}</span>'
-                   f'<span class="meta" style="font-size:10.5px">{e(n["meta"])}</span></div>'
                    f'{_need_copy(n)}{_need_details(n)}'
                    f'{_answer_buttons(n)}{_answer_input(n, phone=True)}</div>')
     if not s["needs"]:
@@ -2174,9 +2212,6 @@ def _p_needs(s):
             out.append(f'<div class="pneed" data-need="{e(n["id"])}">{_answered(n)}</div>')
             continue
         out.append(f'<div class="pneed{" p1" if n["p1"] else ""}{_edge(n)}" data-need="{e(n["id"])}">'
-                   f'<div class="row"><span class="meta">{_a(n["url"], n["ref"])}</span>'
-                   f'<span class="pchip{" p1" if n["p1"] else ""}">{e(n["p"])}</span>'
-                   f'<span class="meta" style="font-size:10.5px">{e(n["meta"])}</span></div>'
                    f'{_need_copy(n)}'
                    f'{_need_details(n)}{_answer_buttons(n)}{_answer_input(n, phone=True)}</div>')
     if not s["needs"]:
