@@ -1574,7 +1574,7 @@ def _project_overlays(s):
 
 
 def _backlog_list(s, phone):
-    queue = s.get("backlog_queue", [])
+    queue = s.get("backlog_queue") or []
     controls = []
     for option in s.get("scope_options", []):
         project = option["name"]
@@ -1605,11 +1605,13 @@ def _backlog_list(s, phone):
             ("down", "Down", index == len(lane) - 1)))
         buttons += (f'<button class="btn" data-act="attention" data-project="{e(project)}" '
                    f'data-number="{number}" data-op="park" data-expect="{e(row["state"])}">Park</button>')
+        detail = (f'<details><summary>Details</summary>{e(row["hold_details"])}</details>'
+                  if row.get("hold_details") else "")
         rows.append(f'<li class="backlog-row" data-backlog-project="{e(project)}">'
                    f'<span class="mono">{row["position"]}</span> '
                    f'{_a(row["url"], row["ref"])} '
                    f'<span>{e(row["title"] or row["ref"])}</span>'
-                   f'<span class="backlog-actions">{buttons}</span></li>')
+                   f'<span class="backlog-actions">{buttons}</span>{detail}</li>')
     queued_refs = {row["ref"] for row in queue}
     pending = {row["ref"]: row for row in s.get("backlog_pending_parks", [])}
     for group in s["backlog"]:
@@ -1626,11 +1628,12 @@ def _backlog_list(s, phone):
                          f'data-number="{row["number"]}" data-op="park" '
                          f'data-expect="{e(row["state"])}">Park</button>')
             link = _a(row["url"], ref) if ref else ""
-            detail = row.get("reason") or row["state"]
+            detail = row.get("reason") or row.get("hold_details") or row["state"]
             rows.append(f'<li class="backlog-row" data-backlog-project="{e(project)}" '
-                       f'data-backlog-held="{e(ref or "")}">{link} '
+                       f'data-backlog-held="{e(ref or "")}">'
+                       f'<div class="{"pbl" if phone else "bl"}{_edge(row)}">{link} '
                        f'<span>{e(row["title"] or ref or "")}</span>{action}'
-                       f'<details><summary>Details</summary>{e(detail)}</details></li>')
+                       f'<details><summary>Details</summary>{e(detail)}</details></div></li>')
     return (f'<div class="backlog-filters">{chips}</div>{"".join(controls)}{lane_data}'
             f'<ol class="backlog-list">{"".join(rows)}</ol>')
 

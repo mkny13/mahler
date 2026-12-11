@@ -200,12 +200,23 @@ class QueueOrderTests(unittest.TestCase):
             self.assertEqual(plan(ctx, led), ["b#2: would build on agy-claude"])
         html = page._d_backlog(snapshot)
         self.assertIn('data-backlog-held="a#1"', html)
+        self.assertIn("project paused", html)
         self.assertIn('data-act="resume_project"', html)
         actions.run(ctx.cfg, led, "resume_project", {"project": "a"})
         ctx.lines.clear()
         with mock.patch.object(platforms, "available", return_value=True):
             self.assertIn("a#1", [row["ref"] for row in
                                  state.build(ctx.cfg, led, section="backlog")["backlog_queue"]])
+
+    def test_ineligible_work_discloses_its_actual_hold(self):
+        from mahler.console import page, state
+        ctx, led = mk_ctx({"a": proj()}, total=1)
+        item(led, "a", 1)
+        led.upsert_item("a", 1, sorted_at=iso(NOW))
+        with mock.patch.object(platforms, "available", return_value=True):
+            html = page._d_backlog(state.build(ctx.cfg, led, section="backlog"))
+        self.assertIn('data-backlog-held="a#1"', html)
+        self.assertIn("settling", html)
 
     def test_mixed_projects_follow_scheduler_with_boost_pause_and_background(self):
         from mahler.console import actions, page, state

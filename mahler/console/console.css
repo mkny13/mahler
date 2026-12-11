@@ -316,6 +316,7 @@ a { color: var(--acc); text-decoration: none; }
 .backlog-list { list-style: none; padding: 0; margin: 12px 0; }
 .backlog-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 0; }
 .backlog-row > span:nth-child(3) { flex: 1 1 12em; overflow-wrap: anywhere; }
+.backlog-row > .bl, .backlog-row > .pbl { width: 100%; }
 [data-backlog-project][hidden] { display: none; }
 
 .viewtog { display: flex; gap: 4px; }

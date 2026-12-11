@@ -182,9 +182,21 @@ def _build(cfg, led, stats_range, section, project_scope, project_overlay):
                                   "ref": _ref(action["project"], action["number"])})
     from .. import work_order
     by_ref = {row["ref"]: row for group in backlog for row in group["items"] if row["ref"]}
-    backlog_queue = []
-    if section in (None, "backlog"):
-        work = work_order.snapshot(cfg, led)
+    # The all-sections API is not a backlog render and must not probe remote leases.
+    preview = section == "backlog" or (section is None and not getattr(led, "_console_read_only", False))
+    backlog_queue = [] if preview else None
+    if preview:
+        holds = []
+        work = work_order.snapshot(cfg, led, holds=holds)
+        project_holds = {"project_paused", "capacity", "slot"}
+        for group in backlog:
+            for row in group["items"]:
+                reasons = [h["kind"].replace("_", " ") for h in holds
+                           if h.get("project") == group["project"]
+                           and (h.get("number") == row["number"] and row["number"] is not None
+                                or h.get("number") is None and h["kind"] in project_holds
+                                and row["state"] in ("ready", "inbox"))]
+                row["hold_details"] = ", ".join(dict.fromkeys(reasons))
         boosted = priority_boost["project"] if priority_boost else None
         lanes = {}
         for project, _role, item in work:

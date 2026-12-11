@@ -48,7 +48,7 @@ def sequence(work):
     return result + background
 
 
-def snapshot(cfg, led):
+def snapshot(cfg, led, *, holds=None):
     """Preview scheduler attempts, followed by candidates beyond current capacity."""
     from . import scheduler, tick
     ctx = scheduler.Ctx(cfg, led, dry_run=True)
@@ -58,6 +58,8 @@ def snapshot(cfg, led):
     tick._order_candidates(ctx, work, st, projects)
     attempted = []
     tick.schedule(ctx, projects, visit=attempted.append, prepared=(st, list(work)))
+    if holds is not None:
+        holds.extend(ctx.holds)
     seen = {(p["name"], it["number"]) for p, _role, it in attempted}
     return attempted + [candidate for candidate in sequence(work)
                         if (candidate[0]["name"], candidate[2]["number"]) not in seen]

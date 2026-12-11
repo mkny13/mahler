@@ -19,6 +19,10 @@ window.fetch = async (url, options) => {
     window.requests.push({url, body});
     return {json: async () => ({ok: true, id: "attachment-" + window.requests.length, name: body.name})};
   }
+  if (String(url) === "/api/queue_move") {
+    window.movePayload = body;
+    return new Promise(() => {});
+  }
   if (String(url) === "/api/capture") window.capturePayload = body;
   return {json: async () => ({ok: true}), text: async () => ""};
 };
@@ -42,6 +46,12 @@ JOURNEY = r"""
         "project filter did not hide other project");
   filter.click();
   check(filter.getAttribute("aria-pressed") === "false", "project filter did not clear");
+  const move = document.querySelector('[data-act="queue_move"][data-direction="down"]:not([disabled])');
+  check(move, "no movable backlog item");
+  move.click();
+  check(window.movePayload && window.movePayload.direction === "down" &&
+        Array.isArray(window.movePayload.order) && window.movePayload.order.length === 2,
+        "move did not send the lane snapshot");
   const input = cap.querySelector(".attach-in"), id = cap.querySelector(".attach-id");
   const file = new File(["image"], "shot.png", {type: "image/png"});
   const transfer = () => { const data = new DataTransfer(); data.items.add(file); return data; };
