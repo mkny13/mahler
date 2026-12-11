@@ -30,6 +30,8 @@
   var THEMES = ["auto", "light", "dark"];
   var openRun = null;
   var openRevert = null;
+  var smallOpen = false;        // Built: the small code-review fixes are shown (client-only)
+  var wrongOpen = {};           // Built: refs whose Something's wrong field is open
   var openBug = null;           // the ref whose bug sheet is open (mahler#250)
   var openRelease = null;       // the project whose release preview is open (mahler#359)
   var openCapture = false;
@@ -216,7 +218,20 @@
     });
   }
 
+  function syncBuilt() {
+    var lists = app.querySelectorAll("[data-small-list]");
+    for (var a = 0; a < lists.length; a++) { lists[a].hidden = !smallOpen; }
+    var tg = app.querySelectorAll("[data-small-toggle]");
+    for (var b = 0; b < tg.length; b++) {
+      tg[b].setAttribute("aria-expanded", smallOpen ? "true" : "false");
+      tg[b].textContent = (smallOpen ? "Hide " : "Show ") + tg[b].getAttribute("data-count") +
+        " small fixes from code review";
+    }
+    var ws = app.querySelectorAll("[data-wrong-field]");
+    for (var c = 0; c < ws.length; c++) { ws[c].hidden = !wrongOpen[ws[c].getAttribute("data-wrong-field")]; }
+  }
   function apply() {
+    syncBuilt();
     applyBacklogFilter();
     var theme = root.getAttribute("data-theme") || "auto";
     var labels = app.querySelectorAll("[data-tl]");
@@ -826,8 +841,8 @@
     }
     if (act === "revert") { return { event: Number(el.getAttribute("data-event")) }; }
     if (act === "uat_fail") {
-      var bug = el.closest(".bugov");
-      var ta = bug && bug.querySelector("textarea");
+      var bug = el.closest(".bugov") || el.closest("[data-wrong-field]");
+      var ta = bug && bug.querySelector("textarea, input.wrong-in");
       var attachId = bug && bug.querySelector(".attach-id");
       return { project: el.getAttribute("data-project"),
         number: Number(el.getAttribute("data-number")),
@@ -1044,6 +1059,14 @@
       return;
     }
     if (el.hasAttribute("data-close-revert")) { openRevert = null; apply(); return; }
+    if (el.hasAttribute("data-small-toggle")) { smallOpen = !smallOpen; syncBuilt(); return; }
+    if (el.hasAttribute("data-wrong")) {
+      var wref = el.getAttribute("data-wrong");
+      wrongOpen[wref] = !wrongOpen[wref]; syncBuilt();
+      var wf = app.querySelector('[data-wrong-field="' + wref + '"] input');
+      if (wrongOpen[wref] && wf) { wf.focus(); }
+      return;
+    }
     if (el.hasAttribute("data-open-bug")) {
       openBug = el.getAttribute("data-open-bug"); refresh(true).then(function () {
       var sheet = app.querySelector('.bugov.show textarea');

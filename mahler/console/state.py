@@ -238,6 +238,7 @@ def _build(cfg, led, stats_range, section, project_scope, project_overlay):
         "needs_count": sum(n["pending"] is None for n in needs),
         "uat": uat,
         "sessions": _uat_sessions(uat),
+        "built": _built(uat),
         "backlog": backlog,
         "backlog_queue": backlog_queue,
         "backlog_pending_parks": pending_parks,
@@ -302,6 +303,7 @@ def _build(cfg, led, stats_range, section, project_scope, project_overlay):
                                 if row["project"] == project_scope]
         s["uat"] = [row for row in uat if row["project"] == project_scope]
         s["sessions"] = _uat_sessions(s["uat"])
+        s["built"] = _built(s["uat"])
         s["backlog"] = [group for group in backlog if group["project"] == project_scope]
         s["backlog_total"] = sum(len(group["items"]) for group in s["backlog"])
         s["dep_graph"] = {name: graph for name, graph in dep_graph.items()
@@ -1376,6 +1378,36 @@ def _uat(cfg, led, projects):
             "post_merge": _post_merge(cfg, led, row),
         })
     return out
+
+
+_SMALL_FIX_TITLES = (re.compile(r"Review follow-up:"),
+                     re.compile(r"Verify remaining completion criteria for #\d+$"))
+
+
+def small_fix(title):
+    """True for the recorded review-follow-up and verification-item titles."""
+    return any(p.match(title or "") for p in _SMALL_FIX_TITLES)
+
+
+def _built(uat):
+    """Built history: shipped changes newest first, grouped by local day.
+
+    Review follow-ups and verification items stay auditable but are listed
+    apart, so the default rows are the work the owner asked for."""
+    def key(u):
+        dt = parse(u["shipped_at"])
+        return dt.timestamp() if dt else 0.0
+    days, small = [], []
+    for u in sorted(uat, key=lambda u: (key(u), u["number"]), reverse=True):
+        if small_fix(u["title"]):
+            small.append(u)
+            continue
+        dt = parse(u["shipped_at"])
+        day = dt.astimezone().date().isoformat() if dt else ""
+        if not days or days[-1]["day"] != day:
+            days.append({"day": day, "rows": []})
+        days[-1]["rows"].append(u)
+    return {"days": days, "small": small, "small_count": len(small)}
 
 
 def _uat_sessions(uat):
