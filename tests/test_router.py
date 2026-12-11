@@ -8,6 +8,32 @@ from mahler import config, platforms, router
 from mahler.ledger import Ledger, iso
 
 
+class PlanCheckRouteTests(unittest.TestCase):
+    def test_plan_check_uses_own_route_default_and_is_read_only(self):
+        cfg = copy.deepcopy(config.DEFAULTS)
+        cfg['routing']['build'] = ['claude']
+        self.assertEqual(router.candidates(cfg, 'plan-check'),
+                         [n for n in cfg['routing']['plan-check']
+                          if cfg['platforms'][n]['enabled']])
+        self.assertNotIn('plan-check', router.GH_WRITE_ROLES)
+        self.assertNotEqual(router.candidates(cfg, 'plan-check'), router.candidates(cfg, 'build'))
+
+    def test_priority_project_omitting_plan_check_gets_default(self):
+        cfg = copy.deepcopy(config.DEFAULTS)
+        got = router.candidates_for_priority(cfg, 'plan-check', [config.DEFAULT_ACCOUNT],
+                                             {'build': ['claude']})
+        self.assertTrue(got)
+        self.assertEqual(got, [n for n in router.candidates(cfg, 'plan-check')])
+
+    def test_unknown_slot_in_plan_check_route_rejected(self):
+        cfg = copy.deepcopy(config.DEFAULTS)
+        cfg['accounts'] = {}
+        cfg['projects'] = {'app': {'account_mode': 'priority',
+                                   'routing': {'plan-check': ['nope']}}}
+        with self.assertRaises(ValueError):
+            config.validate_accounts(cfg)
+
+
 class ReviewTierTests(unittest.TestCase):
     def test_review_floor_default_and_explicit_pin(self):
         now = datetime(2026, 9, 12, 12, tzinfo=timezone.utc)

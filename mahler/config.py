@@ -40,7 +40,7 @@ SETTING_TIMERS = (
     "auto_lease_minutes", "interactive_lease_minutes", "hot_hold_minutes",
     "yield_grace_seconds",
 )
-SETTING_ROLES = ("sort", "plan", "build")
+SETTING_ROLES = ("sort", "plan", "build", "plan-check")
 PLATFORM_KINDS = ("agent-sdk", "agy", "claude", "cline", "codex", "copilot", "kilo", "kiro", "vibe")
 
 
@@ -120,9 +120,11 @@ DEFAULT_PRACTICES_AUDIT = {
 
 DEFAULT_MEASURE = {
     "min_attempts": 8,
-    "bars": {"build": 0.70, "fix": 0.70, "sort": 0.80, "plan": 0.75},
+    "bars": {"build": 0.70, "fix": 0.70, "sort": 0.80, "plan": 0.75,
+             "plan-check": 0.80},
     "window_days": 60,
-    "explore_share": {"build": 0.15, "fix": 0.15, "sort": 0.15, "plan": 0.05},
+    "explore_share": {"build": 0.15, "fix": 0.15, "sort": 0.15, "plan": 0.05,
+                      "plan-check": 0.10},
 }
 
 DEFAULT_POST_MERGE = {
@@ -291,6 +293,9 @@ DEFAULTS = {
         # planning is a separate route (DESIGN D21): goals, audits, and size:l
         # items are planned by Opus only; when Opus is over its line, they wait
         "plan": ["claude-opus"],
+        # plan-check is a read-only second look at a plan (no Opus, no GitHub
+        # writes), so it takes the cheap free pools first and falls back to Claude
+        "plan-check": ["agy-gemini", "cline-free", "claude"],
         # copilot-high sits right after copilot: min_size: "l" gates it to
         # size:l items only (mahler#192), so it never changes routing for
         # normal-size items.
