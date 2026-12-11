@@ -28,6 +28,37 @@ class Clock:
         self.t += timedelta(**kw)
 
 
+class QueueRankTests(unittest.TestCase):
+    def test_existing_item_migrates_with_no_rank(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "ledger.db")
+            with closing(sqlite3.connect(path)) as con:
+                con.execute("CREATE TABLE items (project TEXT NOT NULL, number INTEGER NOT NULL, "
+                            "state TEXT NOT NULL DEFAULT 'inbox', priority INTEGER NOT NULL DEFAULT 2, "
+                            "PRIMARY KEY(project, number))")
+                con.execute("INSERT INTO items (project, number) VALUES ('p', 1)")
+                con.commit()
+            with closing(Ledger(path)) as led:
+                self.assertIsNone(led.item("p", 1)["queue_rank"])
+
+    def test_moves_are_atomic_contiguous_and_reject_stale_positions(self):
+        with closing(Ledger(":memory:")) as led:
+            for number in (1, 2, 3):
+                led.upsert_item("p", number, state="ready")
+            order = [("p", 1), ("p", 2), ("p", 3)]
+            def current():
+                return [(r["project"], r["number"]) for r in led.q(
+                    "SELECT * FROM items ORDER BY queue_rank IS NULL, queue_rank, number")]
+            self.assertEqual(led.move_queue(current, order, ("p", 3), "top"),
+                             [("p", 3), ("p", 1), ("p", 2)])
+            self.assertEqual([led.item("p", n)["queue_rank"] for n in (3, 1, 2)],
+                             [0, 1, 2])
+            with self.assertRaises(ValueError):
+                led.move_queue(current, order, ("p", 3), "up")
+            self.assertEqual([led.item("p", n)["queue_rank"] for n in (3, 1, 2)],
+                             [0, 1, 2])
+
+
 class BoardEventTests(unittest.TestCase):
     def setUp(self):
         self.clock = Clock()
