@@ -37,6 +37,10 @@ routing_mode = "list"
 # Optional repository restriction (repo basename or owner/repo):
 # repositories = ["google-chat-nav", "google-workspace-connector", "sit-stand-walk"]
 
+[plan_check]
+# Check items at or above this size (s, m, or l); goal children always qualify.
+min_size = "m"
+
 [defaults]
 # Distinct green heads with usable reviews; inclusive, positive integer.
 review_green_rounds = 2

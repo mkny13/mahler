@@ -2,10 +2,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mahler import config, plan_check
+from mahler import config
 
 
 class PlanCheckTests(unittest.TestCase):
+    def setUp(self):
+        from mahler import plan_check
+        self.plan_check = plan_check
+
     def test_size_and_goal_gate(self):
         for labels, minimum, goal, expected in (
             (["size:s"], "m", False, False),
@@ -18,7 +22,7 @@ class PlanCheckTests(unittest.TestCase):
             (["other"], "m", False, False),
         ):
             with self.subTest(labels=labels, minimum=minimum, goal=goal):
-                self.assertEqual(plan_check.should_check(labels, minimum, goal), expected)
+                self.assertEqual(self.plan_check.should_check(labels, minimum, goal), expected)
 
     def test_parse_status(self):
         cases = (
@@ -28,13 +32,14 @@ class PlanCheckTests(unittest.TestCase):
             ("No status", (None, [])),
             ("STATUS: REVISE extra", (None, [])),
             ("STATUS: UNKNOWN", (None, [])),
+            ("STATUS: REVISE\nSTATUS: REVISE extra", (None, [])),
             ("1. Old finding\nSTATUS: REVISE\nSTATUS: PASS", ("PASS", [])),
             ("STATUS: PASS\n1. New finding\nSTATUS: REVISE",
              ("REVISE", ["New finding"])),
         )
         for text, expected in cases:
             with self.subTest(text=text):
-                self.assertEqual(plan_check.parse_status(text), expected)
+                self.assertEqual(self.plan_check.parse_status(text), expected)
 
     def test_one_round_limit(self):
         for rounds, status, expected in (
@@ -45,7 +50,7 @@ class PlanCheckTests(unittest.TestCase):
             (0, None, "build"),
         ):
             with self.subTest(rounds=rounds, status=status):
-                self.assertEqual(plan_check.next_action(rounds, status), expected)
+                self.assertEqual(self.plan_check.next_action(rounds, status), expected)
 
 
 class PlanCheckConfigTests(unittest.TestCase):
