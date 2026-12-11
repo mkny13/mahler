@@ -1569,9 +1569,13 @@ def _ci_rerun_spent(raw):
 
 def _ci_retry_check(e):
     """Return (prepared, None) or (None, guard) for a fix run's BLOCKED CI-RETRY."""
-    if (e.stale or e.reason or e.run["role"] != "fix" or e.verb != "BLOCKED"
+    if (e.run["role"] != "fix" or e.verb != "BLOCKED"
             or not e.rest.startswith("CI-RETRY ") or not e.rest[9:].strip()):
         return None, None
+    if e.stale:
+        return None, "stale"
+    if e.reason:
+        return None, "interrupted"
     led = e.led
     attribution = json.loads(led.get_kv(f"ci-fix:{e.run['id']}") or "{}")
     pr, sha = attribution.get("pr"), attribution.get("sha")

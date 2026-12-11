@@ -82,7 +82,7 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(invalid["landing"], self.s["landing"])
 
     def test_long_tasks_are_validated_and_recorded(self):
-        report = dict(kind="longtask", duration_ms=1200, layout="phone", view="triage",
+        report = dict(kind="longtask", duration_ms=1200, layout="phone", view="needs",
                       elements=100, fragment_bytes=12000, heap_bytes=50000,
                       minutes_since_load=45)
         actions.client_log({}, self.led, report)
@@ -124,7 +124,7 @@ class SelectionHTTPTests(_Served):
         self.assertIn('class="view view-backlog"', html)
 
     def test_long_task_uses_existing_endpoint_and_limiter(self):
-        payload = dict(kind="longtask", duration_ms=1500, layout="desktop", view="now",
+        payload = dict(kind="longtask", duration_ms=1500, layout="desktop", view="running",
                        elements=120, fragment_bytes=15000, minutes_since_load=60)
         with mock.patch("mahler.serve.CLIENT_LOG_MAX_EVENTS", 3):
             for _ in range(5):

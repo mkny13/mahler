@@ -136,11 +136,12 @@ def collect(s):
     runs = [{"ref": r.get("ref"), "role": r.get("role"), "platform": r.get("platform")}
             for r in s.get("runs") or []]
     idle = s.get("idle") or {}
-    slots.append((RUNNING_HEADLINE, {"runs": runs, "idle": idle.get("headline")},
+    slots.append((RUNNING_HEADLINE, {"runs": runs, "idle": (s.get("running_view") or {}).get("idle") or idle.get("headline")},
                   lambda t: s.__setitem__("running_headline", t)))
     quota = [{"name": q.get("name"), "available": q.get("available"), "state": q.get("state")}
              for q in s.get("quota") or []]
-    slots.append((CAPACITY_HEADLINE, {"line": s.get("capacity"), "platforms": quota},
+    slots.append((CAPACITY_HEADLINE, {"line": (s.get("capacity_view") or {}).get("line") or s.get("capacity"),
+                            "platforms": quota},
                   lambda t: s.__setitem__("capacity_headline", t)))
     for need in s.get("needs") or []:
         facts = _needs_facts(need)

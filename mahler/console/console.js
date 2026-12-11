@@ -339,8 +339,8 @@
     root.setAttribute("data-project-scope", project);
     var view = project ? "overview" : root.getAttribute("data-all-view");
     var tab = project ? "overview" : root.getAttribute("data-all-tab");
-    root.setAttribute("data-view", view || "now");
-    root.setAttribute("data-tab", tab || "now");
+    root.setAttribute("data-view", view || "running");
+    root.setAttribute("data-tab", tab || "running");
     store("session", "mahler.view", root.getAttribute("data-view"));
     store("session", "mahler.tab", root.getAttribute("data-tab"));
     openRun = openRevert = openBug = openRelease = openProject = null;
@@ -907,8 +907,8 @@
     var ref = m[1] + "#" + m[2];
     root.setAttribute("data-view", "needs");
     store("session", "mahler.view", "needs");
-    root.setAttribute("data-tab", "triage");
-    store("session", "mahler.tab", "triage");
+    root.setAttribute("data-tab", "needs");
+    store("session", "mahler.tab", "needs");
     refresh(true).then(function () {
     var el = app.querySelector('[data-need="' + ref.replace(/"/g, "") + '"]');
     if (el) { el.scrollIntoView({ behavior: "auto", block: "nearest" }); }
@@ -1271,13 +1271,21 @@
   } catch (ignore) {}
 
   // a stored view or tab this page no longer has falls back to the landing one
-  var projectScope = root.getAttribute("data-project-scope") || "";
-  var validViews = projectScope ? ["overview", "needs", "backlog", "releases", "stats", "history"] :
-    ["now", "needs", "test", "capture", "backlog", "releases", "capacity", "stats", "models", "history", "settings"];
-  var validTabs = projectScope ? ["overview", "needs", "backlog", "releases", "stats", "history"] :
-    ["now", "triage", "releases", "browse", "stats", "models", "settings"];
-  if (!validViews.includes(root.getAttribute("data-view"))) { root.setAttribute("data-view", projectScope ? "overview" : "now"); }
-  if (!validTabs.includes(root.getAttribute("data-tab"))) { root.setAttribute("data-tab", projectScope ? "overview" : "now"); }
+  // (the six jobs + More; the six More screens stay reachable) (mahler#2048)
+  var PROJECT_SECTIONS = ["overview", "needs", "backlog", "releases", "stats", "history"];
+  var ALL_VIEWS = ["running", "needs", "capacity", "bottlenecks", "backlog", "built", "more",
+    "projects", "releases", "stats", "models", "history", "settings", "capture", "test"];
+  var ALL_TABS = ["running", "needs", "capacity", "bottlenecks", "backlog", "built", "more",
+    "projects", "releases", "stats", "models", "history", "settings"];
+  function normalizeSelection() {
+    var scope = root.getAttribute("data-project-scope") || "";
+    var views = scope ? PROJECT_SECTIONS : ALL_VIEWS;
+    var tabs = scope ? PROJECT_SECTIONS : ALL_TABS;
+    var fallback = scope ? "overview" : "running";
+    if (!views.includes(root.getAttribute("data-view"))) { root.setAttribute("data-view", fallback); }
+    if (!tabs.includes(root.getAttribute("data-tab"))) { root.setAttribute("data-tab", fallback); }
+  }
+  normalizeSelection();
   if (root.getAttribute("data-view") === "history") { markSeen(); }
   apply();
   if (!applyHash()) { refresh(true); }

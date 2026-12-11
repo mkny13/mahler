@@ -6,7 +6,7 @@ import json
 import os
 from urllib.parse import quote
 
-from .state import MODELS_LABEL, STALE_NOTE, STATS_RANGES, _hhmm, _uat_sessions
+from .state import MODELS_LABEL, _clock12, STALE_NOTE, STATS_RANGES, _hhmm, _uat_sessions
 from ..ledger import parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -15,10 +15,16 @@ with open(os.path.join(HERE, "console.css"), encoding="utf-8") as _fh:
 with open(os.path.join(HERE, "console.js"), encoding="utf-8") as _fh:
     JS = _fh.read()
 
-VIEWS = (("now", "Now"), ("needs", "Needs you"), ("test", "What changed"),
-         ("capture", "Capture"), ("backlog", "Backlog"), ("projects", "Projects"), ("releases", "Releases"),
-         ("capacity", "Capacity"), ("stats", "Stats"), ("models", MODELS_LABEL), ("history", "Event stream"),
-         ("settings", "Settings"))
+# the six jobs plus More (DESIGN D27, mahler#2048); the rail and the phone bottom bar share them
+PRIMARY = (("running", "Running"), ("needs", "Needs you"), ("capacity", "Capacity"),
+           ("bottlenecks", "Bottlenecks"), ("backlog", "Backlog"), ("built", "Built"),
+           ("more", "More"))
+MORE = (("projects", "Projects"), ("releases", "Releases"), ("stats", "Stats"),
+        ("models", MODELS_LABEL), ("history", "Event stream"), ("settings", "Settings"))
+# screens reachable but not on the rail (a stored or deep-linked selection still lands)
+HIDDEN_VIEWS = (("capture", "Capture"), ("test", "What changed"))
+VIEWS = PRIMARY + MORE + HIDDEN_VIEWS
+MORE_KEYS = {k for k, _ in MORE}
 PROJECT_VIEWS = (("overview", "Overview"), ("needs", "Needs you"),
                  ("backlog", "Backlog"), ("releases", "Releases"),
                  ("stats", "Stats"), ("history", "Event stream"))
@@ -81,7 +87,7 @@ var b=sessionStorage.getItem("mahler.tab");if(b)d.setAttribute("data-tab",b);
 var r=localStorage.getItem("mahler.stats.range");if(r)d.setAttribute("data-stats-range",r);}catch(e){}})();"""
 
 
-TABS = ("now", "triage", "releases", "browse", "stats", "models", "settings")
+TABS = tuple(k for k, _ in PRIMARY + MORE)
 
 
 def selection(s, layout="desktop", view=None, tab=None):
@@ -963,22 +969,13 @@ def _project_desktop(s, view):
 
 def _desktop(s, view):
     rail_counts = {
-        "now": (str(len(s["runs"])) if s["runs"] else "", "acc"),
+        "running": (str(len(s["runs"])) if s["runs"] else "", "acc"),
         "needs": (str(s["needs_count"]) if s["needs"] else "", "bad"),
-        "test": ("", "mut"),
-        "capture": ("", "mut"),
         "backlog": (str(s["backlog_total"]), "mut"),
-        "projects": (str(s["projects_atlas"]["early"]) if s["projects_atlas"]["early"] else "", "mut"),
-        "releases": (str(s["releases_suggested"]) if s.get("releases_suggested") else "", "acc"),
-        "capacity": ("", "mut"),
-        "stats": ("", "mut"),
-        "models": ("", "mut"),
-        "history": (f'{s["digest"]["count"]} new' if s["digest"]["count"] else "", "acc"),
-        "settings": ("", "mut"),
     }
     rail = [f'<nav class="rail"><div class="scope-brand">{_scope_switcher(s, "scope-switcher")}</div>']
-    for key, label in VIEWS:
-        count, tone = rail_counts[key]
+    for key, label in PRIMARY:
+        count, tone = rail_counts.get(key, ("", "mut"))
         rail.append(f'<button class="rail-i" data-go="{key}"><span>{e(label)}</span>'
                     f'<span class="mono t-{tone}">{e(count)}</span></button>')
     rail.append(f'<div class="rail-foot"><button class="btn" data-theme-cycle>Theme · '
@@ -994,7 +991,6 @@ def _desktop(s, view):
                     f'<span class="mono t-{tone}">{e(peak["action"])}</span></button>')
     head = (f'<div class="dhead"><span class="dtitle">{titles}</span>'
             f'{_stale_note()}'
-            f'<button class="btn settings-head-link" data-go="settings">Settings</button>'
             f'{peak_btn}</div>')
 
     views = (_settings_form(s["settings"], "desktop") if view == "settings"
@@ -1036,37 +1032,128 @@ def _conductor_waits(s):
     return "".join(out) + '</div></section>'
 
 
-def _d_now(s):
-    out = ['<section class="view view-now">', _conductor_waits(s)]
+def _running_body(s, phone):
+    """Running: who is doing what, against the estimate; idle in one sentence."""
+    rv = s["running_view"]
+    out = [_conductor_waits(s)]
     peak = s["peak"]
-    if peak and peak["header"]:
+    if peak and peak["header"] and phone:
+        tone = "acc" if peak["overridden"] else "warn"
+        out.append(f'<button class="peakrow" data-act="{_peak_act(peak)}">'
+                   f'<span class="txt">{e(peak["line"])}</span>'
+                   f'<span class="mono t-{tone}">{e(peak["action"])}</span></button>')
+    elif peak and peak["header"]:
         out.append(f'<div class="peakline">{e(peak["line"])}</div>')
-    out.append(f'<div class="sect"><span class="lbl">Active runs · {len(s["runs"])}</span>')
-    if not s["idle"] and s.get("running_headline"):
-        out.append(f'<p class="foot-note">{e(s["running_headline"])}</p>')
-    for r in s["runs"]:
-        out.append(f'<button class="drun" data-open-run="{r["id"]}">'
-                   f'<span class="ref mono">{e(r["ref"])}</span>'
+    out.append('<div class="sect running-rows">')
+    for r in rv["rows"]:
+        out.append(f'<div class="rrow{" over" if r["over"] else ""}" data-run-row="{r["id"]}">'
                    f'<span class="title">{e(r["title"])}</span>'
-                   f'<span class="plat mono t-mut">{e(r["platform"])} · {e(r["role_label"])}</span>'
-                   f'<span class="mono t-{r["status_tone"]}" style="margin-right:auto">{e(r["status"])}</span>'
-                   f'<span class="timing mono t-{r["tone"]}">{e(r["timing"])}</span>'
+                   f'<span class="ref mono t-mut">{e(r["ref"])}</span>'
+                   f'<span class="who">{e(r["who"])} · {e(r["doing"])}</span>'
                    f'<span class="bar"><span class="f-{r["tone"]}" style="width:{r["progress"]}%">'
-                   f'</span></span></button>')
-    if s["idle"]:
-        out.append(_idle(s, phone=False))
+                   f'</span></span>'
+                   f'<span class="timing mono t-{r["tone"]}">{e(r["timing"])}</span>'
+                   f'<details class="need-details" data-need-details="run-{r["id"]}"><summary>Details</summary>'
+                   + "".join(f'<p class="foot-note">{e(d)}</p>' for d in r["details"] if d)
+                   + f'<button class="link" data-open-run="{r["id"]}">Open run</button></details></div>')
+    if rv["idle"]:
+        out.append(f'<p class="idle-sentence">{e(rv["headline"])}</p>')
+        if s["idle"] and s["idle"]["reasons"]:
+            out.append('<details class="need-details" data-need-details="running-idle">'
+                       f'<summary>Details</summary>{_idle(s, phone=phone)}</details>')
+    elif rv["headline"]:
+        out.append(f'<p class="foot-note">{e(rv["headline"])}</p>')
     out.append("</div>")
-    out.append('<div class="sect rule recent-problems"><span class="lbl">Recent problems · 24 hours</span>')
-    for ev in s.get("recent_problems", []):
-        tone, text = _event_text(ev)
-        out.append(f'<div class="ev edge-bad"><span class="when mono">{e(ev["when"])}</span>'
-                   f'<span class="kind mono">{e(ev["kind"])}</span>'
-                   f'<span class="txt t-{tone}" style="overflow-wrap:anywhere">{text}</span></div>')
-    if not s.get("recent_problems"):
-        out.append('<span class="t-mut">No recent problems.</span>')
-    out.append('<button class="link" data-go="history">History →</button></div>')
-    out.append("</section>")
+    if not phone:
+        out.append('<div class="sect rule recent-problems"><span class="lbl">Recent problems · 24 hours</span>')
+        for ev in s.get("recent_problems", []):
+            tone, text = _event_text(ev)
+            out.append(f'<div class="ev edge-bad"><span class="when mono">{e(ev["when"])}</span>'
+                       f'<span class="kind mono">{e(ev["kind"])}</span>'
+                       f'<span class="txt t-{tone}" style="overflow-wrap:anywhere">{text}</span></div>')
+        if not s.get("recent_problems"):
+            out.append('<span class="t-mut">No recent problems.</span>')
+        out.append('<button class="link" data-go="history">History →</button></div>')
     return "".join(out)
+
+
+def _d_running(s):
+    return f'<section class="view view-running">{_running_body(s, False)}</section>'
+
+
+def _p_running(s):
+    return f'<section class="tabv tabv-running"><div class="pad">{_running_body(s, True)}</div></section>'
+
+
+def _capacity_body(s):
+    cv = s["capacity_view"]
+    out = [f'<p class="cap-headline">{e(cv["headline"])}</p><div class="cap-accounts">']
+
+    def row(r):
+        until = f' <span class="mono t-mut">until {e(_clock12(r["until"]))}</span>' if r["until"] else ""
+        return (f'<div class="cap-row" data-account-state="{e(r["pill"])}">'
+                f'<span class="cap-name">{e(r["name"])}</span>'
+                f'<span class="pill t-{r["tone"]}">{e(r["pill"])}</span>'
+                f'<span class="cap-line">{e(r["line"])}</span>'
+                f'<details class="need-details" data-need-details="cap-{e(r["name"])}">'
+                f'<summary>Details</summary>'
+                + "".join(f'<p class="foot-note">{e(d)}</p>' for d in r["details"] if d)
+                + '</details></div>')
+    quiet = [r for r in cv["rows"] if r["pill"] == "no reading"]
+    out.extend(row(r) for r in cv["rows"] if r["pill"] != "no reading")
+    out.append("</div>")
+    if quiet:
+        n = len(quiet)
+        out.append('<details class="need-details cap-noreading" data-need-details="cap-noreading">'
+                   f'<summary>{n} account{"s" if n != 1 else ""} with no recent reading</summary>'
+                   + "".join(row(r) for r in quiet) + '</details>')
+    return "".join(out)
+
+
+def _d_capacity(s):
+    return f'<section class="view view-capacity">{_capacity_body(s)}{_capacity_more_details(s)}</section>'
+
+
+def _capacity_more_details(s):
+    return ('<details class="need-details" data-need-details="cap-all">'
+            f'<summary>Details</summary>{_capacity_technical(s)}</details>')
+
+
+def _p_capacity(s):
+    return (f'<section class="tabv tabv-capacity"><div class="pad">{_capacity_body(s)}'
+            f'{_p_browse_quota(s)}</div></section>')
+
+
+def _d_bottlenecks(s):
+    return ('<section class="view view-bottlenecks"><p class="foot-note">'
+            'What is holding work back shows here.</p></section>')
+
+
+def _p_bottlenecks(s):
+    return ('<section class="tabv tabv-bottlenecks"><div class="pad"><p class="foot-note">'
+            'What is holding work back shows here.</p></div></section>')
+
+
+def _more_list(s, attr):
+    return "".join(f'<button class="more-i" {attr}="{k}">{e(v)}</button>' for k, v in MORE)
+
+
+def _d_more(s):
+    return f'<section class="view view-more"><div class="more-list">{_more_list(s, "data-go")}</div></section>'
+
+
+def _p_more(s):
+    return (f'<section class="tabv tabv-more"><div class="pad more-list">'
+            f'{_more_list(s, "data-tab-go")}</div></section>')
+
+
+def _d_built(s):
+    return _d_test(s).replace("view-test", "view-built")
+
+
+def _p_built(s):
+    return (f'<section class="tabv tabv-built"><div class="pad"><div class="psect">'
+            f'<span class="lbl">What changed</span>{_uat_cards(s, phone=True)}</div></div></section>')
 
 
 def _need_copy(n):
@@ -1791,9 +1878,9 @@ def _weekly_quota(s):
     return "".join(out) + '</div>'
 
 
-def _d_capacity(s):
+def _capacity_technical(s):
     """Capacity can show account quota pools or individual routing slots."""
-    out = ['<section class="view view-capacity">',
+    out = ['<section class="cap-technical">',
            f'<p class="foot-note">{e(s.get("capacity_headline") or s["capacity"])}</p>',
            '<div class="cap-toggle" role="group" aria-label="Capacity view">'
            '<button class="seg" data-capacity-mode="quota">By quota</button>'
@@ -1951,26 +2038,22 @@ def _project_phone(s, tab):
 
 
 def _phone(s, tab):
-    runs, needs = len(s["runs"]), s["needs_count"]
-    sugg = s.get("releases_suggested")
+    counts = {"running": (str(len(s["runs"])) if s["runs"] else "", "acc"),
+              "needs": (str(s["needs_count"]) if s["needs"] else "", "bad")}
     head = (f'<header class="phead"><div class="phead-row">'
             f'{_scope_switcher(s, "scope-switcher")}<div class="phead-btns">'
             f'<button class="btn theme" data-theme-cycle>{_theme_labels()}</button>'
             f'<button class="btn" style="font-weight:bold" data-open-capture>+</button>'
-            f'{_pause_button(s)}<button class="btn settings-link" data-tab-go="settings">Settings</button>'
-            f'</div></div>{_stale_note()}<div class="tabs">'
-            f'<button class="tab" data-tab-go="now"><span>Now</span>'
-            f'<span class="mono t-acc">{runs or ""}</span></button>'
-            f'<button class="tab" data-tab-go="triage"><span>Triage</span>'
-            f'<span class="mono t-bad">{needs or ""}</span></button>'
-            f'<button class="tab" data-tab-go="releases"><span>Releases</span>'
-            f'<span class="mono t-acc">{sugg or ""}</span></button>'
-            f'<button class="tab" data-tab-go="browse"><span>Browse</span></button>'
-            f'<button class="tab" data-tab-go="stats"><span>Stats</span></button>'
-            f'<button class="tab" data-tab-go="models"><span>{e(MODELS_LABEL)}</span></button></div></header>')
+            f'{_pause_button(s)}</div></div>{_stale_note()}</header>')
+    bar = ('<nav class="tabs tabbar" aria-label="Main">' + "".join(
+        f'<button class="tab" data-tab-go="{key}"><span>{e(label)}</span>'
+        f'<span class="mono t-{counts.get(key, ("", "mut"))[1]}">{e(counts.get(key, ("", ""))[0])}</span>'
+        f'</button>' for key, label in PRIMARY) + '</nav>')
     content = (_settings_form(s["settings"], "phone") if tab == "settings"
-               else globals()["_p_" + tab](s))
-    return f'<div class="ph">{head}<div class="pbody">{content}</div></div>'
+               else {"projects": _p_projects_tab}.get(tab) or globals()["_p_" + tab])
+    if callable(content):
+        content = content(s)
+    return f'<div class="ph">{head}<div class="pbody">{content}</div>{bar}</div>'
 
 
 
@@ -2082,48 +2165,8 @@ def _p_stats(s):
             f'{_net_backlog(s)}</div></section>')
 
 
-def _p_now(s):
-    out = ['<section class="tabv tabv-now"><div class="pad">', _conductor_waits(s)]
-    peak = s["peak"]
-    if peak and peak["header"]:
-        tone = "acc" if peak["overridden"] else "warn"
-        out.append(f'<button class="peakrow" data-act="{_peak_act(peak)}">'
-                   f'<span class="txt">{e(peak["line"])}</span>'
-                   f'<span class="mono t-{tone}">{e(peak["action"])}</span></button>')
-    chip = ""
-    d = s["digest"]
-    if d["count"]:
-        chip = (f'<button class="chip" data-toggle="digest"><span class="dot"></span>'
-                f'<span class="mono"><span class="c">{d["count"]} new</span>'
-                f'<span class="o">new · hide</span></span></button>')
-    out.append(f'<div class="psect"><div class="runhead"><span style="display:flex;align-items:center;'
-               f'gap:9px"><span class="lbl">Active runs · {len(s["runs"])}</span>{chip}</span></div>')
-    if not s["idle"] and s.get("running_headline"):
-        out.append(f'<p class="foot-note">{e(s["running_headline"])}</p>')
-    if d["count"]:
-        rows = "".join(f'<div class="dg"><span class="when mono">{e(r["when"])}</span>'
-                       f'<span class="txt t-{"ink" if r["attention"] else "mut"}">'
-                       f'{e(r["kind"])} — {e(r["text"])}</span></div>' for r in d["rows"])
-        out.append(f'<div class="digest">{rows}<button class="link" data-act="digest_seen" '
-                   f'data-upto="{d["upto"]}">Mark all seen</button></div>')
-    for r in s["runs"]:
-        out.append(f'<button class="prun" data-open-run="{r["id"]}">'
-                   f'<span class="row"><span class="ref mono">{e(r["ref"])}</span>'
-                   f'<span class="plat mono">{e(r["platform"])}</span></span>'
-                   f'<span class="title">{e(r["title"])}</span>'
-                   f'<span class="bar" style="width:100%"><span class="f-{r["tone"]}" '
-                   f'style="width:{r["progress"]}%"></span></span>'
-                   f'<span class="row"><span class="mono t-{r["tone"]}">{e(r["timing"])}</span>'
-                   f'<span class="mono t-{r["status_tone"]}">{e(r["status"])}</span></span></button>')
-    if s["idle"]:
-        out.append(_idle(s, phone=True))
-    out.append('</div>')
-    out.append("</div></section>")
-    return "".join(out)
-
-
-def _p_triage(s):
-    out = ['<section class="tabv tabv-triage">', _banners(s), '<div class="pad">']
+def _p_needs(s):
+    out = ['<section class="tabv tabv-needs">', _banners(s), '<div class="pad">']
     out.append(f'<div class="psect" style="gap:12px"><span class="lbl t-bad">Needs you · '
                f'{s["needs_count"]}</span>')
     for n in s["needs"]:
@@ -2148,9 +2191,8 @@ def _p_triage(s):
     return "".join(out)
 
 
-def _p_browse(s):
-    out = ['<section class="tabv tabv-browse"><div class="pad">', _p_projects(s),
-           '<div class="psect"><span class="lbl">Quota · worst window</span>',
+def _p_quota(s):
+    out = ['<div class="psect"><span class="lbl">Quota · worst window</span>',
            f'<p class="foot-note">{e(s.get("capacity_headline") or s["capacity"])}</p>']
     styles = []
     for q in s["quota"]:
@@ -2204,19 +2246,32 @@ def _p_browse(s):
     out.append('<div class="foot-note">Tick marks the soft line — Mahler stops starting runs there. '
                'Hard line yields work in flight.</div></div>')
     out.append(_weekly_quota(s))
-    out.append(f'<div class="psect" style="gap:10px"><span class="lbl">Backlog</span>'
-               f'{_backlog_groups(s, phone=True)}</div>')
-    out.append(f'<div class="psect" style="gap:10px"><span class="lbl">Releases</span>'
-               f'<button class="link" data-tab-go="releases">Releases timeline →</button></div>')
+    return "".join(out)
+
+
+def _p_browse_quota(s):
+    return ('<details class="need-details" data-need-details="cap-all"><summary>Details</summary>'
+            + _p_quota(s) + '</details>')
+
+
+def _p_projects_tab(s):
+    return f'<section class="tabv tabv-projects"><div class="pad">{_p_projects(s)}</div></section>'
+
+
+def _p_backlog(s):
+    return (f'<section class="tabv tabv-backlog"><div class="pad"><div class="psect" style="gap:10px">'
+            f'<span class="lbl">Backlog</span>{_backlog_groups(s, phone=True)}</div></div></section>')
+
+
+def _p_history(s):
     rows = []
     for ev in s["events"]:
         tone, text = _event_text(ev)
         rows.append(f'<div class="pev"><span class="when mono">{e(ev["when"])}</span>'
                     f'<span class="txt t-{tone}"><span class="kind mono t-ink">{e(ev["kind"])}</span> '
                     f'{text}</span>{_undo(ev)}</div>')
-    out.append(f'<div class="psect" style="gap:10px"><span class="lbl">History</span>{"".join(rows)}</div>')
-    out.append("</div></section>")
-    return "".join(out)
+    return (f'<section class="tabv tabv-history"><div class="pad"><div class="psect" style="gap:10px">'
+            f'<span class="lbl">Event stream</span>{"".join(rows)}</div></div></section>')
 
 
 # ---------- overlays ----------
@@ -2225,7 +2280,7 @@ def _run_overlays(s):
     out = []
     for r in s["runs"]:
         out.append(f'<div class="ov runov" data-run-detail="{r["id"]}"><div class="box">'
-                   f'<div class="top"><button class="back" data-close-run>← Now</button>'
+                   f'<div class="top"><button class="back" data-close-run>← Running</button>'
                    f'<span class="ref mono">{_a(r["url"], r["ref"])}</span></div>'
                    f'<div class="inner"><div style="display:flex;flex-direction:column;gap:7px">'
                    f'<h2>{e(r["title"])}</h2><span class="meta">{e(r["meta"])}</span></div>'

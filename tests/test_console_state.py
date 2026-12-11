@@ -359,7 +359,7 @@ class WeeklyQuotaTests(unittest.TestCase):
         snapshot = state.build(make_cfg(), self.led)
         snapshot['weekly_quota'] = self.view()
         desktop = page.app(snapshot, view='capacity')
-        phone = page.app(snapshot, layout='phone', tab='browse')
+        phone = page.app(snapshot, layout='phone', tab='capacity')
         rendered = page._weekly_quota(snapshot)
         self.assertIn('data-capacity-mode="weekly"', desktop)
         for html in (desktop, phone):
@@ -371,7 +371,7 @@ class WeeklyQuotaTests(unittest.TestCase):
             for removed in ('weekly-cell', 'weekly-hour', 'weekly-now', 'weekly-grid',
                             'weekly-bar', 'weekly-legend', 'Freshest:', 'Leanest:'):
                 self.assertNotIn(removed, html)
-        self.assertNotIn('Weekly resets', page.app(snapshot, view='now'))
+        self.assertNotIn('Weekly resets', page.app(snapshot, view='running'))
         from unittest.mock import patch
         with patch.object(state, 'week_calendar', side_effect=AssertionError('inactive')):
             self.assertIsNone(state.build(make_cfg(), self.led, section='now')['weekly_quota'])
@@ -658,7 +658,7 @@ class ProjectScopeStateTests(unittest.TestCase):
         selected = state.build(self.cfg, self.led, project_scope="disabled")
         self.assertIsNone(selected["project_scope"])
         self.assertEqual(set(selected["stats"]), {"mahler", "groundwork"})
-        self.assertEqual(selected["landing"], {"view": "needs", "tab": "triage"})
+        self.assertEqual(selected["landing"], {"view": "needs", "tab": "needs"})
 
     def test_project_event_limits_apply_after_filtering(self):
         for number in range(60):
@@ -1108,7 +1108,7 @@ class WaitingStateTests(unittest.TestCase):
         self.assertEqual(rate["causes"], {"ci_failed": 1})
         scoped = state.build(make_cfg(), led, project_scope="mahler")["stuck_rate"]
         self.assertEqual(scoped["done"], 1)
-        for layout, sel in (("desktop", {"view": "now"}), ("phone", {"tab": "now"})):
+        for layout, sel in (("desktop", {"view": "running"}), ("phone", {"tab": "running"})):
             html = page.app(snap, layout, **sel)
             self.assertIn("1 stuck / 2 done = 50%", html)
             self.assertIn("target &lt; 5%", html)

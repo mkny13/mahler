@@ -219,10 +219,15 @@ def _build(cfg, led, stats_range, section, project_scope, project_overlay):
         "settings": config.settings(cfg),
     }
     s["idle"] = None if runs else _idle(cfg, led, s, hot, now)
+    ready = (0 if runs else sum(len(v) for v in _pending(
+        cfg, led, list(config.enabled_projects(cfg))).values()))
+    s["running_view"] = _running_view(s, ready)
+    s["capacity_view"] = _capacity_view(s, now)
     live_text.apply(s, led)     # cache reads and templates only (mahler#2047)
+    _settle_headlines(s)
     all_projects_landing = {
-        "tab": "triage" if needs else "now",
-        "view": "needs" if needs else "now",
+        "tab": "needs" if needs else "running",
+        "view": "needs" if needs else "running",
     }
     s["landing"] = dict(all_projects_landing)
     s["all_projects_landing"] = dict(all_projects_landing)
@@ -879,6 +884,9 @@ def _runs(cfg, led, now):
             "progress": min(100, round(mins / est * 100)),
             "tone": "warn" if over else "acc",
             "timing": f"{mins}m · {mins - est}m past estimate" if over else f"{mins}m of ~{est}m",
+            "who": _platform_label(cfg, r["platform"]).split(" · ")[0].capitalize(),
+            "doing": f"{role_label} {'this item' if not item else 'this change'}".replace(
+                "building this change", "building a change"),
             "status": status, "status_tone": status_tone, "meta": " · ".join(meta),
             "cost_usd": row_get(r, "cost_usd"), "cost": _run_cost_text(row_get(r, "cost_usd")),
         })
@@ -2431,6 +2439,124 @@ def _idle(cfg, led, s, hot, now):
         reasons.append({"text": f"{n_pending} item(s) queued, but no platform has "
                                 f"headroom for them right now."})
     return {"headline": _idle_headline(reasons), "reasons": reasons}
+
+
+# ---------- the six-job shell: Running and Capacity (mahler#2048) ----------
+
+def _clock12(dt):
+    """A time of day as the owner says it: 5:00 am."""
+    local = dt.astimezone()
+    return f"{local.hour % 12 or 12}:{local:%M} {'am' if local.hour < 12 else 'pm'}"
+
+
+def _lower_first(text):
+    return text[:1].lower() + text[1:] if text and not text[:2].isupper() else text
+
+
+def _running_view(s, ready):
+    """Owner-facing Running rows and the idle sentence. Technical identifiers
+    (run id, platform, epoch, lease) stay in each row's `details`."""
+    rows = []
+    for r in s["runs"]:
+        rows.append({
+            "id": r["id"], "title": r["title"], "ref": r["ref"], "who": r["who"],
+            "doing": r["doing"], "progress": r["progress"], "over": r["tone"] == "warn",
+            "tone": r["tone"],
+            "timing": (f"{r['mins'] - r['est']} min past the estimate" if r["tone"] == "warn"
+                       else f"{r['mins']} of about {r['est']} min"),
+            "details": [r["meta"], f"{r['platform']} · {r['role_label']}", r["status"], r["timing"]],
+        })
+    idle = s.get("idle")
+    sentence = None
+    if idle:
+        n = ready
+        ready_txt = (f"{n} item{'s are' if n != 1 else ' is'} ready." if n
+                 else "Nothing is ready.")
+        reasons = _binding_reasons(idle["reasons"])
+        if reasons and n:
+            why = _lower_first(reasons[0]["text"].rstrip("."))
+            sentence = f"Nothing is running: {why}. {ready_txt}"
+        else:
+            sentence = f"Nothing is running. {ready_txt}"
+    return {"rows": rows, "idle": sentence, "ready": ready,
+            "details": [r["text"] for r in (idle or {}).get("reasons", [])]}
+
+
+ACCOUNT_STATES = ("working", "ready", "resting", "no reading")
+
+
+def _account_row(q, peak, now):
+    """One Capacity row: state pill, one plain line, technical facts in details."""
+    until = q.get("until")
+    if until is None and q["state"] not in ("ok", "stale"):
+        until = max((w["resets"] for w in q.get("windows") or [] if w["resets"]
+                     and w["resets"] > now), default=None)
+    if until and until <= now:
+        until = None
+    if q.get("in_use"):
+        pill = "working"
+        n = q["active_count"]
+        line = f"Busy with {n} job{'s' if n != 1 else ''} right now."
+    elif q["state"] == "stale":
+        pill, until = "no reading", None
+        line = "No recent usage reading, so it isn't counted."
+    elif q["available"]:
+        pill, until = "ready", None
+        line = "Free now, with room for more work."
+    else:
+        pill = "resting"
+        at = f" until {_clock12(until)}" if until else ""
+        if q["peak_held"] and q["state"] == "ok":
+            until = parse(peak["until_iso"]) if peak and peak.get("until_iso") else until
+            line = ("Held back during your peak hours"
+                    + (f" until {_clock12(until)}" if until else "") + ".")
+        elif q["state"] == "no_credit":
+            line = f"Out of credits{at}."
+        elif q["state"] == "backoff":
+            line = f"Hit its limit; trying again{at.replace(' until', ' at')}."
+        elif q["state"] == "hold":
+            line = f"Paused after a run never started{at}."
+        elif q["label"] == "model config":
+            line = "Waiting on a settings fix."
+        else:
+            line = f"Close to its usage limit, so no new work{at}."
+    tone = {"working": "acc", "ready": "good", "resting": "warn", "no reading": "mut"}[pill]
+    return {"name": q["name"], "pill": pill, "tone": tone, "line": line, "until": until,
+            "details": [f"{q['name']} · {', '.join(q['members'])} · {q['state']}", q["detail"]]
+                       + ([f"in use: {', '.join(q['active_refs'])}"] if q.get("in_use") else []),
+            "windows": q.get("windows") or []}
+
+
+def _capacity_view(s, now):
+    rows = [_account_row(q, s["peak"], now) for q in s["quota"]]
+    free = [r for r in rows if r["pill"] == "ready"]
+    working = [r for r in rows if r["pill"] == "working"]
+    back = min((r for r in rows if r["pill"] == "resting" and r["until"]),
+               key=lambda r: r["until"], default=None)
+    n = len(free)
+    line = f"{n} account{' is' if n == 1 else 's are'} free now"
+    if working:
+        line += f", {len(working)} working"
+    if back:
+        line += f". {back['name']}'s next window opens at {_clock12(back['until'])}"
+    line += "." if rows else "No accounts are set up yet."[:0]
+    if not rows:
+        line = "No accounts are set up yet."
+    return {"line": line, "rows": rows,
+            "hidden": sum(r["pill"] == "no reading" for r in rows)}
+
+
+def _settle_headlines(s):
+    """The idle sentence must keep its exact ready count even when cached
+    model text is shown for the headline slot."""
+    rv = s["running_view"]
+    if rv["idle"]:
+        head = s.get("running_headline")
+        ok = head and str(rv["ready"]) in head if rv["ready"] else bool(head)
+        rv["headline"] = head if ok else rv["idle"]
+    else:
+        rv["headline"] = s.get("running_headline") or ""
+    s["capacity_view"]["headline"] = s.get("capacity_headline") or s["capacity_view"]["line"]
 
 
 MODELS_LABEL = "Models"
