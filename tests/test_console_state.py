@@ -1380,6 +1380,35 @@ class BottleneckTests(unittest.TestCase):
         from mahler.console import state
         return state.build(self.cfg, self.led)["bottleneck_rows"]
 
+    def test_scheduler_holds_have_plain_causes_without_duplicate_idle_rows(self):
+        fixtures = [
+            ({"kind": "area", "area": "console"}, "same area"),
+            ({"kind": "files", "files": ["console.py"]}, "same files"),
+            ({"kind": "deps", "on": [2]}, "other issues"),
+            ({"kind": "no_platform", "role": "build", "size": "m", "blockers": {}},
+             "platform"),
+            ({"kind": "settling", "until": iso(self.now + timedelta(minutes=5))},
+             "just sorted"),
+            ({"kind": "project_paused"}, "paused"),
+        ]
+        self.led.upsert_item("mahler", 1, title="Waiting change", state="ready")
+        for hold, phrase in fixtures:
+            with self.subTest(kind=hold["kind"]):
+                self.led.set_kv("schedule_holds", json.dumps({"at": iso(self.now), "holds": [
+                    dict(hold, project="mahler", number=1)]}))
+                s = state.build(self.cfg, self.led)
+                rows = s["bottleneck_all"]
+                held = [r for r in rows if r["family"] == "hold"]
+                self.assertEqual(len(held), 1)
+                self.assertIn(phrase, held[0]["text"])
+                duplicates = state._hold_reasons(
+                    self.cfg, [dict(hold, project="mahler", number=1)],
+                    {"mahler": self.led.items("mahler")}, [], self.now, led=self.led)
+                self.assertFalse(any(r["family"] == "idle" and r["text"] == d["text"]
+                                     for r in rows for d in duplicates))
+                # Unrelated idle evidence must survive deduplication.
+                self.assertTrue(any(r["family"] == "idle" for r in rows))
+
     def test_bounded_deterministic_and_valid_actions(self):
         self.seed()
         rows = self.rows()

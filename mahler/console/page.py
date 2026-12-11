@@ -539,8 +539,7 @@ def _desktop_overview(s):
             else:
                 cards.append(
                     f'<div class="needs" data-need="{e(n["id"])}">'
-                    f'<div class="meta">{_a(n["url"], n["ref"])} · {e(n["meta"])}</div>'
-                    f'{_need_copy(n)}'
+                    f'{_need_copy(n)}{_need_details(n)}'
                     f'{_answer_buttons(n)}'
                     f'{_answer_input(n, phone=False)}'
                     f'</div>'
@@ -700,7 +699,7 @@ def _phone_overview(s):
                 cards.append(
                     f'<div class="needs" data-need="{e(n["id"])}">'
                     f'<div class="lbl t-bad">Needs you · 1</div>'
-                    f'{_need_copy(n)}'
+                    f'{_need_copy(n)}{_need_details(n)}'
                     f'{_answer_buttons(n)}'
                     f'{_answer_input(n, phone=True)}'
                     f'</div>'
@@ -1212,7 +1211,7 @@ def _answer_buttons(n):
 
 
 def _answer_input(n, phone=False):
-    if n.get("state") not in ("needs_you", "failed"):
+    if n.get("state") not in ("needs_you", "failed") or len(n["actions"]) >= 4:
         return ""
     placeholder = "or say something…" if phone else "or type an answer…"
     return (f'<div class="reply"><input maxlength="4000" aria-label="Answer {e(n["ref"])}" '
@@ -1837,9 +1836,9 @@ def _d_side(s):
         first = max(open_needs, key=lambda n: n["waited_s"])
         out.append(f'<div class="needcard{_edge(first)}"><span class="lbl">Needs you · {s["needs_count"]}</span>'
                    f'{_need_copy(first)}'
-                   f'<span class="meta">{_a(first["url"], first["ref"])} · {e(first["meta"])}</span>'
-                   f'{_answer_buttons(first)}'
-                   f'<button class="link" data-go="needs">All {s["needs_count"]} →</button></div>')
+                   f'{_need_details(first)}'
+                   f'{_answer_buttons(first)}</div>'
+                   f'<button class="link" data-go="needs">All {s["needs_count"]} →</button>')
     # Backlog and Capacity have their own views; repeating them here made
     # every page pay for them (mahler#532).
     out.append('<div class="sblock"><button class="link" data-go="history">Event stream →</button>'
@@ -2031,9 +2030,6 @@ def _project_phone_needs(s):
             out.append(f'<div class="pneed" data-need="{e(n["id"])}">{_answered(n)}</div>')
             continue
         out.append(f'<div class="pneed{" p1" if n["p1"] else ""}{_edge(n)}" data-need="{e(n["id"])}">'
-                   f'<div class="row"><span class="meta">{_a(n["url"], n["ref"])}</span>'
-                   f'<span class="pchip{" p1" if n["p1"] else ""}">{e(n["p"])}</span>'
-                   f'<span class="meta" style="font-size:10.5px">{e(n["meta"])}</span></div>'
                    f'{_need_copy(n)}{_need_details(n)}'
                    f'{_answer_buttons(n)}{_answer_input(n, phone=True)}</div>')
     if not s["needs"]:
@@ -2216,9 +2212,6 @@ def _p_needs(s):
             out.append(f'<div class="pneed" data-need="{e(n["id"])}">{_answered(n)}</div>')
             continue
         out.append(f'<div class="pneed{" p1" if n["p1"] else ""}{_edge(n)}" data-need="{e(n["id"])}">'
-                   f'<div class="row"><span class="meta">{_a(n["url"], n["ref"])}</span>'
-                   f'<span class="pchip{" p1" if n["p1"] else ""}">{e(n["p"])}</span>'
-                   f'<span class="meta" style="font-size:10.5px">{e(n["meta"])}</span></div>'
                    f'{_need_copy(n)}'
                    f'{_need_details(n)}{_answer_buttons(n)}{_answer_input(n, phone=True)}</div>')
     if not s["needs"]:
