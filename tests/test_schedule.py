@@ -88,6 +88,20 @@ def seed_burst(led, claude_pct=(85, 85), free_pct=(10, 10)):
         led.record_usage(name, "weekly", free_pct[1], later6)
 
 
+class QueueOrderTests(unittest.TestCase):
+    def test_explicit_rank_changes_the_next_build_without_bypassing_boost(self):
+        ctx, led = mk_ctx({"a": proj(), "b": proj()}, total=1)
+        seed(led, **{"agy-claude": (10, 10)})
+        item(led, "a", 1, priority=1)
+        item(led, "b", 2, priority=3)
+        led.upsert_item("a", 1, queue_rank=1)
+        led.upsert_item("b", 2, queue_rank=0)
+        self.assertEqual(plan(ctx, led), ["b#2: would build on agy-claude"])
+        ctx.lines.clear()
+        led.start_priority_boost("a", "1h")
+        self.assertEqual(plan(ctx, led), ["a#1: would build on agy-claude"])
+
+
 class DependencyTests(unittest.TestCase):
     def setup_dependencies(self, body, extra=None):
         projects = {"a": proj(repo="mkny13/mahler"),

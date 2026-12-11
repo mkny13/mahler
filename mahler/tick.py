@@ -676,20 +676,8 @@ def _order_candidates(ctx, work, st, projects):
     boost = ctx.led.priority_boost()
     boosted_project = boost["project"] if boost else None
 
-    def key(c):
-        p, role, it = c
-        proj_idx = (priority_projects.index(p["name"])
-                    if p["name"] in priority_projects
-                    else len(priority_projects))
-        return (0 if p["name"] == boosted_project else 1,
-                1 if p.get("background") else 0,
-                it["priority"],
-                1 if (role == "sort" and all(sorts_wait[a] for a in
-                                             config.accounts_of(p))) else 0,
-                proj_idx,
-                parse(it["state_changed_at"]) or datetime.min.replace(tzinfo=timezone.utc),
-                p["name"], it["number"])
-    work.sort(key=key)
+    from . import work_order
+    work_order.order_candidates(work, priority_projects, boosted_project, sorts_wait)
 
 
 def reconcile_priority_boost(ctx):
