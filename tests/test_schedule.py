@@ -126,6 +126,25 @@ class QueueOrderTests(unittest.TestCase):
         self.assertEqual([row["ref"] for row in snapshot["backlog_queue"]],
                          [line.split(":")[0] for line in attempted])
 
+    def test_console_sequence_tracks_attempts_when_project_is_at_capacity(self):
+        from mahler.console import state
+        ctx, led = mk_ctx({"a": proj(max_parallel=1), "b": proj(max_parallel=3)},
+                          total=3, max_runs=3)
+        seed(led, **{"agy-claude": (10, 10)})
+        for project, number, priority in (("a", 1, 1), ("a", 2, 2), ("b", 3, 3)):
+            item(led, project, number, priority=priority)
+        led.create_run(project="a", number=99, role="build", platform="agy-claude", epoch=1)
+        attempted = []
+        check = tick._check_eligible
+        def record(ctx, project, role, item, schedule_state):
+            attempted.append(f"{project['name']}#{item['number']}")
+            return check(ctx, project, role, item, schedule_state)
+        with mock.patch.object(platforms, "available", return_value=True):
+            snapshot = state.build(ctx.cfg, led, section="backlog")
+            with mock.patch.object(tick, "_check_eligible", side_effect=record):
+                plan(ctx, led)
+        self.assertEqual([row["ref"] for row in snapshot["backlog_queue"]], attempted)
+
     def test_console_moves_change_next_pick_and_reject_stale_snapshots(self):
         from mahler.console import actions, state
         for direction, target, expected_first in (("top", 2, "a#2"),
@@ -149,6 +168,50 @@ class QueueOrderTests(unittest.TestCase):
                     self.assertTrue(plan(ctx, led)[0].startswith(expected_first + ":"))
                     with self.assertRaises(actions.ActionError):
                         actions.run(ctx.cfg, led, "queue_move", body)
+
+    def test_backlog_renders_one_ordered_list_with_controls(self):
+        from mahler.console import page, state
+        ctx, led = mk_ctx({"a": proj(), "b": proj()}, total=2, max_runs=2)
+        seed(led, **{"agy-claude": (10, 10)})
+        item(led, "a", 1, priority=1)
+        item(led, "b", 2, priority=2)
+        with mock.patch.object(platforms, "available", return_value=True):
+            snapshot = state.build(ctx.cfg, led, section="backlog")
+        for html in (page._d_backlog(snapshot), page._p_backlog(snapshot)):
+            self.assertIn('data-backlog-filter="a"', html)
+            self.assertIn('data-backlog-filter="b"', html)
+            self.assertIn('data-act="queue_move"', html)
+            self.assertIn('data-op="park"', html)
+            self.assertIn('data-act="pause_project"', html)
+            self.assertIn('data-act="priority_boost_start"', html)
+            self.assertLess(html.index("a#1"), html.index("b#2"))
+
+    def test_queued_park_holds_work_undo_and_stale_apply(self):
+        from mahler.console import actions, outbox
+        ctx, led = mk_ctx({"a": proj()}, total=1)
+        item(led, "a", 1)
+        seed(led, **{"agy-claude": (10, 10)})
+        body = {"project": "a", "number": 1, "op": "park", "expect": "ready"}
+        action_id = actions.run(ctx.cfg, led, "attention", body)["id"]
+        self.assertEqual(plan(ctx, led), [])
+        from mahler.console import page, state
+        snapshot = state.build(ctx.cfg, led, section="backlog")
+        self.assertIn(f'data-id="{action_id}"', page._d_backlog(snapshot))
+        self.assertIn('data-act="attention_undo"', page._d_backlog(snapshot))
+        actions.run(ctx.cfg, led, "attention_undo", {"id": action_id})
+        self.assertEqual(plan(ctx, led), ["a#1: would build on agy-claude"])
+        action_id = actions.run(ctx.cfg, led, "attention", body)["id"]
+        row = led.q1("SELECT * FROM console_actions WHERE id=?", (action_id,))
+        led.clock = lambda: NOW + timedelta(seconds=1)
+        led.set_state("a", 1, "working")
+        self.assertEqual(outbox.attention(ctx, row, json.loads(row["payload"]))[0], "skipped")
+        led.finish_action(action_id, "skipped")
+        led.clock = lambda: NOW + timedelta(seconds=2)
+        led.set_state("a", 1, "ready")
+        action_id = actions.run(ctx.cfg, led, "attention", body)["id"]
+        row = led.q1("SELECT * FROM console_actions WHERE id=?", (action_id,))
+        self.assertEqual(outbox.attention(ctx, row, json.loads(row["payload"]))[0], "done")
+        self.assertEqual(led.item("a", 1)["state"], "parked")
 
 
 class DependencyTests(unittest.TestCase):

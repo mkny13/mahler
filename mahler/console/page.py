@@ -1573,10 +1573,59 @@ def _project_overlays(s):
     return "".join(out)
 
 
+def _backlog_list(s, phone):
+    queue = s.get("backlog_queue", [])
+    controls = []
+    for option in s.get("scope_options", []):
+        project = option["name"]
+        controls.append(
+            f'<details class="backlog-project" data-backlog-project="{e(project)}">'
+            f'<summary>{e(project)}</summary>'
+            f'{_project_pause_button({"project": project, "project_paused": option["project_paused"]})}'
+            f'{_priority_boost_panel(s, project)}</details>')
+    chips = "".join(f'<button class="btn" data-backlog-filter="{e(o["name"])}" '
+                   f'aria-pressed="false">{e(o["name"])}</button>'
+                   for o in s.get("scope_options", []))
+    rows = []
+    for row in queue:
+        project, number = row["project"], row["number"]
+        lane = row["lane"]
+        index = row["lane_index"]
+        attrs = (f'data-project="{e(project)}" data-number="{number}" '
+                f'data-order="{e(json.dumps(lane))}"')
+        buttons = "".join(
+            f'<button class="btn" data-act="queue_move" {attrs} data-direction="{direction}"'
+            f'{" disabled" if disabled else ""}>{label}</button>'
+            for direction, label, disabled in
+            (("top", "Top", index == 0), ("up", "Up", index == 0),
+            ("down", "Down", index == len(lane) - 1)))
+        buttons += (f'<button class="btn" data-act="attention" data-project="{e(project)}" '
+                   f'data-number="{number}" data-op="park" data-expect="{e(row["state"])}">Park</button>')
+        rows.append(f'<li class="backlog-row" data-backlog-project="{e(project)}">'
+                   f'<span class="mono">{row["position"]}</span> '
+                   f'{_a(row["url"], row["ref"])} '
+                   f'<span>{e(row["title"] or row["ref"])}</span>'
+                   f'<span class="backlog-actions">{buttons}</span></li>')
+    queued_refs = {row["ref"] for row in queue}
+    held = []
+    for group in s["backlog"]:
+        items = [row for row in group["items"] if row["ref"] not in queued_refs]
+        if items:
+            held.append(f'<div data-backlog-project="{e(group["project"])}">'
+                       f'{_backlog_groups({"backlog": [dict(group, items=items)]}, phone)}</div>')
+    pending = "".join(
+        f'<div data-backlog-project="{e(row["project"])}">Parking {e(row["ref"])} '
+        f'<button class="link" data-act="attention_undo" data-id="{row["id"]}">Undo</button></div>'
+        for row in s.get("backlog_pending_parks", []))
+    return (f'<div class="backlog-filters">{chips}</div>{"".join(controls)}{pending}'
+            f'<ol class="backlog-list">{"".join(rows)}</ol>'
+            f'<details><summary>Details</summary>{"".join(held)}</details>')
+
+
 def _d_backlog(s):
     return (f'<section class="view view-backlog">'
             f'<div class="cap" data-backlog-add><h3>Add</h3>{_composer(s, 3, "Save to backlog")}</div>'
-            f'{_backlog_groups(s, phone=False, dep_graph=s.get("dep_graph"))}</section>')
+            f'{_backlog_list(s, phone=False)}</section>')
 
 
 def _d_releases(s):
@@ -2298,7 +2347,7 @@ def _p_backlog(s):
     return (f'<section class="tabv tabv-backlog"><div class="pad"><div class="psect" style="gap:10px">'
             f'<span class="lbl">Backlog</span>'
             f'<div class="cap" data-backlog-add><h3>Add</h3>{_composer(s, 3, "Save to backlog")}</div>'
-            f'{_backlog_groups(s, phone=True)}</div></div></section>')
+            f'{_backlog_list(s, phone=True)}</div></div></section>')
 
 
 def _p_history(s):

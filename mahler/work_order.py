@@ -49,14 +49,18 @@ def sequence(work):
 
 
 def snapshot(cfg, led):
-    """Collect and order candidates using the same inputs as a dry scheduling pass."""
+    """Preview scheduler attempts, followed by candidates beyond current capacity."""
     from . import scheduler, tick
     ctx = scheduler.Ctx(cfg, led, dry_run=True)
     projects = config.enabled_projects(cfg)
     st = tick._init_schedule_state(ctx, projects)
     work = tick._candidates(ctx, projects)
     tick._order_candidates(ctx, work, st, projects)
-    return sequence(work)
+    attempted = []
+    tick.schedule(ctx, projects, visit=attempted.append, prepared=(st, list(work)))
+    seen = {(p["name"], it["number"]) for p, _role, it in attempted}
+    return attempted + [candidate for candidate in sequence(work)
+                        if (candidate[0]["name"], candidate[2]["number"]) not in seen]
 
 
 def lane(cfg, led, target):

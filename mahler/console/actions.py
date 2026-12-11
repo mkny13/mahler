@@ -386,7 +386,8 @@ def answer_undo(cfg, led, body):
 
 ATTENTION_OPS = {"retry": ("failed", "parked", "waiting"),
                  "accept": ("failed", "parked"),
-                 "drop": ("failed", "parked", "needs_you")}
+                 "drop": ("failed", "parked", "needs_you"),
+                 "park": ("inbox", "ready")}
 
 
 def attention(cfg, led, body):
@@ -399,7 +400,7 @@ def attention(cfg, led, body):
     if type(number) is not int or number <= 0:
         raise ActionError("number must be a positive issue number")
     if op not in ATTENTION_OPS:
-        raise ActionError("op must be retry, accept or drop")
+        raise ActionError("op must be retry, accept, drop or park")
     if expect not in ATTENTION_OPS[op]:
         raise ActionError("that action does not apply to this item")
     with led._tx():

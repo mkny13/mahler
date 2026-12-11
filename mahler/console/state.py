@@ -171,14 +171,33 @@ def _build(cfg, led, stats_range, section, project_scope, project_overlay):
     needs = _owner_attention(cfg, led, projects, hot, paused, now)
     uat = _uat(cfg, led, projects)
     backlog = _backlog(cfg, led, projects)
+    pending_parks = []
+    for action in led.pending_actions("attention"):
+        payload = json.loads(action["payload"])
+        if payload.get("op") != "park" or action["project"] not in project_names:
+            continue
+        item = led.item(action["project"], action["number"])
+        if item and item["state"] == payload.get("expect") and item["state_changed_at"] == payload.get("since"):
+            pending_parks.append({"id": action["id"], "project": action["project"],
+                                  "ref": _ref(action["project"], action["number"])})
     from .. import work_order
     by_ref = {row["ref"]: row for group in backlog for row in group["items"] if row["ref"]}
     backlog_queue = []
     if section in (None, "backlog"):
-        for project, _role, item in work_order.snapshot(cfg, led):
+        work = work_order.snapshot(cfg, led)
+        boosted = priority_boost["project"] if priority_boost else None
+        lanes = {}
+        for project, _role, item in work:
+            lane_key = (bool(project.get("background")), project["name"] == boosted)
+            lanes.setdefault(lane_key, []).append([project["name"], item["number"]])
+        for position, (project, _role, item) in enumerate(work, 1):
             ref = _ref(project["name"], item["number"])
             if ref in by_ref:
-                backlog_queue.append(dict(by_ref[ref], project=project["name"]))
+                lane_key = (bool(project.get("background")), project["name"] == boosted)
+                lane = lanes[lane_key]
+                index = lane.index([project["name"], item["number"]])
+                backlog_queue.append(dict(by_ref[ref], project=project["name"], position=position,
+                                          lane=lane, lane_index=index))
     dep_graph = {g["project"]: _graph(g["items"]) for g in backlog if len(g["items"]) > 1}
     events = _events(cfg, led, project_scope)
     digest = _digest(cfg, led, now, project_scope)
@@ -205,6 +224,7 @@ def _build(cfg, led, stats_range, section, project_scope, project_overlay):
         "sessions": _uat_sessions(uat),
         "backlog": backlog,
         "backlog_queue": backlog_queue,
+        "backlog_pending_parks": pending_parks,
         "backlog_total": sum(len(g["items"]) for g in backlog),
         "dep_graph": dep_graph,
         "quota": quota,

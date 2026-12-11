@@ -33,6 +33,7 @@
   var openBug = null;           // the ref whose bug sheet is open (mahler#250)
   var openRelease = null;       // the project whose release preview is open (mahler#359)
   var openCapture = false;
+  var backlogFilter = "";
   var openProject = null;       // the atlas key whose Projects detail is open (mahler#1533)
   var suppressKeep = [];        // data-keep keys to drop on the next restore (mahler#251)
   var errorToastTimer = null;   // timer for auto-dismissing error toast
@@ -207,6 +208,7 @@
       }).catch(function () {});
   }
   function apply() {
+    applyBacklogFilter();
     var theme = root.getAttribute("data-theme") || "auto";
     var labels = app.querySelectorAll("[data-tl]");
     for (var i = 0; i < labels.length; i++) {
@@ -297,6 +299,15 @@
       }
     }
     
+    function applyBacklogFilter() {
+      app.querySelectorAll("[data-backlog-project]").forEach(function (row) {
+        row.hidden = !!backlogFilter && row.getAttribute("data-backlog-project") !== backlogFilter;
+      });
+      app.querySelectorAll("[data-backlog-filter]").forEach(function (button) {
+        button.setAttribute("aria-pressed", String(button.getAttribute("data-backlog-filter") === backlogFilter));
+      });
+    }
+
     applyCaptureProject();
     renderGraphs();
   }
@@ -867,6 +878,10 @@
       return { project: el.getAttribute("data-project"), number: Number(el.getAttribute("data-number")),
         op: el.getAttribute("data-op"), expect: el.getAttribute("data-expect") };
     }
+    if (act === "queue_move") {
+      return { project: el.getAttribute("data-project"), number: Number(el.getAttribute("data-number")),
+        direction: el.getAttribute("data-direction"), order: JSON.parse(el.getAttribute("data-order")) };
+    }
     if (act === "answer_undo") { return { id: Number(el.getAttribute("data-id")) }; }
     if (act === "answer") {
       var input = el.parentElement.querySelector("input");
@@ -942,6 +957,12 @@
       if (group) {
         var g = openGroups(); g[group] = true;
         store("local", "mahler.open", JSON.stringify(g));
+      }
+      if (el.hasAttribute("data-backlog-filter")) {
+        var selectedProject = el.getAttribute("data-backlog-filter");
+        backlogFilter = backlogFilter === selectedProject ? "" : selectedProject;
+        applyBacklogFilter();
+        return;
       }
       // phone content follows data-tab, desktop follows data-view
       (layout === "phone" ? setTab : setView)(el.getAttribute("data-go")).then(function () {
