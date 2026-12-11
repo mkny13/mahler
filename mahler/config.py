@@ -139,6 +139,7 @@ DEFAULT_POST_MERGE = {
 DEFAULTS = {
     "routing_mode": "list",
     "measure": DEFAULT_MEASURE,
+    "plan_check": {"min_size": "m"},
     "warmup": {"enabled": True, "targets": []},
     "quota_groups": {},  # optional cost_weight per shared quota pool
 
@@ -900,6 +901,7 @@ def load(path=None):
             user = tomllib.load(fh)
     cfg = resolve_platforms(_merge(DEFAULTS, user))
     trello_policy(cfg)
+    validate_plan_check(cfg)
     validate_review_stall_hours(cfg)
     validate_background(cfg)
     validate_accounts(cfg)
@@ -913,6 +915,14 @@ def load(path=None):
     for name, project in cfg["projects"].items():
         project["maintenance"] = maintenance_policy(cfg, name)
     return cfg
+
+
+def validate_plan_check(cfg):
+    policy = cfg["plan_check"]
+    if not isinstance(policy, dict):
+        raise ValueError("plan_check must be a table")
+    if policy.get("min_size") not in ("s", "m", "l"):
+        raise ValueError("plan_check.min_size must be s, m, or l")
 
 
 def validate_review_stall_hours(cfg):
