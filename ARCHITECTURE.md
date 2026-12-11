@@ -3,7 +3,7 @@
 A map of the system as shipped. It describes what the code does today and points to the
 records that explain why. It does not repeat them:
 
-- [DESIGN.md](DESIGN.md) is the decision record (D1–D58). It keeps history, so older
+- [DESIGN.md](DESIGN.md) is the decision record (D1–D59). It keeps history, so older
   sections may describe a target that later decisions amended.
 - [ROADMAP.md](ROADMAP.md) says what is done, in progress, and planned.
 - [README.md](README.md) covers setup and operation.
@@ -61,7 +61,7 @@ keeps synchronized item fields and execution state, plus local discussion sessio
 and evidence (DESIGN D4, D5, D43).
 
 - **`~/.mahler/mahler.db`** (SQLite). Tables: `items` (state machine: `inbox`, `ready`,
-  `working`, `verifying`, `needs_you`, `waiting`, `parked`, `failed`, `parent`, `shipped`, `done`), `leases`
+  `plan-check`, `working`, `verifying`, `needs_you`, `waiting`, `parked`, `failed`, `parent`, `shipped`, `done`), `leases`
   (compare-and-set, with epochs), `runs`, `usage`, `events`, `counters`, `console_actions`,
   `uat`, `post_merge_checks`, `completion_evidence`, `releases`, `release_items`,
   `backlog_snapshots`, `run_notes`, `lesson_usage`, `credit_reservations`,
@@ -124,6 +124,8 @@ names a different, launch-proven commit (D17).
    - **Review** is repository-read-only. It inspects the PR and reports `REVIEW-PASS`,
      `REVIEW-FAIL`, or `NEEDS-YOU`; it does not edit the review checkout, commit, or push.
      It may run verification and sensitivity checks in a separate isolated baseline.
+   - **Plan check** is read-only at the planning baseline; size and goal-child rules gate
+     it before build, and at most one findings-driven revision follows (D59).
    - **Build and fix** edit the worktree, run the repository's verify contract, commit locally,
      and report `DONE`, `NEEDS-YOU`, `BLOCKED`, or `YIELDED`. They do not
      open or merge PRs.
