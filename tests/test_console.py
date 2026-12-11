@@ -253,8 +253,9 @@ class UrgencyEdgeTests(unittest.TestCase):
 
     def test_state_decides_the_edge_for_needs_and_backlog(self):
         s = state.build(self.cfg, self.led)
+        # Parked work now waits on the owner too (mahler#2049) but is not urgent.
         self.assertEqual({n["ref"]: n["edge"] for n in s["needs"]},
-                         {"mahler#9": "warn", "mahler#10": "bad"})
+                         {"mahler#9": "warn", "mahler#10": "bad", "mahler#12": ""})
         rows = {i["ref"]: i["edge"] for g in s["backlog"] for i in g["items"]}
         self.assertEqual(rows, {"mahler#9": "warn", "mahler#10": "bad", "mahler#11": "",
                                 "mahler#12": "", "mahler#13": ""})
@@ -300,6 +301,56 @@ class UrgencyEdgeTests(unittest.TestCase):
 
 
 class NeedsTests(unittest.TestCase):
+    def test_attention_controls_and_disclosures_in_every_card_surface(self):
+        from html.parser import HTMLParser
+
+        class CardHTML(HTMLParser):
+            def __init__(self, html):
+                super().__init__()
+                self.depth = 0
+                self.visible = []
+                self.hidden = []
+                self.buttons = []
+                self.feed(html)
+
+            def handle_starttag(self, tag, attrs):
+                if tag == "details":
+                    self.depth += 1
+                if tag == "button":
+                    self.buttons.append(dict(attrs))
+
+            def handle_endtag(self, tag):
+                if tag == "details":
+                    self.depth -= 1
+
+            def handle_data(self, text):
+                (self.hidden if self.depth else self.visible).append(text)
+
+        cfg, led = make_cfg(), make_led()
+        self.addCleanup(led.close)
+        for item_state, options in (("needs_you", ["One", "Two", "Three"]),
+                                    ("needs_you", []), ("failed", [])):
+            led.upsert_item("mahler", 9, title="Choose scope", state=item_state,
+                            priority=1, options=json.dumps(options))
+            s = state.build(cfg, led)
+            card = s["needs"][0]
+            for render in (page._d_needs, page._p_needs, page._project_phone_needs,
+                           page._d_side):
+                with self.subTest(state=item_state, options=options, surface=render.__name__):
+                    html = render(s)
+                    parsed = CardHTML(html)
+                    # The sidebar's All-items navigation is outside the attention card.
+                    buttons = [b for b in parsed.buttons if b.get("data-go") != "needs"
+                               and b.get("data-go") != "history" and b.get("data-act") != "pause"]
+                    self.assertGreaterEqual(len(buttons), 2)
+                    self.assertLessEqual(len(buttons), 4)
+                    self.assertTrue(any("data-discuss" in b for b in buttons))
+                    for option in options:
+                        self.assertTrue(any(b.get("data-text") == option for b in buttons))
+                    for evidence in (card["ref"], card["p"], card["meta"]):
+                        self.assertNotIn(evidence, " ".join(parsed.visible))
+                        self.assertIn(evidence, " ".join(parsed.hidden))
+
     def test_question_comes_from_the_needs_you_transition(self):
         cfg, led = make_cfg(), make_led()
         led.upsert_item("mahler", 9, title="Staging key", state="ready", priority=2)
@@ -1493,7 +1544,7 @@ class PageTests(unittest.TestCase):
 
     def test_needs_details_and_choices_render_safely_in_both_layouts(self):
         doc = console_snapshot.document(state.build(self.cfg, self.led))
-        self.assertEqual(doc.count('data-need-details="mahler#9"'), 2)
+        self.assertEqual(doc.count('data-need-details="mahler#9"'), 3)
         self.assertGreaterEqual(doc.count("A &lt;script&gt;alert(1)&lt;/script&gt; title"), 2)
         self.assertGreaterEqual(doc.count("Body &lt;img src=x onerror=alert(2)&gt;"), 2)
         self.assertNotIn("<img src=x", doc)
@@ -2254,9 +2305,14 @@ class AnswerTests(unittest.TestCase):
         doc = console_snapshot.document(s)
         self.assertEqual(doc.count('You said: &lt;yes&gt;'), 2)
         self.assertIn('data-act="answer_undo"', doc)
-        self.assertIn('data-keep="need:mahler#10"', doc)
-        self.assertIn('or say something…', doc)
-        self.assertIn('or type an answer…', doc)
+        self.assertNotIn('data-keep="need:mahler#10"', doc)
+        self.assertIn('data-discuss data-project="mahler" data-number="10"', doc)
+        # A card with fewer choices still offers a custom answer in both layouts.
+        self.led.upsert_item('mahler', 11, title='Another question', state='needs_you')
+        with_input = console_snapshot.document(state.build(self.cfg, self.led))
+        self.assertIn('data-keep="need:mahler#11"', with_input)
+        self.assertIn('or say something…', with_input)
+        self.assertIn('or type an answer…', with_input)
         self.assertIn('Failed', page._d_side(s))
         self.assertNotIn('Which?', page._d_side(s))
         self.assertEqual(state._answer_options({'options': '["One", "Two"]'}),
@@ -2870,6 +2926,14 @@ function fetch(url, options) {
         result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+
+
+class PhoneGoRoutingTest(unittest.TestCase):
+    def test_data_go_switches_phone_tab_not_desktop_view(self):
+        from mahler.console import page
+        i = page.JS.index('if (el.hasAttribute("data-go"))')
+        block = page.JS[i:i + 600]
+        self.assertIn('layout === "phone" ? setTab : setView', block)
 
 if __name__ == "__main__":
     unittest.main()
@@ -3698,7 +3762,7 @@ class ProjectOverviewPageTests(unittest.TestCase):
         self.assertIn("open", html)
         self.assertIn("−3 in 7d", html)
         self.assertIn("2 active", html)
-        self.assertIn("1 on you", html)
+        self.assertIn("2 on you", html)    # the question and the parked item (mahler#2049)
         self.assertIn("Needs you", html)
         self.assertIn('data-act="answer"', html)
         self.assertIn("Active", html)

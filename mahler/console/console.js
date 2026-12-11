@@ -862,6 +862,11 @@
     }
     if (act === "atlas_issue_undo") { return { id: Number(el.getAttribute("data-id")) }; }
     if (act === "atlas_state_undo") { return { id: Number(el.getAttribute("data-id")) }; }
+    if (act === "attention_undo") { return { id: Number(el.getAttribute("data-id")) }; }
+    if (act === "attention") {
+      return { project: el.getAttribute("data-project"), number: Number(el.getAttribute("data-number")),
+        op: el.getAttribute("data-op"), expect: el.getAttribute("data-expect") };
+    }
     if (act === "answer_undo") { return { id: Number(el.getAttribute("data-id")) }; }
     if (act === "answer") {
       var input = el.parentElement.querySelector("input");
@@ -938,7 +943,8 @@
         var g = openGroups(); g[group] = true;
         store("local", "mahler.open", JSON.stringify(g));
       }
-      setView(el.getAttribute("data-go")).then(function () {
+      // phone content follows data-tab, desktop follows data-view
+      (layout === "phone" ? setTab : setView)(el.getAttribute("data-go")).then(function () {
       if (group) {
         var target = app.querySelector('.dk [data-group="' + group.replace(/"/g, "") + '"]');
         if (target) { target.scrollIntoView(); }

@@ -364,6 +364,50 @@ def answer_undo(cfg, led, body):
         led.event("console_answer_cancelled", row["project"], row["number"], {"id": id})
 
 
+ATTENTION_OPS = {"retry": ("failed", "parked", "waiting"),
+                 "accept": ("failed", "parked"),
+                 "drop": ("failed", "parked", "needs_you")}
+
+
+def attention(cfg, led, body):
+    """Queue retry / accept / drop for one owner-attention item: the same 60-second
+    outbox and Undo as an answer (mahler#2049). `expect` is the state the owner
+    saw; a moved-on item is refused here and again when applied."""
+    project, number, op, expect = (body.get(k) for k in ("project", "number", "op", "expect"))
+    if not isinstance(project, str) or project not in {p["name"] for p in config.enabled_projects(cfg)}:
+        raise ActionError("project must be enabled")
+    if type(number) is not int or number <= 0:
+        raise ActionError("number must be a positive issue number")
+    if op not in ATTENTION_OPS:
+        raise ActionError("op must be retry, accept or drop")
+    if expect not in ATTENTION_OPS[op]:
+        raise ActionError("that action does not apply to this item")
+    with led._tx():
+        item = led.item(project, number)
+        if item is None or item["state"] != expect:
+            raise ActionError("the item moved on")
+        payload = {"op": op, "expect": expect, "since": item["state_changed_at"]}
+        for row in led.pending_actions("attention"):
+            if (row["project"], row["number"]) == (project, number):
+                if json.loads(row["payload"]) == payload:
+                    return {"id": row["id"], "deduplicated": True}
+                led.cancel_action(row["id"])
+        id = led.queue_action("attention", project, number, payload, delay_seconds=60)
+        led.event("console_attention_queued", project, number, {"id": id, "op": op})
+    return {"id": id}
+
+
+def attention_undo(cfg, led, body):
+    id = body.get("id")
+    if type(id) is not int or id <= 0:
+        raise ActionError("id must be a positive action id")
+    with led._tx():
+        row = led.q1("SELECT * FROM console_actions WHERE id=? AND kind='attention'", (id,))
+        if row is None or not led.cancel_action(id):
+            raise ActionError("already applied")
+        led.event("console_attention_cancelled", row["project"], row["number"], {"id": id})
+
+
 def revert(cfg, led, body):
     event = body.get("event")
     if type(event) is not int or event <= 0:
@@ -736,7 +780,7 @@ def resume_post_merge(cfg, led, body):
 
 
 ACTIONS = {f.__name__: f for f in (chat, pause, resume, end_session, peak_override, peak_restore,
-                                   clear_backoff, unhold, digest_seen, brief_seen, answer, answer_undo, stop_run, atlas_state, atlas_state_undo, atlas_issue, atlas_issue_undo,
+                                   clear_backoff, unhold, digest_seen, brief_seen, answer, answer_undo, attention, attention_undo, stop_run, atlas_state, atlas_state_undo, atlas_issue, atlas_issue_undo,
                                    capture, revert, uat_fail, attach, cut_release,
                                    save_settings, client_log, set_max_parallel,
                                    pause_project, resume_project, resume_post_merge,

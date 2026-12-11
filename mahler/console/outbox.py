@@ -92,6 +92,31 @@ def answer(ctx, row, payload):
     return 'done', result
 
 
+def attention(ctx, row, payload):
+    """Apply a queued retry / accept / drop through the existing operations."""
+    project, number = row["project"], row["number"]
+    if project not in {p["name"] for p in config.enabled_projects(ctx.cfg)}:
+        return "skipped", "the project is disabled"
+    item = ctx.led.item(project, number)
+    op = payload.get("op")
+    if (item is None or item["state"] != payload.get("expect")
+            or item["state_changed_at"] != payload.get("since")):
+        return "skipped", "the item moved on"
+    if op == "retry":
+        from ..sync import resume_item
+        resume_item(ctx.led, project, number)
+    elif op == "accept":
+        ctx.led.set_kv(f"attention_ack:{project}#{number}", item["state_changed_at"] or "")
+    elif op == "drop":
+        ctx.gh(project).close_issue(
+            number, "Dropped from the Mahler console; reopen the issue to bring it back.")
+    else:
+        return "skipped", "unknown action"
+    ctx.led.event("attention_applied", project, number,
+                  {"id": row["id"], "op": op, "via": "console"})
+    return "done", op
+
+
 def stop_run(ctx, row, payload):
     run = ctx.led.run(payload['run'])
     if run is None or run['status'] not in ('running', 'stopping'):
@@ -242,7 +267,7 @@ def atlas_issue(ctx, row, payload):
     return "done", f"{url} (#{number})"
 
 
-HANDLERS = {'atlas_issue': atlas_issue, 'atlas_state': atlas_state, 'answer': answer, 'stop_run': stop_run, 'capture': capture, 'revert': revert,
+HANDLERS = {'atlas_issue': atlas_issue, 'atlas_state': atlas_state, 'answer': answer, 'attention': attention, 'stop_run': stop_run, 'capture': capture, 'revert': revert,
             'uat_fail': uat_fail, 'cut_release': cut_release}
 
 
