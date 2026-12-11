@@ -1159,6 +1159,32 @@ def _parent_checklist(body):
     return [f"Unchecked criterion: {check[2]}" for _, check, _ in checks if check[1] == " "]
 
 
+def _latest_evidence_all_met(comments, parent):
+    """Return the latest parent-evidence comment's run id if it has only met lines."""
+    pat = re.compile(rf"<!-- mahler:parent-evidence:{int(parent)}:(\d+) -->")
+    best = None
+    for c in comments:
+        m = pat.search(c.get("body") or "")
+        if m and (best is None or int(m[1]) > best[0]):
+            best = (int(m[1]), c.get("body") or "")
+    if not best:
+        return None
+    met = unmet = 0
+    for line in best[1].splitlines():
+        if line.startswith("- met:"):
+            met += 1
+        elif line.startswith("- unmet:"):
+            unmet += 1
+    return best[0] if met and not unmet else None
+
+
+def _is_evidence_followup(body, parent):
+    if f"<!-- mahler:parent-evidence-followup:{int(parent)}:" in body:
+        return True
+    return any(re.fullmatch(rf"Part of #{int(parent)}\b.*", line.strip()) and
+               not line.lstrip().startswith(">") for line in body.splitlines())
+
+
 VERIFY_START = "<!-- mahler:verify-blockers:start -->"
 VERIFY_END = "<!-- mahler:verify-blockers:end -->"
 
@@ -1543,6 +1569,8 @@ def _parent_verify(ctx, project, number, blockers, fingerprint, inventory, comme
         # The inventory contains issues only: a prose PR reference must not
         # become an issue lookup (GitHub uses the same number space).
         targets.intersection_update({number} | {r["number"] for r in inventory})
+        targets.update(r["number"] for r in inventory
+                       if _is_evidence_followup(r.get("body") or "", number))
         merges = {}
         for target in sorted(targets):
             prs = list(gh.closing_prs(target))
@@ -1753,10 +1781,17 @@ def _close_finished_parents_project(ctx, project):
                         led.set_kv(f"parent_tick:{project}:{n}#{child}", "1")
                     body = gh.issue_body(n)
             checklist_blockers = _parent_checklist(body)
+            comments = gh.issue_comments(n)
+            if (checklist_blockers == ["Done-when checklist absent or unparseable"]
+                    and not checks and not blockers and not waiting and children):
+                evidence_run = _latest_evidence_all_met(comments, n)
+                if evidence_run is not None:
+                    checklist_blockers = []
+                    evidence.append(f"Completion rested on the latest verify evidence "
+                                    f"(run {evidence_run}): every criterion met")
             blockers = checklist_blockers + blockers
             if waiting:
                 continue
-            comments = gh.issue_comments(n)
             if blockers:
                 explanation = "Parent completion blocked:\n" + "\n".join(f"- {b}" for b in blockers)
                 fingerprint = hashlib.sha256(json.dumps(
