@@ -190,14 +190,17 @@ def _build(cfg, led, stats_range, section, project_scope, project_overlay):
         for project, _role, item in work:
             lane_key = (bool(project.get("background")), project["name"] == boosted)
             lanes.setdefault(lane_key, []).append([project["name"], item["number"]])
+        indices = {(project, number): index for lane in lanes.values()
+                   for index, (project, number) in enumerate(lane)}
         for position, (project, _role, item) in enumerate(work, 1):
             ref = _ref(project["name"], item["number"])
             if ref in by_ref:
                 lane_key = (bool(project.get("background")), project["name"] == boosted)
                 lane = lanes[lane_key]
-                index = lane.index([project["name"], item["number"]])
+                index = indices[(project["name"], item["number"])]
                 backlog_queue.append(dict(by_ref[ref], project=project["name"], position=position,
-                                          lane=lane, lane_index=index))
+                                          lane=lane, lane_index=index,
+                                          lane_id=f"{int(lane_key[0])}-{int(lane_key[1])}"))
     dep_graph = {g["project"]: _graph(g["items"]) for g in backlog if len(g["items"]) > 1}
     events = _events(cfg, led, project_scope)
     digest = _digest(cfg, led, now, project_scope)

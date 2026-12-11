@@ -879,8 +879,9 @@
         op: el.getAttribute("data-op"), expect: el.getAttribute("data-expect") };
     }
     if (act === "queue_move") {
+      var lane = app.querySelector('[data-backlog-lane="' + el.getAttribute("data-lane") + '"]');
       return { project: el.getAttribute("data-project"), number: Number(el.getAttribute("data-number")),
-        direction: el.getAttribute("data-direction"), order: JSON.parse(el.getAttribute("data-order")) };
+        direction: el.getAttribute("data-direction"), order: JSON.parse(lane.getAttribute("data-order")) };
     }
     if (act === "answer_undo") { return { id: Number(el.getAttribute("data-id")) }; }
     if (act === "answer") {

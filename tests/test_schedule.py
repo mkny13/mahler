@@ -186,6 +186,26 @@ class QueueOrderTests(unittest.TestCase):
             self.assertIn('data-act="priority_boost_start"', html)
             self.assertLess(html.index("a#1"), html.index("b#2"))
 
+    def test_paused_project_remains_visible_but_cannot_be_launched(self):
+        from mahler.console import actions, page, state
+        ctx, led = mk_ctx({"a": proj(), "b": proj()}, total=2, max_runs=2)
+        seed(led, **{"agy-claude": (10, 10)})
+        item(led, "a", 1)
+        item(led, "b", 2)
+        actions.run(ctx.cfg, led, "pause_project", {"project": "a"})
+        with mock.patch.object(platforms, "available", return_value=True):
+            snapshot = state.build(ctx.cfg, led, section="backlog")
+            self.assertEqual([row["ref"] for row in snapshot["backlog_queue"]], ["b#2"])
+            self.assertEqual(plan(ctx, led), ["b#2: would build on agy-claude"])
+        html = page._d_backlog(snapshot)
+        self.assertIn('data-backlog-held="a#1"', html)
+        self.assertIn('data-act="resume_project"', html)
+        actions.run(ctx.cfg, led, "resume_project", {"project": "a"})
+        ctx.lines.clear()
+        with mock.patch.object(platforms, "available", return_value=True):
+            self.assertIn("a#1", [row["ref"] for row in
+                                 state.build(ctx.cfg, led, section="backlog")["backlog_queue"]])
+
     def test_queued_park_holds_work_undo_and_stale_apply(self):
         from mahler.console import actions, outbox
         ctx, led = mk_ctx({"a": proj()}, total=1)

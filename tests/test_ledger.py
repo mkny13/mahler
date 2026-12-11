@@ -57,6 +57,18 @@ class QueueRankTests(unittest.TestCase):
                 led.move_queue(current, order, ("p", 3), "up")
             self.assertEqual([led.item("p", n)["queue_rank"] for n in (3, 1, 2)],
                              [0, 1, 2])
+            order = current()
+            self.assertEqual(led.move_queue(current, order, ("p", 3), "down"),
+                             [("p", 1), ("p", 3), ("p", 2)])
+            order = current()
+            self.assertEqual(led.move_queue(current, order, ("p", 2), "up"),
+                             [("p", 1), ("p", 2), ("p", 3)])
+            self.assertEqual([led.item("p", n)["queue_rank"] for n in (1, 2, 3)],
+                             [0, 1, 2])
+            events = len(led.q("SELECT * FROM events WHERE kind='queue_move'"))
+            with self.assertRaises(ValueError):
+                led.move_queue(current, current(), ("p", 1), "up")
+            self.assertEqual(len(led.q("SELECT * FROM events WHERE kind='queue_move'")), events)
 
 
 class BoardEventTests(unittest.TestCase):
