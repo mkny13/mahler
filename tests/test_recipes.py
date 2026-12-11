@@ -7,6 +7,13 @@ from mahler import prompt, config
 from mahler.dependency_vetting import Dependency, Finding
 
 
+class PlanCheckRecipeTests(unittest.TestCase):
+    def test_rendered_status_contract(self):
+        text = prompt.render("plan-check")
+        self.assertIn("STATUS: PASS", text.splitlines())
+        self.assertIn("STATUS: REVISE", text.splitlines())
+
+
 class SortRecipeTests(unittest.TestCase):
     def setUp(self):
         self.values = dict(number=238, repo="example/project", title="Sort safeguards",
