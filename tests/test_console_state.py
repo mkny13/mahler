@@ -1,9 +1,10 @@
-import console_snapshot
 """Models state from synthetic run history."""
 import json
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
+
+from tests import console_snapshot
 
 from mahler import config
 from mahler.console import actions, page, state
