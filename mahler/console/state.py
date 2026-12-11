@@ -2095,11 +2095,11 @@ def _bottleneck_candidates(cfg, led, s, hot, now):
                                acts, [f"kind {kind}", ", ".join(refs)], project or None))
     # 2. idle reasons: why nothing is running. Schedule-derived explanations
     # already have aggregated hold rows; retain independent idle evidence only.
-    pending = _pending(cfg, led, list(config.enabled_projects(cfg)))
-    seen = {r["text"] for r in _hold_reasons(cfg, holds, pending, hot, now, led=led)}
+    seen = set()
+    held_texts = s.pop("_hold_texts", None) or set()
     for r in (s.get("idle") or {}).get("reasons") or []:
         text = r.get("text")
-        if not text or text in seen:
+        if not text or text in seen or text in held_texts:
             continue
         seen.add(text)
         acts = []
@@ -2754,7 +2754,9 @@ def _idle(cfg, led, s, hot, now):
     reasons.extend(_project_idle_reasons(cfg, led, projects, pending, schedule_holds, now))
     reasons.extend(_hot_idle_reasons(hot, pending, now))
     if schedule_holds is not None:
-        reasons.extend(_hold_reasons(cfg, schedule_holds, pending, hot, now, led=led))
+        held = _hold_reasons(cfg, schedule_holds, pending, hot, now, led=led)
+        s["_hold_texts"] = {r["text"] for r in held}
+        reasons.extend(held)
     if not reasons and schedule_holds is None:
         reasons.append({"text": f"{n_pending} item(s) queued, but no platform has "
                                 f"headroom for them right now."})
