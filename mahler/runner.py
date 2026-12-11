@@ -476,9 +476,12 @@ def prepare(ctx, project, item, role, platform, run_id):
         start = claim_sha
         git(repo, "worktree", "add", "--quiet", "--detach", wt, start,
             timeout=_GIT_TIMEOUT_SECONDS)
-    elif role in ("sort", "review"):
+    elif role in ("sort", "review", "plan-check"):
         if role == "review":
             start = start_ref(repo, base, item["branch"], item["branch"])
+        elif role == "plan-check":
+            from . import plan_check
+            start = plan_check.load(ctx.led, project, item["number"]).get("baseline") or start
         git(repo, "worktree", "add", "--quiet", "--detach", wt, start,
             timeout=_GIT_TIMEOUT_SECONDS)
     else:
@@ -845,7 +848,7 @@ def cleanup_cli_state(ctx, project, run_id):
         ctx.say(f"{project}: run {run_id} CLI state cleanup deferred; ownership/storage/process check failed")
         return False
 
-def run_env(ctx, project, number, platform, run_id, epoch, *, reuse_cli_state=False):
+def run_env(ctx, project, number, platform, run_id, epoch, *, reuse_cli_state=False, role=None):
     """Shared environment for a run: platform account env, GH identity
     overlay (D25/D26), MAHLER_* vars, and the pre-push fence hooks (DESIGN D6)."""
     pol = ctx.policy(project)
@@ -857,9 +860,29 @@ def run_env(ctx, project, number, platform, run_id, epoch, *, reuse_cli_state=Fa
     base_env = config.run_env(ctx.cfg, account) or os.environ
     env = dict(base_env)
 
-    pat_token = github_pat.agent_token(ctx.cfg, pol)
-    app = None if pat_token is not None else config.project_github_app(ctx.cfg, pol)
-    if app is not None or pat_token is not None:
+    pat_token = github_pat.agent_token(ctx.cfg, pol) if role != "plan-check" else None
+    app = None if pat_token is not None or role == "plan-check" else config.project_github_app(ctx.cfg, pol)
+    if role == "plan-check":
+        for var in (*config.GH_IDENTITY_VARS, "COPILOT_GITHUB_TOKEN",
+                    "GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE"):
+            env.pop(var, None)
+        for k in list(env):
+            if k.startswith("GITHUB_APP_") or k.startswith("MAHLER_GITHUB_APP_"):
+                env.pop(k, None)
+        gh_config_dir = os.path.join(run_dir, "gh-readonly")
+        config.ensure_private_dir(gh_config_dir)
+        env["GH_CONFIG_DIR"] = gh_config_dir
+        git_config = {
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_CONFIG_COUNT": "3",
+            "GIT_CONFIG_KEY_0": "core.hooksPath",
+            "GIT_CONFIG_VALUE_0": hooks,
+            "GIT_CONFIG_KEY_1": "credential.helper",
+            "GIT_CONFIG_VALUE_1": "",
+            "GIT_CONFIG_KEY_2": "core.askPass",
+            "GIT_CONFIG_VALUE_2": "",
+        }
+    elif app is not None or pat_token is not None:
         for var in config.GH_IDENTITY_VARS:
             env.pop(var, None)
         for var in ("GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE"):
@@ -911,7 +934,7 @@ def run_env(ctx, project, number, platform, run_id, epoch, *, reuse_cli_state=Fa
             "GIT_CONFIG_VALUE_0": hooks,
         }
 
-    if pconf["kind"] == "copilot":
+    if pconf["kind"] == "copilot" and role != "plan-check":
         keep_copilot_login(env, base_env, run_dir)
 
     env.update(MAHLER_RUN_ID=str(run_id), MAHLER_PROJECT=project,
@@ -1022,7 +1045,8 @@ def launch(ctx, project, item, role, platform, run_id, epoch, prompt, prep,
             argv_role = "plan"
     argv = platforms.argv_for(pconf, prompt, wt, argv_role, pol["run_timeout_minutes"],
                           **({"run_dir": run_dir} if pconf["kind"] == "agent-sdk" else {}))
-    env = run_env(ctx, project, item["number"], platform, run_id, epoch)
+    env = run_env(ctx, project, item["number"], platform, run_id, epoch,
+                  **({"role": role} if role == "plan-check" else {}))
     if resume_from is not None:
         check_account(ctx, project, platform)
         session_id = resume_session(ctx, project, item, role, platform, resume_from, env)

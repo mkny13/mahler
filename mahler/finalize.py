@@ -13,7 +13,7 @@ import time
 import tomllib
 from datetime import datetime, timedelta, timezone
 
-from . import ci_blockers, cline_free, config, desktop, failures, handoff, no_change, platforms, prompt, review, router, runner, waits
+from . import ci_blockers, cline_free, config, desktop, failures, handoff, no_change, plan_check, platforms, prompt, review, router, runner, waits
 from .gh import GHError, checks_state
 from .ledger import CONDUCTOR, iso, parse, row_get
 from .usage import quota_peers, record_claude_usage
@@ -718,7 +718,9 @@ def _sorted_ready(e):
     elif record.get("pending"):
         record["pending"] = False
         e.led.set_kv(key, json.dumps(record))
-        e.set_state("ready", "re-sorted after repeated build blocker", sorted_at=iso(e.led.now()),
+        state = plan_check.sorted_state(e.ctx, e.project, e.number,
+                                        e.led.get_kv(f"launch_head:{e.run['id']}"))
+        e.set_state(state, "re-sorted after repeated build blocker", sorted_at=iso(e.led.now()),
                     attempts=0, esc_tier=0, esc_fails=0)
     elif (e.led.open_children(e.project, e.number)
           and not re.search(r"<!-- mahler:parent-verify(?:-followup)?:\d+:",
@@ -726,7 +728,9 @@ def _sorted_ready(e):
         # A goal with unfinished sub-issues is never built (mahler#1970).
         e.set_state("parent", "has open sub-issues", sorted_at=None)
     else:
-        e.set_state("ready", "sorted", sorted_at=iso(e.led.now()))
+        state = plan_check.sorted_state(e.ctx, e.project, e.number,
+                                        e.led.get_kv(f"launch_head:{e.run['id']}"))
+        e.set_state(state, "sorted", sorted_at=iso(e.led.now()))
     return True
 
 
@@ -1771,7 +1775,7 @@ def finalize(ctx, run):
     fallback_started = fallback_record is not None
     if fallback_started:
         ending.saved = fallback_record.get("saved")
-    if run["role"] not in ("sort", "review", "design") and not fallback_started:
+    if run["role"] not in ("sort", "review", "design", "plan-check") and not fallback_started:
         _save_work(ending)
 
     # Prepare slow work without holding SQLite's single writer lock. The
@@ -1783,6 +1787,9 @@ def finalize(ctx, run):
             try:
                 body = ctx.gh(project).issue_body(n)
                 ending.plan_check = sync.prepare_plan(ctx, project, n, body)
+                get_labels = getattr(ctx.gh(project), "issue_labels", None)
+                if get_labels:
+                    ending.sorted_labels = get_labels(n)
             except GHError as exc:
                 ctx.say(f"{project}#{n}: plan admission failed — {exc}")
                 ending.plan_check = (None, [], "Plan admission failed; retry sorting after GitHub access recovers.")
@@ -1791,7 +1798,7 @@ def finalize(ctx, run):
         elif (run["role"] == "review" and verb in ("REVIEW-PASS", "REVIEW-FAIL")
                 and (item["pr"] or not no_change.read(led, project, n))):
             prepared_review = _prepare_review(ending, "pass" if verb == "REVIEW-PASS" else "fail")
-        elif run["role"] not in ("sort", "review", "design"):
+        elif run["role"] not in ("sort", "review", "design", "plan-check"):
             if (verb == "BLOCKED" and run["role"] in ("build", "fix") and rest
                     and not _ACCESS_BLOCKER.search(rest) and not _GUI_DEFERRED.search(rest)):
                 ending.blocked_external = _blocked_is_external(ending)
@@ -1830,7 +1837,11 @@ def finalize(ctx, run):
                 if _run_gh_auth_failure(ending):
                     _ended_run_gh_auth(ending)
                 else:
+                    if hasattr(ending, "sorted_labels"):
+                        led.upsert_item(project, n, labels=json.dumps(ending.sorted_labels))
                     SORT_OUTCOMES.get(verb, _retry)(ending)
+            elif run["role"] == "plan-check":
+                plan_check.finish(ending)
             elif run["role"] == "review":
                 if not item["pr"] and no_change.read(led, project, n):
                     no_change.finish(ending)

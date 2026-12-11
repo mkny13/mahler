@@ -11,7 +11,7 @@ import re
 import uuid
 from datetime import timedelta
 
-from . import ci_blockers, config, no_change, releases, waits
+from . import ci_blockers, config, no_change, plan_check, releases, waits
 from .gh import (GHError, is_missing_issue_error, AGENT_MARK, AGENT_NOTE, LABEL_STATES, STATE_LABELS, depends_of,
                  dependency_ref, dependency_target, files_of, has_sections,
                  label_names, parse_command, part_of, pin_of, priority_of, trusted_actor,
@@ -414,7 +414,7 @@ def sync(ctx, project):
             extra = {"sorted_at": iso(led.now())} if state == "ready" else {}
             led.upsert_item(project, n, created_at=iss["createdAt"], **fields, **extra)
             if planned:
-                _born_ready(led, project, n, iss)
+                _born_ready(ctx, project, n, iss)
             else:
                 led.set_state(project, n, state, "new issue")
             ctx.say(f"{project}#{n}: new — {iss['title']}")
@@ -435,8 +435,9 @@ def sync(ctx, project):
                 led.set_kv(hold_key, "")
                 item = led.item(project, n)
             if (not plan_note and item["state"] == "inbox" and led.lease(project, n) is None
+                    and not plan_check.awaiting_revision(led, project, n)
                     and planned_child(iss, labels, led, project)):
-                _born_ready(led, project, n, iss)
+                _born_ready(ctx, project, n, iss)
                 item = led.item(project, n)
             try:
                 _reconcile_open_completion(ctx, project, item, iss)
@@ -876,8 +877,10 @@ def _satisfiable_depends(ctx, project, number, parent, deps, parents):
     return kept
 
 
-def _born_ready(led, project, number, iss):
-    led.set_state(project, number, "ready",
+def _born_ready(ctx, project, number, iss):
+    led = ctx.led
+    state = plan_check.sorted_state(ctx, project, number)
+    led.set_state(project, number, state,
                   f"born ready (planned under #{part_of(iss.get('body'))})",
                   sorted_at=iso(led.now()))
 

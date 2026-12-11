@@ -1,5 +1,4 @@
 import copy
-import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -119,6 +118,7 @@ class PlanCheckFlowTests(unittest.TestCase):
     def test_plan_check_never_receives_write_credentials(self):
         with mock.patch.object(runner, "fence_hooks", return_value="/hooks"), \
              mock.patch.object(runner, "isolate_cli_state"), \
+             mock.patch.object(config, "RUNS_DIR", self.tmp), \
              mock.patch.object(config, "run_env", return_value={
                  "GH_TOKEN": "write-token", "GITHUB_TOKEN": "write-token",
                  "GH_CONFIG_DIR": "/private", "PATH": "/bin"}), \

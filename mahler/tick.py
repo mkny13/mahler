@@ -456,6 +456,12 @@ def _candidates(ctx, projects):
             if (name, it["parent"]) in planning:
                 continue  # The parent planner is still writing this child.
             work.append((p, "sort", it))
+        for it in led.items(name, ["plan-check"]):
+            pending = pending_parks.get((name, it["number"]))
+            if pending and pending.get("expect") == it["state"] and pending.get("since") == it["state_changed_at"]:
+                ctx.hold("park_pending", project=name, number=it["number"])
+                continue
+            work.append((p, "plan-check", it))
         blocker = ci_blockers.active(led, name, clear=not ctx.dry_run)
         for it in led.items(name, ["ready"]):
             pending = pending_parks.get((name, it["number"]))

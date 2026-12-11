@@ -31,7 +31,7 @@ from .tick import expire, queue_maintenance, reconcile_priority_boost, schedule
 from .usage import compute_burst, refresh_usage
 from .watchdog import watchdog
 from .warmup import relearn, relearn_due, warmup_pass
-from . import post_merge, resets
+from . import plan_check, post_merge, resets
 
 
 class Ctx:
@@ -271,6 +271,9 @@ def tick(ctx):
     run_pass(ctx, "watchdog", lambda: watchdog(ctx), reap=False)
     run_pass(ctx, "failures.backfill", lambda: failures.backfill(ctx, projects))
     run_pass(ctx, "needs_you.backfill", lambda: ensure_needs_you_comments(ctx, projects))
+    for p in projects:
+        run_pass(ctx, f"plan_check.comments:{p['name']}",
+                 lambda name=p["name"]: plan_check.flush_project(ctx, name))
     run_pass(ctx, "expire", lambda: expire(ctx))
     run_pass(ctx, "recheck_blocked", lambda: recheck_blocked(ctx, projects))
     run_pass(ctx, "close_finished_parents", lambda: close_finished_parents(ctx, projects))
