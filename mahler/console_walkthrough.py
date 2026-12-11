@@ -31,6 +31,9 @@ def run(cfg, platform_name):
     led.add_uat("mahler", 304, 101, "fedcba", "Completed change", "")
     led.set_uat_verdict("mahler", 304, "pass")
 
+    led.add_uat("mahler", 305, 102, "bbbbbb", "Review follow-up: mahler/x.py:1 — example", "")
+    led.add_uat("mahler", 306, 103, "cccccc", "Verify remaining completion criteria for #303", "")
+
     load = lambda: fixture_cfg
     handler = type("Handler", (serve._Handler,),
                    {"led": led, "lock": threading.Lock(),
