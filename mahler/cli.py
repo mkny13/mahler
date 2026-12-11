@@ -421,6 +421,12 @@ def cmd_serve(a, cfg, led):
 
 
 def cmd_hooks(a, cfg, led):
+    from . import hooks as hooks_mod
+    if getattr(a, "migrate", False):
+        return _hooks_migrate(a, cfg)
+    if not a.project:
+        print("mahler hooks: project is required (or pass --migrate)")
+        return 2
     project = a.project
     pol = config.project_policy(cfg, project)
     if not pol.get("path"):
@@ -432,16 +438,10 @@ def cmd_hooks(a, cfg, led):
     hooks_dir = os.path.join(claude_dir, "hooks")
     os.makedirs(hooks_dir, exist_ok=True)
     
-    settings_path = os.path.join(claude_dir, "settings.json")
-    settings = {}
-    if os.path.exists(settings_path):
-        with open(settings_path) as f:
-            settings = json.load(f)
-    
-    if "hooks" not in settings:
-        settings["hooks"] = {}
-    
-    hooks = settings["hooks"]
+    # Never the shared settings.json (mahler#2087): settings.local.json is
+    # per-machine and gitignored, so it cannot block a primary fast-forward.
+    settings_path = os.path.join(claude_dir, "settings.local.json")
+    hooks = {}
     
     # Claude Code hook configuration schema (code.claude.com/docs/en/hooks):
     # each event maps to a list of {"matcher": ..., "hooks": [{"type": "command",
@@ -596,10 +596,27 @@ if __name__ == "__main__":
     for script in ["session_start.py", "pre_tool_use.py", "heartbeat.py"]:
         os.chmod(os.path.join(hooks_dir, script), 0o755)
 
-    with open(settings_path, "w") as f:
-        json.dump(settings, f, indent=2)
-    
+    hooks_mod.merge_hooks_settings(settings_path, hooks)
+
     print(f"Hooks installed in {claude_dir}")
+    return 0
+
+
+def _hooks_migrate(a, cfg):
+    from . import hooks as hooks_mod
+    names = [a.project] if a.project else sorted(cfg.get("projects", {}))
+    for name in names:
+        pol = config.project_policy(cfg, name)
+        if not pol.get("path"):
+            if a.project:
+                print(f"Project {name} has no configured path")
+                return 1
+            continue
+        repo = os.path.expanduser(pol["path"])
+        if not os.path.isdir(repo):
+            continue
+        for act in hooks_mod.migrate_project_hooks(repo, base=pol.get("base", "main")):
+            print(f"{name}: {act}")
     return 0
 
 
@@ -1506,7 +1523,9 @@ def build_parser(cfg=None):
     s.set_defaults(fn=cmd_serve)
 
     s = sub.add_parser("hooks", help="install Claude Code session hooks")
-    s.add_argument("project")
+    s.add_argument("project", nargs="?")
+    s.add_argument("--migrate", action="store_true",
+                   help="move untracked Mahler hooks out of .claude/settings.json (mahler#2087)")
     s.set_defaults(fn=cmd_hooks)
 
     s = sub.add_parser("warmup", help="inspect or nudge idle login windows now")
