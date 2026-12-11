@@ -130,6 +130,10 @@ class _RenderSnapshotLedger:
 _UsageSnapshotLedger = _RenderSnapshotLedger
 
 
+def _open_stuck(needs):
+    return sum(c["kind"] == "stuck" for c in needs)
+
+
 def build(cfg, led, stats_range="week", section=None, project_scope=None, project_overlay=False):
     with config.cache_project_policies(cfg):
         return _build(cfg, led, stats_range, section, project_scope, project_overlay)
@@ -222,7 +226,7 @@ def _build(cfg, led, stats_range, section, project_scope, project_overlay):
     }
     s["idle"] = None if runs else _idle(cfg, led, s, hot, now)
     if s.get("stuck_rate") is not None:
-        s["stuck_rate"]["open"] = sum(c["kind"] == "stuck" for c in s["needs"])
+        s["stuck_rate"]["open"] = _open_stuck(s["needs"])
     ready = (0 if runs else sum(len(v) for v in _pending(
         cfg, led, list(config.enabled_projects(cfg))).values()))
     s["bottleneck_all"] = _rank_bottlenecks(_bottleneck_candidates(cfg, led, s, hot, now))
@@ -246,6 +250,8 @@ def _build(cfg, led, stats_range, section, project_scope, project_overlay):
         s["needs"] = [row for row in needs if row["project"] == project_scope]
         s["owner_attention"] = s["needs"]
         s["needs_count"] = sum(row["pending"] is None for row in s["needs"])
+        if s.get("stuck_rate") is not None:
+            s["stuck_rate"]["open"] = _open_stuck(s["needs"])
         s["projects"] = [project_scope]
         s["conductor_waits"] = [row for row in s["conductor_waits"]
                                 if row["project"] == project_scope]

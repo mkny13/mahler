@@ -1274,6 +1274,22 @@ class OwnerAttentionTests(unittest.TestCase):
         self.assertEqual(sum(c["tag"] == "Stuck" for c in s["needs"]), 12)
         self.assertEqual(s["stuck_rate"]["open"], 12)
 
+    def test_scoped_stuck_open_matches_scoped_cards(self):
+        self.cfg["projects"]["other"] = {"enabled": True, "repo": "mkny13/other",
+                                         "path": "/nonexistent/other", "hot_hold": False}
+        for project in ("mahler", "other"):
+            self.led.upsert_item(project, 1, title=f"{project} stuck", state="failed")
+            self.led.set_state(project, 1, "failed", "ci failed")
+        s = state.build(self.cfg, self.led, project_scope="mahler")
+        stuck_cards = [c for c in s["needs"] if c["kind"] == "stuck"]
+        self.assertEqual(len(stuck_cards), 1)
+        self.assertEqual(s["needs_count"], 1)
+        self.assertEqual(s["stuck_rate"]["open"], 1)
+        unscoped = state.build(self.cfg, self.led)
+        self.assertEqual(unscoped["stuck_rate"]["open"], 2)
+        self.assertIn("stuck and waiting on you now: 1",
+                      page.app(s, "desktop", view="overview"))
+
     def test_duplicate_signals_for_one_item_collapse(self):
         card = {"id": "mahler#2", "kind": "stuck"}
         self.assertEqual(state._dedupe_attention([card, dict(card), {"id": "x"}]),
