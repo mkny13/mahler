@@ -88,6 +88,8 @@ def _maybe_run(ctx):
     except Exception as e:                       # noqa: BLE001 — pruning is best-effort
         _say(ctx, f"run folder pruning failed (continuing) — {e}")
     for pol in config.enabled_projects(ctx.cfg):
+        if pol["name"] in getattr(ctx, "unreadable_projects", ()):
+            continue                             # mahler#2085: already failed the tick's access check
         if not os.path.isdir(pol["path"]):       # same reachability rule as the tick
             continue
         try:

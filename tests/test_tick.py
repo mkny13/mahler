@@ -218,3 +218,108 @@ class TestTickHandoffIsolation(unittest.TestCase):
         self.assertFalse(any('secret-tok-val' in line for line in ctx.lines))
         self.assertEqual([r['action_id'] for r in led.unrouted_board_events()], ['retry'])
         self.assertTrue(any('board event retry routing failed' in line for line in ctx.lines))
+
+
+class PathAccessTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = self.tmp.name
+        import os
+        os.makedirs(os.path.join(self.path, ".git"))
+        cfg = copy.deepcopy(config.DEFAULTS)
+        cfg["projects"]["x"] = {"repo": "x/y", "path": self.path,
+                                "worktree_root": self.tmp.name + "/wt"}
+        self.led = Ledger(":memory:")
+        self.addCleanup(self.led.close)
+        self.ctx = scheduler.Ctx(cfg, self.led, dry_run=False)
+        self.p = self.ctx.policy("x")
+        self.pings = []
+        self.ctx.ping = lambda title, msg="", **kw: self.pings.append((title, msg, kw))
+
+    def _git(self, rc=0, stderr="", exc=None):
+        def run(*a, **kw):
+            self.assertLessEqual(kw["timeout"], 5)
+            if exc:
+                raise exc
+            return mock.Mock(returncode=rc, stderr=stderr, stdout="")
+        return mock.patch("mahler.scheduler.subprocess.run", side_effect=run)
+
+    def test_ok(self):
+        with self._git():
+            self.assertTrue(scheduler._project_ok(self.ctx, self.p))
+        self.assertEqual(self.pings, [])
+
+    def test_listdir_errnos_skip_and_notify_once(self):
+        import errno
+        for code in (errno.EPERM, errno.EACCES, errno.EINTR):
+            self.led.set_kv("path_access:x", "")
+            self.pings.clear()
+            with self._git(), mock.patch("mahler.scheduler.os.listdir", side_effect=OSError(code, "nope")):
+                self.assertFalse(scheduler._project_ok(self.ctx, self.p))
+                self.assertFalse(scheduler._project_ok(self.ctx, self.p))   # dedup
+            self.assertEqual(len(self.pings), 1)
+            self.assertIn("Full Disk Access", self.pings[0][1])
+            self.assertEqual(self.pings[0][2]["priority"], "high")
+        self.assertIn("x", self.ctx.unreadable_projects)
+
+    def test_git_timeout(self):
+        import subprocess
+        with self._git(exc=subprocess.TimeoutExpired("git", 5)):
+            self.assertFalse(scheduler._project_ok(self.ctx, self.p))
+        self.assertIn("timed out", self.pings[0][1])
+
+    def test_git_permission_stderr(self):
+        with self._git(rc=128, stderr="fatal: Unable to read current working directory: Interrupted system call"):
+            self.assertFalse(scheduler._project_ok(self.ctx, self.p))
+        self.assertEqual(len(self.pings), 1)
+
+    def test_unmounted_volume(self):
+        self.p["worktree_root"] = "/Volumes/NoSuchVolume-2085/wt"
+        with self._git():
+            self.assertFalse(scheduler._project_ok(self.ctx, self.p))
+        self.assertIn("volume not mounted", self.pings[0][1])
+        self.assertNotIn("Full Disk Access", self.pings[0][1])
+
+    def test_recovery_clears_and_notifies_once(self):
+        with self._git(exc=__import__("subprocess").TimeoutExpired("git", 5)):
+            scheduler._project_ok(self.ctx, self.p)
+        self.assertTrue(self.led.get_kv("path_access:x"))
+        with self._git():
+            self.assertTrue(scheduler._project_ok(self.ctx, self.p))
+            self.assertTrue(scheduler._project_ok(self.ctx, self.p))
+        self.assertFalse(self.led.get_kv("path_access:x"))
+        self.assertEqual(len(self.pings), 2)
+        self.assertIn("readable again", self.pings[1][0])
+
+    def test_dry_run_is_read_only(self):
+        self.ctx.dry_run = True
+        with self._git(exc=__import__("subprocess").TimeoutExpired("git", 5)):
+            self.assertFalse(scheduler._project_ok(self.ctx, self.p))
+        self.assertEqual(self.pings, [])
+        self.assertFalse(self.led.get_kv("path_access:x"))
+
+    def test_probe_exception_isolated(self):
+        with mock.patch("mahler.scheduler._access_failures", side_effect=RuntimeError("boom")):
+            self.assertFalse(scheduler._project_ok(self.ctx, self.p))
+
+    def test_notify_failure_isolated(self):
+        self.ctx.ping = mock.Mock(side_effect=RuntimeError("ntfy down"))
+        with self._git(exc=__import__("subprocess").TimeoutExpired("git", 5)):
+            self.assertFalse(scheduler._project_ok(self.ctx, self.p))
+
+    def test_janitor_skips_unreadable(self):
+        from mahler import janitor
+        self.ctx.cfg["projects"]["x"]["enabled"] = True
+        with mock.patch.object(janitor, "sweep") as sweep, \
+                mock.patch.object(janitor, "recover_cli_state"), \
+                mock.patch.object(janitor, "rotate_serve_log"), \
+                mock.patch.object(janitor, "reap_orphan_processes"), \
+                mock.patch.object(janitor, "prune_run_dirs", return_value=(0, 0)):
+            self.ctx.unreadable_projects.add("x")
+            janitor._maybe_run(self.ctx)
+            sweep.assert_not_called()
+            self.led.set_kv(janitor.KV_KEY, "")
+            self.ctx.unreadable_projects.clear()
+            janitor._maybe_run(self.ctx)
+            sweep.assert_called()

@@ -8,10 +8,12 @@ This module is the entry only: each pass it calls lives in its own module
 (mahler#70) — watchdog.py, sync.py, finalize.py, ship.py, tick.py, usage.py.
 """
 
+import errno
 import json
 import fcntl
 import os
 import re
+import subprocess
 import sys
 import signal
 import threading
@@ -38,6 +40,7 @@ class Ctx:
     def __init__(self, cfg, led, dry_run=False, hot_hold=True):
         self.cfg, self.led, self.dry_run, self.hot_hold = cfg, led, dry_run, hot_hold
         self.lines = []
+        self.unreadable_projects = set()   # mahler#2085: skipped this tick (TCC / unmounted)
         self.holds = []
         self.passes_filed = set()  # projects with a pass filed (or dry-run queued) this tick
         self._gh = {}
@@ -372,9 +375,116 @@ def record_holds(ctx):
         ctx.say(f"couldn't record schedule holds — {e}")
 
 
+_ACCESS_ERRNOS = (errno.EPERM, errno.EACCES, errno.EINTR)
+_ACCESS_TEXT = re.compile(r"operation not permitted|permission denied|interrupted system call",
+                          re.IGNORECASE)
+GIT_PROBE_TIMEOUT = 5
+
+
+def _unmounted_volume(path):
+    parts = os.path.abspath(path).split(os.sep)
+    if len(parts) > 2 and parts[1] == "Volumes" and parts[2]:
+        return not os.path.exists("/Volumes/" + parts[2])
+    return False
+
+
+def _check_dir(path):
+    """Return (reason, detail) or None when `path` is readable."""
+    if _unmounted_volume(path):
+        return "unmounted", "volume not mounted"
+    probe = path
+    while probe and not os.path.exists(probe) and os.path.dirname(probe) != probe:
+        probe = os.path.dirname(probe)
+    try:
+        os.listdir(probe)
+    except OSError as e:
+        if e.errno in _ACCESS_ERRNOS:
+            return "permission_denied", e.strerror or str(e)
+        return "unmounted", str(e)
+    return None
+
+
+def _check_git(path):
+    try:
+        r = subprocess.run(["git", "-C", path, "rev-parse", "--git-dir"],
+                           capture_output=True, text=True, timeout=GIT_PROBE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return "timeout", f"git timed out after {GIT_PROBE_TIMEOUT}s"
+    except OSError as e:
+        if e.errno in _ACCESS_ERRNOS:
+            return "permission_denied", e.strerror or str(e)
+        return None
+    if r.returncode != 0 and _ACCESS_TEXT.search(r.stderr or ""):
+        return "permission_denied", (r.stderr or "").strip()
+    return None
+
+
+def _access_failures(p):
+    from .runner import worktree_root
+    failures = []
+    for path in (p["path"], worktree_root(p)):
+        bad = _check_dir(path)
+        if bad is None and path == p["path"]:
+            bad = _check_git(path)
+        if bad:
+            failures.append((path, *bad))
+    return failures
+
+
+_CAUSE_TEXT = {
+    "unmounted": "volume not mounted",
+    "permission_denied": "permission denied",
+    "timeout": "timed out",
+}
+
+
+def _path_access_result(ctx, p, failures):
+    """Latch one alert per outage and one on recovery (KV `path_access:<name>`)."""
+    if ctx.dry_run:
+        return
+    name = p["name"]
+    key = f"path_access:{name}"
+    try:
+        previous = ctx.led.get_kv(key)
+        if not failures:
+            if previous:
+                ctx.led.set_kv(key, "")
+                ctx.ping(f"{name}: paths readable again",
+                         "Project path and worktree root are accessible again.",
+                         priority="default", tags="white_check_mark")
+            return
+        if previous:
+            return
+        ctx.led.set_kv(key, json.dumps({"paths": [f[0] for f in failures]}))
+        lines = [f"{path}: {_CAUSE_TEXT.get(reason, reason)}" for path, reason, _ in failures]
+        hints = []
+        if any(f[1] == "unmounted" for f in failures):
+            hints.append("A drive appears to be unmounted.")
+        if any(f[1] != "unmounted" for f in failures):
+            hints.append("This usually means macOS Full Disk Access / removable-volume "
+                         "permission was revoked for the daemon (launcher's /bin/sh).")
+        ctx.ping(f"{name}: project paths unreadable",
+                 "; ".join(lines) + ". " + " ".join(hints) + " Skipping this project until fixed.",
+                 priority="high", tags="warning")
+    except Exception:  # diagnostics must never block another project
+        ctx.say(f"{name}: could not record or notify path access outage")
+
+
 def _project_ok(ctx, p):
     if not p.get("repo") or not p.get("path"):
         ctx.say(f"{p['name']}: needs both repo and path in config")
+        return False
+    try:
+        failures = _access_failures(p)
+    except Exception as e:  # noqa: BLE001 — one project's probe must not break the tick
+        ctx.say(f"{p['name']}: access check failed ({e}) — skipping")
+        ctx.unreadable_projects.add(p["name"])
+        return False
+    _path_access_result(ctx, p, failures)
+    if failures:
+        ctx.unreadable_projects.add(p["name"])
+        ctx.say(f"{p['name']}: " + "; ".join(
+            f"{path} {_CAUSE_TEXT.get(r, r)} ({d})" for path, r, d in failures) + " — skipping")
         return False
     if not os.path.isdir(os.path.join(p["path"], ".git")):
         ctx.say(f"{p['name']}: {p['path']} not reachable (drive unmounted?) — skipping")
