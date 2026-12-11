@@ -196,7 +196,8 @@ def _build(cfg, led, stats_range, section, project_scope, project_overlay):
                            and (h.get("number") == row["number"] and row["number"] is not None
                                 or h.get("number") is None and h["kind"] in project_holds
                                 and row["state"] in ("ready", "inbox"))]
-                row["hold_details"] = ", ".join(dict.fromkeys(reasons))
+                if reasons:
+                    row["hold_details"] = ", ".join(dict.fromkeys(reasons))
         boosted = priority_boost["project"] if priority_boost else None
         lanes = {}
         for project, _role, item in work:
