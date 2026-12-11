@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS items (
     state            TEXT NOT NULL DEFAULT 'inbox',
     labels           TEXT NOT NULL DEFAULT '[]',
     priority         INTEGER NOT NULL DEFAULT 2,
+    queue_rank       INTEGER,
     depends          TEXT NOT NULL DEFAULT '[]',
     files            TEXT NOT NULL DEFAULT '[]',   -- `## Plan` Files: list (mahler#210)
     pin              TEXT,
@@ -532,6 +533,7 @@ class Ledger:
             cols = {r["name"] for r in self.con.execute("PRAGMA table_info(items)")}
             for col, ddl in (("pr", "INTEGER"), ("summary", "TEXT"), ("manual_steps", "TEXT"),
                              ("issue_body", "TEXT"),
+                             ("queue_rank", "INTEGER"),
                              ("setup_fails", "INTEGER NOT NULL DEFAULT 0"),
                              ("parent", "INTEGER"),
                              ("esc_tier", "INTEGER NOT NULL DEFAULT 0"),
@@ -1793,6 +1795,31 @@ class Ledger:
             sql += f" AND state IN ({','.join('?' * len(states))})"
             args.extend(states)
         return self.q(sql + " ORDER BY priority, number", args)
+
+    def move_queue(self, current_order, expected_order, target, direction):
+        """Move an item in a freshly computed lane, rejecting stale snapshots."""
+        if direction not in ("top", "up", "down"):
+            raise ValueError("invalid queue move")
+        with self._tx():
+            order = list(current_order())
+            if order != list(expected_order) or len(order) != len(set(order)):
+                raise ValueError("backlog order changed; refresh and try again")
+            if target not in order:
+                raise ValueError("item is no longer in this backlog lane")
+            index = order.index(target)
+            dest = 0 if direction == "top" else index + (-1 if direction == "up" else 1)
+            if dest < 0 or dest >= len(order) or dest == index:
+                raise ValueError("item is already at the boundary")
+            order.insert(dest, order.pop(index))
+            for rank, (project, number) in enumerate(order):
+                result = self.con.execute(
+                    "UPDATE items SET queue_rank=? WHERE project=? AND number=?",
+                    (rank, project, number))
+                if result.rowcount != 1:
+                    raise ValueError("item is no longer in the backlog")
+            self.event("queue_move", target[0], target[1],
+                       {"direction": direction, "from": index, "to": dest})
+            return order
 
     def open_children(self, project, number):
         """Numbers of unfinished sub-issues (parent == number, not shipped/done)."""

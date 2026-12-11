@@ -171,6 +171,49 @@ def _build(cfg, led, stats_range, section, project_scope, project_overlay):
     needs = _owner_attention(cfg, led, projects, hot, paused, now)
     uat = _uat(cfg, led, projects)
     backlog = _backlog(cfg, led, projects)
+    pending_parks = []
+    for action in led.pending_actions("attention"):
+        payload = json.loads(action["payload"])
+        if payload.get("op") != "park" or action["project"] not in project_names:
+            continue
+        item = led.item(action["project"], action["number"])
+        if item and item["state"] == payload.get("expect") and item["state_changed_at"] == payload.get("since"):
+            pending_parks.append({"id": action["id"], "project": action["project"],
+                                  "ref": _ref(action["project"], action["number"])})
+    from .. import work_order
+    by_ref = {row["ref"]: row for group in backlog for row in group["items"] if row["ref"]}
+    # The all-sections API is not a backlog render and must not probe remote leases.
+    preview = section == "backlog" or (section is None and not getattr(led, "_console_read_only", False))
+    backlog_queue = [] if preview else None
+    if preview:
+        holds = []
+        work = work_order.snapshot(cfg, led, holds=holds)
+        project_holds = {"project_paused", "capacity", "slot"}
+        for group in backlog:
+            for row in group["items"]:
+                reasons = [h["kind"].replace("_", " ") for h in holds
+                           if h.get("project") == group["project"]
+                           and (h.get("number") == row["number"] and row["number"] is not None
+                                or h.get("number") is None and h["kind"] in project_holds
+                                and row["state"] in ("ready", "inbox"))]
+                if reasons:
+                    row["hold_details"] = ", ".join(dict.fromkeys(reasons))
+        boosted = priority_boost["project"] if priority_boost else None
+        lanes = {}
+        for project, _role, item in work:
+            lane_key = (bool(project.get("background")), project["name"] == boosted)
+            lanes.setdefault(lane_key, []).append([project["name"], item["number"]])
+        indices = {(project, number): index for lane in lanes.values()
+                   for index, (project, number) in enumerate(lane)}
+        for position, (project, _role, item) in enumerate(work, 1):
+            ref = _ref(project["name"], item["number"])
+            if ref in by_ref:
+                lane_key = (bool(project.get("background")), project["name"] == boosted)
+                lane = lanes[lane_key]
+                index = indices[(project["name"], item["number"])]
+                backlog_queue.append(dict(by_ref[ref], project=project["name"], position=position,
+                                          lane=lane, lane_index=index,
+                                          lane_id=f"{int(lane_key[0])}-{int(lane_key[1])}"))
     dep_graph = {g["project"]: _graph(g["items"]) for g in backlog if len(g["items"]) > 1}
     events = _events(cfg, led, project_scope)
     digest = _digest(cfg, led, now, project_scope)
@@ -196,6 +239,8 @@ def _build(cfg, led, stats_range, section, project_scope, project_overlay):
         "uat": uat,
         "sessions": _uat_sessions(uat),
         "backlog": backlog,
+        "backlog_queue": backlog_queue,
+        "backlog_pending_parks": pending_parks,
         "backlog_total": sum(len(g["items"]) for g in backlog),
         "dep_graph": dep_graph,
         "quota": quota,

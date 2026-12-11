@@ -110,6 +110,9 @@ def attention(ctx, row, payload):
     elif op == "drop":
         ctx.gh(project).close_issue(
             number, "Dropped from the Mahler console; reopen the issue to bring it back.")
+    elif op == "park":
+        from ..sync import _apply_instruction
+        _apply_instruction(ctx, project, item, "park", "", is_owner=True)
     else:
         return "skipped", "unknown action"
     ctx.led.event("attention_applied", project, number,

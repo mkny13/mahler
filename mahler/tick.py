@@ -435,12 +435,21 @@ def _candidates(ctx, projects):
             for i in led.items(p["name"], ["shipped", "done"])}
     planning = {(r["project"], r["number"]) for r in led.active_runs()
                 if r["role"] == "sort"}
+    pending_parks = {}
+    for action in led.pending_actions("attention"):
+        payload = json.loads(action["payload"])
+        if payload.get("op") == "park":
+            pending_parks[(action["project"], action["number"])] = payload
     for p in projects:
         name = p["name"]
         if led.get_kv(config.project_pause_key(name)) == "1":
             ctx.hold("project_paused", project=name)
             continue  # Active runs continue; this project supplies no new work.
         for it in led.items(name, ["inbox"]):
+            pending = pending_parks.get((name, it["number"]))
+            if pending and pending.get("expect") == it["state"] and pending.get("since") == it["state_changed_at"]:
+                ctx.hold("park_pending", project=name, number=it["number"])
+                continue
             if _raw_post_merge_blocked(ctx, name, it, enabled, done):
                 _observe(ctx, p, "sort", it, "upstream_cause")
                 continue
@@ -449,6 +458,10 @@ def _candidates(ctx, projects):
             work.append((p, "sort", it))
         blocker = ci_blockers.active(led, name, clear=not ctx.dry_run)
         for it in led.items(name, ["ready"]):
+            pending = pending_parks.get((name, it["number"]))
+            if pending and pending.get("expect") == it["state"] and pending.get("since") == it["state_changed_at"]:
+                ctx.hold("park_pending", project=name, number=it["number"])
+                continue
             if _raw_post_merge_blocked(ctx, name, it, enabled, done):
                 _observe(ctx, p, "build", it, "upstream_cause")
                 continue
@@ -676,20 +689,8 @@ def _order_candidates(ctx, work, st, projects):
     boost = ctx.led.priority_boost()
     boosted_project = boost["project"] if boost else None
 
-    def key(c):
-        p, role, it = c
-        proj_idx = (priority_projects.index(p["name"])
-                    if p["name"] in priority_projects
-                    else len(priority_projects))
-        return (0 if p["name"] == boosted_project else 1,
-                1 if p.get("background") else 0,
-                it["priority"],
-                1 if (role == "sort" and all(sorts_wait[a] for a in
-                                             config.accounts_of(p))) else 0,
-                proj_idx,
-                parse(it["state_changed_at"]) or datetime.min.replace(tzinfo=timezone.utc),
-                p["name"], it["number"])
-    work.sort(key=key)
+    from . import work_order
+    work_order.order_candidates(work, priority_projects, boosted_project, sorts_wait)
 
 
 def reconcile_priority_boost(ctx):
@@ -1008,7 +1009,7 @@ def _background_margin_ok(ctx, platform, st):
     return True
 
 
-def _schedule_background(ctx, background, st):
+def _schedule_background(ctx, background, st, visit=None):
     """Try each background candidate once, after every foreground one (#1955)."""
     cfg = ctx.cfg
     reserve = cfg.get("scheduling", {}).get("background_reserve_slots", 2)
@@ -1016,6 +1017,8 @@ def _schedule_background(ctx, background, st):
         name, n = p["name"], it["number"]
         if st["total"] >= cfg["concurrency"]["total"]:
             return
+        if visit:
+            visit((p, role, it))
         if not launch_health.allowed(ctx, name, n):
             _observe(ctx, p, role, it, "launch_breaker")
             continue
@@ -1045,7 +1048,7 @@ def _schedule_background(ctx, background, st):
         _account_start(cfg, platform, name, area, item_files, st)
 
 
-def schedule(ctx, projects):
+def schedule(ctx, projects, *, visit=None, prepared=None):
     """Hand out run slots across every project at once (mahler#9).
 
     Order: priority first; then ready builds before inbox sorts when the
@@ -1058,9 +1061,13 @@ def schedule(ctx, projects):
     hot hold and the settle/dependency gates all still apply.
     """
     cfg = ctx.cfg
-    st = _init_schedule_state(ctx, projects)
-    work = _candidates(ctx, projects)
-    _order_candidates(ctx, work, st, projects)
+    from . import work_order
+    if prepared is None:
+        st = _init_schedule_state(ctx, projects)
+        work = _candidates(ctx, projects)
+        _order_candidates(ctx, work, st, projects)
+    else:
+        st, work = prepared
     for p, _role, it in work:
         _observe_pin_block(ctx, p, it, st)
 
@@ -1076,15 +1083,19 @@ def schedule(ctx, projects):
             p, role, it = cand
             name, n = p["name"], it["number"]
             if not launch_health.allowed(ctx, name, n):
+                if visit:
+                    visit(cand)
                 _observe(ctx, p, role, it, "launch_breaker")
                 work.remove(cand)
                 continue
-            if name in started:
+            if work_order.defer(cand, started):
                 continue                    # its next item waits for the next pass
             work.remove(cand)
             if st["total"] >= cfg["concurrency"]["total"]:
                 work.clear()
                 break
+            if visit:
+                visit(cand)
             eligible, area, item_files = _check_eligible(ctx, p, role, it, st)
             if not eligible:
                 continue
@@ -1103,7 +1114,7 @@ def schedule(ctx, projects):
             _account_start(cfg, platform, name, area, item_files, st)
             started.add(name)
     if background:
-        _schedule_background(ctx, background, st)
+        _schedule_background(ctx, background, st, visit=visit)
     if st["total"] >= cfg["concurrency"]["total"]:
         # The global ceiling stopped the loop: still record who was waiting on it.
         for p, role, it in candidates:

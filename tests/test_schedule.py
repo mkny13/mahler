@@ -10,6 +10,7 @@ import copy
 import json
 import subprocess
 import tempfile
+import time
 from contextlib import ExitStack
 from pathlib import Path
 import unittest
@@ -86,6 +87,197 @@ def seed_burst(led, claude_pct=(85, 85), free_pct=(10, 10)):
     for name in ("agy-claude", "agy-gemini"):
         led.record_usage(name, "5h", free_pct[0], later6)
         led.record_usage(name, "weekly", free_pct[1], later6)
+
+
+class QueueOrderTests(unittest.TestCase):
+    def test_explicit_rank_changes_the_next_build_without_bypassing_boost(self):
+        ctx, led = mk_ctx({"a": proj(), "b": proj()}, total=1)
+        seed(led, **{"agy-claude": (10, 10)})
+        item(led, "a", 1, priority=1)
+        item(led, "b", 2, priority=3)
+        led.upsert_item("a", 1, queue_rank=1)
+        led.upsert_item("b", 2, queue_rank=0)
+        self.assertEqual(plan(ctx, led), ["b#2: would build on agy-claude"])
+        ctx.lines.clear()
+        led.start_priority_boost("a", "1h")
+        self.assertEqual(plan(ctx, led), ["a#1: would build on agy-claude"])
+
+    def test_ranked_lane_follows_owner_order_even_across_fairness_rounds(self):
+        ctx, led = mk_ctx({"a": proj(max_parallel=3), "b": proj(max_parallel=3)},
+                          total=3, max_runs=3)
+        seed(led, **{"agy-claude": (10, 10)})
+        for project, number, rank in (("a", 1, 0), ("a", 2, 1), ("b", 3, 2)):
+            item(led, project, number)
+            led.upsert_item(project, number, queue_rank=rank)
+        self.assertEqual(plan(ctx, led),
+                         ["a#1: would build on agy-claude",
+                          "a#2: would build on agy-claude",
+                          "b#3: would build on agy-claude"])
+
+    def test_console_sequence_matches_normal_scheduler_sequence(self):
+        from mahler.console import state
+        ctx, led = mk_ctx({"a": proj(max_parallel=3), "b": proj(max_parallel=3)},
+                          total=3, max_runs=3)
+        seed(led, **{"agy-claude": (10, 10)})
+        for project, number, priority in (("a", 1, 1), ("a", 2, 2), ("b", 3, 3)):
+            item(led, project, number, priority=priority)
+        with mock.patch.object(platforms, "available", return_value=True):
+            snapshot = state.build(ctx.cfg, led, section="backlog")
+            attempted = plan(ctx, led)
+        self.assertEqual([row["ref"] for row in snapshot["backlog_queue"]],
+                         [line.split(":")[0] for line in attempted])
+
+    def test_console_sequence_tracks_attempts_when_project_is_at_capacity(self):
+        from mahler.console import state
+        ctx, led = mk_ctx({"a": proj(max_parallel=1), "b": proj(max_parallel=3)},
+                          total=3, max_runs=3)
+        seed(led, **{"agy-claude": (10, 10)})
+        for project, number, priority in (("a", 1, 1), ("a", 2, 2), ("b", 3, 3)):
+            item(led, project, number, priority=priority)
+        led.create_run(project="a", number=99, role="build", platform="agy-claude", epoch=1)
+        attempted = []
+        check = tick._check_eligible
+        def record(ctx, project, role, item, schedule_state):
+            attempted.append(f"{project['name']}#{item['number']}")
+            return check(ctx, project, role, item, schedule_state)
+        with mock.patch.object(platforms, "available", return_value=True):
+            snapshot = state.build(ctx.cfg, led, section="backlog")
+            with mock.patch.object(tick, "_check_eligible", side_effect=record):
+                plan(ctx, led)
+        self.assertEqual([row["ref"] for row in snapshot["backlog_queue"]], attempted)
+
+    def test_console_moves_change_next_pick_and_reject_stale_snapshots(self):
+        from mahler.console import actions, state
+        for direction, target, expected_first in (("top", 2, "a#2"),
+                                                   ("up", 3, "b#3"),
+                                                   ("down", 1, "b#3")):
+            with self.subTest(direction=direction):
+                ctx, led = mk_ctx({"a": proj(max_parallel=3), "b": proj(max_parallel=3)},
+                                  total=3, max_runs=3)
+                seed(led, **{"agy-claude": (10, 10)})
+                for project, number, priority in (("a", 1, 1), ("a", 2, 2), ("b", 3, 3)):
+                    item(led, project, number, priority=priority)
+                with mock.patch.object(platforms, "available", return_value=True):
+                    before = state.build(ctx.cfg, led, section="backlog")["backlog_queue"]
+                    lane = [[row["project"], row["number"]] for row in before]
+                    target_project = "b" if target == 3 else "a"
+                    body = {"project": target_project, "number": target, "direction": direction,
+                            "order": lane}
+                    actions.run(ctx.cfg, led, "queue_move", body)
+                    after = state.build(ctx.cfg, led, section="backlog")["backlog_queue"]
+                    self.assertEqual(after[0]["ref"], expected_first)
+                    self.assertTrue(plan(ctx, led)[0].startswith(expected_first + ":"))
+                    with self.assertRaises(actions.ActionError):
+                        actions.run(ctx.cfg, led, "queue_move", body)
+
+    def test_backlog_renders_one_ordered_list_with_controls(self):
+        from mahler.console import page, state
+        ctx, led = mk_ctx({"a": proj(), "b": proj()}, total=2, max_runs=2)
+        seed(led, **{"agy-claude": (10, 10)})
+        item(led, "a", 1, priority=1)
+        item(led, "b", 2, priority=2)
+        with mock.patch.object(platforms, "available", return_value=True):
+            snapshot = state.build(ctx.cfg, led, section="backlog")
+        for html in (page._d_backlog(snapshot), page._p_backlog(snapshot)):
+            self.assertIn('data-backlog-filter="a"', html)
+            self.assertIn('data-backlog-filter="b"', html)
+            self.assertIn('data-act="queue_move"', html)
+            self.assertIn('data-op="park"', html)
+            self.assertIn('data-act="pause_project"', html)
+            self.assertIn('data-act="priority_boost_start"', html)
+            self.assertLess(html.index("a#1"), html.index("b#2"))
+
+    def test_paused_project_remains_visible_but_cannot_be_launched(self):
+        from mahler.console import actions, page, state
+        ctx, led = mk_ctx({"a": proj(), "b": proj()}, total=2, max_runs=2)
+        seed(led, **{"agy-claude": (10, 10)})
+        item(led, "a", 1)
+        item(led, "b", 2)
+        actions.run(ctx.cfg, led, "pause_project", {"project": "a"})
+        with mock.patch.object(platforms, "available", return_value=True):
+            snapshot = state.build(ctx.cfg, led, section="backlog")
+            self.assertEqual([row["ref"] for row in snapshot["backlog_queue"]], ["b#2"])
+            self.assertEqual(plan(ctx, led), ["b#2: would build on agy-claude"])
+        html = page._d_backlog(snapshot)
+        self.assertIn('data-backlog-held="a#1"', html)
+        self.assertIn("project paused", html)
+        self.assertIn('data-act="resume_project"', html)
+        actions.run(ctx.cfg, led, "resume_project", {"project": "a"})
+        ctx.lines.clear()
+        with mock.patch.object(platforms, "available", return_value=True):
+            self.assertIn("a#1", [row["ref"] for row in
+                                 state.build(ctx.cfg, led, section="backlog")["backlog_queue"]])
+
+    def test_ineligible_work_discloses_its_actual_hold(self):
+        from mahler.console import page, state
+        ctx, led = mk_ctx({"a": proj()}, total=1)
+        item(led, "a", 1)
+        led.upsert_item("a", 1, sorted_at=iso(NOW))
+        with mock.patch.object(platforms, "available", return_value=True):
+            html = page._d_backlog(state.build(ctx.cfg, led, section="backlog"))
+        self.assertIn('data-backlog-held="a#1"', html)
+        self.assertIn("settling", html)
+
+    def test_mixed_projects_follow_scheduler_with_boost_pause_and_background(self):
+        from mahler.console import actions, page, state
+        ctx, led = mk_ctx({"a": proj(max_parallel=3), "b": proj(max_parallel=3),
+                           "background": proj(background=True, max_parallel=3)},
+                          total=6, max_runs=6)
+        ctx.cfg["scheduling"]["background_reserve_slots"] = 0
+        seed(led, **{"agy-claude": (10, 10)})
+        for project, number, priority, age in (
+                ("a", 1, 1, 60), ("a", 2, 3, 10), ("b", 3, 2, 30),
+                ("b", 4, 3, 20), ("background", 5, 1, 90)):
+            item(led, project, number, priority=priority, age_minutes=age)
+        with mock.patch.object(platforms, "available", return_value=True):
+            def matches():
+                snapshot = state.build(ctx.cfg, led, section="backlog")
+                attempted = []
+                tick.schedule(ctx, list(config.enabled_projects(ctx.cfg)),
+                              visit=lambda candidate: attempted.append(
+                                  f"{candidate[0]['name']}#{candidate[2]['number']}"))
+                self.assertEqual([row["ref"] for row in snapshot["backlog_queue"]], attempted)
+                return snapshot
+
+            first = matches()
+            self.assertEqual(first["backlog_queue"][-1]["ref"], "background#5")
+            led.start_priority_boost("b", "1h")
+            self.assertEqual(matches()["backlog_queue"][0]["project"], "b")
+            actions.run(ctx.cfg, led, "pause_project", {"project": "b"})
+            self.assertNotIn("b", [row["project"] for row in matches()["backlog_queue"]])
+            actions.run(ctx.cfg, led, "resume_project", {"project": "b"})
+            self.assertEqual(matches()["backlog_queue"][0]["project"], "b")
+            for _ in range(10):
+                start = time.perf_counter()
+                page.app(state.build(ctx.cfg, led, section="backlog"), view="backlog")
+                self.assertLess(time.perf_counter() - start, 1.0)
+
+    def test_queued_park_holds_work_undo_and_stale_apply(self):
+        from mahler.console import actions, outbox
+        ctx, led = mk_ctx({"a": proj()}, total=1)
+        item(led, "a", 1)
+        seed(led, **{"agy-claude": (10, 10)})
+        body = {"project": "a", "number": 1, "op": "park", "expect": "ready"}
+        action_id = actions.run(ctx.cfg, led, "attention", body)["id"]
+        self.assertEqual(plan(ctx, led), [])
+        from mahler.console import page, state
+        snapshot = state.build(ctx.cfg, led, section="backlog")
+        self.assertIn(f'data-id="{action_id}"', page._d_backlog(snapshot))
+        self.assertIn('data-act="attention_undo"', page._d_backlog(snapshot))
+        actions.run(ctx.cfg, led, "attention_undo", {"id": action_id})
+        self.assertEqual(plan(ctx, led), ["a#1: would build on agy-claude"])
+        action_id = actions.run(ctx.cfg, led, "attention", body)["id"]
+        row = led.q1("SELECT * FROM console_actions WHERE id=?", (action_id,))
+        led.clock = lambda: NOW + timedelta(seconds=1)
+        led.set_state("a", 1, "working")
+        self.assertEqual(outbox.attention(ctx, row, json.loads(row["payload"]))[0], "skipped")
+        led.finish_action(action_id, "skipped")
+        led.clock = lambda: NOW + timedelta(seconds=2)
+        led.set_state("a", 1, "ready")
+        action_id = actions.run(ctx.cfg, led, "attention", body)["id"]
+        row = led.q1("SELECT * FROM console_actions WHERE id=?", (action_id,))
+        self.assertEqual(outbox.attention(ctx, row, json.loads(row["payload"]))[0], "done")
+        self.assertEqual(led.item("a", 1)["state"], "parked")
 
 
 class DependencyTests(unittest.TestCase):

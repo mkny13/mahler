@@ -2825,6 +2825,14 @@ class CapturePageTests(unittest.TestCase):
         self.cfg, self.led = make_cfg(), make_led()
         self.addCleanup(self.led.close)
 
+    def test_backlog_add_box_keeps_the_attachment_composer(self):
+        snapshot = state.build(self.cfg, self.led)
+        for html in (page._d_backlog(snapshot), page._p_backlog(snapshot)):
+            self.assertIn('data-backlog-add', html)
+            self.assertIn('data-act="capture"', html)
+            self.assertIn('data-attach', html)
+            self.assertIn('class="attach-id"', html)
+
     def test_composer_has_the_dropdown_and_starts_with_save_disabled(self):
         doc = console_snapshot.document(state.build(self.cfg, self.led))
         self.assertIn('placeholder="Type or dictate."', doc)

@@ -2174,6 +2174,27 @@ is [docs/console/design.md](docs/console/design.md): desktop `3a`, phone `2a`, c
 - **Live text is cached, never generated in a render.** The Running and Capacity headlines
   are cache reads (D43, mahler#2047) with these plain-English sentences as the template, so
   a render does no provider call and warm renders stay well under a second.
+- **Backlog is the scheduler's queue (mahler#2050).** It is one cross-project list, with
+  project filter chips, project Boost and Pause/Resume, and item Top/Up/Down/Park. The Add
+  composer at the top retains the existing attachment upload, picker, image paste and file
+  drop. Paused and otherwise held work remains visible, with technical state in Details.
+- **Durable queue ranks, not GitHub priority labels.** Existing and newly synced items start
+  with a null `queue_rank`. An untouched lane retains the existing priority, scarce-builder,
+  configured-project preference, age and project-fairness rules. A move recomputes the
+  current lane under an immediate ledger transaction, rejects a stale full-lane snapshot or
+  a boundary move, then materializes contiguous ranks in the displayed order and applies the
+  move. Ranked items precede unranked items in their lane; equal ranks use the legacy sort as
+  a stable tie-break. Ranked items follow explicit order rather than the unranked project
+  rounds. The next move re-materializes the lane, including any newly eligible items.
+- **Outer gates stay authoritative.** Eligibility, pause, active timed boost and background
+  isolation cannot be crossed by a move. Foreground work is attempted before background work
+  even when a background project has the timed boost. Capacity, dependency, lease, routing,
+  quota and collision checks still decide whether an attempt can start. Scheduler and
+  console share candidate ordering and the console previews the scheduler's dry-run attempt
+  sequence; beyond today's available slots it shows the remaining fair order assuming starts
+  succeed. A later gate change or an actual launch failure can change subsequent attempts.
+  Park uses the delayed attention outbox and Undo; a pending, still-current park holds the
+  item from scheduling, and its state and timestamp are checked again before applying it.
 
 ### D28 — Wait for GitHub to confirm a requested merge
 

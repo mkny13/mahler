@@ -212,6 +212,26 @@ def resume_project(cfg, led, body):
     return _set_project_pause(cfg, led, body, False)
 
 
+def queue_move(cfg, led, body):
+    from .. import work_order
+    project = _enabled_project(cfg, body)
+    number, direction, order = (body.get(key) for key in ("number", "direction", "order"))
+    if type(number) is not int or number <= 0:
+        raise ActionError("number must be a positive issue number")
+    if (not isinstance(order, list) or
+            any(not isinstance(ref, list) or len(ref) != 2 or
+                not isinstance(ref[0], str) or type(ref[1]) is not int or ref[1] <= 0
+                for ref in order)):
+        raise ActionError("order must be a list of project and issue number pairs")
+    target = (project, number)
+    try:
+        moved = led.move_queue(lambda: work_order.lane(cfg, led, target),
+                               [tuple(ref) for ref in order], target, direction)
+    except ValueError as exc:
+        raise ActionError(str(exc)) from exc
+    return {"order": moved}
+
+
 def _priority_boost_start(cfg, led, body, *, extending=False):
     project = _enabled_project(cfg, body)
     duration = body.get("duration")
@@ -366,7 +386,8 @@ def answer_undo(cfg, led, body):
 
 ATTENTION_OPS = {"retry": ("failed", "parked", "waiting"),
                  "accept": ("failed", "parked"),
-                 "drop": ("failed", "parked", "needs_you")}
+                 "drop": ("failed", "parked", "needs_you"),
+                 "park": ("inbox", "ready")}
 
 
 def attention(cfg, led, body):
@@ -379,7 +400,7 @@ def attention(cfg, led, body):
     if type(number) is not int or number <= 0:
         raise ActionError("number must be a positive issue number")
     if op not in ATTENTION_OPS:
-        raise ActionError("op must be retry, accept or drop")
+        raise ActionError("op must be retry, accept, drop or park")
     if expect not in ATTENTION_OPS[op]:
         raise ActionError("that action does not apply to this item")
     with led._tx():
@@ -783,7 +804,7 @@ ACTIONS = {f.__name__: f for f in (chat, pause, resume, end_session, peak_overri
                                    clear_backoff, unhold, digest_seen, brief_seen, answer, answer_undo, attention, attention_undo, stop_run, atlas_state, atlas_state_undo, atlas_issue, atlas_issue_undo,
                                    capture, revert, uat_fail, attach, cut_release,
                                    save_settings, client_log, set_max_parallel,
-                                   pause_project, resume_project, resume_post_merge,
+                                   pause_project, resume_project, resume_post_merge, queue_move,
                                    priority_boost_start, priority_boost_extend,
                                    priority_boost_stop)}
 
