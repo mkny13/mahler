@@ -2046,6 +2046,19 @@ def _net_backlog(cfg, led, projects, now):
 BOTTLENECK_LIMIT = 6
 _HOLD_PHRASES = {
     "overlap": "other work in the same area is already running",
+    "area": "other work in the same area is already running",
+    "files": "other work on the same files is already running",
+    "deps": "other issues need to finish first",
+    "no_platform": "no available platform can take the waiting work",
+    "settling": "just sorted work is waiting briefly before builds can start",
+    "project_paused": "you paused this project",
+    "paused": "you paused all projects",
+    "upstream_cause": "an unfinished dependency is holding up this work",
+    "open_children": "the smaller tasks making up this work are not finished",
+    "cycle_detected": "dependencies form a loop, so none can start first",
+    "slot": "finished builds are waiting to merge before new builds can start",
+    "background_yield": "higher-priority work has first claim on capacity",
+    "launch_broken": "repeated launch failures have paused new attempts",
     "capacity": "the project is at its limit of parallel runs",
     "ci_blocker": "a repo-wide CI failure is blocking new work",
     "hot_hold": "you have been working there",
@@ -2080,8 +2093,10 @@ def _bottleneck_candidates(cfg, led, s, hot, now):
         out.append(_bottleneck(f"hold:{kind}:{project}", "hold", 2, at, n,
                                f"{n} hold{'s' if n != 1 else ''} in {project}: {phrase}.",
                                acts, [f"kind {kind}", ", ".join(refs)], project or None))
-    # 2. idle reasons: why nothing is running
-    seen = set()
+    # 2. idle reasons: why nothing is running. Schedule-derived explanations
+    # already have aggregated hold rows; retain independent idle evidence only.
+    pending = _pending(cfg, led, list(config.enabled_projects(cfg)))
+    seen = {r["text"] for r in _hold_reasons(cfg, holds, pending, hot, now, led=led)}
     for r in (s.get("idle") or {}).get("reasons") or []:
         text = r.get("text")
         if not text or text in seen:
