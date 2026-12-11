@@ -608,6 +608,79 @@ class CloseFinishedParentsTests(unittest.TestCase):
                 self.run_pass()  # the same merge cannot create a chain
                 self.assertEqual(self.gh.create_issue.call_count, 2)
 
+    def _diagnosed_with_followup(self, body):
+        self.bodies[10] = self.FREE
+        self.add_remote(43, state="closed")
+        self.run_pass()
+        self.remote[-1]["state"] = "closed"
+        self.remote[-1]["closed_at"] = "2026-10-14T09:00:00Z"
+        self.run_pass()  # diagnostic
+        self.assertTrue(any("parent-verify-diagnostic" in c["body"] for c in self.comments[10]))
+        self.remote.append({"number": 80, "body": body, "state": "closed"})
+        self.remote.append({"number": 81, "body": "unrelated", "state": "closed"})
+        self.states.update({80: "CLOSED", 81: "CLOSED"})
+        self.created = self.gh.create_issue.call_count
+
+    def _merge_at(self, merged):
+        self.gh.closing_prs.side_effect = lambda n: (
+            [{"number": 90 + n, "state": "MERGED", "mergedAt": merged}]
+            if n in (80, 81) else [{"number": 99, "state": "MERGED"}])
+
+    def test_evidence_followup_merge_after_watermark_creates_reverify(self):
+        for body in ("<!-- mahler:parent-evidence-followup:10:5:0 -->\nfix",
+                     "Part of #10\nfix"):
+            with self.subTest(body=body):
+                self.setUp()
+                self._diagnosed_with_followup(body)
+                self._merge_at("2026-10-14T09:30:00Z")
+                self.run_pass()
+                self.assertEqual(self.gh.create_issue.call_count, self.created + 1)
+                self.assertIn("PR #170", self.gh.create_issue.call_args.args[1])
+                self.assertNotIn("PR #171", self.gh.create_issue.call_args.args[1])
+
+    def test_followup_merged_before_watermark_or_unrelated_does_not_reverify(self):
+        self._diagnosed_with_followup("<!-- mahler:parent-evidence-followup:10:5:0 -->\nfix")
+        self.remote[-2]["body"] = "<!-- mahler:parent-evidence-followup:99:5:0 -->\nother"
+        self._merge_at("2026-10-14T09:30:00Z")
+        self.run_pass()  # unrelated issues only
+        self.assertEqual(self.gh.create_issue.call_count, self.created)
+        self.remote[-2]["body"] = "<!-- mahler:parent-evidence-followup:10:5:0 -->\nfix"
+        self._merge_at("2026-10-14T08:00:00Z")
+        self.run_pass()
+        self.assertEqual(self.gh.create_issue.call_count, self.created)
+
+    def _checkless(self, evidence):
+        self.bodies[10] = "## Plan\nJust do it\n"
+        self.comments[10] = [{"body": b} for b in evidence]
+
+    @staticmethod
+    def _ev(run, *lines):
+        return f"<!-- mahler:parent-evidence:10:{run} -->\n" + "\n".join(lines)
+
+    def test_checklistless_parent_closes_on_latest_all_met_evidence(self):
+        self._checkless([self._ev(5, "- met: a — x", "- met: b — y")])
+        self.run_pass()
+        self.gh.close_issue.assert_called_once_with(10)
+        self.assertIn("latest verify evidence", self.comments[10][-1]["body"])
+
+    def test_checklistless_parent_stays_blocked_without_all_met_evidence(self):
+        cases = {
+            "unmet": lambda: self._checkless([self._ev(5, "- met: a", "- unmet: b")]),
+            "none": lambda: self._checkless([]),
+            "open child": lambda: (self._checkless([self._ev(5, "- met: a")]),
+                                   self.states.update({11: "OPEN"})),
+            "superseded": lambda: self._checkless([self._ev(9, "- met: a", "- unmet: b"),
+                                                   self._ev(5, "- met: a", "- met: b")]),
+            "superseded-order": lambda: self._checkless([self._ev(5, "- met: a"),
+                                                         self._ev(9, "- unmet: b")]),
+        }
+        for name, setup in cases.items():
+            with self.subTest(name):
+                self.setUp()
+                setup()
+                self.run_pass()
+                self.gh.close_issue.assert_not_called()
+
     def test_legacy_diagnostic_migration_accepts_merge_before_comment(self):
         self.bodies[10] = self.FREE
         self.add_remote(43, state="closed")
