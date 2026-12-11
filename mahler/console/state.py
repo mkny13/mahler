@@ -171,6 +171,14 @@ def _build(cfg, led, stats_range, section, project_scope, project_overlay):
     needs = _owner_attention(cfg, led, projects, hot, paused, now)
     uat = _uat(cfg, led, projects)
     backlog = _backlog(cfg, led, projects)
+    from .. import work_order
+    by_ref = {row["ref"]: row for group in backlog for row in group["items"] if row["ref"]}
+    backlog_queue = []
+    if section in (None, "backlog"):
+        for project, _role, item in work_order.snapshot(cfg, led):
+            ref = _ref(project["name"], item["number"])
+            if ref in by_ref:
+                backlog_queue.append(dict(by_ref[ref], project=project["name"]))
     dep_graph = {g["project"]: _graph(g["items"]) for g in backlog if len(g["items"]) > 1}
     events = _events(cfg, led, project_scope)
     digest = _digest(cfg, led, now, project_scope)
@@ -196,6 +204,7 @@ def _build(cfg, led, stats_range, section, project_scope, project_overlay):
         "uat": uat,
         "sessions": _uat_sessions(uat),
         "backlog": backlog,
+        "backlog_queue": backlog_queue,
         "backlog_total": sum(len(g["items"]) for g in backlog),
         "dep_graph": dep_graph,
         "quota": quota,

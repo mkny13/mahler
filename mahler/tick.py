@@ -1046,6 +1046,7 @@ def schedule(ctx, projects):
     hot hold and the settle/dependency gates all still apply.
     """
     cfg = ctx.cfg
+    from . import work_order
     st = _init_schedule_state(ctx, projects)
     work = _candidates(ctx, projects)
     _order_candidates(ctx, work, st, projects)
@@ -1067,7 +1068,7 @@ def schedule(ctx, projects):
                 _observe(ctx, p, role, it, "launch_breaker")
                 work.remove(cand)
                 continue
-            if name in started and it["queue_rank"] is None:
+            if work_order.defer(cand, started):
                 continue                    # its next item waits for the next pass
             work.remove(cand)
             if st["total"] >= cfg["concurrency"]["total"]:

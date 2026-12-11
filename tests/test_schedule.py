@@ -113,6 +113,43 @@ class QueueOrderTests(unittest.TestCase):
                           "a#2: would build on agy-claude",
                           "b#3: would build on agy-claude"])
 
+    def test_console_sequence_matches_normal_scheduler_sequence(self):
+        from mahler.console import state
+        ctx, led = mk_ctx({"a": proj(max_parallel=3), "b": proj(max_parallel=3)},
+                          total=3, max_runs=3)
+        seed(led, **{"agy-claude": (10, 10)})
+        for project, number, priority in (("a", 1, 1), ("a", 2, 2), ("b", 3, 3)):
+            item(led, project, number, priority=priority)
+        with mock.patch.object(platforms, "available", return_value=True):
+            snapshot = state.build(ctx.cfg, led, section="backlog")
+            attempted = plan(ctx, led)
+        self.assertEqual([row["ref"] for row in snapshot["backlog_queue"]],
+                         [line.split(":")[0] for line in attempted])
+
+    def test_console_moves_change_next_pick_and_reject_stale_snapshots(self):
+        from mahler.console import actions, state
+        for direction, target, expected_first in (("top", 2, "a#2"),
+                                                   ("up", 3, "b#3"),
+                                                   ("down", 1, "b#3")):
+            with self.subTest(direction=direction):
+                ctx, led = mk_ctx({"a": proj(max_parallel=3), "b": proj(max_parallel=3)},
+                                  total=3, max_runs=3)
+                seed(led, **{"agy-claude": (10, 10)})
+                for project, number, priority in (("a", 1, 1), ("a", 2, 2), ("b", 3, 3)):
+                    item(led, project, number, priority=priority)
+                with mock.patch.object(platforms, "available", return_value=True):
+                    before = state.build(ctx.cfg, led, section="backlog")["backlog_queue"]
+                    lane = [[row["project"], row["number"]] for row in before]
+                    target_project = "b" if target == 3 else "a"
+                    body = {"project": target_project, "number": target, "direction": direction,
+                            "order": lane}
+                    actions.run(ctx.cfg, led, "queue_move", body)
+                    after = state.build(ctx.cfg, led, section="backlog")["backlog_queue"]
+                    self.assertEqual(after[0]["ref"], expected_first)
+                    self.assertTrue(plan(ctx, led)[0].startswith(expected_first + ":"))
+                    with self.assertRaises(actions.ActionError):
+                        actions.run(ctx.cfg, led, "queue_move", body)
+
 
 class DependencyTests(unittest.TestCase):
     def setup_dependencies(self, body, extra=None):
