@@ -1067,7 +1067,7 @@ def schedule(ctx, projects):
                 _observe(ctx, p, role, it, "launch_breaker")
                 work.remove(cand)
                 continue
-            if name in started:
+            if name in started and it["queue_rank"] is None:
                 continue                    # its next item waits for the next pass
             work.remove(cand)
             if st["total"] >= cfg["concurrency"]["total"]:

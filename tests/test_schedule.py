@@ -101,6 +101,18 @@ class QueueOrderTests(unittest.TestCase):
         led.start_priority_boost("a", "1h")
         self.assertEqual(plan(ctx, led), ["a#1: would build on agy-claude"])
 
+    def test_ranked_lane_follows_owner_order_even_across_fairness_rounds(self):
+        ctx, led = mk_ctx({"a": proj(max_parallel=3), "b": proj(max_parallel=3)},
+                          total=3, max_runs=3)
+        seed(led, **{"agy-claude": (10, 10)})
+        for project, number, rank in (("a", 1, 0), ("a", 2, 1), ("b", 3, 2)):
+            item(led, project, number)
+            led.upsert_item(project, number, queue_rank=rank)
+        self.assertEqual(plan(ctx, led),
+                         ["a#1: would build on agy-claude",
+                          "a#2: would build on agy-claude",
+                          "b#3: would build on agy-claude"])
+
 
 class DependencyTests(unittest.TestCase):
     def setup_dependencies(self, body, extra=None):
