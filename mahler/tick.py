@@ -1150,7 +1150,7 @@ def _item_launch_backoff(ctx, project, n, item, error):
     count = rec["count"] + 1 if isinstance(rec, dict) and rec.get("sig") == sig else 1
     led.set_kv(key, json.dumps({"sig": sig, "count": count}))
     cur = led.item(project, n)
-    if not cur or cur["state"] not in ("ready", "waiting", "verifying", "working"):
+    if not cur or cur["state"] not in ("ready", "waiting", "verifying", "working", "plan-check"):
         return
     transient = launch_health.is_transient(error)
     if count >= LAUNCH_FAIL_LIMIT and not transient:
@@ -1162,7 +1162,8 @@ def _item_launch_backoff(ctx, project, n, item, error):
                  tags="warning", card=True)
         return
     # PR-stage launches (verifying/working) wait too, and resume where they were.
-    resume = "verifying" if cur["state"] == "verifying" or cur["state"] == "working" and cur["pr"] else "ready"
+    resume = ("plan-check" if cur["state"] == "plan-check" else
+              "verifying" if cur["state"] == "verifying" or cur["state"] == "working" and cur["pr"] else "ready")
     waits.hold(led, project, n, "launch", f"launch failed ({count}/{LAUNCH_FAIL_LIMIT}): "
                f"{str(error)[:200]}", resume=resume)
     wait = waits.load(led, project, n)       # exponential: 15 min, then 30 min, ...

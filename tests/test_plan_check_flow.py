@@ -4,7 +4,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from mahler import config, finalize, prompt, runner, scheduler, sync, tick
+from mahler import config, finalize, plan_check, prompt, runner, scheduler, sync, tick, waits
+from mahler.gh import GHError
 from mahler.ledger import Ledger, iso
 
 
@@ -122,11 +123,51 @@ class PlanCheckFlowTests(unittest.TestCase):
              mock.patch.object(config, "run_env", return_value={
                  "GH_TOKEN": "write-token", "GITHUB_TOKEN": "write-token",
                  "GH_CONFIG_DIR": "/private", "PATH": "/bin"}), \
-             mock.patch.object(runner.github_pat, "agent_token", return_value="write-token"):
+             mock.patch.object(runner.github_pat, "agent_token", return_value="write-token") as token:
             env = runner.run_env(self.ctx, "x", 5, "cline-free", 42, 1, role="plan-check")
+        token.assert_not_called()
         self.assertNotIn("GH_TOKEN", env)
         self.assertNotIn("GITHUB_TOKEN", env)
         self.assertNotEqual(env.get("GH_CONFIG_DIR"), "/private")
+
+    def test_sort_uses_fresh_labels(self):
+        self.led.upsert_item("x", 5, labels='["size:s"]')
+        with mock.patch.object(self.gh, "issue_labels", return_value=["size:m"], create=True):
+            self.end_run("sort", "STATUS: READY\n")
+        self.assertEqual(self.state(), "plan-check")
+
+    def test_comment_failure_retries_without_repeating_revision(self):
+        self.end_run("sort", "STATUS: READY\n")
+        with mock.patch.object(self.gh, "comment", side_effect=GHError("offline")):
+            run = self.end_run("plan-check", "1. Missing test\nSTATUS: REVISE\n")
+        self.assertEqual(self.state(), "inbox")
+        self.assertEqual(plan_check.load(self.led, "x", 5)["rounds"], 1)
+        plan_check.flush_project(self.ctx, "x")
+        plan_check.flush_project(self.ctx, "x")
+        self.assertEqual(len(self.gh.comments), 1)
+        self.assertIn(f"mahler:plan-check:{run}", self.gh.comments[0])
+
+    def test_launch_failure_wait_resumes_plan_check(self):
+        self.end_run("sort", "STATUS: READY\n")
+        tick._item_launch_backoff(self.ctx, "x", 5, self.led.item("x", 5), RuntimeError("offline"))
+        self.assertEqual(self.state(), "waiting")
+        self.assertEqual(waits.load(self.led, "x", 5)["resume"], "plan-check")
+
+    def test_start_routes_plan_check_and_holds_lease(self):
+        self.end_run("sort", "STATUS: READY\n")
+        prep = {"worktree": self.tmp, "run_dir": self.tmp, "branch": None,
+                "base_ref": "base", "replayed": False, "kept": None}
+        meta = {"pid": 42, "worktree": self.tmp, "branch": None, "base_ref": "base",
+                "log_path": "/unused", "status_path": "/unused"}
+        with mock.patch.object(runner, "prepare", return_value=prep) as prepare, \
+             mock.patch.object(runner, "launch", return_value=meta) as launch:
+            self.assertTrue(tick.start(self.ctx, "x", self.led.item("x", 5),
+                                       "plan-check", "cline-free", size="m"))
+        self.assertEqual(prepare.call_args.args[3], "plan-check")
+        self.assertEqual(launch.call_args.args[3], "plan-check")
+        lease = self.led.lease("x", 5)
+        self.assertEqual(self.led.run(lease["run_id"])["routing_role"], "plan-check")
+        self.assertEqual(self.state(), "plan-check")
 
 
 if __name__ == "__main__":

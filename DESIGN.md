@@ -3470,3 +3470,17 @@ insertion; a full tenth page fails without advancing the cursor. Overlap is dedu
 Recorded self-writes match within five minutes to prevent loops. Backward mapped-card
 moves raise needs-you, and comments on mapped needs-you or failed items use the existing
 GitHub answer outbox. Installation and operational details are in docs/trello-handoff.md.
+
+### D59 — One bounded plan check before building (mahler#2082)
+
+After sorting, items at or above the configured size threshold (default `size:m`)
+and goal children get a read-only plan check at the planning baseline; smaller
+non-children proceed directly. Planned goal children born ready use the same
+gate. The decision to run the check is label arithmetic, not model judgment
+(D15). Its independent role uses D33's routing and measured scorecard.
+
+PASS or no result proceeds to build. REVISE records the findings on the issue
+and sends them to one more sort; after that, build without another check. Even
+if a second REVISE is received, record its findings and build anyway. The
+per-item round and result survive restarts, and comment delivery is retried.
+The check gets no GitHub write token and does not change repository files.

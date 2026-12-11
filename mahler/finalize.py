@@ -1789,7 +1789,9 @@ def finalize(ctx, run):
                 ending.plan_check = sync.prepare_plan(ctx, project, n, body)
                 get_labels = getattr(ctx.gh(project), "issue_labels", None)
                 if get_labels:
-                    ending.sorted_labels = get_labels(n)
+                    labels = get_labels(n)
+                    if isinstance(labels, list) and all(isinstance(label, str) for label in labels):
+                        ending.sorted_labels = labels
             except GHError as exc:
                 ctx.say(f"{project}#{n}: plan admission failed — {exc}")
                 ending.plan_check = (None, [], "Plan admission failed; retry sorting after GitHub access recovers.")

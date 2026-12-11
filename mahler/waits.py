@@ -16,7 +16,7 @@ from .ledger import iso, parse
 CAUSES = ("ci_repo_wide", "ci_stalled", "ci_missing", "ci_cancelled", "merge_queue", "capacity", "github", "setup",
           "worktree_conflict", "review_inconclusive", "review_nonconvergent", "launch",
           "dependency_vetting", "conductor_gap", "other")
-RESUMES = ("verifying", "ready", "inbox")
+RESUMES = ("verifying", "ready", "inbox", "plan-check")
 BACKOFF_MINUTES = (15, 30, 60, 120, 240, 360)   # capped at the last value
 # A cause whose first retry must not come sooner than this (mahler#1261).
 MIN_DELAY = {"review_inconclusive": timedelta(hours=6)}
