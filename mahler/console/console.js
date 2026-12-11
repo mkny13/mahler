@@ -943,7 +943,8 @@
         var g = openGroups(); g[group] = true;
         store("local", "mahler.open", JSON.stringify(g));
       }
-      setView(el.getAttribute("data-go")).then(function () {
+      // phone content follows data-tab, desktop follows data-view
+      (layout === "phone" ? setTab : setView)(el.getAttribute("data-go")).then(function () {
       if (group) {
         var target = app.querySelector('.dk [data-group="' + group.replace(/"/g, "") + '"]');
         if (target) { target.scrollIntoView(); }

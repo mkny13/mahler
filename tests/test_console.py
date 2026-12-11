@@ -2927,6 +2927,14 @@ function fetch(url, options) {
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+
+class PhoneGoRoutingTest(unittest.TestCase):
+    def test_data_go_switches_phone_tab_not_desktop_view(self):
+        from mahler.console import page
+        i = page.JS.index('if (el.hasAttribute("data-go"))')
+        block = page.JS[i:i + 600]
+        self.assertIn('layout === "phone" ? setTab : setView', block)
+
 if __name__ == "__main__":
     unittest.main()
 
