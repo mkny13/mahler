@@ -217,7 +217,7 @@ def _fix_worktree_conflict(ctx, repo, branch, root):
     return False
 
 
-def git(repo, *args, env=None, check=True, input=None, timeout=300):
+def git(repo, *args, env=None, check=True, input=None, timeout=300, retry_eintr=True):
     command = list(args)
     while command and command[0] == "-c":
         command = command[2:]
@@ -228,9 +228,10 @@ def git(repo, *args, env=None, check=True, input=None, timeout=300):
     # credential prompt, so an unattended call can only finish or time out.
     env = dict(os.environ if env is None else env)
     env.setdefault("GIT_TERMINAL_PROMPT", "0")
-    for attempt in range(len(_RETRY_BACKOFF) + 1):
+    backoff = _RETRY_BACKOFF if retry_eintr else ()
+    for attempt in range(len(backoff) + 1):
         if attempt:
-            time.sleep(_RETRY_BACKOFF[attempt - 1])
+            time.sleep(backoff[attempt - 1])
         try:
             r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True,
                                env=env, input=input, timeout=timeout,
@@ -238,10 +239,10 @@ def git(repo, *args, env=None, check=True, input=None, timeout=300):
         except subprocess.TimeoutExpired:
             raise _FsTimeout(operation, repo, timeout) from None
         except InterruptedError:
-            if attempt < len(_RETRY_BACKOFF):
+            if attempt < len(backoff):
                 continue
             raise TransientGitError(f"git {' '.join(args[:3])}: Interrupted system call") from None
-        if r.returncode and is_eintr_error(r.stderr or r.stdout) and attempt < len(_RETRY_BACKOFF):
+        if r.returncode and is_eintr_error(r.stderr or r.stdout) and attempt < len(backoff):
             continue
         break
     if check and r.returncode != 0:
@@ -254,11 +255,30 @@ _SSH_DENIED = "permission denied (publickey)"
 _SSH_PREFIXES = ("git@github.com:", "ssh://git@github.com/")
 
 
+_TRANSIENT_GIT = ("interrupted system call", "unable to read current working directory")
+_TRANSIENT_RETRIES = 2
+_TRANSIENT_SLEEP = 0.5
+
+
+def is_transient_git_error(err):
+    return any(m in str(err).lower() for m in _TRANSIENT_GIT)
+
+
 def fetch_origin(repo, *args, env=None, timeout=300):
     """``git fetch`` from origin. If origin is a GitHub SSH URL and SSH auth is denied,
     retry once over HTTPS with the gh credential, scoped to this command (mahler#1523)."""
+    def fetch(*options):
+        for attempt in range(_TRANSIENT_RETRIES + 1):
+            try:
+                return git(repo, *options, "fetch", "--quiet", *args, env=env,
+                           timeout=timeout, retry_eintr=False)
+            except GitError as e:
+                if attempt >= _TRANSIENT_RETRIES or not is_transient_git_error(e):
+                    raise
+                time.sleep(_TRANSIENT_SLEEP)
+
     try:
-        return git(repo, "fetch", "--quiet", *args, env=env, timeout=timeout)
+        return fetch()
     except GitError as ssh_err:
         if _SSH_DENIED not in str(ssh_err).lower():
             raise
@@ -270,9 +290,10 @@ def fetch_origin(repo, *args, env=None, timeout=300):
         opts += ["-c", "credential.https://github.com.helper=",
                  "-c", "credential.https://github.com.helper=!gh auth git-credential"]
         try:
-            return git(repo, *opts, "fetch", "--quiet", *args, env=env, timeout=timeout)
+            return fetch(*opts)
         except GitError as https_err:
-            raise GitError(f"origin {url} refused SSH (Permission denied (publickey)) and the "
+            prefix = "git fetch " if is_transient_git_error(https_err) else ""
+            raise GitError(f"{prefix}origin {url} refused SSH (Permission denied (publickey)) and the "
                            f"HTTPS fallback failed: {https_err}; fix the SSH key or switch "
                            "the remote to https") from https_err
 

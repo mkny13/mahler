@@ -1942,7 +1942,7 @@ class FetchOriginSshFallbackTests(unittest.TestCase):
     def run_fetch(self, results):
         calls = []
 
-        def fake(repo, *args, env=None, check=True, timeout=300):
+        def fake(repo, *args, env=None, check=True, timeout=300, retry_eintr=True):
             calls.append(args)
             if args[:2] == ("remote", "get-url"):
                 return self.URL
@@ -1955,6 +1955,64 @@ class FetchOriginSshFallbackTests(unittest.TestCase):
                 return calls, runner.fetch_origin("/r", "--prune", "origin")
             except runner.GitError as e:
                 return calls, e
+
+    EINTR = runner.GitError("git fetch --quiet --prune: fatal: Unable to read "
+                            "current working directory: Interrupted system call")
+
+    def test_transient_eintr_is_retried_then_succeeds(self):
+        with mock.patch.object(runner.time, "sleep"):
+            calls, out = self.run_fetch([self.EINTR, ""])
+        self.assertEqual(out, "")
+        self.assertEqual(len(calls), 2)
+
+    def test_persistent_eintr_fails_after_three_attempts(self):
+        with mock.patch.object(runner.time, "sleep"):
+            calls, err = self.run_fetch([self.EINTR] * 3)
+        self.assertIsInstance(err, runner.GitError)
+        self.assertEqual(len(calls), 3)
+
+    def test_persistent_eintr_runs_fetch_subprocess_only_three_times(self):
+        eintr = subprocess.CompletedProcess([], 128, "", str(self.EINTR))
+        with mock.patch.object(runner.subprocess, "run", return_value=eintr) as run, \
+                mock.patch.object(runner.time, "sleep"):
+            with self.assertRaises(runner.GitError):
+                runner.fetch_origin("/r", "--prune", "origin")
+        self.assertEqual(run.call_count, 3)
+
+    def test_cwd_error_alone_is_retried(self):
+        error = runner.GitError("git fetch --quiet: Unable to read current working directory")
+        with mock.patch.object(runner.time, "sleep"):
+            calls, out = self.run_fetch([error, ""])
+        self.assertEqual(out, "")
+        self.assertEqual(len(calls), 2)
+
+    def test_https_fallback_retry_succeeds(self):
+        denied = subprocess.CompletedProcess([], 128, "", "Permission denied (publickey)")
+        url = subprocess.CompletedProcess([], 0, self.URL, "")
+        transient = subprocess.CompletedProcess([], 128, "", "Interrupted system call")
+        success = subprocess.CompletedProcess([], 0, "ok", "")
+        with mock.patch.object(runner.subprocess, "run",
+                               side_effect=[denied, url, transient, success]) as run, \
+                mock.patch.object(runner.time, "sleep"):
+            self.assertEqual(runner.fetch_origin("/r", "--prune", "origin"), "ok")
+        self.assertEqual(run.call_count, 4)
+        self.assertEqual(run.call_args_list[2].args[0], run.call_args_list[3].args[0])
+
+    def test_https_fallback_retries_same_fetch_only_three_times(self):
+        denied = subprocess.CompletedProcess([], 128, "", "Permission denied (publickey)")
+        url = subprocess.CompletedProcess([], 0, self.URL, "")
+        transient = subprocess.CompletedProcess([], 128, "", "Unable to read current working directory")
+        def result(command, **kwargs):
+            return url if "get-url" in command else transient if "-c" in command else denied
+        with mock.patch.object(runner.subprocess, "run", side_effect=result) as run, \
+                mock.patch.object(runner.time, "sleep"):
+            with self.assertRaises(runner.GitError) as error:
+                runner.fetch_origin("/r", "--prune", "origin")
+        self.assertTrue(str(error.exception).startswith("git fetch "))
+        self.assertIn("HTTPS fallback failed", str(error.exception))
+        self.assertEqual(run.call_count, 5)
+        self.assertEqual([call.args[0] for call in run.call_args_list[2:]],
+                         [run.call_args_list[2].args[0]] * 3)
 
     def test_ssh_denied_retries_over_https_with_gh_credential(self):
         calls, out = self.run_fetch([self.DENIED, ""])
