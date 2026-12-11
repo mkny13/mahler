@@ -678,7 +678,8 @@ def candidates_for_priority(cfg, role, accounts, routing, pin=None, burst_lines=
         # has no candidates. Fix (D18) and review are the deliberate aliases:
         # both fall back to the project's builder route, as in equal mode.
         route = (routing.get("build") if role == "fix" else
-                 routing.get(role) or (routing.get("build") if role == "review" else None))
+                 routing.get(role) or (routing.get("build") if role == "review" else None)
+                 or (cfg.get("routing", {}).get("plan-check") if role == "plan-check" else None))
         order = expand_route(cfg, route or [])
     if not pin and burst_lines and role == "build":
         bursting = [n for n in order
@@ -912,7 +913,7 @@ def pick(cfg, led, role, pin=None, busy=(), size=None, burst_lines=None,
                            f"(in {fmt_countdown(held - led.now())}) (its login was refused here)")
             continue
         # Explicit tier floors apply to build, fix, review, sort and plan; pins retain their override.
-        if min_tier and not pin and role in ("build", "fix", "review", "sort", "plan"):
+        if min_tier and not pin and role in ("build", "fix", "review", "plan-check", "sort", "plan"):
             t = tier_of(pconf)
             if t < min_tier:
                 reasons.append(f"{name}: tier {t} below escalation tier {min_tier}")
@@ -925,7 +926,7 @@ def pick(cfg, led, role, pin=None, busy=(), size=None, burst_lines=None,
             continue
         # min_size and the exploration allowance remain builder-only. Plan
         # and review are exempt: a reviewer need not be able to build the PR.
-        if role not in ("sort", "plan", "review"):
+        if role not in ("sort", "plan", "review", "plan-check"):
             limit = pconf.get("max_size")
             if (limit and not pin and SIZES.get(size or "m", 2) >
                     SIZES[limit] + (1 if explore and not is_metered(led, name, pconf) else 0)):
@@ -1011,7 +1012,7 @@ def diagnose(cfg, led, pol, role, pin=None, busy=(), size=None, burst_lines=None
         if name in busy and "unavailable" not in why:
             why.append("slots_busy")
         is_pin = pin == name
-        if min_tier and not is_pin and role in ("build", "fix", "review", "sort", "plan") and tier_of(pconf) < min_tier:
+        if min_tier and not is_pin and role in ("build", "fix", "review", "plan-check", "sort", "plan") and tier_of(pconf) < min_tier:
             why.append("tier")
         limit = pconf.get("max_size")
         rank = SIZES.get(size or "m", 2)
@@ -1021,7 +1022,7 @@ def diagnose(cfg, led, pol, role, pin=None, busy=(), size=None, burst_lines=None
             if role == "sort":
                 if size and limit and SIZES.get(size, 2) > SIZES[limit]:
                     why.append("size")
-            elif role not in ("plan", "review"):
+            elif role not in ("plan", "review", "plan-check"):
                 min_limit = pconf.get("min_size")
                 if (limit and rank > SIZES[limit]) or (min_limit and rank < SIZES[min_limit]):
                     why.append("size")
@@ -1209,7 +1210,7 @@ def capacity_recovery(cfg, led, pol, role, pin=None, busy=(), size=None,
             continue
         if platform_slot(cfg, name) in excluded:
             continue
-        if not pin and role == "review" and tier_of(pc) < min_tier:
+        if not pin and role in ("review", "plan-check") and tier_of(pc) < min_tier:
             continue
         if not pin and role == "fix" and (tier_of(pc) < min_tier
                 or rank < SIZES.get(pc.get("min_size"), 1)
@@ -1288,7 +1289,7 @@ def stale_candidates(cfg, led, pol, role, pin=None, busy=(), size=None,
         pc = cfg["platforms"][name]
         if (pc.get("approval") and name != pin) or platform_slot(cfg, name) in excluded:
             continue
-        if not pin and role == "review" and tier_of(pc) < min_tier:
+        if not pin and role in ("review", "plan-check") and tier_of(pc) < min_tier:
             continue
         if model_availability.blocked(led, name, pc, role) or name in busy:
             continue

@@ -269,6 +269,18 @@ def attempts(led, since, until=None):
         if run['role'] == 'review' and outcome in {'REVIEW-PASS', 'REVIEW-FAIL'}:
             why = defect(run, review=True)
             return ('failure', why) if why else ('success', 'review with no missed defect')
+        if run['role'] == 'plan-check':
+            # PASS: success once the item built first try. REVISE: success when
+            # its findings were acted on, i.e. the revision round changed the plan.
+            if outcome == 'PASS':
+                return first_build(key)
+            if outcome == 'REVISE':
+                revised = any(
+                    e['kind'] == 'plan_revised' and e['detail'].get('changed', True)
+                    and _time(e['at']) >= _time(run['ended_at'] or run['started_at'])
+                    for e in events[key] if isinstance(e['detail'], dict))
+                return ('success', 'revision changed the plan') if revised else (
+                    'failure', 'findings not acted on')
         if run['role'] in {'sort', 'plan'}:
             if outcome == 'READY':
                 if split_again(key, run):

@@ -42,6 +42,45 @@ class AttemptTests(unittest.TestCase):
         self.led.upsert_item(project, 100, issue_body=body, labels=labels,
                              created_at=iso(self.now))
 
+    def test_plan_check_pass_succeeds_when_item_builds_first_try(self):
+        check = self.run_attempt(role='plan-check', outcome='PASS')
+        self.assert_result(check, 'pending', 'awaiting first build')
+        self.advance()
+        self.run_attempt(role='build', outcome='DONE')
+        self.assert_result(check, 'success')
+
+    def test_plan_check_pass_fails_when_first_build_fails(self):
+        check = self.run_attempt(role='plan-check', outcome='PASS')
+        self.advance()
+        self.run_attempt(role='build', outcome='DONE')
+        self.advance()
+        self.run_attempt(role='fix', outcome='DONE')
+        self.assert_result(check, 'failure', 'later fix run')
+
+    def test_plan_check_revise_needs_changed_plan(self):
+        acted = self.run_attempt(number=1, role='plan-check', outcome='REVISE')
+        ignored = self.run_attempt(number=2, role='plan-check', outcome='REVISE')
+        self.assert_result(acted, 'failure', 'findings not acted on')
+        self.advance()
+        self.led.event('plan_revised', 'p', 1, {'changed': True})
+        self.led.event('plan_revised', 'p', 2, {'changed': False})
+        self.assert_result(acted, 'success', 'revision changed the plan')
+        self.assert_result(ignored, 'failure', 'findings not acted on')
+
+    def test_plan_check_is_not_scored_as_sort_or_plan(self):
+        # READY is a sort/plan outcome; a plan-check run must not take that path
+        rid = self.run_attempt(role='plan-check', outcome='READY')
+        self.advance()
+        self.run_attempt(role='build', outcome='DONE')
+        self.assert_result(rid, 'failure', 'READY')
+
+    def test_plan_check_listed_per_variant_and_size(self):
+        self.run_attempt(role='plan-check', outcome='REVISE', size='m')
+        self.led.event('plan_revised', 'p', 1, {'changed': True})
+        rows = table(self.led, {'platforms': {}}, since=self.now - timedelta(days=5))
+        got = [(r['role'], r['size'], r['platform'], r['successes']) for r in rows]
+        self.assertEqual(got, [('plan-check', 'm', 'slot', 1)])
+
     def test_clean_and_metadata(self):
         rid = self.run_attempt()
         row = self.assert_result(rid, 'success')

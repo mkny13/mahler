@@ -23,7 +23,7 @@ class MeasuredRoutingTests(unittest.TestCase):
         self.rows = [
             dict(role=role, size=size, platform=name, model=name, effort="medium",
                  status=status, cost_per_success=cost, n=10, successes=9)
-            for role in ("build", "fix", "review", "sort", "plan")
+            for role in ("build", "fix", "review", "sort", "plan", "plan-check")
             for size in ("s", "m")
             for name, status, cost in (("bad", "below", .01),
                                        ("expensive", "good", .5), ("cheap", "good", .05))]
@@ -50,12 +50,23 @@ class MeasuredRoutingTests(unittest.TestCase):
                         self.cfg, self.led, pol, "fix", "unknown", size="m"))
 
     def test_all_roles_and_fallback_order(self):
-        for role in ("build", "fix", "review", "sort", "plan"):
+        for role in ("build", "fix", "review", "sort", "plan", "plan-check"):
             with self.subTest(role=role):
                 self.assertEqual(self.pick(role=role), "cheap")
                 self.assertEqual(self.pick(role=role, busy={"cheap"}), "expensive")
                 self.assertEqual(self.pick(role=role, busy={"cheap", "expensive"}), "unknown")
                 self.assertEqual(self.pick(role=role, busy={"cheap", "expensive", "unknown"}), "bad")
+
+    def test_plan_check_own_route_bar_and_exploration_share(self):
+        self.cfg["routing"]["plan-check"] = ["expensive", "cheap"]
+        self.assertEqual(self.pick(role="plan-check"), "cheap")  # measured, not list order
+        self.assertEqual(self.pick(role="plan-check", busy={"cheap"}), "expensive")
+        measure = scorecard.policy(self.cfg)
+        self.assertEqual(measure["bars"]["plan-check"], 0.80)
+        self.assertEqual(measure["explore_share"]["plan-check"], 0.10)
+        self.assertEqual(config.DEFAULTS["routing"]["plan-check"][-1], "claude")
+        self.assertNotIn("claude-opus", config.DEFAULTS["routing"]["plan-check"])
+        self.assertIn("plan-check", config.SETTING_ROLES)
 
     def test_unproven_free_precedes_proven_cheap_paid(self):
         self.cfg["routing"]["build"] = ["cheap", "unknown"]
