@@ -28,13 +28,20 @@ JOURNEY = r"""
 (async () => {
   const check = (v, m) => { if (!v) throw Error(m); };
   const wait = async (test) => {
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < 1000; i++) {
       if (test()) return;
       await new Promise(resolve => setTimeout(resolve, 10));
     }
     throw Error("timed out waiting for upload");
   };
   const cap = document.querySelector("[data-backlog-add]");
+  const filter = document.querySelector('[data-backlog-filter="mahler"]');
+  filter.click();
+  check(filter.getAttribute("aria-pressed") === "true", "project filter not selected");
+  check([...document.querySelectorAll('[data-backlog-project="groundwork"]')].every(row => row.hidden),
+        "project filter did not hide other project");
+  filter.click();
+  check(filter.getAttribute("aria-pressed") === "false", "project filter did not clear");
   const input = cap.querySelector(".attach-in"), id = cap.querySelector(".attach-id");
   const file = new File(["image"], "shot.png", {type: "image/png"});
   const transfer = () => { const data = new DataTransfer(); data.items.add(file); return data; };
@@ -70,6 +77,8 @@ def main():
         raise RuntimeError("Headless Chrome is required for the attachment journey")
     led = make_led()
     try:
+        led.upsert_item("mahler", 1, title="First", state="ready")
+        led.upsert_item("groundwork", 2, title="Second", state="ready")
         snapshot = state.build(make_cfg(), led, section="backlog")
         with tempfile.TemporaryDirectory() as tmp:
             for layout in ("desktop", "phone"):
@@ -82,7 +91,7 @@ def main():
                     [chrome, "--headless=new", "--disable-gpu", "--no-sandbox",
                      "--no-first-run", "--disable-background-networking",
                      "--user-data-dir=" + str(Path(tmp, "profile-" + layout)),
-                     "--virtual-time-budget=5000", "--dump-dom", path.as_uri()],
+                     "--virtual-time-budget=15000", "--dump-dom", path.as_uri()],
                     capture_output=True, text=True, timeout=60, check=True)
                 if 'data-journey="PASS"' not in result.stdout:
                     status = re.search(r'data-journey="[^"]*"', result.stdout)

@@ -207,6 +207,15 @@
         panel.innerHTML = html.join("");
       }).catch(function () {});
   }
+  function applyBacklogFilter() {
+    app.querySelectorAll("[data-backlog-project]").forEach(function (row) {
+      row.hidden = !!backlogFilter && row.getAttribute("data-backlog-project") !== backlogFilter;
+    });
+    app.querySelectorAll("[data-backlog-filter]").forEach(function (button) {
+      button.setAttribute("aria-pressed", String(button.getAttribute("data-backlog-filter") === backlogFilter));
+    });
+  }
+
   function apply() {
     applyBacklogFilter();
     var theme = root.getAttribute("data-theme") || "auto";
@@ -299,15 +308,6 @@
       }
     }
     
-    function applyBacklogFilter() {
-      app.querySelectorAll("[data-backlog-project]").forEach(function (row) {
-        row.hidden = !!backlogFilter && row.getAttribute("data-backlog-project") !== backlogFilter;
-      });
-      app.querySelectorAll("[data-backlog-filter]").forEach(function (button) {
-        button.setAttribute("aria-pressed", String(button.getAttribute("data-backlog-filter") === backlogFilter));
-      });
-    }
-
     applyCaptureProject();
     renderGraphs();
   }
@@ -953,17 +953,17 @@
       apply();
       return;
     }
+    if (el.hasAttribute("data-backlog-filter")) {
+      var selectedProject = el.getAttribute("data-backlog-filter");
+      backlogFilter = backlogFilter === selectedProject ? "" : selectedProject;
+      applyBacklogFilter();
+      return;
+    }
     if (el.hasAttribute("data-go")) {
       var group = el.getAttribute("data-open-group");
       if (group) {
         var g = openGroups(); g[group] = true;
         store("local", "mahler.open", JSON.stringify(g));
-      }
-      if (el.hasAttribute("data-backlog-filter")) {
-        var selectedProject = el.getAttribute("data-backlog-filter");
-        backlogFilter = backlogFilter === selectedProject ? "" : selectedProject;
-        applyBacklogFilter();
-        return;
       }
       // phone content follows data-tab, desktop follows data-view
       (layout === "phone" ? setTab : setView)(el.getAttribute("data-go")).then(function () {

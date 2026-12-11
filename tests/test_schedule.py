@@ -10,6 +10,7 @@ import copy
 import json
 import subprocess
 import tempfile
+import time
 from contextlib import ExitStack
 from pathlib import Path
 import unittest
@@ -205,6 +206,40 @@ class QueueOrderTests(unittest.TestCase):
         with mock.patch.object(platforms, "available", return_value=True):
             self.assertIn("a#1", [row["ref"] for row in
                                  state.build(ctx.cfg, led, section="backlog")["backlog_queue"]])
+
+    def test_mixed_projects_follow_scheduler_with_boost_pause_and_background(self):
+        from mahler.console import actions, page, state
+        ctx, led = mk_ctx({"a": proj(max_parallel=3), "b": proj(max_parallel=3),
+                           "background": proj(background=True, max_parallel=3)},
+                          total=6, max_runs=6)
+        ctx.cfg["scheduling"]["background_reserve_slots"] = 0
+        seed(led, **{"agy-claude": (10, 10)})
+        for project, number, priority, age in (
+                ("a", 1, 1, 60), ("a", 2, 3, 10), ("b", 3, 2, 30),
+                ("b", 4, 3, 20), ("background", 5, 1, 90)):
+            item(led, project, number, priority=priority, age_minutes=age)
+        with mock.patch.object(platforms, "available", return_value=True):
+            def matches():
+                snapshot = state.build(ctx.cfg, led, section="backlog")
+                attempted = []
+                tick.schedule(ctx, list(config.enabled_projects(ctx.cfg)),
+                              visit=lambda candidate: attempted.append(
+                                  f"{candidate[0]['name']}#{candidate[2]['number']}"))
+                self.assertEqual([row["ref"] for row in snapshot["backlog_queue"]], attempted)
+                return snapshot
+
+            first = matches()
+            self.assertEqual(first["backlog_queue"][-1]["ref"], "background#5")
+            led.start_priority_boost("b", "1h")
+            self.assertEqual(matches()["backlog_queue"][0]["project"], "b")
+            actions.run(ctx.cfg, led, "pause_project", {"project": "b"})
+            self.assertNotIn("b", [row["project"] for row in matches()["backlog_queue"]])
+            actions.run(ctx.cfg, led, "resume_project", {"project": "b"})
+            self.assertEqual(matches()["backlog_queue"][0]["project"], "b")
+            for _ in range(10):
+                start = time.perf_counter()
+                page.app(state.build(ctx.cfg, led, section="backlog"), view="backlog")
+                self.assertLess(time.perf_counter() - start, 1.0)
 
     def test_queued_park_holds_work_undo_and_stale_apply(self):
         from mahler.console import actions, outbox
