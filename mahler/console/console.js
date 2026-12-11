@@ -1176,8 +1176,8 @@
   });
 
   document.addEventListener("paste", function (ev) {
-    if (!openCapture) { return; }
-    var capture = app.querySelector(".captureov.show");
+    var capture = ev.target && ev.target.closest && ev.target.closest("[data-backlog-add]");
+    if (!capture && openCapture) { capture = app.querySelector(".captureov.show"); }
     if (!capture) { return; }
     var items = ev.clipboardData && ev.clipboardData.items;
     if (!items || !items.length) { return; }
@@ -1195,6 +1195,20 @@
     var file = new File([blob], "paste." + ext, { type: mime });
     var wrap = capture.querySelector(".attach-wrap");
     if (wrap) { uploadAttachment(file, wrap); }
+  });
+
+  document.addEventListener("dragover", function (ev) {
+    var capture = ev.target && ev.target.closest && ev.target.closest("[data-backlog-add], .captureov");
+    if (capture && ev.dataTransfer && ev.dataTransfer.types &&
+        Array.from(ev.dataTransfer.types).indexOf("Files") !== -1) { ev.preventDefault(); }
+  });
+
+  document.addEventListener("drop", function (ev) {
+    var capture = ev.target && ev.target.closest && ev.target.closest("[data-backlog-add], .captureov");
+    if (!capture || !ev.dataTransfer || !ev.dataTransfer.files.length) { return; }
+    ev.preventDefault();
+    var wrap = capture.querySelector(".attach-wrap");
+    if (wrap) { uploadAttachment(ev.dataTransfer.files[0], wrap); }
   });
 
   document.addEventListener("input", function (ev) {

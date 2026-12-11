@@ -1575,6 +1575,7 @@ def _project_overlays(s):
 
 def _d_backlog(s):
     return (f'<section class="view view-backlog">'
+            f'<div class="cap" data-backlog-add><h3>Add</h3>{_composer(s, 3, "Save to backlog")}</div>'
             f'{_backlog_groups(s, phone=False, dep_graph=s.get("dep_graph"))}</section>')
 
 
@@ -2295,7 +2296,9 @@ def _p_projects_tab(s):
 
 def _p_backlog(s):
     return (f'<section class="tabv tabv-backlog"><div class="pad"><div class="psect" style="gap:10px">'
-            f'<span class="lbl">Backlog</span>{_backlog_groups(s, phone=True)}</div></div></section>')
+            f'<span class="lbl">Backlog</span>'
+            f'<div class="cap" data-backlog-add><h3>Add</h3>{_composer(s, 3, "Save to backlog")}</div>'
+            f'{_backlog_groups(s, phone=True)}</div></div></section>')
 
 
 def _p_history(s):
