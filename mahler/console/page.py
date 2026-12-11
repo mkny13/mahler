@@ -1,5 +1,6 @@
 """Server-rendered console: one active section in one responsive layout."""
 
+import datetime
 import hashlib
 import html
 import json
@@ -1166,13 +1167,56 @@ def _p_more(s):
             f'{_more_list(s, "data-tab-go")}</div></section>')
 
 
+def _built_day(day):
+    try:
+        d = datetime.date.fromisoformat(day)
+    except ValueError:
+        return "Earlier"
+    return f"{d:%a} {d:%b} {d.day}"
+
+
+def _built_row(u):
+    ref = e(u["ref"])
+    details = [f'<span class="meta">{_a(u["url"], u["ref"])} · {e(u["meta"])}</span>']
+    if u["check"]:
+        details.append(f'<span class="check">If you notice: {e(u["check"])}</span>')
+    details += [_uat_link(u), _uat_gallery(u), _post_merge_html(u)]
+    done = _uat_done(u)
+    wrong = "" if done else (
+        f'<button class="link wrong-link" data-wrong="{ref}">Something\'s wrong</button>')
+    field = "" if done else (
+        f'<div class="wrong" data-wrong-field="{ref}" hidden>'
+        f'<input type="text" class="wrong-in" maxlength="2000" aria-label="What\'s wrong?" '
+        f'placeholder="What\'s wrong? (a fix gets filed for you)">'
+        f'<button class="btn small" data-act="uat_fail" data-project="{e(u["project"])}" '
+        f'data-number="{u["number"]}">Send</button></div>')
+    return (f'<div class="built-row{_edge(u)}" data-uat="{ref}"><div class="body">'
+            f'<span class="t">{e(u["title"])}</span>'
+            f'<details class="built-details"><summary>Details</summary>{"".join(details)}</details>'
+            f'{field}</div><div class="side">{done}{wrong}</div></div>')
+
+
+def _built_html(s):
+    b = s.get("built") or {"days": [], "small": [], "small_count": 0}
+    out = ['<h2 class="built-h">Built</h2><p class="meta">What shipped, newest first.</p>']
+    for d in b["days"]:
+        out.append(f'<div class="day">{e(_built_day(d["day"]))} · {len(d["rows"])}</div>')
+        out.extend(_built_row(u) for u in d["rows"])
+    if not b["days"]:
+        out.append('<span class="empty">Nothing has shipped yet.</span>')
+    if b["small_count"]:
+        out.append(f'<p><button class="link" data-small-toggle data-count="{b["small_count"]}" '
+                   f'aria-expanded="false">Show {b["small_count"]} small fixes from code review</button></p>'
+                   f'<div data-small-list hidden>{"".join(_built_row(u) for u in b["small"])}</div>')
+    return "".join(out)
+
+
 def _d_built(s):
-    return _d_test(s).replace("view-test", "view-built")
+    return f'<section class="view view-built">{_built_html(s)}</section>'
 
 
 def _p_built(s):
-    return (f'<section class="tabv tabv-built"><div class="pad"><div class="psect">'
-            f'<span class="lbl">What changed</span>{_uat_cards(s, phone=True)}</div></div></section>')
+    return f'<section class="tabv tabv-built"><div class="pad"><div class="psect">{_built_html(s)}</div></div></section>'
 
 
 def _need_copy(n):

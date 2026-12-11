@@ -1011,3 +1011,15 @@ details.explain li { margin-bottom: 5px; }
 .need .why{margin-top:2px}
 .facts{margin:6px 0;padding-left:18px;font-size:12px;color:var(--mut)}
 .bn .answers{margin-top:8px}
+
+/* Built history (mahler#2051) */
+.day { font: 10.5px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--mut); margin: 18px 0 4px; }
+.built-row { display: flex; gap: 16px; align-items: flex-start; border-top: 1px solid var(--line); padding: 10px 0 10px 12px; }
+.built-row .body { flex: 1; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.built-row .t { font-size: 14.5px; line-height: 1.45; }
+.built-row .side { flex: none; font-size: 13px; }
+.built-details summary { cursor: pointer; color: var(--mut); font-size: 12px; }
+.built-details { display: flex; flex-direction: column; gap: 4px; }
+.wrong { display: flex; gap: 6px; }
+.wrong[hidden], [data-small-list][hidden] { display: none; }
+.wrong input { flex: 1; font: inherit; padding: 6px 9px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--ink); }
