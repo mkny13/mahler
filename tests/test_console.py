@@ -685,7 +685,37 @@ class CapacityPageTests(unittest.TestCase):
         self.assertIn("resets", html)                       # per-window reset time
         self.assertEqual(html.count('<div class="capwin">'),
                          sum(len(q["windows"]) * (1 + len(q["capabilities"]))
-                             for q in self.s["quota"]))
+                             for q in self.s["quota"] if q["metered"]
+                             and q["state"] not in ("backoff", "hold", "stale", "signed_out")))
+
+    def test_stale_card_hides_retained_windows_and_ticks(self):
+        self.led.clock.t += timedelta(days=1)
+        snapshot = state.build(self.cfg, self.led)
+        pool = next(q for q in snapshot["quota"] if q["name"] == "claude")
+        self.assertEqual(pool["state"], "stale")
+        self.assertTrue(pool["windows"])
+        self.assertIn("no fresh reading", pool["detail"])
+        for kind, q in [("group", pool)] + [("slot", c) for c in pool["capabilities"]]:
+            with self.subTest(kind=kind, name=q["name"]):
+                html = page._cap_card(q, kind)
+                self.assertIn(page.e(q["detail"]), html)
+                self.assertNotIn('class="tick"', html)
+                self.assertNotIn('class="capwin"', html)
+                self.assertNotIn('class="capwins"', html)
+
+    def test_metered_card_windows_and_ticks_follow_quota_state(self):
+        pool = next(q for q in self.s["quota"] if q["name"] == "claude")
+        for quota_state in ("ok", "soft", "hard", "backoff", "hold", "signed_out"):
+            for kind in ("group", "slot"):
+                with self.subTest(state=quota_state, kind=kind):
+                    q = dict(pool, state=quota_state)
+                    html = page._cap_card(q, kind)
+                    visible = quota_state in ("ok", "soft", "hard")
+                    self.assertEqual(html.count('class="tick"'),
+                                     1 + len(q["windows"]) if visible else 0)
+                    self.assertEqual(html.count('class="capwin"'),
+                                     len(q["windows"]) if visible else 0)
+                    self.assertIn(page.e(q["detail"]), html)
 
     def test_modes_keep_quota_pools_and_capabilities_separate(self):
         html = self.html()
