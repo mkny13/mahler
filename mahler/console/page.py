@@ -1956,6 +1956,11 @@ def _d_side(s):
     return "".join(out)
 
 
+def _quota_shows_samples(q):
+    """Only display metered samples when the quota state permits them."""
+    return q["metered"] and q["state"] not in ("backoff", "hold", "stale", "signed_out")
+
+
 def _cap_windows(q):
     """Per-window rows for the Capacity view: every window, its soft line and reset."""
     wins = q.get("windows") or []
@@ -1978,7 +1983,7 @@ def _cap_windows(q):
 def _cap_card(q, kind):
     """A quota-group or individual capability card for the Capacity view."""
     tick = ""
-    if q["metered"] and q["state"] not in ("backoff", "hold"):
+    if _quota_shows_samples(q):
         tick = f'<span class="tick" style="left:{min(q["soft_pct"], 100):.0f}%"></span>'
     if kind == "group":
         meta = [f'{len(q["members"])} routing ' +
@@ -2005,7 +2010,7 @@ def _cap_card(q, kind):
         f'<span class="bar capbar"><span class="f-{q["tone"]}" '
         f'style="width:{q["width"]:.0f}%"></span>{tick}</span>'
         f'<span class="detail">{e(q["detail"])}</span>'
-        f'{_cap_windows(q)}'
+        f'{_cap_windows(q) if _quota_shows_samples(q) else ""}'
         f'<div class="capmeta">'
         + "".join(f'<span class="meta t-{ "good" if q["available"] and m == meta[-1] else "mut"}">'
                    f'{e(m)}</span> ' for m in meta)
@@ -2341,7 +2346,7 @@ def _p_quota(s):
            f'<p class="foot-note">{e(s.get("capacity_headline") or s["capacity"])}</p>']
     styles = []
     for q in s["quota"]:
-        has_windows = q.get("windows") and q["metered"] and q["state"] not in ("backoff", "hold", "stale", "signed_out")
+        has_windows = q.get("windows") and _quota_shows_samples(q)
         if has_windows:
             pname = e(q["name"])
             styles.append(
@@ -2358,7 +2363,7 @@ def _p_quota(s):
             tick = f'<span class="tick" style="left:{min(q["soft_pct"], 100):.0f}%"></span>'
 
         # Holds and stale readings can retain windows; show their explanation.
-        has_windows = q.get("windows") and q["metered"] and q["state"] not in ("backoff", "hold", "stale", "signed_out")
+        has_windows = q.get("windows") and _quota_shows_samples(q)
         if has_windows:
             win_rows = []
             for w in q["windows"]:
