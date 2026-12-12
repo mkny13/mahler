@@ -791,6 +791,28 @@ def isolate_cli_state(ctx, project, platform, run_id, env, base_env, reuse=False
         env["XDG_DATA_HOME"] = str(dest.parent)
 
 
+def _read_regular_manifest(path, limit=65536):
+    """Read a bounded UTF-8 manifest without following links or waiting on FIFOs."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("CLI state manifest is not a regular file")
+        if info.st_size > limit:
+            raise ValueError("CLI state manifest exceeds size limit")
+        data = bytearray()
+        while len(data) <= limit:
+            chunk = os.read(fd, limit + 1 - len(data))
+            if not chunk:
+                break
+            data.extend(chunk)
+        if len(data) > limit:
+            raise ValueError("CLI state manifest exceeds size limit")
+        return data.decode("utf-8")
+    finally:
+        os.close(fd)
+
+
 def cleanup_cli_state(ctx, project, run_id):
     """Dispose only proved run-owned state with no live writers. Retry on failure."""
     manifest_path = Path(config.RUNS_DIR).resolve() / str(run_id) / CLI_STATE_MANIFEST
@@ -798,7 +820,7 @@ def cleanup_cli_state(ctx, project, run_id):
         if not manifest_path.exists() and not manifest_path.is_symlink():
             return True
         _no_state_symlinks(manifest_path, Path(config.RUNS_DIR).resolve())
-        manifest = json.loads(manifest_path.read_text())
+        manifest = json.loads(_read_regular_manifest(manifest_path))
         root = Path(worktree_root(ctx.policy(project))).resolve(strict=True)
         target = _state_path(root, run_id)
         if (manifest.get("version") != 1 or manifest.get("run_id") != int(run_id)
@@ -810,7 +832,7 @@ def cleanup_cli_state(ctx, project, run_id):
         if target.exists():
             marker = target / CLI_STATE_MANIFEST
             _no_state_symlinks(marker, root)
-            if json.loads(marker.read_text()) != manifest:
+            if json.loads(_read_regular_manifest(marker)) != manifest:
                 raise ValueError("CLI state ownership mismatch")
         run = ctx.led.run(run_id)
         if run and row_get(run, "pid") and alive(run["pid"]):
