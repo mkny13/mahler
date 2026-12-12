@@ -2684,6 +2684,59 @@ raise SystemExit(int(code))
         self.assertTrue(runner.cleanup_cli_state(self.ctx, "x", 123))
         self.assertEqual((outside / "keep").read_text(), "sentinel")
 
+    def check_cleanup_bad_manifest(self, failure):
+        for index, location in enumerate(("manifest", "marker")):
+            with self.subTest(location=location):
+                rid = 400 + index
+                private = self.prepared_state(rid=rid)
+                payload = private / "keep"
+                payload.write_text("run state")
+                manifest = self.runs / str(rid) / runner.CLI_STATE_MANIFEST
+                marker = private.parent / runner.CLI_STATE_MANIFEST
+                path = (manifest if location == "manifest" else marker).resolve()
+                original = path.read_bytes()
+                real_open = os.open
+                real_read_text = Path.read_text
+
+                def guarded_open(candidate, *args, **kwargs):
+                    if Path(candidate) == path and failure == "open_error":
+                        raise OSError("fixture unavailable")
+                    return real_open(candidate, *args, **kwargs)
+
+                def guarded_read_text(candidate, *args, **kwargs):
+                    if candidate == path and failure == "fifo":
+                        self.fail("FIFO must not be opened with blocking Path.read_text")
+                    return real_read_text(candidate, *args, **kwargs)
+
+                if failure == "oversized":
+                    # Valid, matching JSON still must be rejected for its byte size.
+                    path.write_bytes(original + b" " * 65536)
+                elif failure == "fifo":
+                    path.unlink()
+                    os.mkfifo(path)
+                with mock.patch.object(runner.os, "open", side_effect=guarded_open), \
+                        mock.patch.object(Path, "read_text", guarded_read_text), \
+                        mock.patch.object(runner, "find_run_processes", return_value=[]):
+                    self.assertFalse(runner.cleanup_cli_state(self.ctx, "x", rid))
+                self.assertEqual(payload.read_text(), "run state")
+                self.assertTrue(manifest.exists())
+                self.assertTrue(marker.exists())
+                self.assertIn("cleanup deferred", self.messages[-1])
+                if failure == "fifo":
+                    path.unlink()
+                path.write_bytes(original)
+                with mock.patch.object(runner, "find_run_processes", return_value=[]):
+                    self.assertTrue(runner.cleanup_cli_state(self.ctx, "x", rid))
+
+    def test_cleanup_defers_oversized_manifests(self):
+        self.check_cleanup_bad_manifest("oversized")
+
+    def test_cleanup_defers_fifo_manifests(self):
+        self.check_cleanup_bad_manifest("fifo")
+
+    def test_cleanup_defers_manifest_open_errors(self):
+        self.check_cleanup_bad_manifest("open_error")
+
     def test_cleanup_failure_is_observable_and_retryable(self):
         private = self.prepared_state()
         with mock.patch.object(runner.shutil, "rmtree", side_effect=OSError("fixture")):
