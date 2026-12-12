@@ -2,6 +2,7 @@
 real-process mutual exclusion. `ioreg` and `caffeinate` are never run: the probes
 and the display wake are stubbed."""
 
+import fcntl
 import io
 import os
 import signal
@@ -664,15 +665,46 @@ class ProcessTests(unittest.TestCase):
             holder.wait()
             self.assertIsNone(desktop.stray_lock_escalation(later))  # holder gone
 
+    def test_stray_escalation_ignores_aged_marker_when_lock_released(self):
+        lock = Path(self.state, desktop.LOCK_NAME)
+        code = (f"import fcntl, os, sys, time; fd = os.open({str(lock)!r}, os.O_RDWR | os.O_CREAT); "
+                "fcntl.flock(fd, fcntl.LOCK_EX); print('held', flush=True); "
+                "sys.stdin.readline(); fcntl.flock(fd, fcntl.LOCK_UN); "
+                "print('released', flush=True); time.sleep(60)")
+        holder = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True)
+        self.addCleanup(holder.stdin.close)
+        self.addCleanup(holder.stdout.close)
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        self.assertEqual(holder.stdout.readline().strip(), "held")
+        marker = Path(self.state, "desktop.lock.alert.released")
+        marker.write_text(f"{holder.pid} python\n")
+        old = time.time() - 5 * 3600
+        os.utime(marker, (old, old))
+        later = datetime.now().astimezone()
+        with patch.object(config, "STATE", self.state):
+            self.assertEqual(desktop.stray_lock_escalation(later)["pid"], holder.pid)
+            holder.stdin.write("release\n")
+            holder.stdin.flush()
+            self.assertEqual(holder.stdout.readline().strip(), "released")
+            self.assertIsNone(holder.poll())
+            with lock.open("r") as probe:
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(probe, fcntl.LOCK_UN)
+            self.assertIsNone(desktop.stray_lock_escalation(later))
+            self.assertTrue(marker.exists())
+
     def test_pre_2057_marker_escalates_from_its_mtime_with_adb_fix(self):
+        holder = self.hold_lock_externally()
         marker = os.path.join(self.state, "desktop.lock.alert.0123456789abcdef")
-        Path(marker).write_text(f"{os.getpid()} adb\n")
+        Path(marker).write_text(f"{holder.pid} adb\n")
         old = time.time() - 5 * 3600
         os.utime(marker, (old, old))
         with patch.object(config, "STATE", self.state):
             esc = desktop.stray_lock_escalation()
         self.assertEqual((esc["pid"], esc["cmd"], esc["fix"]),
-                         (os.getpid(), "adb", "adb kill-server"))
+                         (holder.pid, "adb", "adb kill-server"))
 
     def test_sigterm_is_forwarded_and_status_reported(self):
         start, cmd = self.child_script("fwd", 30)
