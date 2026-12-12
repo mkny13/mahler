@@ -155,6 +155,57 @@ class PlanBlockerTests(unittest.TestCase):
         self.assertIn("#965", note3)
         gh.edit_issue_body.assert_not_called()
 
+    def _verify_ctx(self):
+        led = Ledger(":memory:")
+        self.addCleanup(led.close)
+        cfg = copy.deepcopy(config.DEFAULTS)
+        cfg["projects"]["x"] = {"repo": "x/y", "path": ".", "scope": "all"}
+        ctx = scheduler.Ctx(cfg, led, dry_run=False)
+        gh = mock.Mock()
+        ctx._gh["x/y"] = gh
+        return ctx, led, gh
+
+    VERIFY = ("## Plan\n- Wait until #210 is merged.\n%s\n"
+              "<!-- mahler:parent-verify:210:abc123 -->\n")
+
+    def test_verify_item_never_depends_on_its_parent(self):
+        ctx, led, gh = self._verify_ctx()
+        led.upsert_item("x", 210, state="ready", depends="[]")
+        led.upsert_item("x", 217, state="ready", depends="[]")
+        body = self.VERIFY % ""
+        out, deps, _ = sync.prepare_plan(ctx, "x", 217, body, open_nums={210, 217})
+        self.assertEqual((out, deps), (body, []))
+        gh.edit_issue_body.assert_not_called()
+        # ledger parent field alone also protects
+        led.upsert_item("x", 218, state="ready", depends="[]", parent=210)
+        _, deps, _ = sync.prepare_plan(ctx, "x", 218, "## Plan\n- Wait until #210 is merged.\n",
+                                       open_nums={210, 218})
+        self.assertEqual(deps, [])
+        gh.edit_issue_body.assert_not_called()
+
+    def test_verify_item_still_gets_unrelated_dependency(self):
+        ctx, led, gh = self._verify_ctx()
+        led.upsert_item("x", 217, state="ready", depends="[]")
+        body = self.VERIFY % "- Also wait until #300 is merged."
+        out, deps, _ = sync.prepare_plan(ctx, "x", 217, body, open_nums={210, 217, 300})
+        self.assertEqual(deps, [300])
+        self.assertIn("Depends on: #300", out)
+        self.assertNotIn("Depends on: #210", out)
+
+    def test_verify_selfdep_repair_is_generic_and_idempotent(self):
+        ctx, led, gh = self._verify_ctx()
+        body = self.VERIFY % "" + "\nDepends on: #300\nDepends on: #210\n"
+        out = sync.repair_verify_selfdep(ctx, "x", 217, body)
+        self.assertNotIn("Depends on: #210", out)
+        self.assertIn("Depends on: #300", out)
+        gh.edit_issue_body.assert_called_once_with(217, out)
+        self.assertEqual(gh.comment.call_count, 1)
+        self.assertEqual(sync.repair_verify_selfdep(ctx, "x", 217, body), body)
+        gh.edit_issue_body.assert_called_once()
+        # non-verify bodies are untouched
+        plain = "Depends on: #210\n"
+        self.assertEqual(sync.repair_verify_selfdep(ctx, "x", 5, plain), plain)
+
     def test_sync_repairs_open_dependencies_and_holds_for_policy(self):
         led = Ledger(":memory:")
         self.addCleanup(led.close)
