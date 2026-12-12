@@ -438,9 +438,20 @@ class RequiredVersusOptional(Base):
         self.item(1, "shipped", manual_steps="1. Try it on the phone")
         self.item(2, "shipped", manual_steps=finalize.MANUAL_STEPS_UNREADABLE)
         self.tick()
+        self.assertEqual(self.listname(1), "Done")
+        self.assertEqual(self.listname(2), "Done")
+        self.assertEqual(self.checklist(2), [])
+
+    def test_untagged_non_verification_step_counts_as_required(self):
+        self.item(1, "shipped", manual_steps="1. Set the secret")
+        self.tick()
         self.assertEqual(self.listname(1), "Your move")
-        self.assertEqual(self.listname(2), "Your move")
-        self.assertEqual(self.checklist(2), ["#2: " + handoff.UNREADABLE_STEP])
+
+    def test_verification_only_card_is_not_your_move(self):
+        self.item(1, "shipped", manual_steps="1. Confirm the Mac beta plays audio\n"
+                                             "2. Run test X")
+        self.tick()
+        self.assertEqual(self.listname(1), "Done")
 
     def test_ticking_every_required_step_moves_card_to_done(self):
         self.item(1, "shipped", manual_steps="1. Set secret A\n2. Set secret B\n"
@@ -482,6 +493,36 @@ class StepClassification(unittest.TestCase):
         for text, want in cases.items():
             with self.subTest(text=text):
                 self.assertEqual(handoff.classify_step(text), want)
+
+    def test_unreadable_placeholder_is_optional(self):
+        from mahler import finalize
+        item = {"manual_steps": finalize.MANUAL_STEPS_UNREADABLE}
+        self.assertEqual(handoff.steps_of(item), [])
+        self.assertEqual(handoff._classified(item), [(True, handoff.UNREADABLE_STEP)])
+
+    def test_verification_only_steps_are_optional(self):
+        for text in ("Confirm the Mac beta plays audio", "Run test X", "Run tests",
+                     "Read the Diagnostics line", "Post before/after timings",
+                     "Try shipped feature on Android", "Check the page", "Verify it works",
+                     "Play-test the level", "Look at the card", "Observe the log"):
+            with self.subTest(text=text):
+                self.assertTrue(handoff.classify_step(text)[0])
+        self.assertEqual(handoff.classify_step("Try it"), (True, "Try it"))
+
+    def test_keep_required_markers_stay_required(self):
+        for text in ("Paste the API token into the env", "Grant Full Disk Access",
+                     "Deploy to production", "Confirm the payment of $5",
+                     "Verify your 2FA code", "Check the password manager",
+                     "Confirm DNS record", "Try to sign in", "Verify the .env file",
+                     "Approve the release", "Confirm and merge the PR",
+                     "Set the secret", "Decide which option"):
+            with self.subTest(text=text):
+                self.assertFalse(handoff.classify_step(text)[0])
+
+    def test_explicit_tags_override_detector(self):
+        self.assertEqual(handoff.classify_step("(required) Confirm the beta works"),
+                         (False, "Confirm the beta works"))
+        self.assertEqual(handoff.classify_step("(optional) Deploy it"), (True, "Deploy it"))
 
     def test_parser_normalizes_tags(self):
         from mahler import finalize

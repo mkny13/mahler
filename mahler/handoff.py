@@ -64,15 +64,23 @@ _OPTIONAL = re.compile(
     r"(?:\(optional\)|\[optional\]|\**optional\**\s*:\**|\**optional\**\s+[-\u2013\u2014])\s*", re.I)
 _REQUIRED = re.compile(
     r"(?:\(required\)|\[required\]|\**required\**\s*:\**|\**required\**\s+[-\u2013\u2014])\s*", re.I)
-UNREADABLE_STEP = ("Read the builder's manual steps in the run log: the handoff "
-                   "could not be parsed")
+UNREADABLE_STEP = ("The builder's manual steps could not be parsed; "
+                   "see the run log if you want them")
+# D10 retired manual UAT: a step that only verifies shipped work is optional (mahler#2099).
+_VERIFY_START = re.compile(
+    r"(?:check|confirm|verify|play-?test|try|test|run\s+tests?|read\s+the\s+diagnostics\s+line|"
+    r"post\s+before/after\s+timings|look\s+at|observe)\b", re.I)
+_KEEP_REQUIRED = re.compile(
+    r"credential|secret|token|password|api[\s_-]?key|\b2fa\b|payment|\bpay\b|billing|deploy|"
+    r"release|publish|push|permission|full disk access|\bgrant|approv|decid|decision|"
+    r"sign[\s-]?in|log[\s-]?in|\.env\b|\bdns\b|upload|merge", re.I)
 
 
 def classify_step(text):
     """Return (optional, text) for one manual step (mahler#2065).
 
-    A step is required unless it is explicitly tagged optional: an untagged step may be a
-    secret or a deploy, so it must never be filed as done unseen.
+    A step is required unless tagged optional or it is verification-only (D10) with no
+    keep-required marker: an untagged step may be a secret or a deploy.
     """
     text = text.strip()
     m = _OPTIONAL.match(text)
@@ -81,6 +89,8 @@ def classify_step(text):
     m = _REQUIRED.match(text)
     if m and text[m.end():].strip():
         return False, text[m.end():].strip()
+    if _VERIFY_START.match(text) and not _KEEP_REQUIRED.search(text):
+        return True, text
     return False, text
 
 
@@ -94,7 +104,7 @@ def _classified(item):
     steps = [m[1].strip() for line in text.splitlines()
              if (m := re.fullmatch(r"\d+\.\s+(\S.*)", line.strip()))]
     if not steps and text.strip().startswith("The builder's manual-steps section could not"):
-        return [(False, UNREADABLE_STEP)]           # finalize.MANUAL_STEPS_UNREADABLE
+        return [(True, UNREADABLE_STEP)]           # finalize.MANUAL_STEPS_UNREADABLE
     return [classify_step(s) for s in steps]
 
 

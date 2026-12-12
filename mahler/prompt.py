@@ -71,9 +71,9 @@ def render(recipe, **vars):
     vars["manual_steps_contract"] = (
         "DONE: exactly one `## Manual steps for the owner` section in the "
         "final report or MAHLER_PR_BODY_FILE: `None` or a numbered list of "
-        "phone actions (taps, URLs); no time estimates. Prefix `(optional)` "
-        "to checks of shipped work. "
-        "Fixes replace prior steps. Not verification coverage."
+        "phone actions (taps, URLs); no time estimates. Only Mike's "
+        "own actions, never checks/UAT of shipped work (D10); use "
+        "tests. Fixes replace prior steps."
     )
     with open(os.path.join(RECIPES, f"{recipe}.md"), encoding="utf-8") as fh:
         text = fh.read()
