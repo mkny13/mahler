@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -569,9 +570,19 @@ class StrayDesktopLockStatusTests(unittest.TestCase):
         self.addCleanup(clock.stop)
         self.cfg = {"defaults": {}, "platforms": {}, "projects": {}}
 
+        lock = str(Path(self.state, "desktop.lock"))
+        code = (f"import fcntl, os, time; fd = os.open({lock!r}, os.O_RDWR | os.O_CREAT); "
+                "fcntl.flock(fd, fcntl.LOCK_EX); print('held', flush=True); time.sleep(60)")
+        self.holder = subprocess.Popen([sys.executable, "-c", code],
+                                       stdout=subprocess.PIPE, text=True)
+        self.addCleanup(self.holder.stdout.close)
+        self.addCleanup(self.holder.wait)
+        self.addCleanup(self.holder.kill)
+        self.assertEqual(self.holder.stdout.readline().strip(), "held")
+
     def marker(self, hours):
         Path(self.state, "desktop.lock.alert.feedfacefeedface").write_text(json.dumps({
-            "pid": os.getpid(), "cmd": "adb", "fix": "adb kill-server", "pinged": True,
+            "pid": self.holder.pid, "cmd": "adb", "fix": "adb kill-server", "pinged": True,
             "first_seen": (self.now - timedelta(hours=hours)).timestamp()}))
 
     def status(self, json_output=False):
@@ -583,12 +594,12 @@ class StrayDesktopLockStatusTests(unittest.TestCase):
 
     def test_warning_and_json_after_two_hours(self):
         self.marker(3)
-        self.assertIn(f"WARNING: PID {os.getpid()} (adb) has held the desktop lock for 3h",
+        self.assertIn(f"WARNING: PID {self.holder.pid} (adb) has held the desktop lock for 3h",
                       self.status())
         self.assertIn("Fix on the Mac mini: adb kill-server", self.status())
         holder = json.loads(self.status(json_output=True))["desktop_lock_holder"]
         self.assertEqual((holder["pid"], holder["fix"], holder["hours"]),
-                         (os.getpid(), "adb kill-server", 3.0))
+                         (self.holder.pid, "adb kill-server", 3.0))
 
     def test_quiet_before_two_hours(self):
         self.marker(1)
