@@ -13,6 +13,23 @@ git -C "$M/app" checkout -q --detach origin/main
 
 cp "$SRC/launcher/mahler-launcher" "$M/bin/mahler-launcher"
 chmod +x "$M/bin/mahler-launcher"
+# Named wrapper so Full Disk Access can be granted to it instead of /bin/sh.
+# Rebuilding changes the signature and voids the grant, so only rebuild when
+# the source changes.
+if [ "$(uname -s)" = "Darwin" ]; then
+  want=$(shasum -a 256 "$SRC/launcher/mahler-launch.c" | cut -d' ' -f1)
+  have=$(cat "$M/bin/mahler-launch.sha256" 2>/dev/null || true)
+  if [ ! -x "$M/bin/mahler-launch" ] || [ "$want" != "$have" ]; then
+    tmpbin=$(mktemp "$M/bin/mahler-launch.XXXXXX")
+    trap 'rm -f "$tmpbin"' EXIT
+    clang -O2 -Wall -Werror -o "$tmpbin" "$SRC/launcher/mahler-launch.c"
+    codesign --force --sign - --identifier local.mahler.launch "$tmpbin"
+    chmod 755 "$tmpbin"
+    mv -f "$tmpbin" "$M/bin/mahler-launch"
+    printf '%s\n' "$want" > "$M/bin/mahler-launch.sha256"
+    echo "grant Full Disk Access to ~/.mahler/bin/mahler-launch"
+  fi
+fi
 sed "s#__HOME__#$HOME#g" "$SRC/launcher/local.mahler.plist" \
   > "$HOME/Library/LaunchAgents/local.mahler.plist"
 sed "s#__HOME__#$HOME#g" "$SRC/launcher/local.mahler.trello-poll.plist" \

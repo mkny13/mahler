@@ -23,7 +23,7 @@ def _assert_daemon_contract(test_case: unittest.TestCase, plist: dict, home: Pat
     test_case.assertEqual(plist["Label"], "local.mahler")
     test_case.assertEqual(
         plist["ProgramArguments"],
-        ["/bin/sh", f"{home}/.mahler/bin/mahler-launcher"],
+        [f"{home}/.mahler/bin/mahler-launch"],
     )
     test_case.assertEqual(plist["StartInterval"], 60)
     test_case.assertTrue(plist["RunAtLoad"])
@@ -121,7 +121,7 @@ class LaunchdTemplateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="test path with spaces ") as home_text:
             home = Path(home_text)
             plist = plistlib.loads(_render_template(home))
-            plist["ProgramArguments"][1] = f"{home}/wrong-launcher"
+            plist["ProgramArguments"][0] = f"{home}/wrong-launcher"
 
             with self.assertRaises(AssertionError):
                 _assert_daemon_contract(self, plist, home)
