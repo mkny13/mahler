@@ -1963,6 +1963,8 @@ def _quota_shows_samples(q):
 
 def _cap_windows(q):
     """Per-window rows for the Capacity view: every window, its soft line and reset."""
+    if not q.get("metered") or q.get("state") in ("backoff", "hold", "stale", "signed_out"):
+        return ""
     wins = q.get("windows") or []
     if not wins:
         return ""
