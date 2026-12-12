@@ -221,6 +221,37 @@ def _priority_boost_panel(s, project):
             f'<div class="priority-boost-actions">{controls}</div></section>')
 
 
+def _boost_strip(s):
+    """All-projects home: the active boost and its controls, on every view (mahler#2140).
+
+    The full panel only renders inside one project's page, so from the home
+    view an active boost was visible only as a ▲ in the scope switcher."""
+    boost = s.get("priority_boost")
+    if not boost:
+        return ""
+    active = boost["project"]
+    durations = (("1h", "1 hour"), ("1d", "1 day"), ("1w", "1 week"))
+    extend = "".join(
+        f'<button class="btn" data-act="priority_boost_extend" data-project="{e(active)}" '
+        f'data-duration="{d}">+{label}</button>' for d, label in durations)
+    others = [o["name"] for o in s.get("scope_options", []) if o["name"] != active]
+    switch = ""
+    if others:
+        rows = "".join(
+            f'<div class="priority-boost-actions"><strong>{e(name)}</strong>' + "".join(
+                f'<button class="btn" data-act="priority_boost_start" data-project="{e(name)}" '
+                f'data-duration="{d}" data-active-project="{e(active)}">{label}</button>'
+                for d, label in durations) + '</div>'
+            for name in others)
+        switch = f'<details class="boost-switch"><summary>Switch to another project</summary>{rows}</details>'
+    return (f'<section class="priority-boost boost-strip" aria-label="Active priority boost">'
+            f'<strong>▲ Priority boost: {e(active)}</strong>'
+            f'<span>{e(boost["remaining"])} left</span>'
+            f'<div class="priority-boost-actions">'
+            f'<button class="btn" data-act="priority_boost_stop" data-project="{e(active)}">Stop</button>'
+            f'{extend}</div>{switch}</section>')
+
+
 def _stale_note():
     """Hidden until a refresh fails; console.js fills in the time (mahler#1108)."""
     return f'<span class="stale-note mono" role="status" data-stale-note="{e(STALE_NOTE)}" hidden></span>'
@@ -995,7 +1026,7 @@ def _desktop(s, view):
 
     views = (_settings_form(s["settings"], "desktop") if view == "settings"
              else globals()["_d_" + view](s))
-    main = f'<main class="dmain">{head}<div class="dbody">{views}</div></main>'
+    main = f'<main class="dmain">{head}{_boost_strip(s)}<div class="dbody">{views}</div></main>'
     return f'<div class="dk">{"".join(rail)}{main}{_d_side(s)}</div>'
 
 
@@ -2199,7 +2230,7 @@ def _phone(s, tab):
             f'{_scope_switcher(s, "scope-switcher")}<div class="phead-btns">'
             f'<button class="btn theme" data-theme-cycle>{_theme_labels()}</button>'
             f'<button class="btn" style="font-weight:bold" data-open-capture>+</button>'
-            f'{_pause_button(s)}</div></div>{_stale_note()}</header>')
+            f'{_pause_button(s)}</div></div>{_stale_note()}{_boost_strip(s)}</header>')
     bar = ('<nav class="tabs tabbar" aria-label="Main">' + "".join(
         f'<button class="tab" data-tab-go="{key}"><span>{e(label)}</span>'
         f'<span class="mono t-{counts.get(key, ("", "mut"))[1]}">{e(counts.get(key, ("", ""))[0])}</span>'

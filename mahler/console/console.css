@@ -820,6 +820,11 @@ details.explain li { margin-bottom: 5px; }
 .priority-boost > span { color: var(--mut); }
 .priority-boost-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .priority-boost-actions .btn { min-height: 32px; }
+.boost-strip { margin: 8px 0; padding: 8px 12px; }
+.boost-switch { flex-basis: 100%; }
+.boost-switch > summary { cursor: pointer; color: var(--mut); }
+.boost-switch .priority-boost-actions { margin-top: 6px; }
+.boost-switch .priority-boost-actions > strong { min-width: 10em; }
 .scope-switcher option { font-family: ui-monospace, Menlo, monospace; }
 @media (pointer: coarse) { .priority-boost-actions .btn { min-height: 40px; } }
 @media (max-width: 900px) {
