@@ -44,7 +44,7 @@ class TestHooks(unittest.TestCase):
             project = "testproj"
         cli.cmd_hooks(Args(), self.cfg, self.led)
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        for path in (os.path.join(self.repo_dir, ".claude", "settings.json"),
+        for path in (os.path.join(self.repo_dir, ".claude", "settings.local.json"),
                      os.path.join(root, ".claude", "settings.json")):
             with open(path) as f:
                 d = json.load(f)
@@ -63,8 +63,9 @@ class TestHooks(unittest.TestCase):
         
         cli.cmd_hooks(Args(), self.cfg, self.led)
         
-        settings_path = os.path.join(self.repo_dir, ".claude", "settings.json")
+        settings_path = os.path.join(self.repo_dir, ".claude", "settings.local.json")
         self.assertTrue(os.path.exists(settings_path))
+        self.assertFalse(os.path.exists(os.path.join(self.repo_dir, ".claude", "settings.json")))
         with open(settings_path) as f:
             d = json.load(f)
             
@@ -212,6 +213,128 @@ class TestHooks(unittest.TestCase):
         # Anything else a run does is not fenced on the epoch at all.
         res = run_hook("gh pr checks 5", "1")
         self.assertEqual(res.returncode, 0)
+
+
+class TestHooksLocalSettings(unittest.TestCase):
+    """mahler#2087: hooks live in settings.local.json; migration clears the
+    untracked shared file that blocks primary fast-forwards."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = os.path.join(self.tmp.name, "repo")
+        os.makedirs(self.repo)
+        self.led = Ledger(":memory:")
+        self.addCleanup(self.led.close)
+        self.cfg = {"defaults": config.DEFAULTS["defaults"],
+                    "platforms": config.DEFAULTS["platforms"],
+                    "projects": {"testproj": {"path": self.repo, "enabled": True}}}
+        self.claude = os.path.join(self.repo, ".claude")
+        self.shared = os.path.join(self.claude, "settings.json")
+        self.local = os.path.join(self.claude, "settings.local.json")
+
+    def git(self, *a):
+        return subprocess.run(("git",) + a, cwd=self.repo, check=True,
+                              capture_output=True, text=True).stdout
+
+    def init_repo(self):
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "t@t")
+        self.git("config", "user.name", "t")
+        with open(os.path.join(self.repo, "a"), "w") as f:
+            f.write("x")
+        self.git("add", ".")
+        self.git("commit", "-qm", "init")
+
+    def run_hooks(self, **kw):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.cmd_hooks(SimpleNamespace(project=kw.get("project", "testproj"),
+                                               migrate=kw.get("migrate", False)),
+                               self.cfg, self.led)
+        return rc, out.getvalue()
+
+    def load(self, p):
+        with open(p) as f:
+            return json.load(f)
+
+    def mahler_only_shared(self):
+        os.makedirs(self.claude, exist_ok=True)
+        cmd = 'python3 "$CLAUDE_PROJECT_DIR"/.claude/hooks/session_start.py'
+        with open(self.shared, "w") as f:
+            json.dump({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": cmd}]}]}}, f)
+
+    def test_install_merges_and_is_idempotent(self):
+        os.makedirs(self.claude)
+        custom = {"hooks": [{"type": "command", "command": "echo mine"}]}
+        with open(self.local, "w") as f:
+            json.dump({"permissions": {"allow": ["Bash(ls)"]}, "custom": 1,
+                       "hooks": {"SessionStart": [custom]}}, f)
+        self.run_hooks()
+        first = self.load(self.local)
+        self.run_hooks()
+        self.assertEqual(self.load(self.local), first)
+        self.assertEqual(first["permissions"], {"allow": ["Bash(ls)"]})
+        self.assertEqual(first["custom"], 1)
+        self.assertIn(custom, first["hooks"]["SessionStart"])
+        self.assertEqual(len(first["hooks"]["SessionStart"]), 2)
+        self.assertEqual(len(first["hooks"]["PreToolUse"]), 1)
+        self.assertFalse(os.path.exists(self.shared))
+
+    def test_migrate_without_existing_local(self):
+        self.init_repo()
+        self.mahler_only_shared()
+        rc, out = self.run_hooks(project=None, migrate=True)
+        self.assertEqual(rc, 0)
+        self.assertFalse(os.path.exists(self.shared))
+        self.assertIn("SessionStart", self.load(self.local)["hooks"])
+        self.assertIn("testproj", out)
+
+    def test_migrate_with_existing_local(self):
+        self.init_repo()
+        self.mahler_only_shared()
+        with open(self.local, "w") as f:
+            json.dump({"permissions": {"allow": ["x"]}}, f)
+        self.run_hooks(migrate=True)
+        d = self.load(self.local)
+        self.assertEqual(d["permissions"], {"allow": ["x"]})
+        self.assertIn("SessionStart", d["hooks"])
+        self.assertFalse(os.path.exists(self.shared))
+
+    def test_migrate_skips_tracked_and_non_mahler(self):
+        self.init_repo()
+        self.mahler_only_shared()
+        self.git("add", "-f", ".claude/settings.json")
+        self.git("commit", "-qm", "track")
+        self.run_hooks(migrate=True)
+        self.assertTrue(os.path.exists(self.shared))
+        self.assertFalse(os.path.exists(self.local))
+        self.git("rm", "-q", "--cached", ".claude/settings.json")
+        with open(self.shared, "w") as f:
+            json.dump({"permissions": {}, "hooks": {}}, f)
+        self.run_hooks(migrate=True)
+        self.assertTrue(os.path.exists(self.shared))
+        with open(self.shared, "w") as f:
+            json.dump({"hooks": {"PreToolUse": [{"hooks": [
+                {"type": "command", "command": "python3 other.py"}]}]}}, f)
+        self.run_hooks(migrate=True)
+        self.assertTrue(os.path.exists(self.shared))
+        self.assertFalse(os.path.exists(self.local))
+
+    def test_migrate_removes_colliding_untracked_hook_scripts(self):
+        self.init_repo()
+        hooks_dir = os.path.join(self.claude, "hooks")
+        os.makedirs(hooks_dir)
+        for n in ("lint_fix.py", "mine.py"):
+            with open(os.path.join(hooks_dir, n), "w") as f:
+                f.write("x")
+        self.git("add", ".claude/hooks/lint_fix.py")
+        self.git("commit", "-qm", "hook")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("rm", "-q", "--cached", ".claude/hooks/lint_fix.py")
+        self.run_hooks(migrate=True)
+        self.assertFalse(os.path.exists(os.path.join(hooks_dir, "lint_fix.py")))
+        self.assertTrue(os.path.exists(os.path.join(hooks_dir, "mine.py")))
 
 
 class TestSessionIdentity(unittest.TestCase):

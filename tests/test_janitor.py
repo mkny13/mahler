@@ -3,6 +3,7 @@ it is safe (mahler#7, DESIGN D12). Like tests/test_runner.py, this runs
 against a temporary bare remote and an in-memory ledger — never prod state."""
 
 import copy
+import json
 import os
 import shutil
 import subprocess
@@ -153,6 +154,47 @@ class PrimaryCheckoutTests(Base):
         janitor.sweep(self.ctx, self.ctx.policy("t"))
         self.assertEqual(sh(self.repo, "git", "rev-parse", "HEAD"), new)
         self.assertTrue(os.path.exists(extra))
+
+    def _push_tracked(self, files):
+        for rel, text in files.items():
+            path = os.path.join(self.repo, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            write(path, text)
+        sh(self.repo, "git", "add", "-f", ".")
+        sh(self.repo, "git", "commit", "-qm", "add")
+        sh(self.repo, "git", "push", "-q", "origin", "main")
+        sh(self.repo, "git", "reset", "-q", "--hard", "HEAD~1")
+
+    def test_untracked_mahler_settings_and_hooks_are_migrated_then_ff_succeeds(self):
+        self._push_tracked({".claude/settings.json": "{}\n",
+                            ".claude/hooks/lint_fix.py": "tracked\n"})
+        os.makedirs(os.path.join(self.repo, ".claude", "hooks"), exist_ok=True)
+        cmd = 'python3 "$CLAUDE_PROJECT_DIR"/.claude/hooks/heartbeat.py'
+        write(os.path.join(self.repo, ".claude", "settings.json"),
+              json.dumps({"hooks": {"PostToolUse": [
+                  {"hooks": [{"type": "command", "command": cmd}]}]}}))
+        write(os.path.join(self.repo, ".claude", "hooks", "lint_fix.py"), "untracked\n")
+        sh(self.repo, "git", "fetch", "-q")
+        self.assertTrue(janitor.sweep(self.ctx, self.ctx.policy("t")))
+        self.assertEqual(sh(self.repo, "git", "rev-parse", "HEAD"),
+                         sh(self.repo, "git", "rev-parse", "origin/main"))
+        local = os.path.join(self.repo, ".claude", "settings.local.json")
+        with open(local) as f:
+            self.assertIn("PostToolUse", f.read())
+        with open(os.path.join(self.repo, ".claude", "settings.json")) as fh:
+            self.assertEqual(fh.read(), "{}\n")
+
+    def test_other_untracked_blocker_pings_once_naming_the_file(self):
+        self._push_tracked({"notes.txt": "tracked\n"})
+        write(os.path.join(self.repo, "notes.txt"), "mine\n")
+        sh(self.repo, "git", "fetch", "-q")
+        with mock.patch.object(Ctx, "ping", return_value=True) as ping:
+            janitor.sweep(self.ctx, self.ctx.policy("t"))
+            janitor.sweep(self.ctx, self.ctx.policy("t"))
+        self.assertEqual(ping.call_count, 1)
+        self.assertIn("notes.txt", ping.call_args.args[1])
+        with open(os.path.join(self.repo, "notes.txt")) as fh:
+            self.assertEqual(fh.read(), "mine\n")
 
     def test_other_branch_is_untouched(self):
         old, _ = self.advance_remote()

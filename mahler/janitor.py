@@ -33,7 +33,7 @@ import re
 import shutil
 from datetime import datetime, timedelta
 
-from . import config, runner
+from . import config, hooks, runner
 from .ledger import iso, parse
 
 KV_KEY = "last_janitor_date"
@@ -291,6 +291,19 @@ def sweep(ctx, pol):
     return bool(acts) or primary_changed
 
 
+def _untracked_blockers(text):
+    """Paths git lists under 'untracked working tree files would be overwritten'."""
+    files, on = [], False
+    for line in text.splitlines():
+        if "untracked working tree files would be overwritten" in line:
+            on = True
+        elif on and line[:1] in ("\t", " ") and line.strip():
+            files.append(line.strip())
+        elif on:
+            on = False
+    return files
+
+
 def _fast_forward_primary(ctx, pol, repo, env=None):
     """Advance a safe, shared primary checkout to its fetched base tip.
 
@@ -331,10 +344,26 @@ def _fast_forward_primary(ctx, pol, repo, env=None):
         _say(ctx, f"would fast-forward primary {old} -> {target}")
         return True
     try:
+        for act in hooks.migrate_project_hooks(repo, base=base):
+            _say(ctx, f"hooks migration — {act}")
+    except Exception as e:      # never let cleanup stop the sweep
+        _say(ctx, f"hooks migration failed — {e}")
+    kv_key = f"primary_ff_untracked:{pol['name']}"
+    try:
         runner.git(repo, "merge", "--ff-only", f"origin/{base}", env=env)
     except runner.GitError as e:
         _say(ctx, f"primary fast-forward failed — {e}")
+        files = _untracked_blockers(str(e))
+        if files:
+            joined = "\n".join(files)
+            if joined != ctx.led.get_kv(kv_key):
+                ctx.ping(f"Primary fast-forward blocked — {pol['name']}",
+                         "Untracked files would be overwritten by the merge:\n" + joined,
+                         project=pol["name"])
+                ctx.led.set_kv(kv_key, joined)
         return False
+    if ctx.led.get_kv(kv_key):
+        ctx.led.set_kv(kv_key, "")
     ctx.led.event("primary_ff", project=pol["name"],
                   detail={"from": old, "to": target})
     _say(ctx, f"fast-forwarded primary {old} -> {target}")
