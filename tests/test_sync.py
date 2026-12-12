@@ -168,6 +168,51 @@ class PlanBlockerTests(unittest.TestCase):
     VERIFY = ("## Plan\n- Wait until #210 is merged.\n%s\n"
               "<!-- mahler:parent-verify:210:abc123 -->\n")
 
+    def test_prepare_plan_refuses_cycles_through_parent_wait_edges(self):
+        for link in ("ledger", "marker", "followup", "part_of"):
+            with self.subTest(link=link):
+                ctx, led, gh = self._verify_ctx()
+                led.upsert_item("x", 10, state="ready", depends="[]")
+                led.upsert_item("x", 20, state="parent", depends="[]")
+                bodies = {
+                    "ledger": "",
+                    "marker": "<!-- mahler:parent-verify:20:abc -->",
+                    "followup": "<!-- mahler:parent-verify-followup:20:abc -->",
+                    "part_of": "Part of #20",
+                }
+                led.upsert_item("x", 21, state="ready", depends="[10]",
+                                parent=20 if link == "ledger" else None,
+                                issue_body=bodies[link])
+                body = "## Plan\n- Wait until #20 is merged.\n"
+                out, deps, note = sync.prepare_plan(ctx, "x", 10, body, open_nums={10, 20, 21})
+                self.assertEqual((out, deps), (body, []))
+                self.assertIn("#20", note)
+                gh.edit_issue_body.assert_not_called()
+
+    def test_prepare_plan_allows_parent_without_reverse_wait_path(self):
+        ctx, led, gh = self._verify_ctx()
+        led.upsert_item("x", 10, state="ready", depends="[]")
+        led.upsert_item("x", 20, state="parent", depends="[]")
+        led.upsert_item("x", 21, state="ready", parent=20, depends="[30]")
+        _, deps, note = sync.prepare_plan(
+            ctx, "x", 10, "## Plan\n- Wait until #20 is merged.\n", open_nums={10, 20, 21})
+        self.assertEqual((deps, note), ([20], ""))
+        gh.edit_issue_body.assert_called_once()
+
+    def test_verify_repair_notice_cannot_answer_owner_decision(self):
+        ctx, led, gh = self._verify_ctx()
+        body = self.VERIFY % "" + "\nDepends on: #210\n"
+        led.upsert_item("x", 217, state="needs_you", issue_body=body,
+                        parent=210, depends="[210]")
+        sync.repair_verify_selfdep(ctx, "x", 217, body)
+        notice = gh.comment.call_args.args[1]
+        sync._process_comments(ctx, "x", led.item("x", 217), [{
+            "body": notice, "createdAt": iso(led.now()),
+            "authorAssociation": "MEMBER", "author": {"login": "mahler[bot]"},
+        }])
+        self.assertEqual(led.item("x", 217)["state"], "needs_you")
+        self.assertTrue(notice.startswith("<!-- mahler:agent -->\n"))
+
     def test_verify_item_never_depends_on_its_parent(self):
         ctx, led, gh = self._verify_ctx()
         led.upsert_item("x", 210, state="ready", depends="[]")
@@ -205,6 +250,48 @@ class PlanBlockerTests(unittest.TestCase):
         # non-verify bodies are untouched
         plain = "Depends on: #210\n"
         self.assertEqual(sync.repair_verify_selfdep(ctx, "x", 5, plain), plain)
+
+    def test_verify_repair_keeps_dependencies_with_parent_number_prefix(self):
+        ctx, led, gh = self._verify_ctx()
+        body = self.VERIFY % "" + "\nDepends on: #2100\nDepends on: #210\n"
+        out = sync.repair_verify_selfdep(ctx, "x", 217, body)
+        self.assertEqual(depends_of(out), [2100])
+        gh.edit_issue_body.assert_called_once_with(217, out)
+
+    def test_verify_repair_dry_run_does_not_write_or_mark_repaired(self):
+        ctx, led, gh = self._verify_ctx()
+        ctx.dry_run = True
+        body = self.VERIFY % "" + "\nDepends on: #210\n"
+        self.assertEqual(sync.repair_verify_selfdep(ctx, "x", 217, body), body)
+        gh.edit_issue_body.assert_not_called()
+        gh.comment.assert_not_called()
+        self.assertIsNone(led.get_kv("verify_selfdep_repaired:x#217"))
+
+    def test_sync_repairs_verify_on_unchanged_poll_and_updates_ledger(self):
+        ctx, led, gh = self._verify_ctx()
+        body = self.VERIFY % "" + "\nDepends on: #300\nDepends on: #210\n"
+        led.upsert_item("x", 217, state="needs_you", issue_body=body,
+                        parent=210, depends="[300, 210]")
+        for key in ("release_baseline_checked:x", "unmerged_reconciled:x",
+                    "intake_trust_format:x", "plan_admission_format:x"):
+            led.set_kv(key, "1")
+        led.set_kv("depends_format:x", "4")
+        gh.issues_changed.return_value = (False, "etag")
+        issue = {"number": 217, "title": "Verify remaining completion criteria for #210",
+                 "body": body, "createdAt": iso(led.now()), "labels": ["pass:verify"],
+                 "authorAssociation": "OWNER", "comments": []}
+        gh.open_issues.return_value = [issue]
+        gh.blocked_by_of.return_value = []
+        sync.sync(ctx, "x")
+        repaired = led.item("x", 217)
+        self.assertEqual(json.loads(repaired["depends"]), [300])
+        self.assertEqual(depends_of(repaired["issue_body"]), [300])
+        self.assertEqual(repaired["state"], "needs_you")
+        gh.edit_issue_body.assert_called_once_with(217, repaired["issue_body"])
+        self.assertEqual(gh.comment.call_count, 1)
+        sync.sync(ctx, "x")
+        gh.edit_issue_body.assert_called_once()
+        self.assertEqual(gh.comment.call_count, 1)
 
     def test_sync_repairs_open_dependencies_and_holds_for_policy(self):
         led = Ledger(":memory:")
