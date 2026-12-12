@@ -111,6 +111,7 @@ def app(s, layout="desktop", view=None, tab=None, overlays=None):
            f'data-rendered-layout="{layout}" data-rendered-section="{selected}" '
            f'data-project-scope="{e(s.get("project_scope") or "")}"></span>'
            + f'<script type="application/json" id="counts">{json.dumps(counts)}</script>'
+           + _read_only_notice(s)
            + (_project_phone(s, selected) if layout == "phone" and s.get("project_scope")
               else _phone(s, selected) if layout == "phone"
               else _project_desktop(s, selected) if s.get("project_scope")
@@ -219,6 +220,24 @@ def _priority_boost_panel(s, project):
     return (f'<section class="priority-boost" aria-label="Prioritize project">'
             f'<strong>Prioritize {e(project)} temporarily</strong>'
             f'<div class="priority-boost-actions">{controls}</div></section>')
+
+
+def _read_only_notice(s):
+    """Warn before any tap when this address can't make changes (mahler#2141).
+
+    serve refuses writes from outside loopback/the tailnet; a phone that opened
+    the console by its home-network address could read everything while every
+    button silently 403'd."""
+    ro = s.get("read_only")
+    if not ro:
+        return ""
+    url = ro.get("url") or ""
+    link = (f' <a class="btn" href="{e(url)}">Open {e(url)}</a>' if url else
+            " Open it through its Tailscale address instead.")
+    return (f'<div class="banners"><div class="bn bn-bad" role="alert">'
+            f'<span class="kind mono">READ-ONLY HERE</span>'
+            f'<span class="txt">Buttons on this page won\'t work: changes are only accepted '
+            f'from the Mac mini itself or over Tailscale.{link}</span></div></div>')
 
 
 def _stale_note():

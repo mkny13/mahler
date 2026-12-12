@@ -224,6 +224,21 @@ class TestPages(_Served):
         self.assertIn('data-need-details="mahler#9"', body)
         self.assertIn('href="https://github.com/mkny13/mahler/issues/9"', body)
 
+    def test_untrusted_address_sees_read_only_banner(self):
+        """mahler#2141: a page whose writes would 403 says so up front."""
+        for path in ("/", "/fragment"):
+            with self.subTest(path=path, trusted=True):
+                self.assertNotIn("READ-ONLY HERE", self.request(path)[2])
+        self.cfg.setdefault("serve", {})["public_url"] = "https://mini.example.ts.net"
+        with mock.patch.object(serve, "write_allowed_from", return_value=False):
+            for path in ("/", "/fragment"):
+                with self.subTest(path=path, trusted=False):
+                    status, _, body = self.request(path)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(body.count("READ-ONLY HERE"), 1)
+                    self.assertIn('href="https://mini.example.ts.net"', body)
+            self.assertNotIn("READ-ONLY", self.request("/api/state")[2])
+
     def test_fragment_and_state(self):
         status, _, frag = self.request("/fragment")
         self.assertEqual(status, 200)
