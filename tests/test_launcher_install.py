@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -48,6 +49,7 @@ class LauncherInstallTests(unittest.TestCase):
         for relative in (
             "launcher/install.sh",
             "launcher/mahler-launcher",
+            "launcher/mahler-launch.c",
             "launcher/local.mahler.plist",
             "launcher/local.mahler.trello-poll.plist",
             "config.example.toml",
@@ -135,6 +137,32 @@ class LauncherInstallTests(unittest.TestCase):
         self.assertEqual(config.read_text(), "custom = true\n")
         self.assertTrue((self.home / "Library/LaunchAgents/local.mahler.trello-poll.plist").is_file())
         self.assertTrue((self.home / ".local/bin/mahler").is_symlink())
+
+    @unittest.skipUnless(
+        sys.platform == "darwin" and shutil.which("clang") and shutil.which("codesign"),
+        "needs macOS clang and codesign",
+    )
+    def test_wrapper_built_only_when_source_changes(self):
+        self.env["PATH"] = os.environ["PATH"]
+        line = "grant Full Disk Access to ~/.mahler/bin/mahler-launch"
+        binary = self.home / ".mahler/bin/mahler-launch"
+
+        first = self._run_install()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertTrue(os.access(binary, os.X_OK))
+        self.assertIn(line, first.stdout)
+        sig = subprocess.run(["codesign", "-dv", str(binary)], capture_output=True, text=True)
+        self.assertIn("Identifier=local.mahler.launch", sig.stderr)
+
+        second = self._run_install()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertNotIn(line, second.stdout)
+
+        with open(self.source / "launcher/mahler-launch.c", "a") as handle:
+            handle.write("\n/* changed */\n")
+        third = self._run_install()
+        self.assertEqual(third.returncode, 0, third.stderr)
+        self.assertIn(line, third.stdout)
 
     def test_missing_source_artifact_fails(self):
         (self.source / "launcher/mahler-launcher").unlink()

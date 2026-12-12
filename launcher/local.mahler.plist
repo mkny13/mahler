@@ -8,8 +8,7 @@
   <string>local.mahler</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/bin/sh</string>
-    <string>__HOME__/.mahler/bin/mahler-launcher</string>
+    <string>__HOME__/.mahler/bin/mahler-launch</string>
   </array>
   <key>StartInterval</key>
   <integer>60</integer>
