@@ -1,6 +1,7 @@
 """Exercise the installed POSIX launcher with isolated Git and command stubs."""
 
 import os
+import re
 import shutil
 import shlex
 from pathlib import Path
@@ -9,6 +10,19 @@ import tempfile
 import unittest
 
 LAUNCHER = Path(__file__).resolve().parents[1] / 'launcher' / 'mahler-launcher'
+ROOT = LAUNCHER.parent.parent
+
+
+class LauncherGateContractTests(unittest.TestCase):
+    def test_gate_command_runs_in_ci_and_is_documented(self):
+        launcher = LAUNCHER.read_text()
+        match = re.search(r'^if (python3 -m unittest discover -s "\$APP/tests") ', launcher, re.M)
+        self.assertIsNotNone(match)
+        command = match.group(1).replace('$APP/tests', '$PWD/tests')
+        self.assertIn(f'run: {command}', (ROOT / '.github/workflows/ci.yml').read_text())
+        for name in ('AGENTS.md', 'CLAUDE.md'):
+            with self.subTest(name=name):
+                self.assertIn(command, (ROOT / name).read_text())
 
 
 class LauncherTests(unittest.TestCase):
