@@ -287,15 +287,15 @@ def _lock_holders_lsof(path):
 
 
 def _lock_holders_proc(path, proc_root="/proc"):
-    """Linux /proc fallback returning [(pid, cmd), ...] with `path` open."""
+    """Linux /proc fallback returning holders, or None if unavailable."""
     if not os.path.isdir(proc_root):
-        return []
+        return None
     target = os.path.realpath(path)
     holders = []
     try:
         entries = os.listdir(proc_root)
     except OSError:
-        return []
+        return None
     for entry in entries:
         if not entry.isdigit():
             continue
@@ -320,15 +320,21 @@ def _lock_holders_proc(path, proc_root="/proc"):
     return holders
 
 
+def _lock_holders(path):
+    """Return holders, or None when neither lookup is available."""
+    holders = _lock_holders_lsof(path)
+    if not holders:
+        proc_holders = _lock_holders_proc(path)
+        if proc_holders or holders is None:
+            holders = proc_holders
+    return holders
+
+
 def _who_holds_lock():
     """(pid, cmd) of a holder that is NOT a live `mahler desktop run` wrapper,
     else (None, None). Uses `lsof -F pc` on the lock file, or /proc on Linux."""
     path = lock_path()
-    holders = _lock_holders_lsof(path)
-    if not holders:
-        proc_holders = _lock_holders_proc(path)
-        if proc_holders:
-            holders = proc_holders
+    holders = _lock_holders(path)
     if not holders:
         return None, None
     try:
@@ -445,13 +451,14 @@ def stray_lock_escalation(now=None, min_hours=STRAY_LOCK_ESCALATE_HOURS):
         markers = glob.glob(os.path.join(config.STATE, "desktop.lock.alert.*"))
         if not markers or not _lock_is_held():
             return None
-        holder_pid, _ = _who_holds_lock()
-        if holder_pid is None:
-            return None
+        holders = _lock_holders(lock_path())
+        holder_pids = None if holders is None else {pid for pid, _ in holders}
         best = None
         for path in markers:
             rec = _read_marker(path)
-            if not rec or rec["pid"] != holder_pid or not _pid_alive(rec["pid"]):
+            if not rec or not _pid_alive(rec["pid"]):
+                continue
+            if holder_pids is not None and rec["pid"] not in holder_pids:
                 continue
             hours = (ts - float(rec["first_seen"])) / 3600
             if hours < min_hours or (best and best["hours"] >= hours):
