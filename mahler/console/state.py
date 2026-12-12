@@ -2712,6 +2712,11 @@ def _quota_idle_reasons(quota, now):
         reasons.append({"text": f"{_join(stale)} {'has' if len(stale) == 1 else 'have'} no "
                                 f"fresh quota reading, and Mahler counts unknown as over the "
                                 f"line."})
+    signed_out = [q["name"] for q in quota if q["state"] == "signed_out"]
+    if signed_out:
+        reasons.append({"text": f"{_join(signed_out)} "
+                                f"{'is' if len(signed_out) == 1 else 'are'} signed out: "
+                                f"sign in again."})
     backoff = [q for q in quota if q["state"] == "backoff"]
     if backoff:
         reasons.append({
