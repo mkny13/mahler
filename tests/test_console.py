@@ -848,6 +848,15 @@ class IdleReasonTests(unittest.TestCase):
     def idle(self, cfg, led):
         return state.build(cfg, led)["idle"]
 
+    def test_signed_out_platforms_are_grouped(self):
+        for names, text in (
+                (["codex"], "codex is signed out: sign in again."),
+                (["codex", "kilo"], "codex and kilo are signed out: sign in again."),
+                (["codex", "kilo", "cline"], "codex, kilo and cline are signed out: sign in again.")):
+            with self.subTest(names=names):
+                quota = [{"name": name, "state": "signed_out"} for name in names]
+                self.assertEqual(state._quota_idle_reasons(quota, MON_PEAK), [{"text": text}])
+
     def test_quota_holds_nothing_when_nothing_is_queued(self):
         cfg, led = make_cfg(), make_led(MON_PEAK)     # peak on, no readings at all
         led.upsert_item("mahler", 39, title="probe", state="verifying", pr=112)
@@ -1918,6 +1927,16 @@ class RecordedIdleTests(unittest.TestCase):
     def item(self, n, title=None):
         return {"ref": f"mahler#{n}",
                 "url": f"https://github.com/mkny13/mahler/issues/{n}", "title": title}
+
+    def test_idle_explains_signed_out_platform(self):
+        result = state._idle(self.cfg, self.led, {
+            "paused": False, "peak": None,
+            "quota": [{"name": "codex", "state": "signed_out"}],
+        }, [], self.led.now())
+        self.assertEqual(result, {
+            "headline": "Nothing is running. One thing is holding it:",
+            "reasons": [{"text": "codex is signed out: sign in again."}],
+        })
 
     def test_mixed_holds_preserve_order_counts_and_item_metadata(self):
         self.led.upsert_item("mahler", 1, title="First item", state="ready")
