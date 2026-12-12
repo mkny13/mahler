@@ -695,6 +695,39 @@ class ProcessTests(unittest.TestCase):
             self.assertIsNone(desktop.stray_lock_escalation(later))
             self.assertTrue(marker.exists())
 
+    def test_stray_escalation_checks_all_holders_and_falls_back_when_unavailable(self):
+        pid = 4242
+        marker = Path(self.state, "desktop.lock.alert.test")
+        marker.write_text(f"{pid} python\n")
+        old = time.time() - 5 * 3600
+        os.utime(marker, (old, old))
+        cases = (
+            ("different holder", [(1234, "other")], None, False),
+            ("no holders", [], None, False),
+            ("second holder", [(1234, "other"), (pid, "python")], None, True),
+            ("proc fallback", None, [(pid, "python")], True),
+            ("lookup unavailable", None, None, True),
+        )
+        with patch.object(config, "STATE", self.state), \
+                patch.object(desktop, "_lock_is_held", return_value=True), \
+                patch.object(desktop, "_pid_alive", return_value=True):
+            for label, lsof, proc, expected in cases:
+                with self.subTest(label=label), \
+                        patch.object(desktop, "_lock_holders_lsof", return_value=lsof), \
+                        patch.object(desktop, "_lock_holders_proc", return_value=proc):
+                    esc = desktop.stray_lock_escalation()
+                    self.assertEqual(esc is not None, expected)
+                    if expected:
+                        self.assertEqual(esc["pid"], pid)
+
+    def test_proc_holder_lookup_distinguishes_unavailable_from_empty(self):
+        proc_root = Path(self.state, "proc")
+        self.assertIsNone(desktop._lock_holders_proc("lock", proc_root=proc_root))
+        proc_root.mkdir()
+        self.assertEqual(desktop._lock_holders_proc("lock", proc_root=proc_root), [])
+        with patch.object(desktop.os, "listdir", side_effect=PermissionError):
+            self.assertIsNone(desktop._lock_holders_proc("lock", proc_root=proc_root))
+
     def test_pre_2057_marker_escalates_from_its_mtime_with_adb_fix(self):
         holder = self.hold_lock_externally()
         marker = os.path.join(self.state, "desktop.lock.alert.0123456789abcdef")
