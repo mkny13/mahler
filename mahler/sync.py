@@ -109,7 +109,13 @@ def plan_blockers(body, project=None, number=None, projects=None):
 
 
 def _reaches_in_depends_graph(led, projects, start, goal):
-    """Return True when `start` (project, number) reaches `goal` via ledger `depends`."""
+    """Follow explicit dependencies and implicit parent waits on children."""
+    children = {}
+    for item in led.items():
+        parent = body_parent(row_get(item, "issue_body", "")) or row_get(item, "parent", None)
+        if parent is not None:
+            children.setdefault((item["project"], parent), []).append(
+                (item["project"], item["number"]))
     visited = set()
     stack = [start]
     while stack:
@@ -119,6 +125,7 @@ def _reaches_in_depends_graph(led, projects, start, goal):
         if (cur_project, cur_number) in visited:
             continue
         visited.add((cur_project, cur_number))
+        stack.extend(children.get((cur_project, cur_number), ()))
         item = led.item(cur_project, cur_number)
         if item is None:
             continue
@@ -136,13 +143,53 @@ def _reaches_in_depends_graph(led, projects, start, goal):
     return False
 
 
+VERIFY_PARENT_RE = re.compile(r"<!-- mahler:parent-verify(?:-followup)?:(\d+):")
+
+
+def body_parent(body):
+    """Parent from `Part of #N`, else from the parent-verify marker (mahler#2114)."""
+    parent = part_of(body)
+    if parent is not None:
+        return parent
+    m = VERIFY_PARENT_RE.search(body or "")
+    return int(m[1]) if m else None
+
+
+def repair_verify_selfdep(ctx, project, number, body):
+    """One-time: strip the `Depends on: #<parent>` line Mahler wrongly added to a
+    parent-verify item (the parent waits on the verify item: deadlock). Returns body."""
+    m = VERIFY_PARENT_RE.search(body or "")
+    if not m:
+        return body
+    parent = int(m[1])
+    key = f"verify_selfdep_repaired:{project}#{number}"
+    if ctx.led.get_kv(key):
+        return body
+    line_re = re.compile(rf"^[ \t]*Depends on:[ \t]*#{parent}[ \t]*\r?$\n?", re.I | re.M)
+    if not line_re.search(body):
+        ctx.led.set_kv(key, "1") if not ctx.dry_run else None
+        return body
+    if ctx.dry_run:
+        return body
+    new = line_re.sub("", body).rstrip() + "\n"
+    gh = ctx.gh(project)
+    gh.edit_issue_body(number, new)
+    gh.comment(number, f"{AGENT_NOTE}\nRemoved `Depends on: #{parent}`: #{parent} is this item's own "
+               "parent and waits on it, so the dependency was a deadlock.")
+    ctx.led.set_kv(key, "1")
+    return new
+
+
 def prepare_plan(ctx, project, number, body, open_nums=None):
     """Repair known local open prerequisites; return body, dependencies and replan note."""
     gh = ctx.gh(project)
     projects = config.enabled_projects(ctx.cfg)
     findings = plan_blockers(body, project, number, projects)
     parents = {item["number"]: item["parent"] for item in ctx.led.items(project)}
-    parent = part_of(body)
+    known = ctx.led.item(project, number)
+    parent = body_parent(body)
+    if parent is None and known is not None:
+        parent = row_get(known, "parent", None)
     additions, unresolved = [], []
     declared_targets = {dependency_target(dep, project, projects) for dep in depends_of(body)}
     for ref in findings["dependencies"]:
@@ -251,6 +298,10 @@ def sync(ctx, project):
         item["state"] == "ready" and any(plan_blockers(item["issue_body"], project, item["number"],
                           config.enabled_projects(ctx.cfg)).values())
         for item in led.items(project)))
+    verify_repair = any(
+        VERIFY_PARENT_RE.search(item["issue_body"] or "")
+        and not led.get_kv(f"verify_selfdep_repaired:{project}#{item['number']}")
+        for item in led.items(project) if item["state"] not in ("done", "shipped"))
     # An active CI hold whose tracker issue Mahler never imported (filed without
     # the scope label) needs a full poll to admit and label it (mahler#1314).
     hold = ci_blockers.active(led, project, clear=False)
@@ -259,7 +310,8 @@ def sync(ctx, project):
         and led.item(project, hold["number"]) is None)
     if (not poll_changed and led.get_kv(depends_key) == "4"
             and led.get_kv(repair_key) == "1"
-            and not intake_trust_repair and not hold_unimported and not plan_repair):
+            and not intake_trust_repair and not hold_unimported and not plan_repair
+            and not verify_repair):
         if not ctx.dry_run and not intake_trust_current:
             led.set_kv(intake_trust_key, "1")
         if not ctx.dry_run:
@@ -361,7 +413,7 @@ def sync(ctx, project):
                     len(issues) if in_scope_nums is None else len(in_scope_nums))
 
     # Prefer this poll over cached ancestry, regardless of GitHub issue ordering.
-    parents = {iss["number"]: part_of(iss.get("body")) for iss in admitted_issues}
+    parents = {iss["number"]: body_parent(iss.get("body")) for iss in admitted_issues}
     plan_failed = False
     for iss in admitted_issues:
         n = iss["number"]
@@ -380,6 +432,11 @@ def sync(ctx, project):
         parent = parents[n]
         item = led.item(project, n)
         plan_note = ""
+        try:
+            iss = {**iss, "body": repair_verify_selfdep(ctx, project, n, iss.get("body") or "")}
+        except GHError as exc:
+            ctx.say(f"{project}#{n}: verify self-dependency repair failed — {exc}")
+            poll_etag = None
         if item is None or (item["state"] in ("inbox", "ready") and led.lease(project, n) is None):
             try:
                 body, _, plan_note = prepare_plan(ctx, project, n, iss.get("body") or "", open_nums)
