@@ -688,6 +688,31 @@ class CapacityPageTests(unittest.TestCase):
                              for q in self.s["quota"] if q["metered"]
                              and q["state"] not in ("backoff", "hold", "stale", "signed_out")))
 
+    def test_signed_out_card_hides_retained_samples(self):
+        self.addCleanup(self.led.close)
+        self.led.set_kv("auth:signed_out:claude", "1")
+        snapshot = state.build(self.cfg, self.led)
+        q = next(q for q in snapshot["quota"] if q["name"] == "claude")
+        self.assertEqual(q["state"], "signed_out")
+        self.assertTrue(q["windows"])
+        self.assertGreater(q["soft_pct"], 0)
+        html = page._cap_card(q, "group")
+        self.assertIn("signed out", html)
+        self.assertIn("signed out: sign in again", html)
+        self.assertNotIn('<span class="tick"', html)
+        self.assertNotIn('<div class="capwins">', html)
+        self.assertNotIn('<div class="capwin">', html)
+        self.assertEqual(page._cap_windows(q), "")
+
+    def test_capacity_windows_hide_unavailable_or_unmetered_samples(self):
+        self.addCleanup(self.led.close)
+        pool = next(q for q in self.s["quota"] if q["name"] == "claude")
+        self.assertTrue(pool["windows"])
+        for quota_state in ("backoff", "hold", "stale", "signed_out"):
+            with self.subTest(state=quota_state):
+                self.assertEqual(page._cap_windows(dict(pool, state=quota_state)), "")
+        self.assertEqual(page._cap_windows(dict(pool, metered=False)), "")
+
     def test_stale_card_hides_retained_windows_and_ticks(self):
         self.led.clock.t += timedelta(days=1)
         snapshot = state.build(self.cfg, self.led)
