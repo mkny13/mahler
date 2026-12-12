@@ -3612,6 +3612,29 @@ class ProjectScopePageTests(unittest.TestCase):
                 self.assertIn('<option value="groundwork">groundwork · quiet · no release</option>', html)
                 self.assertNotIn('<option value="old">', html)
 
+    def test_all_projects_home_shows_active_boost_with_stop_and_switch(self):
+        """mahler#2140: an active boost is controllable from the home view."""
+        cfg, led = make_cfg(), make_led()
+        self.addCleanup(led.close)
+        for layout, navigation in (("desktop", {"view": "running"}),
+                                   ("phone", {"tab": "running"})):
+            with self.subTest(layout=layout, boost=False):
+                html = page.app(state.build(cfg, led), layout, **navigation)
+                self.assertNotIn("boost-strip", html)
+        led.start_priority_boost("groundwork", "1w")
+        for layout, navigation in (("desktop", {"view": "running"}),
+                                   ("phone", {"tab": "running"})):
+            with self.subTest(layout=layout, boost=True):
+                html = page.app(state.build(cfg, led), layout, **navigation)
+                self.assertEqual(html.count("boost-strip"), 1)
+                self.assertIn("Priority boost: groundwork", html)
+                self.assertIn('data-act="priority_boost_stop" data-project="groundwork"', html)
+                self.assertIn('data-act="priority_boost_extend" data-project="groundwork"', html)
+                self.assertIn('data-act="priority_boost_start" data-project="mahler" '
+                              'data-duration="1d" data-active-project="groundwork"', html)
+                self.assertNotIn('data-act="priority_boost_start" data-project="groundwork"', html)
+                self.assertNotIn('data-project="" data-duration', html)
+
     def test_switcher_and_project_navigation_render_on_both_layouts(self):
         cfg, led = make_cfg(), make_led()
         self.addCleanup(led.close)
