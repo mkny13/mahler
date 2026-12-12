@@ -26,5 +26,7 @@ jobs:
           python -m mahler.consolidation_gate --base "$BASE_SHA" --head "$HEAD_SHA"
       - run: /bin/sh scripts/verify_sdk_runner.sh
       - run: python -m unittest discover -s tests -v
+      - name: Launcher self-update test gate
+        run: python3 -m unittest discover -s "$PWD/tests"
       - run: python tests/run_random.py
       - run: python -X dev tests/run_strict.py
