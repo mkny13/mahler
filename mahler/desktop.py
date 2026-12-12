@@ -420,16 +420,38 @@ def _pid_alive(pid):
     return True
 
 
+def _lock_is_held():
+    """Probe the existing lock without creating it or changing its contents."""
+    path = lock_path()
+    if not os.path.exists(path):
+        return False
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        return False
+    finally:
+        os.close(fd)
+
+
 def stray_lock_escalation(now=None, min_hours=STRAY_LOCK_ESCALATE_HOURS):
     """Read-only: the longest-standing stray lock holder that is still alive
     and has held the lock for at least `min_hours`, as dict(pid, cmd, hours,
     first_seen, fix), else None. Never raises."""
     try:
         ts = now.timestamp() if now is not None else time.time()
+        markers = glob.glob(os.path.join(config.STATE, "desktop.lock.alert.*"))
+        if not markers or not _lock_is_held():
+            return None
+        holder_pid, _ = _who_holds_lock()
+        if holder_pid is None:
+            return None
         best = None
-        for path in glob.glob(os.path.join(config.STATE, "desktop.lock.alert.*")):
+        for path in markers:
             rec = _read_marker(path)
-            if not rec or not _pid_alive(rec["pid"]):
+            if not rec or rec["pid"] != holder_pid or not _pid_alive(rec["pid"]):
                 continue
             hours = (ts - float(rec["first_seen"])) / 3600
             if hours < min_hours or (best and best["hours"] >= hours):
