@@ -382,81 +382,262 @@ def _ci_rerun(ctx, project, item, pr, view, required=None):
     return True
 
 
-def _ci_infra_rerun(ctx, project, item, pr, view, required=None):
-    """Free, bounded rerun of red CI caused by a dependency registry (mahler#2108).
+def _infra_red_run_ids(view, required):
+    """Required red Actions run IDs plus whether any red check is unmapped."""
+    run_ids, unmapped = set(), False
+    for check in view.get("statusCheckRollup") or []:
+        if required and not (check.get("name") in required
+                             or check.get("context") in required):
+            continue
+        if checks_state([check]) != "red":
+            continue
+        url = check.get("detailsUrl") or check.get("targetUrl") or ""
+        match = re.search(r"/actions/runs/(\d+)(?:/|$)", url)
+        if match:
+            run_ids.add(match[1])
+        else:
+            unmapped = True
+    return run_ids, unmapped
 
-    Every red required run must show an infra log; a mixed failure is real.
-    Never touches attempts or escalation. Waits INFRA_BACKOFF_MINUTES before each
-    rerun, at most INFRA_MAX_RERUNS per head SHA, then the charged path applies."""
+
+def _infra_pending(ctx, project, item, pr, view, reason):
+    _ship()._ci_pending(ctx, project, item, pr, view, reason=reason)
+    return True
+
+
+def _ci_infra_rerun(ctx, project, item, pr, view, required=None):
+    """Free, bounded rerun of dependency-registry failures (mahler#2108).
+
+    A durable per-run request marker is written before every POST.  Recorded
+    requests are reconciled before inspecting the current rollup or applying
+    the cap, because GitHub can leave the old red rollup visible while the new
+    attempt is queued, running, or even recently completed.
+    """
     if ctx.dry_run:
-        return False
-    if checks_state(view.get("statusCheckRollup"), required=required) != "red":
         return False
     led, gh = ctx.led, ctx.gh(project)
     sha, n = view.get("headRefOid"), item["number"]
     key = f"ci-infra:{project}#{n}:{pr}:{sha}"
     record = _ship()._kv_json(led, key)
+    if record.get("unavailable"):
+        return False
+    now = led.now()
+    runs = record.get("retry_runs") or None
+    pattern = record.get("pending_pattern")
+
+    # Records written by the first implementation did reserve a whole round
+    # before POSTing, but retained no attempt baseline or per-run marker.  Do
+    # not replay those uncertain requests.  We can still recognize an active
+    # or successful attempt and otherwise fall through after the grace period.
+    legacy_ids = record.get("pending_run_ids") or []
+    if legacy_ids and not record.get("pending_runs"):
+        try:
+            requested_at = iso(parse(record["next_at"])
+                               - timedelta(minutes=ci_infra.INFRA_BACKOFF_MINUTES))
+        except (KeyError, TypeError, ValueError):
+            requested_at = iso(now)
+        record["pending_runs"] = [
+            {"id": run_id, "requested": True, "requested_at": requested_at,
+             "legacy": True}
+            for run_id in legacy_ids
+        ]
+        led.set_kv(key, json.dumps(record))
+
+    pending_runs = record.get("pending_runs") or []
+    if pending_runs:
+        observed_runs = []
+        waiting = False
+        try:
+            for run in pending_runs:
+                if not run.get("requested"):
+                    continue
+                observed = gh.actions_run(run["id"])
+                observed_runs.append((run, observed))
+                if run.get("legacy"):
+                    if observed.get("status") != "completed":
+                        waiting = True
+                    continue
+                attempt = int(observed.get("run_attempt") or 0)
+                baseline = int(run.get("attempt") or 0)
+                if attempt <= baseline:
+                    try:
+                        elapsed = now - parse(run["requested_at"])
+                    except (KeyError, TypeError, ValueError):
+                        elapsed = timedelta(0)
+                    if elapsed < timedelta(minutes=RERUN_ATTEMPT_GRACE_MINUTES):
+                        waiting = True
+                        continue
+                    # The POST was reserved and may have reached GitHub, so it
+                    # must never be replayed as another free round.
+                    record["pending_runs"] = []
+                    record["pending_run_ids"] = []
+                    record["unavailable"] = True
+                    led.set_kv(key, json.dumps(record))
+                    return False
+                if (observed.get("head_sha") != sha
+                        or observed.get("status") != "completed"):
+                    waiting = True
+
+            # A partial multi-run submission resumes only markers that were
+            # never requested.  Recheck the PR/head/base/lease before each POST.
+            for run in pending_runs:
+                if run.get("requested"):
+                    continue
+                fresh = gh.pr_view(pr)
+                if (fresh.get("state") != "OPEN" or fresh.get("headRefOid") != sha
+                        or fresh.get("baseRefName") != view.get("baseRefName")
+                        or not _ship()._ship_lease(ctx, project, item)):
+                    return True
+                run["requested"] = True
+                run["requested_at"] = iso(now)
+                led.set_kv(key, json.dumps(record))
+                try:
+                    gh.rerun_failed_jobs(run["id"])
+                except (GHError, ValueError, TypeError) as exc:
+                    return _infra_pending(ctx, project, item, pr, view,
+                                          f"infra rerun uncertain: {exc}")
+                waiting = True
+
+            if waiting or len(observed_runs) < len(pending_runs):
+                return _infra_pending(ctx, project, item, pr, view,
+                                      "waiting for dependency-infra rerun attempt")
+
+            selected_ids = {str(run["id"]) for run in pending_runs}
+            red_ids, unmapped_red = _infra_red_run_ids(view, required)
+            conclusions = [observed.get("conclusion") for _, observed in observed_runs]
+            if unmapped_red or red_ids - selected_ids:
+                record["pending_runs"] = []
+                record["pending_run_ids"] = []
+                led.set_kv(key, json.dumps(record))
+                return False
+            if all(conclusion == "success" for conclusion in conclusions):
+                if red_ids:
+                    return _infra_pending(ctx, project, item, pr, view,
+                                          "waiting for successful infra rerun rollup")
+                record["pending_runs"] = []
+                record["pending_run_ids"] = []
+                led.set_kv(key, json.dumps(record))
+                return False
+            if checks_state(view.get("statusCheckRollup"), required=required) != "red":
+                return _infra_pending(ctx, project, item, pr, view,
+                                      "waiting for terminal infra rerun rollup")
+            if any(run.get("legacy") for run in pending_runs):
+                record["pending_runs"] = []
+                record["pending_run_ids"] = []
+                record["unavailable"] = True
+                led.set_kv(key, json.dumps(record))
+                return False
+            failed = [(run, observed) for run, observed in observed_runs
+                      if observed.get("conclusion") != "success"]
+            patterns = []
+            for run, observed in failed:
+                name = ci_infra.classify(gh.failed_job_logs(run["id"]))
+                if not name:
+                    record["pending_runs"] = []
+                    record["pending_run_ids"] = []
+                    led.set_kv(key, json.dumps(record))
+                    return False
+                patterns.append(name)
+            # The new attempt finished with the same transient class.  It is
+            # now safe to clear the pending round and consider another one.
+            runs = [{"id": run["id"], "attempt": int(observed["run_attempt"])}
+                    for run, observed in failed]
+            pattern = patterns[0]
+            record["pending_runs"] = []
+            record["pending_run_ids"] = []
+            record["retry_runs"] = runs
+            record["pending_pattern"] = pattern
+            led.set_kv(key, json.dumps(record))
+        except (GHError, ValueError, TypeError, KeyError) as exc:
+            return _infra_pending(ctx, project, item, pr, view,
+                                  f"infra rerun lookup uncertain: {exc}")
+
+    # The cap applies only after the last reserved round has reached a terminal
+    # result.  A queued/running third round therefore remains free and pending.
     if int(record.get("count", 0)) >= ci_infra.INFRA_MAX_RERUNS:
         return False
-    try:
-        runs = gh.ci_retry_runs(sha, view.get("baseRefName"))
-        if not runs:
+    if checks_state(view.get("statusCheckRollup"), required=required) != "red":
+        return False
+    if runs is not None:
+        red_ids, unmapped_red = _infra_red_run_ids(view, required)
+        selected_ids = {str(run["id"]) for run in runs}
+        if unmapped_red or red_ids - selected_ids:
+            record["retry_runs"] = []
+            led.set_kv(key, json.dumps(record))
             return False
-        if required:
-            required_run_ids = set()
-            for check in view.get("statusCheckRollup") or []:
-                if not (check.get("name") in required or check.get("context") in required):
-                    continue
-                if checks_state([check]) != "red":
-                    continue
-                match = re.search(r"/actions/runs/(\d+)(?:/|$)", check.get("detailsUrl") or "")
-                if not match:
+    try:
+        if runs is None:
+            runs = gh.ci_retry_runs(sha, view.get("baseRefName"))
+            if not runs:
+                return False
+            if required:
+                required_run_ids, unmapped = _infra_red_run_ids(view, required)
+                if (unmapped or not required_run_ids
+                        or not required_run_ids.issubset(
+                            {str(run["id"]) for run in runs})):
                     return False
-                required_run_ids.add(match[1])
-            # Do not let optional workflows veto infra handling, or let an
-            # unmapped required failure disappear from the evidence set.
-            if not required_run_ids or not required_run_ids.issubset(
-                    {str(run["id"]) for run in runs}):
-                return False
-            runs = [run for run in runs if str(run["id"]) in required_run_ids]
-        patterns = []
-        for run in runs:
-            name = ci_infra.classify(gh.failed_job_logs(run["id"]))
-            if not name:
-                return False
-            patterns.append(name)
+                runs = [run for run in runs if str(run["id"]) in required_run_ids]
+            patterns = []
+            for run in runs:
+                name = ci_infra.classify(gh.failed_job_logs(run["id"]))
+                if not name:
+                    return False
+                patterns.append(name)
+            pattern = patterns[0]
     except (GHError, ValueError, TypeError, KeyError):
         return False
-    pattern = patterns[0]
-    now = led.now()
+
     if not record.get("next_at"):
-        record = {"count": 0, "pending_run_ids": []}
-        record["next_at"] = iso(now + timedelta(minutes=ci_infra.INFRA_BACKOFF_MINUTES))
+        record = {"count": int(record.get("count", 0)), "pending_run_ids": [],
+                  "next_at": iso(now + timedelta(minutes=ci_infra.INFRA_BACKOFF_MINUTES))}
         led.set_kv(key, json.dumps(record))
     if now < parse(record["next_at"]):
-        _ship()._ci_pending(ctx, project, item, pr, view,
-                            reason=f"waiting for infra backoff ({pattern})")
-        return True
+        return _infra_pending(ctx, project, item, pr, view,
+                              f"waiting for infra backoff ({pattern})")
+
     try:
         fresh = gh.pr_view(pr)
         if (fresh.get("state") != "OPEN" or fresh.get("headRefOid") != sha
+                or fresh.get("baseRefName") != view.get("baseRefName")
                 or not _ship()._ship_lease(ctx, project, item)):
             return True
         count = int(record.get("count", 0)) + 1
-        record.update(count=count, next_at=iso(now + timedelta(minutes=ci_infra.INFRA_BACKOFF_MINUTES)),
-                      pending_run_ids=[r["id"] for r in runs])
-        led.set_kv(key, json.dumps(record))   # durable before the POST
+        pending_runs = [
+            {"id": run["id"], "attempt": int(run.get("attempt") or 0),
+             "requested": False}
+            for run in runs
+        ]
+        record.update(
+            count=count,
+            next_at=iso(now + timedelta(minutes=ci_infra.INFRA_BACKOFF_MINUTES)),
+            pending_run_ids=[run["id"] for run in pending_runs],
+            pending_runs=pending_runs,
+            pending_pattern=pattern,
+            retry_runs=[],
+        )
+        led.set_kv(key, json.dumps(record))
         led.event("ci_infra_rerun", project, n,
                   {"pr": pr, "sha": sha, "pattern": pattern, "count": count,
                    "max": ci_infra.INFRA_MAX_RERUNS})
-        for run in runs:
-            gh.rerun_failed_jobs(run["id"])
-    except (GHError, ValueError, TypeError) as exc:
-        _ship()._ci_pending(ctx, project, item, pr, view, reason=f"infra rerun uncertain: {exc}")
-        return True
-    _ship()._ci_pending(ctx, project, item, pr, view,
-                        reason=f"infra rerun {count}/{ci_infra.INFRA_MAX_RERUNS}")
-    return True
+        for run in pending_runs:
+            fresh = gh.pr_view(pr)
+            if (fresh.get("state") != "OPEN" or fresh.get("headRefOid") != sha
+                    or fresh.get("baseRefName") != view.get("baseRefName")
+                    or not _ship()._ship_lease(ctx, project, item)):
+                return True
+            run["requested"] = True
+            run["requested_at"] = iso(now)
+            led.set_kv(key, json.dumps(record))  # durable before this POST
+            try:
+                gh.rerun_failed_jobs(run["id"])
+            except (GHError, ValueError, TypeError) as exc:
+                return _infra_pending(ctx, project, item, pr, view,
+                                      f"infra rerun uncertain: {exc}")
+    except (GHError, ValueError, TypeError, KeyError) as exc:
+        return _infra_pending(ctx, project, item, pr, view,
+                              f"infra rerun lookup/request uncertain: {exc}")
+    return _infra_pending(ctx, project, item, pr, view,
+                          f"infra rerun {count}/{ci_infra.INFRA_MAX_RERUNS}")
 
 
 def _ci_cancelled(ctx, project, item, pr, view, required=None):

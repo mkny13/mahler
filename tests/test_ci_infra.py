@@ -53,12 +53,21 @@ class InfraRerunTests(unittest.TestCase):
 
     def arm(self, logs):
         self.led.upsert_item("x", 5, pr=88)
-        self.gh.rollup = [{"name": "test", "conclusion": "FAILURE"}]
+        self.gh.rollup = [
+            {"name": "test", "conclusion": "FAILURE",
+             "detailsUrl": f"https://github.com/o/r/actions/runs/{i}/job/{i}0"}
+            for i in logs
+        ]
         self.gh.ci_retry_runs = mock.Mock(
             return_value=[{"id": i, "attempt": 1} for i in logs])
         self.gh.failed_job_logs = mock.Mock(side_effect=lambda i: logs[i])
         self.gh.rerun_failed_jobs = mock.Mock()
-        self.gh.actions_run = mock.Mock(return_value={})
+        self.run_states = {
+            i: {"head_sha": "abc123", "run_attempt": 1,
+                "status": "completed", "conclusion": "failure"}
+            for i in logs
+        }
+        self.gh.actions_run = mock.Mock(side_effect=lambda i: dict(self.run_states[i]))
         self.now = ts.NOW
         self.led.now = lambda: self.now
         # spend the one free ci-rerun so the infra path is next
@@ -72,6 +81,12 @@ class InfraRerunTests(unittest.TestCase):
     def events(self):
         return [r for r in self.led.con.execute(
             "SELECT detail FROM events WHERE kind='ci_infra_rerun'")]
+
+    def assert_free_pending(self, start):
+        it = self.item()
+        self.assertEqual((it["attempts"], it["esc_tier"], it["esc_fails"]), (0, 0, 0))
+        self.assertEqual(it["state"], "verifying")
+        start.assert_not_called()
 
     def test_backoff_then_free_rerun(self):
         start = self.arm({10: MAVEN_429})
@@ -144,10 +159,178 @@ class InfraRerunTests(unittest.TestCase):
 
     def test_bounded_then_charged(self):
         start = self.arm({10: MAVEN_429})
-        for _ in range(ci_infra.INFRA_MAX_RERUNS + 1):
-            self.ship()          # first sighting / waits
+        self.ship()              # first sighting starts the backoff
+        for attempt in range(2, ci_infra.INFRA_MAX_RERUNS + 2):
             self.now += timedelta(minutes=11)
             self.ship()
+            self.assertEqual(self.gh.rerun_failed_jobs.call_count, attempt - 1)
+            self.run_states[10].update(run_attempt=attempt, status="completed",
+                                       conclusion="failure")
+        self.ship()              # only terminal exhaustion enters the charged path
         self.assertEqual(self.gh.rerun_failed_jobs.call_count, ci_infra.INFRA_MAX_RERUNS)
+        self.assertEqual(len(self.events()), ci_infra.INFRA_MAX_RERUNS)
         start.assert_called_once()
         self.assertEqual(self.item()["attempts"], 1)
+
+    def test_third_round_queued_and_running_precedes_cap_and_empty_selection(self):
+        start = self.arm({10: MAVEN_429})
+        self.ship()
+        for attempt in range(2, ci_infra.INFRA_MAX_RERUNS + 2):
+            self.now += timedelta(minutes=10)
+            self.ship()
+            self.run_states[10].update(run_attempt=attempt, status="completed",
+                                       conclusion="failure")
+        self.gh.ci_retry_runs.return_value = []
+        self.run_states[10].update(status="queued", conclusion=None)
+        self.ship()
+        self.assert_free_pending(start)
+        self.run_states[10]["status"] = "in_progress"
+        self.ship()
+        self.assert_free_pending(start)
+        self.assertEqual(self.gh.rerun_failed_jobs.call_count, ci_infra.INFRA_MAX_RERUNS)
+        self.assertEqual(len(self.events()), ci_infra.INFRA_MAX_RERUNS)
+
+    def test_pending_rerun_precedes_empty_selection_and_stale_red(self):
+        start = self.arm({10: MAVEN_429})
+        self.ship()
+        self.now += timedelta(minutes=10)
+        self.ship()
+        self.gh.ci_retry_runs.return_value = []
+
+        self.ship()  # the new attempt is not visible yet
+        self.assert_free_pending(start)
+        self.run_states[10].update(run_attempt=2, status="queued", conclusion=None)
+        self.ship()
+        self.assert_free_pending(start)
+        self.run_states[10]["status"] = "in_progress"
+        self.ship()
+        self.assert_free_pending(start)
+        self.assertEqual(self.gh.rerun_failed_jobs.call_count, 1)
+
+    def test_successful_rerun_waits_for_stale_matching_red_rollup(self):
+        start = self.arm({10: MAVEN_429})
+        self.ship()
+        self.now += timedelta(minutes=10)
+        self.ship()
+        self.gh.ci_retry_runs.return_value = []
+        self.run_states[10].update(run_attempt=2, status="completed", conclusion="success")
+
+        self.ship()
+        self.assert_free_pending(start)
+        self.gh.rollup = [{"name": "test", "conclusion": "SUCCESS",
+                           "detailsUrl": "https://github.com/o/r/actions/runs/10/job/100"}]
+        with mock.patch.object(ship, "_review_gate") as gate:
+            self.ship()
+        gate.assert_called_once()
+        start.assert_not_called()
+        self.assertEqual(self.item()["attempts"], 0)
+
+    def test_terminal_infra_failure_starts_next_round_only_after_reconciliation(self):
+        start = self.arm({10: MAVEN_429})
+        self.ship()
+        self.now += timedelta(minutes=10)
+        self.ship()
+        self.gh.ci_retry_runs.return_value = []
+        self.run_states[10].update(run_attempt=2, status="completed", conclusion="failure")
+
+        self.ship()  # terminal result is reconciled, but round two still has its backoff
+        self.assertEqual(self.gh.rerun_failed_jobs.call_count, 1)
+        self.now += timedelta(minutes=10)
+        self.ship()
+        self.assertEqual(self.gh.rerun_failed_jobs.call_count, 2)
+        self.assertEqual(len(self.events()), 2)
+        self.assert_free_pending(start)
+
+    def test_terminal_real_failure_after_infra_rerun_is_charged(self):
+        start = self.arm({10: MAVEN_429})
+        self.ship()
+        self.now += timedelta(minutes=10)
+        self.ship()
+        self.gh.ci_retry_runs.return_value = []
+        self.run_states[10].update(run_attempt=2, status="completed", conclusion="failure")
+        self.gh.failed_job_logs.side_effect = lambda i: COMPILE
+
+        self.ship()
+        self.assertEqual(self.gh.rerun_failed_jobs.call_count, 1)
+        start.assert_called_once()
+        self.assertEqual(self.item()["attempts"], 1)
+
+    def test_unadvanced_attempt_waits_for_grace_then_charges_without_repost(self):
+        start = self.arm({10: MAVEN_429})
+        self.ship()
+        self.now += timedelta(minutes=10)
+        self.ship()
+        self.gh.ci_retry_runs.return_value = []
+
+        self.now += timedelta(minutes=4)
+        self.ship()
+        self.assert_free_pending(start)
+        self.now += timedelta(minutes=2)
+        self.ship()
+        start.assert_called_once()
+        self.assertEqual(self.item()["attempts"], 1)
+        self.assertEqual(self.gh.rerun_failed_jobs.call_count, 1)
+
+    def test_running_rerun_uses_ci_timeout_backstop_without_charging(self):
+        start = self.arm({10: MAVEN_429})
+        self.cfg["projects"]["x"]["verify_timeout_minutes"] = 15
+        self.ship()
+        self.now += timedelta(minutes=10)
+        self.ship()
+        self.gh.ci_retry_runs.return_value = []
+        self.run_states[10].update(run_attempt=2, status="in_progress", conclusion=None)
+
+        self.now += timedelta(minutes=6)
+        self.ship()
+        self.assertEqual(self.item()["state"], "waiting")
+        wait = json.loads(self.led.get_kv("wait:x#5"))
+        self.assertEqual(wait["cause"], "ci_stalled")
+        self.assertEqual((self.item()["attempts"], self.item()["esc_tier"],
+                          self.item()["esc_fails"]), (0, 0, 0))
+        start.assert_not_called()
+
+    def test_uncertain_post_is_reconciled_after_restart_without_duplicate(self):
+        start = self.arm({10: MAVEN_429})
+        self.ship()
+        self.now += timedelta(minutes=10)
+        self.gh.rerun_failed_jobs.side_effect = ts.gh_module.GHError("response lost")
+        self.ship()
+        self.ctx = scheduler.Ctx(self.cfg, self.led, dry_run=False)
+        self.gh.rerun_failed_jobs.side_effect = None
+        self.gh.ci_retry_runs.return_value = []
+        self.run_states[10].update(run_attempt=2, status="in_progress", conclusion=None)
+
+        self.ship()
+        self.assertEqual(self.gh.rerun_failed_jobs.call_count, 1)
+        self.assert_free_pending(start)
+
+    def test_partial_multi_run_submission_resumes_only_unrequested_runs(self):
+        start = self.arm({10: MAVEN_429, 11: MAVEN_429, 12: MAVEN_429})
+        self.ship()
+        self.now += timedelta(minutes=10)
+        self.gh.rerun_failed_jobs.side_effect = [None, ts.gh_module.GHError("response lost"), None]
+        self.ship()
+        self.assertEqual(self.gh.rerun_failed_jobs.call_args_list, [mock.call(10), mock.call(11)])
+        self.ctx = scheduler.Ctx(self.cfg, self.led, dry_run=False)
+        self.gh.ci_retry_runs.return_value = []
+        self.run_states[10].update(run_attempt=2, status="in_progress", conclusion=None)
+
+        self.ship()
+        self.assertEqual(self.gh.rerun_failed_jobs.call_args_list,
+                         [mock.call(10), mock.call(11), mock.call(12)])
+        self.assert_free_pending(start)
+
+    def test_legacy_pending_ids_are_reconciled_without_repost(self):
+        start = self.arm({10: MAVEN_429})
+        key = "ci-infra:x#5:88:abc123"
+        self.led.set_kv(key, json.dumps({
+            "count": 1,
+            "next_at": ts.iso(self.now + timedelta(minutes=10)),
+            "pending_run_ids": [10],
+        }))
+        self.gh.ci_retry_runs.return_value = []
+        self.run_states[10].update(status="in_progress", conclusion=None)
+
+        self.ship()
+        self.gh.rerun_failed_jobs.assert_not_called()
+        self.assert_free_pending(start)
