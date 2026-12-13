@@ -672,6 +672,46 @@ class TableTests(unittest.TestCase):
         self.assertIsNone(unknown['avg_cost'])
         self.assertIsNone(unknown['cost_per_success'])
 
+    def test_cost_per_merged_charges_fix_and_review_until_merge(self):
+        def run(role, model, cost, offset):
+            self.led.create_run(
+                project='p', number=1, role=role, size='s', platform='slot',
+                model=model, effort='low', epoch=1, status='ended',
+                ended_at=iso(self.now + timedelta(hours=offset)),
+                outcome='DONE', exit_code=0, cost_usd=cost, pid=123)
+        self.led.upsert_item('p', 1)
+        run('build', 'builder', .10, 0)
+        run('fix', 'fixer', .30, 1)
+        run('review', 'reviewer', .05, 2)
+        self.now += timedelta(hours=2, minutes=30)
+        self.led.event('shipped', 'p', 1, {'pr': 5, 'merged': True})
+        self.now -= timedelta(hours=2, minutes=30)
+        run('fix', 'late', 9.0, 3)  # after the merge: not charged
+        rows = {r['model']: r for r in self.rows()}
+        builder = rows['builder']
+        # build $.10 + fix $.30 + review $.05, weighted x2, one merged item
+        self.assertAlmostEqual(builder['cost_per_merged'], .90)
+        self.assertEqual(builder['cost_per_success'], float('inf'))  # a fix followed
+        self.assertIsNone(rows['fixer']['cost_per_merged'])
+        text = self.scorecard.summary(builder)
+        self.assertIn('no successes yet', text)
+        self.assertIn('$0.90 per merged item', text)
+
+    def test_cost_per_merged_unmerged_and_not_in_ranking(self):
+        self.seed('a', successes=10, n=10)
+        row = next(r for r in self.rows() if r['model'] == 'a')
+        self.assertEqual(row['cost_per_merged'], float('inf'))
+        self.assertIn('no merged item yet', self.scorecard.summary(row))
+        self.assertNotIn('cost_per_merged', self.scorecard.ranked.__code__.co_names)
+
+    def test_summary_explains_unpriced_runs(self):
+        self.seed(n=2, cost_usd=None)
+        self.seed(n=1)
+        row, = self.rows()
+        self.assertEqual(row['unpriced_runs'], 2)
+        self.assertIn('unpriced (2 of 3 runs without a cost)',
+                      self.scorecard.summary(row))
+
     def test_pending_excluded_pricing_and_no_resolved_statistics(self):
         for role, outcome in [('plan', 'READY'), ('build', 'BLOCKED')]:
             for cost in (.04, None):

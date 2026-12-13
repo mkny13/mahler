@@ -127,6 +127,11 @@ class ExplorationTests(unittest.TestCase):
         for window in ('5h', 'weekly'):
             self.led.record_usage('claude', window, 10,
                                   iso(self.led.now() + timedelta(days=3)))
+        for _ in range(8):
+            self.led.create_run(
+                project='p', number=1, role='build', size='s', platform='claude',
+                model='sonnet-x', effort='default', epoch=1, status='ended',
+                outcome='DONE', ended_at=iso(self.led.now()))
         # free slots proven: routing reaches claude, exploring its variant
         self.assertEqual(self.pick(size='s'), 'claude/opus-x/medium')
         # the incumbent's duplicate variant is never a candidate
