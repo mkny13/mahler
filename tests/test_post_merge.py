@@ -1594,6 +1594,41 @@ class PostMergeTests(unittest.TestCase):
             self.assertEqual(self.row()["phase"], "live")
             launch.assert_not_called()
 
+    def test_github_smoke_result_wins_deadline_but_missing_result_times_out(self):
+        from mahler.ledger import parse
+
+        self.cfg["projects"]["p"]["post_merge"]["live_strategy"] = "github"
+        cases = (("b" * 40, 0, True), ("c" * 40, 1, True), ("d" * 40, 0, False))
+        for sha, seconds_late, result_exists in cases:
+            with self.subTest(seconds_late=seconds_late, result_exists=result_exists):
+                self.led.con.execute("DELETE FROM post_merge_checks")
+                self.now = NOW
+                self.register(sha)
+                self.led.update_post_merge_check(
+                    "p", 1, sha, expected_phase="deploy", phase="live")
+                self.led.update_post_merge_check(
+                    "p", 1, sha, expected_phase="live", phase="smoke", live_sha=sha)
+                row = dict(self.row(sha))
+                directory = post_merge._directory(row)
+                directory.mkdir(parents=True)
+                intent = {"identity": post_merge._identity(row), "token": "complete"}
+                (directory / "intent.json").write_text(json.dumps(intent))
+                if result_exists:
+                    (directory / "result.json").write_text(json.dumps({
+                        **intent, "pass": True, "tag": row["tag"],
+                    }))
+
+                self.now = parse(row["deadline_at"]) + timedelta(seconds=seconds_late)
+                self.tick()
+
+                settled = self.row(sha)
+                if result_exists:
+                    self.assertEqual(settled["status"], "PASS")
+                    self.assertFalse(settled["failure_code"])
+                else:
+                    self.assertEqual(settled["status"], "FAIL")
+                    self.assertEqual(settled["failure_code"], "timeout")
+
     def test_live_identity_mismatch_and_nonzero(self):
         for command, code in (("printf '{\"sha\":\"wrong\",\"tag\":\"wrong\"}'", "identity_mismatch"),
                               ("exit 9", "command_failed"), ("printf invalid", "command_failed")):

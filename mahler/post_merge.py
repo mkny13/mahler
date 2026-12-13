@@ -426,6 +426,10 @@ def _advance(ctx, row, policy):
             and policy["post_merge"]["live_strategy"] != "command"):
         _observe_live(ctx, row, policy)
         return
+    directory = _directory(row)
+    if directory.exists() and (directory / "result.json").exists():
+        _poll(ctx, row, directory)
+        return
     if ctx.led.now() >= parse(row["deadline_at"]):
         _fail(ctx, row, "timeout")
         return
@@ -440,7 +444,6 @@ def _advance(ctx, row, policy):
     if not command:
         _fail(ctx, row, "smoke_disabled" if row["phase"] == "smoke" else "command_missing")
         return
-    directory = _directory(row)
     if directory.exists():
         _poll(ctx, row, directory)
     else:
