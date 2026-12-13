@@ -31,6 +31,7 @@ reports what it would do without deleting anything.
 import os
 import re
 import shutil
+import subprocess
 from datetime import datetime, timedelta
 
 from . import config, hooks, runner
@@ -535,3 +536,34 @@ def reap_orphan_processes(ctx):
         _say(ctx, f"{'would reap' if ctx.dry_run else 'reaping'} orphan processes for run {marker}")
         if not ctx.dry_run:
             runner.reap_run(marker, ppid=1)
+    _reap_stray_worktree_processes(ctx)
+
+
+def _reap_stray_worktree_processes(ctx):
+    """Processes still running from a removed worktree or an ended run's one."""
+    try:
+        pols = list(config.enabled_projects(ctx.cfg))
+    except (AttributeError, KeyError, TypeError):
+        return
+    for pol in pols:
+        pdir = os.path.join(os.path.abspath(runner.worktree_root(pol)), pol["name"])
+        try:
+            strays = runner.find_worktree_processes(pdir)
+        except (OSError, ValueError, subprocess.SubprocessError, RuntimeError):
+            continue
+        groups = {}
+        for p in strays:
+            m = re.match(r"[^/]+-run(\d+)$", os.path.relpath(p["exe"], pdir).split(os.sep)[0])
+            if m:
+                groups.setdefault((m.group(1), os.path.join(pdir, os.path.relpath(p["exe"], pdir).split(os.sep)[0])), []).append(p)
+        for (rid, wt), procs in groups.items():
+            run = ctx.led.run(int(rid))
+            if os.path.isdir(wt) and run is not None and run["status"] != "ended":
+                continue
+            _say(ctx, f"{'would reap' if ctx.dry_run else 'reaping'} stray processes for run {rid} in {wt}")
+            if ctx.dry_run:
+                continue
+            for r in runner.reap_worktree_processes(wt):
+                _say(ctx, f"run {rid}: {r['signal']} pid {r['pid']} ({r['exe']})")
+                ctx.led.event("reaped_worktree_process", pol["name"], None,
+                              detail=dict(run_id=int(rid), **r))

@@ -1481,6 +1481,120 @@ def find_run_processes(run_id=None, ppid=None):
     return found
 
 
+def _exe_listing():
+    """Same-user processes as [{pid, exe, identity, cmdline}] by executable path."""
+    out = []
+    uid = os.getuid()
+    if sys.platform == "darwin":
+        result = subprocess.run(["ps", "-axo", "pid=,uid=,lstart=,comm="], capture_output=True,
+                                text=True, timeout=10, env=dict(os.environ, LC_ALL="C"))
+        if result.returncode:
+            raise RuntimeError("process inspection failed")
+        for line in result.stdout.splitlines():
+            m = re.match(r"\s*(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s+(/.*)$", line)
+            if m and int(m.group(2)) == uid:
+                out.append(dict(pid=int(m.group(1)), exe=m.group(4), identity=m.group(3),
+                                cmdline=""))
+        return out
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        base = f"/proc/{name}"
+        try:
+            if os.stat(base).st_uid != uid:
+                continue
+            exe = os.readlink(f"{base}/exe")
+            with open(f"{base}/stat") as fh:
+                identity = fh.read().rsplit(")", 1)[1].split()[19]
+            with open(f"{base}/cmdline", "rb") as fh:
+                cmd = fh.read().replace(b"\0", b" ").decode("utf-8", "replace")
+        except (OSError, IndexError):
+            continue
+        if exe.endswith(" (deleted)"):
+            exe = exe[:-len(" (deleted)")]
+        out.append(dict(pid=int(name), exe=exe, identity=identity, cmdline=cmd))
+    return out
+
+
+_HOST_ENTRY = re.compile(r"mahlerd|mahler-launcher|mahler\s+(serve|daemon|tick)\b")
+
+
+def _protected_pids():
+    pids, pid = {os.getpid()}, os.getppid()
+    while pid > 1 and pid not in pids:
+        pids.add(pid)
+        try:
+            result = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True,
+                                    text=True, timeout=5)
+            pid = int(result.stdout.strip() or 0)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            break
+    return pids
+
+
+def find_worktree_processes(worktree_prefix):
+    """Same-user processes whose executable path is strictly inside the worktree.
+    Matches the path only, never a name, so /Applications apps are untouched."""
+    if not worktree_prefix:
+        return []
+    prefixes = {os.path.normpath(os.path.abspath(worktree_prefix))}
+    if os.path.exists(worktree_prefix):
+        prefixes.add(os.path.realpath(worktree_prefix))
+    prefixes = tuple(p.rstrip(os.sep) + os.sep for p in prefixes)
+    protected = _protected_pids()
+    return [p for p in _exe_listing()
+            if p["pid"] not in protected and p["exe"].startswith(prefixes)
+            and not _HOST_ENTRY.search(p["cmdline"])]
+
+
+def reap_worktree_processes(worktree_prefix, grace_seconds=2.0):
+    """SIGTERM then SIGKILL processes running from the worktree, re-checking
+    (pid, identity) before every signal. -> [{pid, exe, signal}] signalled."""
+    try:
+        targets = {p["pid"]: p for p in find_worktree_processes(worktree_prefix)}
+    except (OSError, ValueError, subprocess.SubprocessError, RuntimeError):
+        return []
+    done, termed, deadline = [], set(), None
+    while targets:
+        try:
+            current = {p["pid"]: p for p in find_worktree_processes(worktree_prefix)}
+        except (OSError, ValueError, subprocess.SubprocessError, RuntimeError):
+            return done
+        expired = deadline is not None and time.monotonic() >= deadline
+        for pid, proc in current.items():
+            if pid not in targets or targets[pid]["identity"] != proc["identity"]:
+                continue
+            if pid in termed and not expired:
+                continue
+            sig = signal.SIGKILL if pid in termed else signal.SIGTERM
+            try:
+                os.kill(pid, sig)
+            except (ProcessLookupError, PermissionError):
+                continue
+            termed.add(pid)
+            done.append(dict(pid=pid, exe=proc["exe"], signal=sig.name))
+        if not current or expired:
+            break
+        if deadline is None:
+            deadline = time.monotonic() + max(0, grace_seconds)
+        time.sleep(.05)
+    return done
+
+
+def log_reaped_worktree_processes(ctx, run, reaped):
+    """Log each kill with the run id (daemon log + events)."""
+    for r in reaped:
+        ctx.say(f"{run['project']}#{run['number']}: run {run['id']}: "
+                f"{r['signal']} pid {r['pid']} ({r['exe']}) left in its worktree")
+        ctx.led.event("reaped_worktree_process", run["project"], run["number"],
+                      detail=dict(run_id=run["id"], **r))
+
+
+def reap_run_worktree(ctx, run):
+    if run["worktree"] and not getattr(ctx, "dry_run", False):
+        log_reaped_worktree_processes(ctx, run, reap_worktree_processes(run["worktree"]))
+
+
 def reap_run(run_id, grace_seconds=2.0, *, ppid=None):
     """TERM marked run processes, then KILL survivors after a bounded grace.
 
@@ -1663,6 +1777,7 @@ def remove_worktree(repo, wt, branch=None, root=None):
     inside = bool(candidate and candidate != base
                   and os.path.commonpath((base, candidate)) == base)
     if wt and os.path.isdir(wt) and inside:
+        reap_worktree_processes(wt)
         git(repo, "worktree", "remove", "--force", wt, check=False)
         shutil.rmtree(wt, ignore_errors=True)
     git(repo, "worktree", "prune", check=False)

@@ -8,10 +8,12 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta
 from unittest import mock
 
+import tests
 from mahler import config, janitor, runner
 from mahler.ledger import Ledger, iso
 from mahler.scheduler import Ctx
@@ -820,6 +822,41 @@ class OrphanProcessTests(unittest.TestCase):
             janitor.reap_orphan_processes(ctx)
             reap.assert_not_called()
             self.assertTrue(ctx.say.called)
+
+
+class StrayWorktreeProcessTests(Base):
+    def stray(self, run_id, number):
+        wt = os.path.join(self.wtroot, "t", f"{number}-run{run_id}")
+        os.makedirs(wt)
+        exe = os.path.join(wt, "sleeper")
+        tests.copy_sleeper(exe)
+        env = {k: v for k, v in os.environ.items() if k != "MAHLER_RUN_ID"}
+        proc = subprocess.Popen([exe, "60"], start_new_session=True, env=env)
+        self.addCleanup(lambda: (proc.kill(), proc.wait()))
+        time.sleep(.3)
+        return wt, proc
+
+    def test_ended_run_stray_reaped_with_run_id_event(self):
+        run_id = self.make_run(31, with_wt=False)
+        wt, proc = self.stray(run_id, 31)
+        janitor.reap_orphan_processes(self.ctx)
+        self.assertIsNotNone(proc.wait(10))
+        ev = [e for e in self.led.q("SELECT * FROM events WHERE kind='reaped_worktree_process'")]
+        self.assertEqual(len(ev), 1)
+        self.assertEqual(json.loads(ev[0]["detail"])["run_id"], run_id)
+
+    def test_deleted_worktree_stray_reaped(self):
+        run_id = self.make_run(32, status="running", with_wt=False)
+        wt, proc = self.stray(run_id, 32)
+        shutil.rmtree(wt)
+        janitor.reap_orphan_processes(self.ctx)
+        self.assertIsNotNone(proc.wait(10))
+
+    def test_running_run_stray_left_alone(self):
+        run_id = self.make_run(33, status="running", with_wt=False)
+        wt, proc = self.stray(run_id, 33)
+        janitor.reap_orphan_processes(self.ctx)
+        self.assertIsNone(proc.poll())
 
 
 if __name__ == "__main__":

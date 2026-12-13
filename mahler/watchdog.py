@@ -62,6 +62,7 @@ def _watch_one(ctx, run, now):
         if not ctx.dry_run:
             runner.kill(run["pid"])
             runner.reap_run(run["id"])
+            runner.reap_run_worktree(ctx, run)
             runner.cleanup_cli_state(ctx, run["project"], run["id"])
         finalize(ctx, run)
         return
@@ -72,6 +73,7 @@ def _watch_one(ctx, run, now):
         if not ctx.dry_run:
             runner.kill(run["pid"])
             runner.reap_run(run["id"])
+            runner.reap_run_worktree(ctx, run)
         try:
             finalize(ctx, run)
         finally:
@@ -82,6 +84,7 @@ def _watch_one(ctx, run, now):
         if not ctx.dry_run:
             runner.kill(run["pid"])              # asked nicely last tick
             runner.reap_run(run["id"])
+            runner.reap_run_worktree(ctx, run)
             runner.cleanup_cli_state(ctx, run["project"], run["id"])
         return
     holder = f"run:{run['id']}"
@@ -193,6 +196,7 @@ def stop(ctx, run, reason):
     ctx.led.update_run(run["id"], status="stopping", stop_reason=reason)
     runner.terminate(run["pid"])
     runner.reap_run(run["id"])
+    runner.reap_run_worktree(ctx, run)
 
 
 def request_stop(ctx, run, reason):
