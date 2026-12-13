@@ -644,6 +644,11 @@ def cmd_warmup(a, cfg, led):
             lock.close()
 
 
+def console_text_line(led, now=None):
+    calls, usd = api_credits.console_text_spend(led, now)
+    return f"console text: {calls} call{'s' if calls != 1 else ''}, ${usd:.2f} in 24h"
+
+
 def cmd_usage(a, cfg, led):
     if a.probe:
         from . import platforms
@@ -687,6 +692,10 @@ def cmd_usage(a, cfg, led):
         chips = router.window_countdowns(led, name, pconf)
         tags = f"  [{' · '.join(f'{label} {cd}' for label, cd in chips)}]" if chips else ""
         print(f"  {name:<{width}} {state:<6} {detail}{tags}")
+    try:
+        print(f"  {console_text_line(led)}")
+    except Exception:        # noqa: BLE001 - spend line is informational
+        pass
     return 0
 
 
