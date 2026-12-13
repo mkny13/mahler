@@ -481,6 +481,9 @@ def _quota_usage_state(led, name, pconf, burst_lines=None, role=None):
     so free-tier platforms are never affected.
     """
     now = led.now()
+    # A D33 synthetic variant shares its slot's login, so quota, holds and
+    # sign-in state are the slot's: nothing is ever recorded under the variant.
+    name = pconf.get("slot") or name
     usage = led.usage(name)
     hold = usage.pop(HOLD, None)
     hold_until = _ts(hold.get("resets_at")) if hold else None

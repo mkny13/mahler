@@ -2388,6 +2388,12 @@ Decided 2026-09-23 (your call). Amends D8's fixed build order, D21's "planning w
 - **The platform audit (mahler#206) proposes; it never switches.** When a CLI offers a model that no slot has, the audit files an issue proposing it as a candidate. Pins change only through a merged change. The `agy models` catalog check (`platform_audit.model_list_cli`) is on by default since mahler#1706: the probe costs no quota and is bounded, and while it was off a retired pin and a new model family went unnoticed for weeks.
 - **The control plane stays deterministic (D15):** the ranking is arithmetic over the ledger.
 
+- **Amended 2026-12 (mahler#2105): 2026-11 Anthropic guidance.** Anthropic's 2026-11-09 guidance ("Which Claude model should you build with?" and the platform page "Optimizing for cost and intelligence") says to start agentic coding on Opus 5.5 at `medium` and to compare models on cost per completed task, not per token. That is already this rule, so policy is unchanged and no route is hard-switched to Opus. What changed is what D33 can measure:
+  - `claude-opus-5-5@medium` is a built-in candidate on the paid `claude` slot, beside the incumbent (incumbent stays first; no pin change).
+  - Exploration reaches a paid Claude slot's unproven variants once routing has reached that slot (cost-class order still puts free variants first; the slot's duplicate of its own incumbent is skipped). Variant quota, holds and sign-in state are read from the slot, since nothing is recorded under a variant's name.
+  - The scorecard shows **cost per merged item** next to cost per success: a build variant's own attempts plus the fix and review runs on the same item up to merge, over merged items. It is informational and not used by `ranked()`; wiring it into ranking needs a further amendment once the numbers have been reviewed.
+  - "Unpriced" explained: `priced` deliberately covers every run in a row, including aborted or excluded runs that never emitted a `result` event (so have no cost). The summary now says how many runs lack a cost (`unpriced (N of M runs without a cost)`); Sonnet 5.5 prices exist in `[prices]`.
+
 
 ### D15 — Deliberately not doing
 
