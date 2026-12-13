@@ -829,7 +829,7 @@ class StrayWorktreeProcessTests(Base):
     def stray(self, run_id, number):
         wt = os.path.join(self.wtroot, "t", f"{number}-run{run_id}")
         os.makedirs(wt)
-        exe = os.path.join(wt, "sleeper")
+        exe = os.path.join(wt, "sleep")
         tests.copy_sleeper(exe)
         env = {k: v for k, v in os.environ.items() if k != "MAHLER_RUN_ID"}
         proc = subprocess.Popen([exe, "60"], start_new_session=True, env=env)

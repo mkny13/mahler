@@ -2851,7 +2851,7 @@ class WorktreeProcessTests(unittest.TestCase):
         self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
         self.wt = os.path.join(self.tmp, "wt", "p", "1-run9")
         os.makedirs(self.wt)
-        self.exe = os.path.join(self.wt, "sleeper")
+        self.exe = os.path.join(self.wt, "sleep")
         tests.copy_sleeper(self.exe)
         self.procs = []
         self.addCleanup(lambda: [(p.kill(), p.wait()) for p in self.procs])
@@ -2862,6 +2862,11 @@ class WorktreeProcessTests(unittest.TestCase):
         self.procs.append(p)
         time.sleep(.3)
         return p
+
+    def test_fixture_preserves_coreutils_dispatch_name(self):
+        # Linux coreutils multicall binaries select the utility by argv[0].
+        # A renamed copy exits before any process-cleanup assertion can run.
+        self.assertEqual(os.path.basename(self.exe), "sleep")
 
     def test_find_matches_path_only(self):
         p = self.spawn()

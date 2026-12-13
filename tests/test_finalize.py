@@ -100,7 +100,7 @@ class RunTests(unittest.TestCase):
         import subprocess, time
         wt = self.run["worktree"]
         os.makedirs(wt)
-        exe = os.path.join(wt, "sleeper")
+        exe = os.path.join(wt, "sleep")
         tests.copy_sleeper(exe)
         env = {k: v for k, v in os.environ.items() if k != "MAHLER_RUN_ID"}
         proc = subprocess.Popen([exe, "60"], start_new_session=True, env=env)
