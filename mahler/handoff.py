@@ -95,8 +95,20 @@ def classify_step(text):
 
 
 def normalize_step(text):
+    """Classify and re-emit one step, preserving explicit required intent.
+
+    Optional steps keep the `(optional)` prefix. A step that arrived with an
+    explicit required tag (`(required)`, `[required]`, `**Required:**`) keeps
+    a canonical `(required)` tag: handoff re-classifies every stored step, so
+    stripping the tag here would let the verification-only detector demote a
+    required owner action (mahler#2099). Untagged steps keep their bare text.
+    """
     optional, body = classify_step(text)
-    return f"{OPTIONAL_TAG} {body}" if optional else body
+    if optional:
+        return f"{OPTIONAL_TAG} {body}"
+    if _REQUIRED.match(text):
+        return f"(required) {body}"
+    return body
 
 
 def _classified(item):

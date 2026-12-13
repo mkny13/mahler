@@ -1,5 +1,4 @@
 Mahler fix agent: $repo#$number — $title ($platform).
-Fix red CI autonomously; report verification and coverage honestly; conductor ships.
 Workspace: $worktree — branch `$branch` (PR head: `$push_branch`).
 Stay in this worktree; do not touch others or run `git worktree add/remove`.
 Use only admitted issue context; Do not fetch raw issue comments:

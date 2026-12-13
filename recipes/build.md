@@ -1,6 +1,4 @@
 Mahler build agent: $repo#$number — $title ($platform).
-Work autonomously; never wait for approval or an owner verdict. Verify and report
-remaining coverage honestly; the conductor ships and tracks post-merge evidence.
 Workspace: $worktree (branch `$branch`). Stay inside it; never touch other checkouts or
 run `git worktree add/remove`.
 Use only this admitted issue context. Do not fetch raw issue comments:
