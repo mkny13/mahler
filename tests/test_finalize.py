@@ -97,6 +97,7 @@ class RunTests(unittest.TestCase):
                     "started_at": iso(NOW), "stop_reason": None}
 
     def test_run_end_reaps_unmarked_worktree_process_and_logs_run_id(self):
+        from types import SimpleNamespace
         import subprocess, time
         wt = self.run["worktree"]
         os.makedirs(wt)
@@ -106,7 +107,15 @@ class RunTests(unittest.TestCase):
         proc = subprocess.Popen([exe, "60"], start_new_session=True, env=env)
         self.addCleanup(lambda: (proc.kill(), proc.wait()))
         time.sleep(.3)
-        runner.reap_run_worktree(self.ctx, self.run)
+        ending = SimpleNamespace(
+            ctx=self.ctx, led=self.led, run=self.run, keep_worktree=True,
+            project="x", number=5, outcome="blocked", reason=None, stale=True,
+            pol={"path": self.tmp}, log={}, verb=None, saved=None)
+        with mock.patch.object(finalize, "cancel_fallback_verify"), \
+                mock.patch.object(finalize, "_check_estimate_calibration"), \
+                mock.patch("mahler.history.index_run"), \
+                mock.patch("mahler.history.record_run_note"):
+            finalize._close_the_books(ending, 0)
         self.assertIsNotNone(proc.wait(10))
         ev = self.led.q("SELECT * FROM events WHERE kind='reaped_worktree_process'")
         self.assertEqual([json.loads(e["detail"])["run_id"] for e in ev], [self.run_id])

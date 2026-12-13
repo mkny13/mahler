@@ -2894,5 +2894,15 @@ class WorktreeProcessTests(unittest.TestCase):
 
     def test_remove_worktree_reaps_first(self):
         p = self.spawn()
-        runner.remove_worktree(self.tmp, self.wt, root=os.path.join(self.tmp, "wt"))
+        led = Ledger(":memory:")
+        self.addCleanup(led.close)
+        ctx = SimpleNamespace(led=led, say=mock.Mock())
+        run = {"id": 9, "project": "p", "number": 1}
+        reaped = runner.remove_worktree(
+            self.tmp, self.wt, root=os.path.join(self.tmp, "wt"),
+            ctx=ctx, run=run)
         self.assertIsNotNone(p.wait(5))
+        self.assertEqual([(r["pid"], r["signal"]) for r in reaped],
+                         [(p.pid, "SIGTERM")])
+        event = led.q1("SELECT * FROM events WHERE kind='reaped_worktree_process'")
+        self.assertEqual(__import__("json").loads(event["detail"])["run_id"], 9)

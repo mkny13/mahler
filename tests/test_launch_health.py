@@ -473,7 +473,10 @@ class LaunchHealthTests(unittest.TestCase):
         remove.assert_called_once_with(self.cfg['projects']['a']['path'],
                                        prepared['worktree'],
                                        f'mahler/1-title-r{actual_run_id}',
-                                       runner.worktree_root(self.cfg['projects']['a']))
+                                       runner.worktree_root(self.cfg['projects']['a']),
+                                       ctx=self.ctx,
+                                       run={'id': actual_run_id, 'project': 'a',
+                                            'number': 1})
 
     def test_success_breaks_global_failure_streak(self):
         with patch('mahler.tick.prompt.build', side_effect=AttributeError('broken')):

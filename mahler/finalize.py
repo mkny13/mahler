@@ -1526,7 +1526,7 @@ def _close_the_books(e, code):
     runner.reap_run_worktree(ctx, run)
     if not e.keep_worktree and run["worktree"]:
         runner.remove_worktree(e.pol["path"], run["worktree"], run["branch"],
-                               runner.worktree_root(e.pol))
+                               runner.worktree_root(e.pol), ctx=ctx, run=run)
 
 
 def _fenced_out(led, run, item):
@@ -2263,7 +2263,7 @@ def _setup_failure(e):
                  project, n, priority="low", card=True)
     runner.reap_run_worktree(ctx, run)
     runner.remove_worktree(e.pol["path"], run["worktree"], run["branch"],
-                           runner.worktree_root(e.pol))
+                           runner.worktree_root(e.pol), ctx=ctx, run=run)
     return True
 
 

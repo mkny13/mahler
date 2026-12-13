@@ -259,8 +259,8 @@ def sweep(ctx, pol):
     # fetched/pruned with the wrong account's git credential helper (mahler#296).
     env = config.run_env(ctx.cfg, config.gh_account_of(pol))
     primary_changed = False
-    for wt, branch in _stale_worktrees(ctx, pol):
-        acts.append(("worktree", wt, branch))
+    for wt, branch, run_id, number in _stale_worktrees(ctx, pol):
+        acts.append(("worktree", wt, branch, run_id, number))
     try:
         runner.git(repo, "fetch", "--quiet", "--prune", "origin", env=env)
     except runner.GitError as e:
@@ -280,7 +280,9 @@ def sweep(ctx, pol):
     if acts and not ctx.dry_run:
         for act in acts:
             if act[0] == "worktree":
-                runner.remove_worktree(repo, act[1], act[2], runner.worktree_root(pol))
+                runner.remove_worktree(
+                    repo, act[1], act[2], runner.worktree_root(pol), ctx=ctx,
+                    run={"id": act[3], "project": pol["name"], "number": act[4]})
             elif act[0] == "fix_branch":
                 try:
                     _delete_remote_branch(repo, act[1], env, tip=act[2], target=act[3])
@@ -373,7 +375,7 @@ def _fast_forward_primary(ctx, pol, repo, env=None):
 
 def _stale_worktrees(ctx, pol):
     """Worktrees of ended runs, past the grace period, under this project's
-    worktree root only. -> [(path, branch or None)]."""
+    worktree root only. -> [(path, branch or None, run id, item number)]."""
     led, now = ctx.led, ctx.led.now()
     grace = timedelta(hours=_cfg(pol, "worktree_grace_hours", WORKTREE_GRACE_HOURS))
     root = os.path.abspath(runner.worktree_root(pol))
@@ -408,7 +410,7 @@ def _stale_worktrees(ctx, pol):
             branch = branch if branch and branch.endswith(f"-r{run['id']}") else None
         else:
             branch = run["branch"]
-        out.append((wt, branch))
+        out.append((wt, branch, run["id"], run["number"]))
     return out
 
 

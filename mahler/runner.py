@@ -1482,39 +1482,40 @@ def find_run_processes(run_id=None, ppid=None):
 
 
 def _darwin_exe_listing(uid):
-    """libproc (proc_listpids/proc_pidpath): full executable paths, spaces
-    intact, and no subprocess to spawn."""
-    import ctypes
-    import ctypes.util
+    """Full Darwin executable paths, including unlinked executable files.
 
-    class BsdInfo(ctypes.Structure):
-        _fields_ = [(n, ctypes.c_uint32) for n in
-                    ("flags", "status", "xstatus", "pid", "ppid", "uid", "gid", "ruid",
-                     "rgid", "svuid", "svgid", "rfu1")] + [
-            ("comm", ctypes.c_char * 16), ("name", ctypes.c_char * 32)] + [
-            (n, ctypes.c_uint32) for n in ("nfiles", "pgid", "pjobc", "e_tdev", "e_tpgid")] + [
-            ("nice", ctypes.c_int32), ("start_sec", ctypes.c_uint64),
-            ("start_usec", ctypes.c_uint64)]
-
-    lib = ctypes.CDLL(ctypes.util.find_library("proc") or "/usr/lib/libproc.dylib",
-                      use_errno=True)
-    count = lib.proc_listpids(1, 0, None, 0)
-    if count <= 0:
+    ``proc_pidpath`` stops reporting a copied executable after its worktree is
+    deleted. BSD ``ps`` keeps the original path in ``comm``; parse the fixed
+    pid/uid/lstart fields and leave the entire remainder intact so spaces in a
+    ``.app`` path are not split. Join to an independent snapshot for ancestry,
+    host-entry-point protection, and a PID-reuse identity check.
+    """
+    result = subprocess.run(
+        ["ps", "-axo", "pid=,uid=,lstart=,comm="],
+        capture_output=True, text=True, timeout=10,
+        env=dict(os.environ, LC_ALL="C"))
+    if result.returncode:
         raise RuntimeError("process inspection failed")
-    buf = (ctypes.c_int * (count // 4 + 64))()
-    count = lib.proc_listpids(1, 0, buf, ctypes.sizeof(buf))
+    metadata = _ps_process_listing()
     out = []
-    path = ctypes.create_string_buffer(4096)
-    for pid in buf[:count // 4]:
-        if pid <= 0:
+    for line in result.stdout.splitlines():
+        parts = line.split(None, 7)
+        if len(parts) != 8:
             continue
-        info = BsdInfo()
-        if lib.proc_pidinfo(pid, 3, 0, ctypes.byref(info), ctypes.sizeof(info)) != ctypes.sizeof(info):
+        try:
+            pid, row_uid = int(parts[0]), int(parts[1])
+        except ValueError:
             continue
-        if info.uid != uid or lib.proc_pidpath(pid, path, 4096) <= 0:
+        identity = " ".join(parts[2:7])
+        row = metadata.get(pid)
+        if (row_uid != uid or row is None or row["uid"] != uid
+                or row["identity"] != identity):
             continue
-        out.append(dict(pid=pid, exe=os.fsdecode(path.value), ppid=info.ppid,
-                        identity=f"{info.start_sec}.{info.start_usec}", cmdline=""))
+        exe = parts[7]
+        if exe.endswith(" (deleted)"):
+            exe = exe[:-len(" (deleted)")]
+        out.append(dict(pid=pid, exe=exe, ppid=row["ppid"], identity=identity,
+                        cmdline=row["command"]))
     return out
 
 
@@ -1619,9 +1620,11 @@ def log_reaped_worktree_processes(ctx, run, reaped):
 
 def reap_run_worktree(ctx, run):
     wt = run["worktree"] if "worktree" in run.keys() else None
-    # A vanished worktree is the janitor's job (reap_orphan_processes).
-    if wt and os.path.isdir(wt) and not getattr(ctx, "dry_run", False):
-        log_reaped_worktree_processes(ctx, run, reap_worktree_processes(wt))
+    if wt and not getattr(ctx, "dry_run", False):
+        reaped = reap_worktree_processes(wt)
+        log_reaped_worktree_processes(ctx, run, reaped)
+        return reaped
+    return []
 
 
 def reap_run(run_id, grace_seconds=2.0, *, ppid=None):
@@ -1797,7 +1800,7 @@ def worktree_root(pol):
     return os.path.expanduser(pol.get("worktree_root") or config.WORKTREES)
 
 
-def remove_worktree(repo, wt, branch=None, root=None):
+def remove_worktree(repo, wt, branch=None, root=None, *, ctx=None, run=None):
     """`wt` must be *inside* `root` (DESIGN D12: rm -rf never strays outside the
     worktree). Resolve both paths first so neither a sibling sharing the same
     string prefix nor a symlinked ancestor can escape the cleanup boundary."""
@@ -1805,13 +1808,17 @@ def remove_worktree(repo, wt, branch=None, root=None):
     candidate = os.path.realpath(wt) if wt else None
     inside = bool(candidate and candidate != base
                   and os.path.commonpath((base, candidate)) == base)
+    reaped = []
     if wt and os.path.isdir(wt) and inside:
-        reap_worktree_processes(wt)
+        reaped = reap_worktree_processes(wt)
+        if ctx is not None and run is not None:
+            log_reaped_worktree_processes(ctx, run, reaped)
         git(repo, "worktree", "remove", "--force", wt, check=False)
         shutil.rmtree(wt, ignore_errors=True)
     git(repo, "worktree", "prune", check=False)
     if branch:
         git(repo, "branch", "-D", branch, check=False)
+    return reaped
 
 
 def head_sha(wt):

@@ -249,6 +249,24 @@ class WorktreeTests(Base):
         self.assertNotIn(wt, self.worktrees())
         self.assertEqual(sh(self.repo, "git", "branch", "--list", "mahler/12-slug"), "")
 
+    def test_worktree_removal_backstop_reaps_and_logs_with_run_id(self):
+        run_id = self.make_run(20)
+        wt = os.path.join(self.wtroot, "t", f"20-run{run_id}")
+        exe = os.path.join(wt, "sleep")
+        tests.copy_sleeper(exe)
+        proc = subprocess.Popen([exe, "60"], start_new_session=True,
+                                env={k: v for k, v in os.environ.items()
+                                     if k != "MAHLER_RUN_ID"})
+        self.addCleanup(lambda: (proc.kill(), proc.wait()))
+        time.sleep(.3)
+
+        janitor.sweep(self.ctx, self.ctx.policy("t"))
+
+        self.assertIsNotNone(proc.wait(10))
+        event = self.led.q1(
+            "SELECT * FROM events WHERE kind='reaped_worktree_process'")
+        self.assertEqual(json.loads(event["detail"])["run_id"], run_id)
+
     def test_recently_ended_run_kept(self):          # grace: kept worktrees (needs-you)
         self.make_run(13, ended_hours_ago=1)
         self.assertFalse(janitor.sweep(self.ctx, self.ctx.policy("t")))
@@ -846,8 +864,6 @@ class StrayWorktreeProcessTests(Base):
         self.assertEqual(len(ev), 1)
         self.assertEqual(json.loads(ev[0]["detail"])["run_id"], run_id)
 
-    @unittest.skipIf(sys.platform == "darwin",
-                     "libproc cannot report the executable path once its file is unlinked")
     def test_deleted_worktree_stray_reaped(self):
         run_id = self.make_run(32, status="running", with_wt=False)
         wt, proc = self.stray(run_id, 32)
