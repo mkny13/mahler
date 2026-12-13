@@ -430,6 +430,15 @@ class LaunchHealthTests(unittest.TestCase):
         self.assertIsNone(self.state('launch_broken:b'))
         self.ctx.ping.assert_not_called()
 
+    def test_cwd_only_fetch_failure_never_opens_global_breaker(self):
+        self.prep.side_effect = runner.GitError("git fetch --quiet --prune: fatal: Unable to read current working directory: No such file or directory")
+        self.assertFalse(self.start('a', 1))
+        self.assertFalse(self.start('b', 1))
+        self.assertIsNone(self.state())
+        self.assertIsNone(self.state('launch_broken:a'))
+        self.assertIsNone(self.state('launch_broken:b'))
+        self.ctx.ping.assert_not_called()
+
     def test_transient_https_fallback_does_not_open_global_breaker(self):
         denied = subprocess.CompletedProcess([], 128, "", "Permission denied (publickey)")
         url = subprocess.CompletedProcess([], 0, "git@github.com:o/r.git", "")
