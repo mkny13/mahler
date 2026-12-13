@@ -1393,7 +1393,8 @@ def _ps_process_listing(environment=False):
     if environment:
         args.append("-E")
     result = subprocess.run(args, capture_output=True, text=True, timeout=10,
-                            env=dict(os.environ, LC_ALL="C"))
+                            env={"LC_ALL": "C", "PATH": os.environ.get(
+                                "PATH", "/usr/bin:/bin:/usr/sbin:/sbin")})
     if result.returncode:
         raise RuntimeError("process inspection failed")
     parsed = {}
@@ -1486,36 +1487,32 @@ def _darwin_exe_listing(uid):
 
     ``proc_pidpath`` stops reporting a copied executable after its worktree is
     deleted. BSD ``ps`` keeps the original path in ``comm``; parse the fixed
-    pid/uid/lstart fields and leave the entire remainder intact so spaces in a
-    ``.app`` path are not split. Join to an independent snapshot for ancestry,
-    host-entry-point protection, and a PID-reuse identity check.
+    pid/ppid/uid/lstart fields and leave the entire remainder intact so spaces
+    in a ``.app`` path are not split.
     """
     result = subprocess.run(
-        ["ps", "-axo", "pid=,uid=,lstart=,comm="],
+        ["ps", "-axo", "pid=,ppid=,uid=,lstart=,comm="],
         capture_output=True, text=True, timeout=10,
-        env=dict(os.environ, LC_ALL="C"))
+        env={"LC_ALL": "C", "PATH": os.environ.get(
+            "PATH", "/usr/bin:/bin:/usr/sbin:/sbin")})
     if result.returncode:
         raise RuntimeError("process inspection failed")
-    metadata = _ps_process_listing()
     out = []
     for line in result.stdout.splitlines():
-        parts = line.split(None, 7)
-        if len(parts) != 8:
+        parts = line.split(None, 8)
+        if len(parts) != 9:
             continue
         try:
-            pid, row_uid = int(parts[0]), int(parts[1])
+            pid, ppid, row_uid = map(int, parts[:3])
         except ValueError:
             continue
-        identity = " ".join(parts[2:7])
-        row = metadata.get(pid)
-        if (row_uid != uid or row is None or row["uid"] != uid
-                or row["identity"] != identity):
+        if row_uid != uid:
             continue
-        exe = parts[7]
+        identity = " ".join(parts[3:8])
+        exe = parts[8]
         if exe.endswith(" (deleted)"):
             exe = exe[:-len(" (deleted)")]
-        out.append(dict(pid=pid, exe=exe, ppid=row["ppid"], identity=identity,
-                        cmdline=row["command"]))
+        out.append(dict(pid=pid, exe=exe, ppid=ppid, identity=identity, cmdline=""))
     return out
 
 
@@ -1570,9 +1567,20 @@ def find_worktree_processes(worktree_prefix):
     prefixes = tuple(p.rstrip(os.sep) + os.sep for p in prefixes)
     listing = _exe_listing()
     protected = _protected_pids(listing)
-    return [p for p in listing
-            if p["pid"] not in protected and p["exe"].startswith(prefixes)
-            and not _HOST_ENTRY.search(p["cmdline"])]
+    found = [p for p in listing
+             if p["pid"] not in protected and p["exe"].startswith(prefixes)]
+    if sys.platform == "darwin" and found:
+        # A second snapshot supplies argv for host-entry protection and also
+        # revalidates the start identity before a candidate can be signalled.
+        metadata = _ps_process_listing()
+        found = [p for p in found
+                 if p["pid"] in metadata
+                 and metadata[p["pid"]]["uid"] == os.getuid()
+                 and metadata[p["pid"]]["identity"] == p["identity"]
+                 and not _HOST_ENTRY.search(metadata[p["pid"]]["command"])]
+    else:
+        found = [p for p in found if not _HOST_ENTRY.search(p["cmdline"])]
+    return found
 
 
 def reap_worktree_processes(worktree_prefix, grace_seconds=2.0):
@@ -1611,7 +1619,7 @@ def reap_worktree_processes(worktree_prefix, grace_seconds=2.0):
 
 def log_reaped_worktree_processes(ctx, run, reaped):
     """Log each kill with the run id (daemon log + events)."""
-    for r in reaped:
+    for r in reaped or ():
         ctx.say(f"{run['project']}#{run['number']}: run {run['id']}: "
                 f"{r['signal']} pid {r['pid']} ({r['exe']}) left in its worktree")
         ctx.led.event("reaped_worktree_process", run["project"], run["number"],
@@ -1800,7 +1808,7 @@ def worktree_root(pol):
     return os.path.expanduser(pol.get("worktree_root") or config.WORKTREES)
 
 
-def remove_worktree(repo, wt, branch=None, root=None, *, ctx=None, run=None):
+def remove_worktree(repo, wt, branch=None, root=None):
     """`wt` must be *inside* `root` (DESIGN D12: rm -rf never strays outside the
     worktree). Resolve both paths first so neither a sibling sharing the same
     string prefix nor a symlinked ancestor can escape the cleanup boundary."""
@@ -1811,8 +1819,6 @@ def remove_worktree(repo, wt, branch=None, root=None, *, ctx=None, run=None):
     reaped = []
     if wt and os.path.isdir(wt) and inside:
         reaped = reap_worktree_processes(wt)
-        if ctx is not None and run is not None:
-            log_reaped_worktree_processes(ctx, run, reaped)
         git(repo, "worktree", "remove", "--force", wt, check=False)
         shutil.rmtree(wt, ignore_errors=True)
     git(repo, "worktree", "prune", check=False)

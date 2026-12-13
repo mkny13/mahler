@@ -2899,8 +2899,8 @@ class WorktreeProcessTests(unittest.TestCase):
         ctx = SimpleNamespace(led=led, say=mock.Mock())
         run = {"id": 9, "project": "p", "number": 1}
         reaped = runner.remove_worktree(
-            self.tmp, self.wt, root=os.path.join(self.tmp, "wt"),
-            ctx=ctx, run=run)
+            self.tmp, self.wt, root=os.path.join(self.tmp, "wt"))
+        runner.log_reaped_worktree_processes(ctx, run, reaped)
         self.assertIsNotNone(p.wait(5))
         self.assertEqual([(r["pid"], r["signal"]) for r in reaped],
                          [(p.pid, "SIGTERM")])

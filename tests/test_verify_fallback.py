@@ -582,20 +582,17 @@ class ClineNudgeTests(unittest.TestCase):
         self._write_cline_log_completed_no_status()
         self.run["nudged"] = 1   # already nudged once
         self.led.update_run(self.run_id, nudged=1)
-        fake_proc = mock.MagicMock()
-        fake_proc.pid = 99995
-        fake_proc.communicate.return_value = ("", "")
         with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
                 mock.patch.object(runner, "snapshot", return_value=None), \
                 mock.patch.object(runner, "remove_worktree"), \
                 mock.patch.object(runner, "commits_ahead", return_value=0), \
                 mock.patch.object(runner, "fence_hooks", return_value="/tmp/hooks"), \
-                mock.patch("subprocess.Popen", return_value=fake_proc) as popen:
+                mock.patch.object(runner, "spawn", return_value=99995) as spawn:
             finalize.finalize(self.ctx, self.run)
         db_run = self.led.run(self.run_id)
         self.assertEqual(db_run["status"], "running")
         self.assertEqual(db_run["nudged"], 2)
-        popen.assert_called_once()
+        spawn.assert_called_once()
 
     def test_cline_nudge_skipped_on_non_zero_exit(self):
         """Cline exit=1 → no nudge, straight to failed attempt. finishReason
@@ -609,9 +606,9 @@ class ClineNudgeTests(unittest.TestCase):
         with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
                 mock.patch.object(runner, "snapshot", return_value=None), \
                 mock.patch.object(runner, "remove_worktree"), \
-                mock.patch("subprocess.Popen") as popen:
+                mock.patch.object(runner, "spawn") as spawn:
             finalize.finalize(self.ctx, self.run)
-        popen.assert_not_called()
+        spawn.assert_not_called()
         item = self.led.item("x", 5)
         self.assertEqual(item["state"], "ready")
         self.assertEqual(item["attempts"], 1)
@@ -625,9 +622,9 @@ class ClineNudgeTests(unittest.TestCase):
         with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
                 mock.patch.object(runner, "snapshot", return_value=None), \
                 mock.patch.object(runner, "remove_worktree"), \
-                mock.patch("subprocess.Popen") as popen:
+                mock.patch.object(runner, "spawn") as spawn:
             finalize.finalize(self.ctx, self.run)
-        popen.assert_not_called()
+        spawn.assert_not_called()
         item = self.led.item("x", 5)
         self.assertEqual(item["state"], "ready")
         self.assertEqual(item["attempts"], 1)

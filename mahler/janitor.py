@@ -280,9 +280,11 @@ def sweep(ctx, pol):
     if acts and not ctx.dry_run:
         for act in acts:
             if act[0] == "worktree":
-                runner.remove_worktree(
-                    repo, act[1], act[2], runner.worktree_root(pol), ctx=ctx,
-                    run={"id": act[3], "project": pol["name"], "number": act[4]})
+                reaped = runner.remove_worktree(
+                    repo, act[1], act[2], runner.worktree_root(pol))
+                runner.log_reaped_worktree_processes(
+                    ctx, {"id": act[3], "project": pol["name"], "number": act[4]},
+                    reaped)
             elif act[0] == "fix_branch":
                 try:
                     _delete_remote_branch(repo, act[1], env, tip=act[2], target=act[3])

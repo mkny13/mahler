@@ -1525,8 +1525,9 @@ def _close_the_books(e, code):
     _check_estimate_calibration(ctx)
     runner.reap_run_worktree(ctx, run)
     if not e.keep_worktree and run["worktree"]:
-        runner.remove_worktree(e.pol["path"], run["worktree"], run["branch"],
-                               runner.worktree_root(e.pol), ctx=ctx, run=run)
+        reaped = runner.remove_worktree(
+            e.pol["path"], run["worktree"], run["branch"], runner.worktree_root(e.pol))
+        runner.log_reaped_worktree_processes(ctx, run, reaped)
 
 
 def _fenced_out(led, run, item):
@@ -2262,8 +2263,9 @@ def _setup_failure(e):
                  f"run {run['id']}: setup failed ({fails}/{SETUP_FAIL_CAP}); retrying.",
                  project, n, priority="low", card=True)
     runner.reap_run_worktree(ctx, run)
-    runner.remove_worktree(e.pol["path"], run["worktree"], run["branch"],
-                           runner.worktree_root(e.pol), ctx=ctx, run=run)
+    reaped = runner.remove_worktree(
+        e.pol["path"], run["worktree"], run["branch"], runner.worktree_root(e.pol))
+    runner.log_reaped_worktree_processes(ctx, run, reaped)
     return True
 
 
