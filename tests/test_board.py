@@ -193,6 +193,12 @@ class ForceDone(unittest.TestCase):
         self.assertEqual((code, self.where()), (1, "Your move"))
         self.assertIn("not a session card", err)
 
+    def test_force_done_not_blocked_by_verification_only_steps(self):
+        self.led.upsert_item("x", 1, state="shipped",
+                             manual_steps="1. Confirm the Mac beta plays audio\n2. Run test X")
+        code, _ = self.run_cmd()
+        self.assertEqual((code, self.where()), (0, "Done"))
+
     def test_refuses_unfinished_issue_or_unticked_required_step(self):
         self.led.upsert_item("x", 1, state="working")
         code, err = self.run_cmd()

@@ -435,12 +435,27 @@ class RequiredVersusOptional(Base):
 
     def test_untagged_and_unreadable_steps_count_as_required(self):
         from mahler import finalize
-        self.item(1, "shipped", manual_steps="1. Try it on the phone")
+        # D10: untagged verification-only steps are optional, but an untagged
+        # step that is not verification-only (secret/token/payment/deploy/...)
+        # still counts as required. The unreadable placeholder never does.
+        self.item(1, "shipped", manual_steps="1. Paste the API token into the env")
         self.item(2, "shipped", manual_steps=finalize.MANUAL_STEPS_UNREADABLE)
         self.tick()
         self.assertEqual(self.listname(1), "Your move")
-        self.assertEqual(self.listname(2), "Your move")
-        self.assertEqual(self.checklist(2), ["#2: " + handoff.UNREADABLE_STEP])
+        self.assertEqual(self.checklist(1), ["#1: Paste the API token into the env"])
+        self.assertEqual(self.listname(2), "Done")
+        self.assertEqual(self.checklist(2), [])
+
+    def test_untagged_non_verification_step_counts_as_required(self):
+        self.item(1, "shipped", manual_steps="1. Set the secret")
+        self.tick()
+        self.assertEqual(self.listname(1), "Your move")
+
+    def test_verification_only_card_is_not_your_move(self):
+        self.item(1, "shipped", manual_steps="1. Confirm the Mac beta plays audio\n"
+                                             "2. Run test X")
+        self.tick()
+        self.assertEqual(self.listname(1), "Done")
 
     def test_ticking_every_required_step_moves_card_to_done(self):
         self.item(1, "shipped", manual_steps="1. Set secret A\n2. Set secret B\n"
@@ -466,6 +481,45 @@ class RequiredVersusOptional(Base):
         self.assertEqual(self.checklist(), ["#3: Deploy it"])
         self.assertIn("- #2: Check page", self.card()["desc"])
 
+    def test_explicit_required_tag_survives_parse_and_keeps_card_your_move(self):
+        from mahler import finalize
+        # Blocking case (mahler#2099 review): an explicit required tag on a
+        # verification-worded step must survive parse -> normalize -> handoff
+        # re-classification, so the card stays in Your move.
+        stored = finalize.parse_manual_steps(
+            "## Manual steps for the owner\n"
+            "1. (required) Confirm the beta works\n"
+            "2. Try it on the phone\n")
+        self.assertEqual(stored,
+                         "1. (required) Confirm the beta works\n2. (optional) Try it on the phone")
+        self.item(1, "shipped", manual_steps=stored)
+        self.tick()
+        self.assertEqual(self.listname(), "Your move")
+        self.assertEqual(self.checklist(), ["#1: Confirm the beta works"])
+        self.assertIn("- #1: Try it on the phone", self.card()["desc"])
+        self.assertIn("Your move — x #1", self.pings)
+
+    def test_force_done_moves_done_when_only_optional_steps(self):
+        from mahler import board
+        # Verification-only steps are not required, so --force done succeeds.
+        self.item(1, "shipped", manual_steps="1. Confirm the Mac beta plays audio\n2. Run test X")
+        self.tick()
+        self.assertEqual(self.listname(), "Done")
+        card_id = self.led.trello_card("x", 1)
+        self.fake.cards[card_id]["idList"] = LISTS["Your move"]
+        board.move(self.ctx.cfg, self.fake, card_id, "done", force=True, led=self.led)
+        self.assertEqual(self.listname(), "Done")
+
+    def test_force_done_refuses_required_steps(self):
+        from mahler import board
+        self.item(1, "shipped", manual_steps="1. Confirm the Mac beta plays audio\n2. Deploy to production")
+        self.tick()
+        self.assertEqual(self.listname(), "Your move")
+        card_id = self.led.trello_card("x", 1)
+        with self.assertRaises(board.BoardError):
+            board.move(self.ctx.cfg, self.fake, card_id, "done", force=True, led=self.led)
+        self.assertEqual(self.listname(), "Your move")
+
 
 class StepClassification(unittest.TestCase):
     def test_tags(self):
@@ -483,10 +537,54 @@ class StepClassification(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(handoff.classify_step(text), want)
 
+    def test_unreadable_placeholder_is_optional(self):
+        from mahler import finalize
+        item = {"manual_steps": finalize.MANUAL_STEPS_UNREADABLE}
+        self.assertEqual(handoff.steps_of(item), [])
+        self.assertEqual(handoff._classified(item), [(True, handoff.UNREADABLE_STEP)])
+
+    def test_verification_only_steps_are_optional(self):
+        for text in ("Confirm the Mac beta plays audio", "Run test X", "Run tests",
+                     "Read the Diagnostics line", "Post before/after timings",
+                     "Try shipped feature on Android", "Check the page", "Verify it works",
+                     "Play-test the level", "Look at the card", "Observe the log"):
+            with self.subTest(text=text):
+                self.assertTrue(handoff.classify_step(text)[0])
+        self.assertEqual(handoff.classify_step("Try it"), (True, "Try it"))
+
+    def test_keep_required_markers_stay_required(self):
+        for text in ("Paste the API token into the env", "Grant Full Disk Access",
+                     "Deploy to production", "Confirm the payment of $5",
+                     "Verify your 2FA code", "Check the password manager",
+                     "Confirm DNS record", "Try to sign in", "Verify the .env file",
+                     "Approve the release", "Confirm and merge the PR",
+                     "Set the secret", "Decide which option"):
+            with self.subTest(text=text):
+                self.assertFalse(handoff.classify_step(text)[0])
+
+    def test_explicit_tags_override_detector(self):
+        self.assertEqual(handoff.classify_step("(required) Confirm the beta works"),
+                         (False, "Confirm the beta works"))
+        self.assertEqual(handoff.classify_step("(optional) Deploy it"), (True, "Deploy it"))
+
     def test_parser_normalizes_tags(self):
         from mahler import finalize
         report = ("## Manual steps for the owner\n"
                   "1. Required: Set the secret\n"
                   "2. **Optional:** Try it on the phone\n")
         self.assertEqual(finalize.parse_manual_steps(report),
-                         "1. Set the secret\n2. (optional) Try it on the phone")
+                         "1. (required) Set the secret\n2. (optional) Try it on the phone")
+
+    def test_normalize_keeps_explicit_required_tag(self):
+        # Explicit required intent survives normalization so handoff's
+        # re-classification cannot demote it to verification-only (mahler#2099).
+        self.assertEqual(handoff.normalize_step("(required) Confirm the beta works"),
+                         "(required) Confirm the beta works")
+        self.assertEqual(handoff.normalize_step("Required: Set the secret"),
+                         "(required) Set the secret")
+        self.assertEqual(handoff.normalize_step("**Required:** Tap Save"),
+                         "(required) Tap Save")
+        self.assertEqual(handoff.normalize_step("Set the API_KEY secret"),
+                         "Set the API_KEY secret")
+        self.assertEqual(handoff.normalize_step("Confirm the beta works"),
+                         "(optional) Confirm the beta works")
