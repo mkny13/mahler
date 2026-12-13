@@ -402,6 +402,23 @@ def _ci_infra_rerun(ctx, project, item, pr, view, required=None):
         runs = gh.ci_retry_runs(sha, view.get("baseRefName"))
         if not runs:
             return False
+        if required:
+            required_run_ids = set()
+            for check in view.get("statusCheckRollup") or []:
+                if not (check.get("name") in required or check.get("context") in required):
+                    continue
+                if checks_state([check]) != "red":
+                    continue
+                match = re.search(r"/actions/runs/(\d+)(?:/|$)", check.get("detailsUrl") or "")
+                if not match:
+                    return False
+                required_run_ids.add(match[1])
+            # Do not let optional workflows veto infra handling, or let an
+            # unmapped required failure disappear from the evidence set.
+            if not required_run_ids or not required_run_ids.issubset(
+                    {str(run["id"]) for run in runs}):
+                return False
+            runs = [run for run in runs if str(run["id"]) in required_run_ids]
         patterns = []
         for run in runs:
             name = ci_infra.classify(gh.failed_job_logs(run["id"]))

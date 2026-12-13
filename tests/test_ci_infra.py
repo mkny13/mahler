@@ -92,6 +92,43 @@ class InfraRerunTests(unittest.TestCase):
         start.assert_called_once()
         self.assertEqual(self.item()["attempts"], 1)
 
+    def test_optional_failure_does_not_block_required_infra_rerun(self):
+        start = self.arm({10: MAVEN_429, 11: COMPILE})
+        self.gh.required_checks = {"test"}
+        self.gh.rollup = [
+            {"name": "test", "conclusion": "FAILURE",
+             "detailsUrl": "https://github.com/o/r/actions/runs/10/job/100"},
+            {"name": "optional-lint", "conclusion": "FAILURE",
+             "detailsUrl": "https://github.com/o/r/actions/runs/11/job/110"},
+        ]
+        self.ship()
+        self.gh.rerun_failed_jobs.assert_not_called()
+        self.now += timedelta(minutes=9)
+        self.ship()
+        self.gh.rerun_failed_jobs.assert_not_called()
+        self.now += timedelta(minutes=1)
+        self.ship()
+        self.gh.rerun_failed_jobs.assert_called_once_with(10)
+        self.assertEqual({call.args[0] for call in self.gh.failed_job_logs.call_args_list}, {10})
+        it = self.item()
+        self.assertEqual((it["attempts"], it["esc_tier"], it["esc_fails"]), (0, 0, 0))
+        start.assert_not_called()
+        self.assertEqual(len(self.events()), 1)
+
+    def test_required_failure_without_selected_run_is_charged(self):
+        start = self.arm({10: MAVEN_429})
+        self.gh.required_checks = {"test", "lint"}
+        self.gh.rollup = [
+            {"name": "test", "conclusion": "FAILURE",
+             "detailsUrl": "https://github.com/o/r/actions/runs/10/job/100"},
+            {"name": "lint", "conclusion": "FAILURE",
+             "detailsUrl": "https://github.com/o/r/actions/runs/11/job/110"},
+        ]
+        self.ship()
+        self.gh.rerun_failed_jobs.assert_not_called()
+        start.assert_called_once()
+        self.assertEqual(self.item()["attempts"], 1)
+
     def test_mixed_failure_is_not_transient(self):
         start = self.arm({10: MAVEN_429, 11: COMPILE})
         self.now += timedelta(minutes=30)
