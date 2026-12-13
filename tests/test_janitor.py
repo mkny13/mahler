@@ -6,6 +6,7 @@ import copy
 import json
 import os
 import shutil
+import sys
 import subprocess
 import tempfile
 import time
@@ -845,6 +846,8 @@ class StrayWorktreeProcessTests(Base):
         self.assertEqual(len(ev), 1)
         self.assertEqual(json.loads(ev[0]["detail"])["run_id"], run_id)
 
+    @unittest.skipIf(sys.platform == "darwin",
+                     "libproc cannot report the executable path once its file is unlinked")
     def test_deleted_worktree_stray_reaped(self):
         run_id = self.make_run(32, status="running", with_wt=False)
         wt, proc = self.stray(run_id, 32)

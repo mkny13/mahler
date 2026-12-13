@@ -1481,21 +1481,49 @@ def find_run_processes(run_id=None, ppid=None):
     return found
 
 
+def _darwin_exe_listing(uid):
+    """libproc (proc_listpids/proc_pidpath): full executable paths, spaces
+    intact, and no subprocess to spawn."""
+    import ctypes
+    import ctypes.util
+
+    class BsdInfo(ctypes.Structure):
+        _fields_ = [(n, ctypes.c_uint32) for n in
+                    ("flags", "status", "xstatus", "pid", "ppid", "uid", "gid", "ruid",
+                     "rgid", "svuid", "svgid", "rfu1")] + [
+            ("comm", ctypes.c_char * 16), ("name", ctypes.c_char * 32)] + [
+            (n, ctypes.c_uint32) for n in ("nfiles", "pgid", "pjobc", "e_tdev", "e_tpgid")] + [
+            ("nice", ctypes.c_int32), ("start_sec", ctypes.c_uint64),
+            ("start_usec", ctypes.c_uint64)]
+
+    lib = ctypes.CDLL(ctypes.util.find_library("proc") or "/usr/lib/libproc.dylib",
+                      use_errno=True)
+    count = lib.proc_listpids(1, 0, None, 0)
+    if count <= 0:
+        raise RuntimeError("process inspection failed")
+    buf = (ctypes.c_int * (count // 4 + 64))()
+    count = lib.proc_listpids(1, 0, buf, ctypes.sizeof(buf))
+    out = []
+    path = ctypes.create_string_buffer(4096)
+    for pid in buf[:count // 4]:
+        if pid <= 0:
+            continue
+        info = BsdInfo()
+        if lib.proc_pidinfo(pid, 3, 0, ctypes.byref(info), ctypes.sizeof(info)) != ctypes.sizeof(info):
+            continue
+        if info.uid != uid or lib.proc_pidpath(pid, path, 4096) <= 0:
+            continue
+        out.append(dict(pid=pid, exe=os.fsdecode(path.value), ppid=info.ppid,
+                        identity=f"{info.start_sec}.{info.start_usec}", cmdline=""))
+    return out
+
+
 def _exe_listing():
     """Same-user processes as [{pid, exe, identity, cmdline}] by executable path."""
     out = []
     uid = os.getuid()
     if sys.platform == "darwin":
-        result = subprocess.run(["ps", "-axo", "pid=,uid=,lstart=,comm="], capture_output=True,
-                                text=True, timeout=10, env=dict(os.environ, LC_ALL="C"))
-        if result.returncode:
-            raise RuntimeError("process inspection failed")
-        for line in result.stdout.splitlines():
-            m = re.match(r"\s*(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s+(/.*)$", line)
-            if m and int(m.group(2)) == uid:
-                out.append(dict(pid=int(m.group(1)), exe=m.group(4), identity=m.group(3),
-                                cmdline=""))
-        return out
+        return _darwin_exe_listing(uid)
     for name in os.listdir("/proc"):
         if not name.isdigit():
             continue
@@ -1505,30 +1533,28 @@ def _exe_listing():
                 continue
             exe = os.readlink(f"{base}/exe")
             with open(f"{base}/stat") as fh:
-                identity = fh.read().rsplit(")", 1)[1].split()[19]
+                fields = fh.read().rsplit(")", 1)[1].split()
+            identity, ppid = fields[19], int(fields[1])
             with open(f"{base}/cmdline", "rb") as fh:
                 cmd = fh.read().replace(b"\0", b" ").decode("utf-8", "replace")
         except (OSError, IndexError):
             continue
         if exe.endswith(" (deleted)"):
             exe = exe[:-len(" (deleted)")]
-        out.append(dict(pid=int(name), exe=exe, identity=identity, cmdline=cmd))
+        out.append(dict(pid=int(name), exe=exe, identity=identity, ppid=ppid, cmdline=cmd))
     return out
 
 
 _HOST_ENTRY = re.compile(r"mahlerd|mahler-launcher|mahler\s+(serve|daemon|tick)\b")
 
 
-def _protected_pids():
+def _protected_pids(listing):
+    """Self and its ancestors (by the listing's ppid links)."""
+    parent = {p["pid"]: p["ppid"] for p in listing}
     pids, pid = {os.getpid()}, os.getppid()
     while pid > 1 and pid not in pids:
         pids.add(pid)
-        try:
-            result = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True,
-                                    text=True, timeout=5)
-            pid = int(result.stdout.strip() or 0)
-        except (OSError, ValueError, subprocess.SubprocessError):
-            break
+        pid = parent.get(pid, 0)
     return pids
 
 
@@ -1541,8 +1567,9 @@ def find_worktree_processes(worktree_prefix):
     if os.path.exists(worktree_prefix):
         prefixes.add(os.path.realpath(worktree_prefix))
     prefixes = tuple(p.rstrip(os.sep) + os.sep for p in prefixes)
-    protected = _protected_pids()
-    return [p for p in _exe_listing()
+    listing = _exe_listing()
+    protected = _protected_pids(listing)
+    return [p for p in listing
             if p["pid"] not in protected and p["exe"].startswith(prefixes)
             and not _HOST_ENTRY.search(p["cmdline"])]
 
@@ -1591,8 +1618,10 @@ def log_reaped_worktree_processes(ctx, run, reaped):
 
 
 def reap_run_worktree(ctx, run):
-    if run["worktree"] and not getattr(ctx, "dry_run", False):
-        log_reaped_worktree_processes(ctx, run, reap_worktree_processes(run["worktree"]))
+    wt = run["worktree"] if "worktree" in run.keys() else None
+    # A vanished worktree is the janitor's job (reap_orphan_processes).
+    if wt and os.path.isdir(wt) and not getattr(ctx, "dry_run", False):
+        log_reaped_worktree_processes(ctx, run, reap_worktree_processes(wt))
 
 
 def reap_run(run_id, grace_seconds=2.0, *, ppid=None):

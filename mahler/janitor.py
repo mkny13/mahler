@@ -552,10 +552,13 @@ def _reap_stray_worktree_processes(ctx):
         except (OSError, ValueError, subprocess.SubprocessError, RuntimeError):
             continue
         groups = {}
+        real = os.path.realpath(pdir)
         for p in strays:
-            m = re.match(r"[^/]+-run(\d+)$", os.path.relpath(p["exe"], pdir).split(os.sep)[0])
-            if m:
-                groups.setdefault((m.group(1), os.path.join(pdir, os.path.relpath(p["exe"], pdir).split(os.sep)[0])), []).append(p)
+            rel = next((os.path.relpath(p["exe"], b) for b in (pdir, real)
+                        if p["exe"].startswith(b + os.sep)), None)
+            leaf = rel.split(os.sep)[0] if rel else ""
+            if re.fullmatch(r"[^/]+-run\d+", leaf):
+                groups.setdefault((leaf.rsplit("-run", 1)[1], os.path.join(pdir, leaf)), []).append(p)
         for (rid, wt), procs in groups.items():
             run = ctx.led.run(int(rid))
             if os.path.isdir(wt) and run is not None and run["status"] != "ended":
