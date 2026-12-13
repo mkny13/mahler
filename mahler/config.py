@@ -323,7 +323,8 @@ DEFAULTS = {
             "stale_minutes": 15,
             "quota_group": "claude",
             "variants": ["claude-sonnet-5-5", "claude-sonnet-5-5@low",
-                         "claude-sonnet-5-5@high", "claude-opus-5-5@low"],
+                         "claude-sonnet-5-5@high", "claude-opus-5-5@low",
+                         "claude-opus-5-5@medium"],
         },
         # Same CLI, same account/quota as "claude" (kind: claude) — forces Opus
         # for hard tasks (size:l by default via min_size: "l", or via explicit

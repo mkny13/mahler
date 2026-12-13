@@ -481,6 +481,9 @@ def _quota_usage_state(led, name, pconf, burst_lines=None, role=None):
     so free-tier platforms are never affected.
     """
     now = led.now()
+    # A D33 synthetic variant shares its slot's login, so quota, holds and
+    # sign-in state are the slot's: nothing is ever recorded under the variant.
+    name = pconf.get("slot") or name
     usage = led.usage(name)
     hold = usage.pop(HOLD, None)
     hold_until = _ts(hold.get("resets_at")) if hold else None
@@ -1362,6 +1365,31 @@ def explore_for_project(cfg, led, pol, item, role, busy=(), size=None,
     else:
         order = [name for account in accts
                  for name in candidates(cfg, role, burst_lines=burst_lines, account=account)]
+
+    # Proof does not exhaust a free slot. Paid exploration is permitted only
+    # within the slot ordinary routing actually reaches, before filtering out
+    # proven candidates.
+    selected, _ = pick_for_project(
+        cfg, led, pol, role, busy=busy, size=size, burst_lines=burst_lines,
+        min_tier=min_tier, scorecard_rows=scorecard_rows, item=item)
+    selected_slot = platform_slot(cfg, selected) if selected else None
+    expanded = []
+    for name in order:
+        if (cost_class(cfg["platforms"][name]) == "paid"
+                and platform_slot(cfg, name) != selected_slot):
+            continue
+        expanded.append(name)
+        if cost_class(cfg["platforms"][name]) == "paid" and _is_claude(cfg, name):
+            base = cfg["platforms"][name]
+            bmodel = base.get("sort_model" if run_role == "sort" else "build_model")
+            beffort = platforms.effort_value(base, run_role) or "default"
+            for vname, vconf in cfg["platforms"].items():
+                if vconf.get("slot") != name or vname in order:
+                    continue
+                vmodel = vconf.get("sort_model" if run_role == "sort" else "build_model")
+                if (vmodel, platforms.effort_value(vconf, run_role) or "default") != (bmodel, beffort):
+                    expanded.append(vname)
+    order = list(dict.fromkeys(expanded))
 
     rows = scorecard.table(led, cfg) if scorecard_rows is None else scorecard_rows
     effective_size = size or "m"

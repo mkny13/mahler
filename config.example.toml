@@ -263,7 +263,8 @@ screenshot_path = []              # inherited operator absolute executable direc
 # shared-build = ["@free", "@work-build", "@makastel", "claude"]
 
 # [routing]
-# plan = ["claude-opus"]         # goals, audits, size:l → Opus only (DESIGN D21)
+# plan = ["claude-opus"]         # goals, audits, size:l (D21's Opus-only rule is superseded by D33:
+#                                #   Opus 5.5 medium also competes as a build/fix variant on `claude`)
 # sort = ["claude", "agy-gemini", "agy-claude"]
 # build = ["@personal-build"]
 # plan-check = ["agy-gemini", "cline-free", "claude"]  # read-only plan second look (D33: cheapest
@@ -523,6 +524,8 @@ screenshot_path = []              # inherited operator absolute executable direc
 # hard = 97                      # burst hard line (still below 100%)
 # human_quiet_minutes = 20       # suppress burst after detected human use
 
+# The built-in `claude` slot variants are Sonnet 5.5 (incumbent first, low, high) and Opus 5.5
+# low and medium (DESIGN D33, mahler#2105); D33 exploration can reach them once routing is at `claude`.
 # Opt-in weekly pacing: release 1/7 of the weekly targets per elapsed cycle day.
 # Set on each platform that should be paced (or its inherited base).
 # [platforms.claude]

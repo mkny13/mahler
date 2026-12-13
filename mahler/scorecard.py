@@ -312,6 +312,16 @@ def attempts(led, since, until=None):
             'tokens_cached', 'tokens_out', 'tokens_reasoning', 'actual_mins')},
             result=outcome, why=why))
         result[-1]["role"] = run["routing_role"] or run["role"]
+        result[-1]["run_role"] = run["role"]
+        result[-1]["ended_at"] = run["ended_at"] or run["started_at"]
+        merges = [e["at"] for e in events.get((run["project"], run["number"]), [])
+                  if e["kind"] == "shipped" and isinstance(e["detail"], dict)
+                  and e["detail"].get("merged") is not False]
+        key = run["project"], run["number"]
+        for source in (uat.get(key, {}), releases.get(key, {})):
+            if source.get("shipped_at"):
+                merges.append(source["shipped_at"])
+        result[-1]["merged_at"] = min(merges, key=_time) if merges else None
     return result
 
 
@@ -335,6 +345,58 @@ def wilson(successes, n):
     return (p + z*z/(2*n) - z*math.sqrt(p*(1-p)/n + z*z/(4*n*n))) / (1 + z*z/n)
 
 
+def _weighted_cost(attempt, cfg):
+    """An attempt's cost scaled by its quota group's weight; None if unpriced."""
+    if attempt["cost_usd"] is None:
+        return None
+    slot = cfg.get("platforms", {}).get(attempt["platform"], {})
+    group = slot.get("quota_group") or attempt["platform"]
+    return attempt["cost_usd"] * cfg.get("quota_groups", {}).get(
+        group, {}).get("cost_weight", 1.0)
+
+
+def _downstream_costs(all_attempts, cfg):
+    """Fix/review spend charged to the latest earlier build run on the same item.
+
+    Runs that ended after the item merged are not charged (cost until merge).
+    Maps build run id -> priced downstream dollars.
+    """
+    by_item = defaultdict(list)
+    for a in all_attempts:
+        by_item[a["project"], a["number"]].append(a)
+    charged = defaultdict(float)
+    for runs in by_item.values():
+        builder = None
+        for a in sorted(runs, key=lambda r: r["run"]):
+            if a["run_role"] == "build":
+                builder = a
+            elif a["run_role"] in ("fix", "review") and builder is not None:
+                if a["merged_at"] and _time(a["ended_at"]) > _time(a["merged_at"]):
+                    continue
+                cost = _weighted_cost(a, cfg)
+                if cost is not None:
+                    charged[builder["run"]] += cost
+    return charged
+
+
+def _cost_per_merged(raw, role, downstream, cfg):
+    """Build spend plus downstream fix/review spend, per merged item (D33).
+
+    Informational only; ranked() does not use it. None when role is not build
+    or nothing is priced; inf when no item merged.
+    """
+    if role != "build":
+        return None
+    builds = [a for a in raw if a["run_role"] == "build"]
+    costs = [_weighted_cost(a, cfg) for a in builds]
+    if not any(c is not None for c in costs):
+        return None
+    total = sum(c for c in costs if c is not None) + sum(
+        downstream.get(a["run"], 0.0) for a in builds)
+    merged = len({(a["project"], a["number"]) for a in builds if a["merged_at"]})
+    return total / merged if merged else math.inf
+
+
 def table(led, cfg, project=None, since=None):
     """Aggregate resolved attempts; retain pending/excluded runs for drill-down.
 
@@ -346,7 +408,9 @@ def table(led, cfg, project=None, since=None):
     measure = policy(cfg)
     since = since if since is not None else led.now() - timedelta(days=measure["window_days"])
     groups = defaultdict(list)
-    for attempt in attempts(led, since):
+    all_attempts = attempts(led, since)
+    downstream = _downstream_costs(all_attempts, cfg)
+    for attempt in all_attempts:
         if project is None or attempt["project"] == project:
             groups[identity(attempt)].append(attempt)
     rows = []
@@ -368,7 +432,10 @@ def table(led, cfg, project=None, since=None):
         mins = [a["actual_mins"] for a in sample if a["actual_mins"] is not None]
         bar = measure["bars"].get(row["role"], measure["bars"]["build"])
         items = len({(a["project"], a["number"]) for a in sample}) if sample else 0
-        row.update(n=n, successes=successes, rate=rate, lower=lower,
+        merged = _cost_per_merged(raw, row["role"], downstream, cfg)
+        row.update(cost_per_merged=merged, unpriced_runs=sum(
+                       a["cost_usd"] is None for a in raw),
+                   n=n, successes=successes, rate=rate, lower=lower,
                    avg_tokens=sum(totals)/len(totals) if totals else None,
                    avg_cost=avg_cost,
                    cost_per_success=(avg_cost/rate if rate else math.inf)
@@ -406,17 +473,22 @@ def summary(row):
     success = ("cost per success unknown" if cps is None else
                "no successes yet" if math.isinf(cps) else f'${cps:.2f} per success')
     mins = "time unknown" if row["avg_mins"] is None else f'{row["avg_mins"]:.0f} min'
+    cpm = row.get("cost_per_merged")
+    merged = ("" if cpm is None else "no merged item yet" if math.isinf(cpm)
+              else f"${cpm:.2f} per merged item incl. fixes/reviews")
     tokens = "tokens unknown" if row["avg_tokens"] is None else f'{row["avg_tokens"]:,.0f} tokens'
     flags = row["status"] + (" · dominated" if row["dominated"] else "")
     if not row["priced"]:
         flags += " · unpriced"
+        if row.get("unpriced_runs"):
+            flags += f' ({row["unpriced_runs"]} of {len(row["attempts"])} runs without a cost)'
     n = row["n"]
     items = row.get("items")
     item_text = (f' ({n} run{"s" if n != 1 else ""} on {items} item{"s" if items != 1 else ""})'
                  if items is not None else '')
     return (f'{row["model"] or "Unknown model"} · {row["effort"] or "default effort"} '
             f'({row["platform"]}) — {row["successes"]} of {n} done first try{item_text} · '
-            f'{cost} · {success} · {mins} · {tokens} · {flags}')
+            f'{cost} · {success} · {mins}{" · " + merged if merged else ""} · {tokens} · {flags}')
 
 
 def review_precision(led, cfg=None, project=None, since=None, until=None):
