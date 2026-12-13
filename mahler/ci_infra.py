@@ -16,8 +16,7 @@ _NEAR = r"[^\n]{0,300}"
 INFRA_PATTERNS = (
     ("registry-429", re.compile(
         r"(?:status code 429|429 Too Many Requests|Too Many Requests)" + _NEAR + _HOSTS
-        + r"|" + _HOSTS + _NEAR + r"(?:status code 429|\b429\b|Too Many Requests)"
-        + r"|Received status code 429 from server: Too Many Requests", re.I)),
+        + r"|" + _HOSTS + _NEAR + r"(?:status code 429|\b429\b|Too Many Requests)", re.I)),
     ("gradle-could-not-get", re.compile(
         r"Could not (?:GET|resolve)" + _NEAR + r"https?://" + _HOSTS, re.I)),
     ("npm-network", re.compile(

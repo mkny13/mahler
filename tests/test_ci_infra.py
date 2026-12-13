@@ -39,6 +39,11 @@ class ClassifyTests(unittest.TestCase):
                      "HTTP 429 from our own API in test fixture", "", None):
             self.assertIsNone(ci_infra.classify(text), text)
 
+    def test_application_api_429_is_not_registry_infra(self):
+        text = ("POST https://api.example.com failed: Received status code 429 "
+                "from server: Too Many Requests")
+        self.assertIsNone(ci_infra.classify(text))
+
 
 class InfraRerunTests(unittest.TestCase):
     setUp = ts.ShipTests.setUp
