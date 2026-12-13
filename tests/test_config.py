@@ -638,7 +638,7 @@ class PlatformVariantTests(unittest.TestCase):
         # Issue #422 (D33): built-in slots declare incumbent-first candidates;
         # every declared entry is expanded into one synthetic platform.
         self.assertEqual(after - before, {
-            "claude/claude-sonnet-5-5/default", "claude/claude-sonnet-5-5/low",
+            "claude/claude-sonnet-5-5/default", "claude/claude-sonnet-5-5/low", "claude/claude-opus-5-5/medium",
             "claude/claude-sonnet-5-5/high", "claude/claude-opus-5-5/low",
             "claude-opus/claude-opus-5-5/default",
             "claude-opus/claude-opus-5-5/medium",

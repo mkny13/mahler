@@ -124,6 +124,9 @@ class ExplorationTests(unittest.TestCase):
         # free-first: an unproven free slot still wins
         self.assertEqual(self.pick(size='s'), 'normal')
         self.seed('normal')
+        for window in ('5h', 'weekly'):
+            self.led.record_usage('claude', window, 10,
+                                  iso(self.led.now() + timedelta(days=3)))
         # free slots proven: routing reaches claude, exploring its variant
         self.assertEqual(self.pick(size='s'), 'claude/opus-x/medium')
         # the incumbent's duplicate variant is never a candidate
