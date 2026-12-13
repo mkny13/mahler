@@ -1363,6 +1363,23 @@ def explore_for_project(cfg, led, pol, item, role, busy=(), size=None,
         order = [name for account in accts
                  for name in candidates(cfg, role, burst_lines=burst_lines, account=account)]
 
+    # D33: routing reaching a paid Claude slot may explore that slot's unproven
+    # model/effort variants. Free-first is kept by the cost-class sort below.
+    expanded = []
+    for name in order:
+        expanded.append(name)
+        if cost_class(cfg["platforms"][name]) == "paid" and _is_claude(cfg, name):
+            base = cfg["platforms"][name]
+            bmodel = base.get("sort_model" if run_role == "sort" else "build_model")
+            beffort = platforms.effort_value(base, run_role) or "default"
+            for vname, vconf in cfg["platforms"].items():
+                if vconf.get("slot") != name or vname in order:
+                    continue
+                vmodel = vconf.get("sort_model" if run_role == "sort" else "build_model")
+                if (vmodel, platforms.effort_value(vconf, run_role) or "default") != (bmodel, beffort):
+                    expanded.append(vname)
+    order = list(dict.fromkeys(expanded))
+
     rows = scorecard.table(led, cfg) if scorecard_rows is None else scorecard_rows
     effective_size = size or "m"
     matching = [r for r in rows if r["role"] == role and r["size"] == effective_size]

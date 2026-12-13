@@ -113,6 +113,23 @@ class ExplorationTests(unittest.TestCase):
                                for role in ('build', 'fix', 'sort', 'plan')}
         self.assertEqual(self.pick(), 'unknown')
 
+    def test_paid_claude_slot_variants_explored_after_free_first(self):
+        self.cfg['platforms']['claude'] = dict(
+            enabled=True, kind='claude', tier=3, build_model='sonnet-x',
+            sort_model='sonnet-x', variants=['sonnet-x', 'opus-x@medium'])
+        config.expand_variants(self.cfg)
+        self.cfg['prices']['opus-x'] = {'in': 15, 'out': 75}
+        self.cfg['prices']['sonnet-x'] = {'in': 3, 'out': 15}
+        self.cfg['routing'] = {r: ['claude', 'normal'] for r in ('build', 'fix', 'sort', 'plan')}
+        # free-first: an unproven free slot still wins
+        self.assertEqual(self.pick(size='s'), 'normal')
+        self.seed('normal')
+        # free slots proven: routing reaches claude, exploring its variant
+        self.assertEqual(self.pick(size='s'), 'claude/opus-x/medium')
+        # the incumbent's duplicate variant is never a candidate
+        self.cfg['routing'] = {r: ['claude'] for r in ('build', 'fix', 'sort', 'plan')}
+        self.assertNotEqual(self.pick(size='s'), 'claude/sonnet-x/default')
+
     def test_ci_and_review_fix_paths_can_explore(self):
         for review in (False, True):
             with self.subTest(review=review):

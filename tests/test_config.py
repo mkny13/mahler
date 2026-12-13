@@ -746,7 +746,8 @@ class BuiltInVariantCandidatesTests(unittest.TestCase):
             "gpt-5.6-terra", "gpt-6-luna@high", "gpt-6-sol@low"])
         self.assertEqual(platforms["claude"]["variants"], [
             "claude-sonnet-5-5", "claude-sonnet-5-5@low",
-            "claude-sonnet-5-5@high", "claude-opus-5-5@low"])
+            "claude-sonnet-5-5@high", "claude-opus-5-5@low",
+            "claude-opus-5-5@medium"])
         self.assertEqual(platforms["claude-opus"]["variants"], [
             "claude-opus-5-5", "claude-opus-5-5@medium",
             "claude-opus-5-5@high"])
