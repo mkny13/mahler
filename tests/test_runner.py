@@ -2841,3 +2841,68 @@ raise SystemExit(int(code))
             self.assertTrue(runner.cleanup_cli_state(self.ctx, "x", 200 + (10 if kind == "kilo" else 0)))
             self.assertTrue(dest.exists())
             self.assertTrue(runner.cleanup_cli_state(self.ctx, "x", 201 + (10 if kind == "kilo" else 0)))
+
+
+class WorktreeProcessTests(unittest.TestCase):
+    """Strays launched from a worktree without MAHLER_RUN_ID (mahler#2100)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
+        self.wt = os.path.join(self.tmp, "wt", "p", "1-run9")
+        os.makedirs(self.wt)
+        self.exe = os.path.join(self.wt, "sleep")
+        tests.copy_sleeper(self.exe)
+        self.procs = []
+        self.addCleanup(lambda: [(p.kill(), p.wait()) for p in self.procs])
+
+    def spawn(self, shell=""):
+        env = {k: v for k, v in os.environ.items() if k != "MAHLER_RUN_ID"}
+        p = subprocess.Popen([self.exe, "60"], start_new_session=True, env=env)
+        self.procs.append(p)
+        time.sleep(.3)
+        return p
+
+    def test_fixture_preserves_coreutils_dispatch_name(self):
+        # Linux coreutils multicall binaries select the utility by argv[0].
+        # A renamed copy exits before any process-cleanup assertion can run.
+        self.assertEqual(os.path.basename(self.exe), "sleep")
+
+    def test_find_matches_path_only(self):
+        p = self.spawn()
+        self.assertEqual([x["pid"] for x in runner.find_worktree_processes(self.wt)], [p.pid])
+        self.assertEqual(runner.find_worktree_processes(self.wt + "-other"), [])
+        self.assertEqual(runner.find_worktree_processes(os.path.dirname(self.exe) + "/sleep"), [])
+
+    def test_reap_terms_stray(self):
+        p = self.spawn()
+        got = runner.reap_worktree_processes(self.wt, grace_seconds=3)
+        self.assertEqual([(r["pid"], r["signal"]) for r in got], [(p.pid, "SIGTERM")])
+        self.assertIsNotNone(p.wait(5))
+        self.assertEqual(runner.find_worktree_processes(self.wt), [])
+
+    def test_reap_kills_term_survivor(self):
+        # a process that ignores SIGTERM: sleep with SIGTERM set to ignore before exec
+        env = {k: v for k, v in os.environ.items() if k != "MAHLER_RUN_ID"}
+        p = subprocess.Popen([self.exe, "60"], start_new_session=True, env=env,
+                             preexec_fn=lambda: signal.signal(signal.SIGTERM, signal.SIG_IGN))
+        self.procs.append(p)
+        time.sleep(.3)
+        got = runner.reap_worktree_processes(self.wt, grace_seconds=.3)
+        self.assertEqual([r["signal"] for r in got], ["SIGTERM", "SIGKILL"])
+        self.assertEqual(p.wait(5), -signal.SIGKILL)
+
+    def test_remove_worktree_reaps_first(self):
+        p = self.spawn()
+        led = Ledger(":memory:")
+        self.addCleanup(led.close)
+        ctx = SimpleNamespace(led=led, say=mock.Mock())
+        run = {"id": 9, "project": "p", "number": 1}
+        reaped = runner.remove_worktree(
+            self.tmp, self.wt, root=os.path.join(self.tmp, "wt"))
+        runner.log_reaped_worktree_processes(ctx, run, reaped)
+        self.assertIsNotNone(p.wait(5))
+        self.assertEqual([(r["pid"], r["signal"]) for r in reaped],
+                         [(p.pid, "SIGTERM")])
+        event = led.q1("SELECT * FROM events WHERE kind='reaped_worktree_process'")
+        self.assertEqual(__import__("json").loads(event["detail"])["run_id"], 9)

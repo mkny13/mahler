@@ -609,9 +609,9 @@ class ClineNudgeTests(unittest.TestCase):
         with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
                 mock.patch.object(runner, "snapshot", return_value=None), \
                 mock.patch.object(runner, "remove_worktree"), \
-                mock.patch("subprocess.Popen") as popen:
+                mock.patch.object(runner, "spawn") as spawn:
             finalize.finalize(self.ctx, self.run)
-        popen.assert_not_called()
+        spawn.assert_not_called()
         item = self.led.item("x", 5)
         self.assertEqual(item["state"], "ready")
         self.assertEqual(item["attempts"], 1)
@@ -625,9 +625,9 @@ class ClineNudgeTests(unittest.TestCase):
         with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
                 mock.patch.object(runner, "snapshot", return_value=None), \
                 mock.patch.object(runner, "remove_worktree"), \
-                mock.patch("subprocess.Popen") as popen:
+                mock.patch.object(runner, "spawn") as spawn:
             finalize.finalize(self.ctx, self.run)
-        popen.assert_not_called()
+        spawn.assert_not_called()
         item = self.led.item("x", 5)
         self.assertEqual(item["state"], "ready")
         self.assertEqual(item["attempts"], 1)

@@ -76,6 +76,10 @@ The host maintenance script
 - `DerivedData` and `macos/build` in worktrees idle more than 3 days.
 - npm caches and `_npx`, and Gradle's `build-cache-1`.
 - Runaway log truncation, including Claude remote-control and Cline hub logs.
+- Stray processes: any same-user process whose executable path (`ps -axo pid=,comm=`,
+  never its name) is under a worktree root for a removed worktree gets SIGTERM, then
+  SIGKILL after a short grace. Mahler does this itself when a run ends, when a worktree
+  is removed, and in the janitor (`reap_worktree_processes`, logged with the run id).
 
 The script is host configuration, maintained outside this repository. Changing the
 Xcode preferences does not move or delete old global caches; weekly maintenance

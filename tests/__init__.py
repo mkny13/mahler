@@ -63,3 +63,13 @@ def isolate_state():
 
 if "unittest" in sys.modules:
     isolate_state()
+
+
+def copy_sleeper(dest):
+    """A long-lived executable copied to `dest` (ad-hoc signed on macOS so the
+    kernel runs the copy and reports `dest` as its executable path)."""
+    import shutil
+    import subprocess
+    shutil.copy("/bin/sleep", dest)
+    if sys.platform == "darwin":
+        subprocess.run(["codesign", "-s", "-", "--force", dest], capture_output=True, check=True)

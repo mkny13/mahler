@@ -31,6 +31,7 @@ reports what it would do without deleting anything.
 import os
 import re
 import shutil
+import subprocess
 from datetime import datetime, timedelta
 
 from . import config, hooks, runner
@@ -258,8 +259,8 @@ def sweep(ctx, pol):
     # fetched/pruned with the wrong account's git credential helper (mahler#296).
     env = config.run_env(ctx.cfg, config.gh_account_of(pol))
     primary_changed = False
-    for wt, branch in _stale_worktrees(ctx, pol):
-        acts.append(("worktree", wt, branch))
+    for wt, branch, run_id, number in _stale_worktrees(ctx, pol):
+        acts.append(("worktree", wt, branch, run_id, number))
     try:
         runner.git(repo, "fetch", "--quiet", "--prune", "origin", env=env)
     except runner.GitError as e:
@@ -279,7 +280,11 @@ def sweep(ctx, pol):
     if acts and not ctx.dry_run:
         for act in acts:
             if act[0] == "worktree":
-                runner.remove_worktree(repo, act[1], act[2], runner.worktree_root(pol))
+                reaped = runner.remove_worktree(
+                    repo, act[1], act[2], runner.worktree_root(pol))
+                runner.log_reaped_worktree_processes(
+                    ctx, {"id": act[3], "project": pol["name"], "number": act[4]},
+                    reaped)
             elif act[0] == "fix_branch":
                 try:
                     _delete_remote_branch(repo, act[1], env, tip=act[2], target=act[3])
@@ -372,7 +377,7 @@ def _fast_forward_primary(ctx, pol, repo, env=None):
 
 def _stale_worktrees(ctx, pol):
     """Worktrees of ended runs, past the grace period, under this project's
-    worktree root only. -> [(path, branch or None)]."""
+    worktree root only. -> [(path, branch or None, run id, item number)]."""
     led, now = ctx.led, ctx.led.now()
     grace = timedelta(hours=_cfg(pol, "worktree_grace_hours", WORKTREE_GRACE_HOURS))
     root = os.path.abspath(runner.worktree_root(pol))
@@ -407,7 +412,7 @@ def _stale_worktrees(ctx, pol):
             branch = branch if branch and branch.endswith(f"-r{run['id']}") else None
         else:
             branch = run["branch"]
-        out.append((wt, branch))
+        out.append((wt, branch, run["id"], run["number"]))
     return out
 
 
@@ -535,3 +540,37 @@ def reap_orphan_processes(ctx):
         _say(ctx, f"{'would reap' if ctx.dry_run else 'reaping'} orphan processes for run {marker}")
         if not ctx.dry_run:
             runner.reap_run(marker, ppid=1)
+    _reap_stray_worktree_processes(ctx)
+
+
+def _reap_stray_worktree_processes(ctx):
+    """Processes still running from a removed worktree or an ended run's one."""
+    try:
+        pols = list(config.enabled_projects(ctx.cfg))
+    except (AttributeError, KeyError, TypeError):
+        return
+    for pol in pols:
+        pdir = os.path.join(os.path.abspath(runner.worktree_root(pol)), pol["name"])
+        try:
+            strays = runner.find_worktree_processes(pdir)
+        except (OSError, ValueError, subprocess.SubprocessError, RuntimeError):
+            continue
+        groups = {}
+        real = os.path.realpath(pdir)
+        for p in strays:
+            rel = next((os.path.relpath(p["exe"], b) for b in (pdir, real)
+                        if p["exe"].startswith(b + os.sep)), None)
+            leaf = rel.split(os.sep)[0] if rel else ""
+            if re.fullmatch(r"[^/]+-run\d+", leaf):
+                groups.setdefault((leaf.rsplit("-run", 1)[1], os.path.join(pdir, leaf)), []).append(p)
+        for (rid, wt), procs in groups.items():
+            run = ctx.led.run(int(rid))
+            if os.path.isdir(wt) and run is not None and run["status"] != "ended":
+                continue
+            _say(ctx, f"{'would reap' if ctx.dry_run else 'reaping'} stray processes for run {rid} in {wt}")
+            if ctx.dry_run:
+                continue
+            for r in runner.reap_worktree_processes(wt):
+                _say(ctx, f"run {rid}: {r['signal']} pid {r['pid']} ({r['exe']})")
+                ctx.led.event("reaped_worktree_process", pol["name"], None,
+                              detail=dict(run_id=int(rid), **r))

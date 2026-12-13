@@ -1393,7 +1393,8 @@ def _ps_process_listing(environment=False):
     if environment:
         args.append("-E")
     result = subprocess.run(args, capture_output=True, text=True, timeout=10,
-                            env=dict(os.environ, LC_ALL="C"))
+                            env={"LC_ALL": "C", "PATH": os.environ.get(
+                                "PATH", "/usr/bin:/bin:/usr/sbin:/sbin")})
     if result.returncode:
         raise RuntimeError("process inspection failed")
     parsed = {}
@@ -1479,6 +1480,159 @@ def find_run_processes(run_id=None, ppid=None):
             continue
         found.append(row)
     return found
+
+
+def _darwin_exe_listing(uid):
+    """Full Darwin executable paths, including unlinked executable files.
+
+    ``proc_pidpath`` stops reporting a copied executable after its worktree is
+    deleted. BSD ``ps`` keeps the original path in ``comm``; parse the fixed
+    pid/ppid/uid/lstart fields and leave the entire remainder intact so spaces
+    in a ``.app`` path are not split.
+    """
+    result = subprocess.run(
+        ["ps", "-axo", "pid=,ppid=,uid=,lstart=,comm="],
+        capture_output=True, text=True, timeout=10,
+        env={"LC_ALL": "C", "PATH": os.environ.get(
+            "PATH", "/usr/bin:/bin:/usr/sbin:/sbin")})
+    if result.returncode:
+        raise RuntimeError("process inspection failed")
+    out = []
+    for line in result.stdout.splitlines():
+        parts = line.split(None, 8)
+        if len(parts) != 9:
+            continue
+        try:
+            pid, ppid, row_uid = map(int, parts[:3])
+        except ValueError:
+            continue
+        if row_uid != uid:
+            continue
+        identity = " ".join(parts[3:8])
+        exe = parts[8]
+        if exe.endswith(" (deleted)"):
+            exe = exe[:-len(" (deleted)")]
+        out.append(dict(pid=pid, exe=exe, ppid=ppid, identity=identity, cmdline=""))
+    return out
+
+
+def _exe_listing():
+    """Same-user processes as [{pid, exe, identity, cmdline}] by executable path."""
+    out = []
+    uid = os.getuid()
+    if sys.platform == "darwin":
+        return _darwin_exe_listing(uid)
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        base = f"/proc/{name}"
+        try:
+            if os.stat(base).st_uid != uid:
+                continue
+            exe = os.readlink(f"{base}/exe")
+            with open(f"{base}/stat") as fh:
+                fields = fh.read().rsplit(")", 1)[1].split()
+            identity, ppid = fields[19], int(fields[1])
+            with open(f"{base}/cmdline", "rb") as fh:
+                cmd = fh.read().replace(b"\0", b" ").decode("utf-8", "replace")
+        except (OSError, IndexError):
+            continue
+        if exe.endswith(" (deleted)"):
+            exe = exe[:-len(" (deleted)")]
+        out.append(dict(pid=int(name), exe=exe, identity=identity, ppid=ppid, cmdline=cmd))
+    return out
+
+
+_HOST_ENTRY = re.compile(r"mahlerd|mahler-launcher|mahler\s+(serve|daemon|tick)\b")
+
+
+def _protected_pids(listing):
+    """Self and its ancestors (by the listing's ppid links)."""
+    parent = {p["pid"]: p["ppid"] for p in listing}
+    pids, pid = {os.getpid()}, os.getppid()
+    while pid > 1 and pid not in pids:
+        pids.add(pid)
+        pid = parent.get(pid, 0)
+    return pids
+
+
+def find_worktree_processes(worktree_prefix):
+    """Same-user processes whose executable path is strictly inside the worktree.
+    Matches the path only, never a name, so /Applications apps are untouched."""
+    if not worktree_prefix:
+        return []
+    prefixes = {os.path.normpath(os.path.abspath(worktree_prefix))}
+    if os.path.exists(worktree_prefix):
+        prefixes.add(os.path.realpath(worktree_prefix))
+    prefixes = tuple(p.rstrip(os.sep) + os.sep for p in prefixes)
+    listing = _exe_listing()
+    protected = _protected_pids(listing)
+    found = [p for p in listing
+             if p["pid"] not in protected and p["exe"].startswith(prefixes)]
+    if sys.platform == "darwin" and found:
+        # A second snapshot supplies argv for host-entry protection and also
+        # revalidates the start identity before a candidate can be signalled.
+        metadata = _ps_process_listing()
+        found = [p for p in found
+                 if p["pid"] in metadata
+                 and metadata[p["pid"]]["uid"] == os.getuid()
+                 and metadata[p["pid"]]["identity"] == p["identity"]
+                 and not _HOST_ENTRY.search(metadata[p["pid"]]["command"])]
+    else:
+        found = [p for p in found if not _HOST_ENTRY.search(p["cmdline"])]
+    return found
+
+
+def reap_worktree_processes(worktree_prefix, grace_seconds=2.0):
+    """SIGTERM then SIGKILL processes running from the worktree, re-checking
+    (pid, identity) before every signal. -> [{pid, exe, signal}] signalled."""
+    try:
+        targets = {p["pid"]: p for p in find_worktree_processes(worktree_prefix)}
+    except (OSError, ValueError, subprocess.SubprocessError, RuntimeError):
+        return []
+    done, termed, deadline = [], set(), None
+    while targets:
+        try:
+            current = {p["pid"]: p for p in find_worktree_processes(worktree_prefix)}
+        except (OSError, ValueError, subprocess.SubprocessError, RuntimeError):
+            return done
+        expired = deadline is not None and time.monotonic() >= deadline
+        for pid, proc in current.items():
+            if pid not in targets or targets[pid]["identity"] != proc["identity"]:
+                continue
+            if pid in termed and not expired:
+                continue
+            sig = signal.SIGKILL if pid in termed else signal.SIGTERM
+            try:
+                os.kill(pid, sig)
+            except (ProcessLookupError, PermissionError):
+                continue
+            termed.add(pid)
+            done.append(dict(pid=pid, exe=proc["exe"], signal=sig.name))
+        if not current or expired:
+            break
+        if deadline is None:
+            deadline = time.monotonic() + max(0, grace_seconds)
+        time.sleep(.05)
+    return done
+
+
+def log_reaped_worktree_processes(ctx, run, reaped):
+    """Log each kill with the run id (daemon log + events)."""
+    for r in reaped or ():
+        ctx.say(f"{run['project']}#{run['number']}: run {run['id']}: "
+                f"{r['signal']} pid {r['pid']} ({r['exe']}) left in its worktree")
+        ctx.led.event("reaped_worktree_process", run["project"], run["number"],
+                      detail=dict(run_id=run["id"], **r))
+
+
+def reap_run_worktree(ctx, run):
+    wt = run["worktree"] if "worktree" in run.keys() else None
+    if wt and not getattr(ctx, "dry_run", False):
+        reaped = reap_worktree_processes(wt)
+        log_reaped_worktree_processes(ctx, run, reaped)
+        return reaped
+    return []
 
 
 def reap_run(run_id, grace_seconds=2.0, *, ppid=None):
@@ -1662,12 +1816,15 @@ def remove_worktree(repo, wt, branch=None, root=None):
     candidate = os.path.realpath(wt) if wt else None
     inside = bool(candidate and candidate != base
                   and os.path.commonpath((base, candidate)) == base)
+    reaped = []
     if wt and os.path.isdir(wt) and inside:
+        reaped = reap_worktree_processes(wt)
         git(repo, "worktree", "remove", "--force", wt, check=False)
         shutil.rmtree(wt, ignore_errors=True)
     git(repo, "worktree", "prune", check=False)
     if branch:
         git(repo, "branch", "-D", branch, check=False)
+    return reaped
 
 
 def head_sha(wt):

@@ -15,6 +15,7 @@ import unittest
 from datetime import datetime, time as dtime, timedelta, timezone
 from unittest import mock
 
+import tests
 from mahler import model_availability, config, desktop, failures, finalize, no_change, prompt, router, runner, scheduler, ship, sync, tick
 from mahler import gh as gh_module
 from mahler.ledger import Ledger, RoutedLedger, iso, remote_lease_operation
@@ -94,6 +95,43 @@ class RunTests(unittest.TestCase):
                     "worktree": os.path.join(self.tmp, "wt"), "branch": "mahler/5-x",
                     "log_path": self.log, "status_path": os.path.join(self.tmp, "exit"),
                     "started_at": iso(NOW), "stop_reason": None}
+
+    def test_run_end_reaps_unmarked_worktree_process_and_logs_run_id(self):
+        from types import SimpleNamespace
+        import subprocess, time
+        wt = self.run["worktree"]
+        os.makedirs(wt)
+        exe = os.path.join(wt, "sleep")
+        tests.copy_sleeper(exe)
+        env = {k: v for k, v in os.environ.items() if k != "MAHLER_RUN_ID"}
+        proc = subprocess.Popen([exe, "60"], start_new_session=True, env=env)
+        self.addCleanup(lambda: (proc.kill(), proc.wait()))
+        time.sleep(.3)
+        ending = SimpleNamespace(
+            ctx=self.ctx, led=self.led, run=self.run, keep_worktree=True,
+            project="x", number=5, outcome="blocked", reason=None, stale=True,
+            pol={"path": self.tmp}, log={}, verb=None, saved=None)
+        with mock.patch.object(finalize, "cancel_fallback_verify"), \
+                mock.patch.object(finalize, "_check_estimate_calibration"), \
+                mock.patch("mahler.history.index_run"), \
+                mock.patch("mahler.history.record_run_note"):
+            finalize._close_the_books(ending, 0)
+        self.assertIsNotNone(proc.wait(10))
+        ev = self.led.q("SELECT * FROM events WHERE kind='reaped_worktree_process'")
+        self.assertEqual([json.loads(e["detail"])["run_id"] for e in ev], [self.run_id])
+
+    def test_close_the_books_reaps_even_when_worktree_kept(self):
+        from types import SimpleNamespace
+        e = SimpleNamespace(ctx=self.ctx, led=self.led, run=self.run, keep_worktree=True,
+                            project="x", number=5, outcome="blocked", reason=None, stale=True,
+                            pol={"path": self.tmp}, log={}, verb=None, saved=None)
+        with mock.patch.object(runner, "reap_run_worktree") as reap, \
+                mock.patch.object(finalize, "cancel_fallback_verify"), \
+                mock.patch.object(finalize, "_check_estimate_calibration"), \
+                mock.patch("mahler.history.index_run"), \
+                mock.patch("mahler.history.record_run_note"):
+            finalize._close_the_books(e, 0)
+        reap.assert_called_once_with(self.ctx, self.run)
 
     def test_parent_evidence_recovers_earlier_result(self):
         from types import SimpleNamespace

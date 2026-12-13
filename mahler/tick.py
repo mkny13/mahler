@@ -796,8 +796,10 @@ def _end_launch_failure(ctx, project, n, item, run_id, lease, prep, pol, outcome
         branch = prep.get("branch")
         own_branch = (branch if branch and branch.endswith(f"-r{run_id}") else None)
         try:
-            runner.remove_worktree(pol["path"], prep.get("worktree"), own_branch,
-                                   runner.worktree_root(pol))
+            reaped = runner.remove_worktree(
+                pol["path"], prep.get("worktree"), own_branch, runner.worktree_root(pol))
+            runner.log_reaped_worktree_processes(
+                ctx, {"id": run_id, "project": project, "number": n}, reaped)
         except Exception as cleanup_error:    # noqa: BLE001 — preserve launch error
             ctx.say(f"{project}#{n}: launch cleanup failed — {cleanup_error}")
     led.release(project, n, holder=f"run:{run_id}")
@@ -1247,8 +1249,11 @@ def start(ctx, project, item, role, platform, handoff_from=None, size=None, cont
             branch = prep.get("branch")
             own_branch = (branch if branch and branch.endswith(f"-r{run_id}") else None)
             try:
-                runner.remove_worktree(pol["path"], prep.get("worktree"), own_branch,
-                                       runner.worktree_root(pol))
+                reaped = runner.remove_worktree(
+                    pol["path"], prep.get("worktree"), own_branch,
+                    runner.worktree_root(pol))
+                runner.log_reaped_worktree_processes(
+                    ctx, {"id": run_id, "project": project, "number": n}, reaped)
             except Exception as cleanup_error:    # noqa: BLE001 — preserve launch error
                 ctx.say(f"{project}#{n}: launch cleanup failed — {cleanup_error}")
         conflict = isinstance(e, runner.WorktreeConflict)

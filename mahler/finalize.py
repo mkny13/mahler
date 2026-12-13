@@ -1523,9 +1523,11 @@ def _close_the_books(e, code):
     except Exception as exc:
         ctx.say(f"{e.project}#{e.number}: run note unavailable: {type(exc).__name__}")
     _check_estimate_calibration(ctx)
+    runner.reap_run_worktree(ctx, run)
     if not e.keep_worktree and run["worktree"]:
-        runner.remove_worktree(e.pol["path"], run["worktree"], run["branch"],
-                               runner.worktree_root(e.pol))
+        reaped = runner.remove_worktree(
+            e.pol["path"], run["worktree"], run["branch"], runner.worktree_root(e.pol))
+        runner.log_reaped_worktree_processes(ctx, run, reaped)
 
 
 def _fenced_out(led, run, item):
@@ -2260,8 +2262,10 @@ def _setup_failure(e):
         ctx.ping(f"Setup failed — {project} #{n}",
                  f"run {run['id']}: setup failed ({fails}/{SETUP_FAIL_CAP}); retrying.",
                  project, n, priority="low", card=True)
-    runner.remove_worktree(e.pol["path"], run["worktree"], run["branch"],
-                           runner.worktree_root(e.pol))
+    runner.reap_run_worktree(ctx, run)
+    reaped = runner.remove_worktree(
+        e.pol["path"], run["worktree"], run["branch"], runner.worktree_root(e.pol))
+    runner.log_reaped_worktree_processes(ctx, run, reaped)
     return True
 
 
