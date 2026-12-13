@@ -11,7 +11,7 @@ import json
 import re
 from datetime import timedelta
 
-from . import ci_blockers, failures, redact, router, waits
+from . import ci_blockers, ci_infra, failures, redact, router, waits
 from . import gh as gh_module
 from .gh import GHError, checks_state, failing_checks
 from .ledger import CONDUCTOR, iso, parse, row_get
@@ -379,6 +379,66 @@ def _ci_rerun(ctx, project, item, pr, view, required=None):
         _ship()._ci_pending(ctx, project, item, pr, view, reason=f"CI rerun lookup/request uncertain: {exc}")
         return True
     _ship()._ci_pending(ctx, project, item, pr, view, reason="waiting for failed-job rerun attempt")
+    return True
+
+
+def _ci_infra_rerun(ctx, project, item, pr, view, required=None):
+    """Free, bounded rerun of red CI caused by a dependency registry (mahler#2108).
+
+    Every red required run must show an infra log; a mixed failure is real.
+    Never touches attempts or escalation. Waits INFRA_BACKOFF_MINUTES before each
+    rerun, at most INFRA_MAX_RERUNS per head SHA, then the charged path applies."""
+    if ctx.dry_run:
+        return False
+    if checks_state(view.get("statusCheckRollup"), required=required) != "red":
+        return False
+    led, gh = ctx.led, ctx.gh(project)
+    sha, n = view.get("headRefOid"), item["number"]
+    key = f"ci-infra:{project}#{n}:{pr}:{sha}"
+    record = _ship()._kv_json(led, key)
+    if int(record.get("count", 0)) >= ci_infra.INFRA_MAX_RERUNS:
+        return False
+    try:
+        runs = gh.ci_retry_runs(sha, view.get("baseRefName"))
+        if not runs:
+            return False
+        patterns = []
+        for run in runs:
+            name = ci_infra.classify(gh.failed_job_logs(run["id"]))
+            if not name:
+                return False
+            patterns.append(name)
+    except (GHError, ValueError, TypeError, KeyError):
+        return False
+    pattern = patterns[0]
+    now = led.now()
+    if not record.get("next_at"):
+        record = {"count": 0, "pending_run_ids": []}
+        record["next_at"] = iso(now + timedelta(minutes=ci_infra.INFRA_BACKOFF_MINUTES))
+        led.set_kv(key, json.dumps(record))
+    if now < parse(record["next_at"]):
+        _ship()._ci_pending(ctx, project, item, pr, view,
+                            reason=f"waiting for infra backoff ({pattern})")
+        return True
+    try:
+        fresh = gh.pr_view(pr)
+        if (fresh.get("state") != "OPEN" or fresh.get("headRefOid") != sha
+                or not _ship()._ship_lease(ctx, project, item)):
+            return True
+        count = int(record.get("count", 0)) + 1
+        record.update(count=count, next_at=iso(now + timedelta(minutes=ci_infra.INFRA_BACKOFF_MINUTES)),
+                      pending_run_ids=[r["id"] for r in runs])
+        led.set_kv(key, json.dumps(record))   # durable before the POST
+        led.event("ci_infra_rerun", project, n,
+                  {"pr": pr, "sha": sha, "pattern": pattern, "count": count,
+                   "max": ci_infra.INFRA_MAX_RERUNS})
+        for run in runs:
+            gh.rerun_failed_jobs(run["id"])
+    except (GHError, ValueError, TypeError) as exc:
+        _ship()._ci_pending(ctx, project, item, pr, view, reason=f"infra rerun uncertain: {exc}")
+        return True
+    _ship()._ci_pending(ctx, project, item, pr, view,
+                        reason=f"infra rerun {count}/{ci_infra.INFRA_MAX_RERUNS}")
     return True
 
 
