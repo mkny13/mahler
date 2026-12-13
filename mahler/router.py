@@ -1366,10 +1366,18 @@ def explore_for_project(cfg, led, pol, item, role, busy=(), size=None,
         order = [name for account in accts
                  for name in candidates(cfg, role, burst_lines=burst_lines, account=account)]
 
-    # D33: routing reaching a paid Claude slot may explore that slot's unproven
-    # model/effort variants. Free-first is kept by the cost-class sort below.
+    # Proof does not exhaust a free slot. Paid exploration is permitted only
+    # within the slot ordinary routing actually reaches, before filtering out
+    # proven candidates.
+    selected, _ = pick_for_project(
+        cfg, led, pol, role, busy=busy, size=size, burst_lines=burst_lines,
+        min_tier=min_tier, scorecard_rows=scorecard_rows, item=item)
+    selected_slot = platform_slot(cfg, selected) if selected else None
     expanded = []
     for name in order:
+        if (cost_class(cfg["platforms"][name]) == "paid"
+                and platform_slot(cfg, name) != selected_slot):
+            continue
         expanded.append(name)
         if cost_class(cfg["platforms"][name]) == "paid" and _is_claude(cfg, name):
             base = cfg["platforms"][name]

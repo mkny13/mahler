@@ -317,6 +317,10 @@ def attempts(led, since, until=None):
         merges = [e["at"] for e in events.get((run["project"], run["number"]), [])
                   if e["kind"] == "shipped" and isinstance(e["detail"], dict)
                   and e["detail"].get("merged") is not False]
+        key = run["project"], run["number"]
+        for source in (uat.get(key, {}), releases.get(key, {})):
+            if source.get("shipped_at"):
+                merges.append(source["shipped_at"])
         result[-1]["merged_at"] = min(merges, key=_time) if merges else None
     return result
 

@@ -120,7 +120,7 @@ class ExplorationTests(unittest.TestCase):
         config.expand_variants(self.cfg)
         self.cfg['prices']['opus-x'] = {'in': 15, 'out': 75}
         self.cfg['prices']['sonnet-x'] = {'in': 3, 'out': 15}
-        self.cfg['routing'] = {r: ['claude', 'normal'] for r in ('build', 'fix', 'sort', 'plan')}
+        self.cfg['routing'] = {r: ['normal', 'claude'] for r in ('build', 'fix', 'sort', 'plan')}
         # free-first: an unproven free slot still wins
         self.assertEqual(self.pick(size='s'), 'normal')
         self.seed('normal')
@@ -132,8 +132,12 @@ class ExplorationTests(unittest.TestCase):
                 project='p', number=1, role='build', size='s', platform='claude',
                 model='sonnet-x', effort='default', epoch=1, status='ended',
                 outcome='DONE', ended_at=iso(self.led.now()))
-        # free slots proven: routing reaches claude, exploring its variant
-        self.assertEqual(self.pick(size='s'), 'claude/opus-x/medium')
+        # Proof does not exhaust free capacity: ordinary routing still uses it.
+        self.assertEqual(router.pick_for_project(
+            self.cfg, self.led, self.pol, 'build', size='s')[0], 'normal')
+        self.assertIsNone(self.pick(size='s'))
+        # Only when the free slot is unavailable does paid exploration run.
+        self.assertEqual(self.pick(size='s', busy={'normal'}), 'claude/opus-x/medium')
         # the incumbent's duplicate variant is never a candidate
         self.cfg['routing'] = {r: ['claude'] for r in ('build', 'fix', 'sort', 'plan')}
         self.assertNotEqual(self.pick(size='s'), 'claude/sonnet-x/default')

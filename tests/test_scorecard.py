@@ -697,6 +697,33 @@ class TableTests(unittest.TestCase):
         self.assertIn('no successes yet', text)
         self.assertIn('$0.90 per merged item', text)
 
+    def test_cost_per_merged_uses_durable_shipment_boundaries(self):
+        for source in ('release', 'uat'):
+            with self.subTest(source=source):
+                self.seed(source, n=1, number=1)
+                self.now += timedelta(hours=1)
+                shipped = iso(self.now)
+                if source == 'release':
+                    self.led.con.execute(
+                        "INSERT INTO release_items(project,number,pr,shipped_at) "
+                        "VALUES ('p',1,50,?)", (shipped,))
+                else:
+                    self.led.add_uat('p', 1, 50, 'sha', 'Title', '',
+                                     shipped_at=shipped)
+                self.now += timedelta(hours=1)
+                self.seed('late-' + source, n=1, number=1, role='fix', cost_usd=9)
+                row = next(r for r in self.rows() if r['model'] == source)
+                self.assertAlmostEqual(row['cost_per_merged'], .08)
+                self.assertIn('$0.08 per merged item', self.scorecard.summary(row))
+                # A later event must not move the durable merge boundary.
+                self.led.event('shipped', 'p', 1, {'merged': True})
+                row = next(r for r in self.rows() if r['model'] == source)
+                self.assertAlmostEqual(row['cost_per_merged'], .08)
+                self.led.con.execute("DELETE FROM events")
+                self.led.con.execute("DELETE FROM release_items")
+                self.led.con.execute("DELETE FROM uat")
+                self.led.con.execute("DELETE FROM runs")
+
     def test_cost_per_merged_unmerged_and_not_in_ranking(self):
         self.seed('a', successes=10, n=10)
         row = next(r for r in self.rows() if r['model'] == 'a')
