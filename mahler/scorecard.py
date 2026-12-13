@@ -468,11 +468,10 @@ def summary(row):
     cps = row["cost_per_success"]
     success = ("cost per success unknown" if cps is None else
                "no successes yet" if math.isinf(cps) else f'${cps:.2f} per success')
-    cpm = row.get("cost_per_merged")
-    if cpm is not None:
-        success += (" · no merged item yet" if math.isinf(cpm)
-                    else f" · ${cpm:.2f} per merged item incl. fixes/reviews")
     mins = "time unknown" if row["avg_mins"] is None else f'{row["avg_mins"]:.0f} min'
+    cpm = row.get("cost_per_merged")
+    merged = ("" if cpm is None else "no merged item yet" if math.isinf(cpm)
+              else f"${cpm:.2f} per merged item incl. fixes/reviews")
     tokens = "tokens unknown" if row["avg_tokens"] is None else f'{row["avg_tokens"]:,.0f} tokens'
     flags = row["status"] + (" · dominated" if row["dominated"] else "")
     if not row["priced"]:
@@ -485,7 +484,7 @@ def summary(row):
                  if items is not None else '')
     return (f'{row["model"] or "Unknown model"} · {row["effort"] or "default effort"} '
             f'({row["platform"]}) — {row["successes"]} of {n} done first try{item_text} · '
-            f'{cost} · {success} · {mins} · {tokens} · {flags}')
+            f'{cost} · {success} · {mins}{" · " + merged if merged else ""} · {tokens} · {flags}')
 
 
 def review_precision(led, cfg=None, project=None, since=None, until=None):
