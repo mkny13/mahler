@@ -208,6 +208,21 @@ def _watch_workflows(ctx, name, policy):
         _register_workflows(ctx, name, uat["number"], {
             "mergeCommit": {"oid": uat["sha"]}, "mergedAt": uat["shipped_at"]})
     prefix = f"workflow-watch:{name}:"
+    # Step 1: Try branch-level call (bounded per tick), fall back to per-SHA calls
+    gh = ctx.gh(name)
+    runs_by_sha = {}
+    try:
+        branch_settings = gh.default_branch_settings()
+        branch = branch_settings["default_branch"]
+        branch_runs = gh.workflow_runs_for_branch(branch)
+        if isinstance(branch_runs, list):
+            for run in branch_runs:
+                sha = run.get("head_sha")
+                if sha:
+                    runs_by_sha.setdefault(sha, []).append(run)
+    except Exception:
+        branch = None
+
     watches = ctx.led.q("SELECT key,value FROM kv WHERE substr(key,1,?)=?",
                        (len(prefix), prefix))
     branch = None
