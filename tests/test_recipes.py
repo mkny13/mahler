@@ -1333,8 +1333,27 @@ class TestIntegrityRecipeTests(unittest.TestCase):
                     self.assertIn(requirement, text)
 
 
+class WordingGateRecipeTests(unittest.TestCase):
+    def test_both_review_modes_block_added_wording_and_meta_tests(self):
+        for claim_mode in (False, True):
+            text = " ".join(prompt.render("review", claim_mode=claim_mode).split())
+            for fragment in (
+                "exact wording of prompts, recipes, skills or docs",
+                "the test runners or CI scripts beyond `tests/test_suite_runners.py`",
+                "a standard-library parser",
+                "`category: testing`",
+                "the issue explicitly requests",
+                "safety/boundary statements AGENTS.md lists",
+                "Suggest a behaviour-level test instead",
+                "Pre-existing tests are not flagged" if not claim_mode
+                else "Untouched pre-existing tests are not flagged",
+            ):
+                with self.subTest(claim_mode=claim_mode, fragment=fragment):
+                    self.assertIn(fragment, text)
+
+
 class RecipeByteBudgetTests(unittest.TestCase):
-    BUDGET_BYTES = 10_500
+    BUDGET_BYTES = 11_000
     FIXED_SUBSTITUTIONS = {
         "number": 1,
         "repo": "example/project",
