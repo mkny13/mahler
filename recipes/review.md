@@ -67,6 +67,11 @@ new skip/xfail/.only, or loosened assertions/thresholds/tolerances. Any such cha
 not explicitly requested by the issue OR lacks clear rationale in the completion
 summary is a blocking finding with `category: testing`. Test-only/refactor exemptions
 do not waive this check.
+Also block (`category: testing`) tests added in that diff that assert exact wording of
+prompts, recipes, skills or docs; test the test runners or CI scripts beyond
+`tests/test_suite_runners.py`; or re-check a standard-library parser with no Mahler code path.
+Not blocking: tests the issue explicitly requests, or safety/boundary statements AGENTS.md lists.
+Suggest a behaviour-level test instead. Untouched pre-existing tests are not flagged.
 Record violations in claim `evidence` as `category: testing` and return REVIEW-FAIL.
 
 For the claim-supporting diff, identify each added or modified test and run it
@@ -138,6 +143,13 @@ summary is a blocking finding with `category: testing`. Test-only/refactor exemp
 do not waive this check.
 Test integrity overrides rules 2 and 4.
 
+**Wording/meta tests.** A test this PR *adds* is a blocking finding with `category: testing` if it
+asserts exact wording of prompts, recipes, skills or docs; tests the test runners or CI scripts
+beyond `tests/test_suite_runners.py`; or re-checks a standard-library parser's own behaviour with
+no Mahler code path (tautological). Not blocking: tests the issue explicitly requests, or
+safety/boundary statements AGENTS.md lists. Suggest a behaviour-level test instead. Pre-existing
+tests are not flagged.
+
 Run each added or modified test against the exact checked base in an isolated baseline,
 retaining the changed test code and reverting non-test changes.
 CI's already-green result for the PR's ordinary test cannot replace this. Still passing: `hardening`,
@@ -207,7 +219,7 @@ reviewed checkout stays read-only.
    clients, staggered-upgrade/staggered-rollout sequences, or multi-user-only behavior is a
    **follow-up**, unless you demonstrate silent, unrecoverable loss in the normal single-user flow. Cite
    preconditions, evidence and rationale. An override replaces the personal context; an
-   empty context clears it, so assume neither coordinated upgrades nor a single user. Security
+   empty context clears it (assume neither coordinated upgrades nor a single user). Security
    defects and demonstrated normal-flow data loss remain **blocking**. This does not change the
    issue's acceptance criteria: an explicit Done-when requirement for mixed-version or multi-user
    support still applies.
@@ -216,9 +228,8 @@ reviewed checkout stays read-only.
    inclusive threshold and prior evidence. At/after threshold, only substantiated new or
    reproducible unresolved blockers fail. Compare scenarios/consequences, not filenames;
    file drift never revives fixed findings or demotes security, data loss, regressions or
-   acceptance failures. Broad negative
-   Done-when criteria are bounded by the issue's stated acceptance tests; when met, they cannot
-   demand successive new edge cases.
+   acceptance failures. Broad negative Done-when criteria are bounded by the issue's stated
+   acceptance tests; when met, they cannot demand successive new edge cases.
    Scope/spec re-reviews include `convergence`: `relation` (`new-edge-case`, `unresolved`,
    `regression`, `acceptance-failure`), supplied prior green `prior_sha`, exact `prior_scenario`,
    and nonempty `acceptance_tests` (stated test, pass/fail `result`, current-head `evidence`).
