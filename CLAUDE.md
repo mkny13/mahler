@@ -101,5 +101,15 @@ Use `mahler next-id mahler <prefix>` for shared sequential IDs; never invent one
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the shipped components and source map.
 
+## Builds board
+
+The private Trello board "Builds" (https://trello.com/b/8duQzPiI/builds; lists: In flight,
+Stuck, Your move, Done) has one card per thing Mike asked for. Handle your own card with
+`mahler board find "<text>"`, `mahler board add "<outcome>" --source ... --repo ...` and
+`mahler board move <id> stuck|your-move|done`, over ssh to the mini when you are not on it.
+Never use a Trello connector. Never touch cards that contain a "Mahler issue:" link, and
+never write that phrase in a card description. Never archive cards: Mahler clears Done
+monthly.
+
 ## Finishing a task
 When you finish a build or any multi-step task, end your final message with a "Manual steps for the owner" section: a numbered list of anything Mike still has to do (commit, push, deploy, decide, test), or "None".
