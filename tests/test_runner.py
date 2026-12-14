@@ -2488,6 +2488,17 @@ raise SystemExit(int(code))
             watchdog.watchdog(self.ctx)
         self.led.update_run(rid, status="ended")
 
+    def cleaned(self, path):
+        """Cleanup is deferred while a just-exited process is still visible under
+        load, so re-run the watchdog until it is removed (bounded)."""
+        from mahler import watchdog
+        deadline = time.monotonic() + 15
+        while path.exists() and time.monotonic() < deadline:
+            time.sleep(.1)
+            with mock.patch.object(watchdog, "finalize"):
+                watchdog.watchdog(self.ctx)
+        return not path.exists()
+
     def test_sequential_and_concurrent_bulk_storage(self):
         for kind in ("copilot", "kilo"):
             shared = self.home / (".copilot" if kind == "copilot" else ".local/share/kilo")
@@ -2499,15 +2510,15 @@ raise SystemExit(int(code))
                 self.assertTrue(private.is_relative_to(self.storage.resolve()))
                 self.assertFalse(private.is_relative_to(wt.resolve()))
                 self.finish(rid, wt)
-                self.assertFalse(private.exists())
+                self.assertTrue(self.cleaned(private))
             first, wt1, p1 = self.launch(kind, wait=True)
             second, wt2, p2 = self.launch(kind, wait=True)
             self.assertNotEqual(p1, p2)
             self.finish(first, wt1)
-            self.assertFalse(p1.exists())
+            self.assertTrue(self.cleaned(p1))
             self.assertTrue(p2.exists())
             self.finish(second, wt2)
-            self.assertFalse(p2.exists())
+            self.assertTrue(self.cleaned(p2))
             after = {p.relative_to(shared): p.read_bytes() for p in shared.rglob("*") if p.is_file()}
             self.assertEqual(before, after)
 

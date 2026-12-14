@@ -2752,4 +2752,5 @@ class TransientGateRejectionTests(unittest.TestCase):
         for code, summary in (("self_update_gate_rejected", "x (tests_failed_restore_failed))"),
                               ("self_update_bad_sha", ""), ("self_update_launch_breaker", ""),
                               ("self_update_ci_failed", "")):
-            self.assertTrue(is_self_update_blocker(row(code, summary)), code)
+            with self.subTest(code=code):
+                self.assertTrue(is_self_update_blocker(row(code, summary)), "must stay a blocker")
