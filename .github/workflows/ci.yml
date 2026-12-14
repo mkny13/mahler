@@ -25,6 +25,8 @@ jobs:
           fi
           python -m mahler.consolidation_gate --base "$BASE_SHA" --head "$HEAD_SHA"
       - run: /bin/sh scripts/verify_sdk_runner.sh
+      # GitHub's Ubuntu runner image already includes Chrome.
+      - run: google-chrome --version
       - run: python -m unittest discover -s tests -v
       - name: Launcher self-update test gate
         run: python3 -m unittest discover -s "$PWD/tests"
