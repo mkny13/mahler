@@ -574,6 +574,56 @@ class GH:
                  "id": c.get("id"), "url": c.get("html_url")}
                 for page in pages for c in page]
 
+    def closed_issues_30d(self):
+        """Return issues closed in the trailing 30 days with stateReason==NOT_PLANNED.
+
+        Paginates through all pages by growing the --limit until the result proves
+        exhaustion, filters by ``closedAt`` within the last 30 days and
+        ``stateReason`` == ``NOT_PLANNED``. Returns a list of dicts with
+        ``title``, ``body``, ``labels``, ``closedAt``, and ``stateReason``.
+        """
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(days=30)
+        results = []
+        limit = 100
+        while True:
+            out = self._gh(
+                "issue", "list", "-R", self.repo,
+                "--state", "closed",
+                "--limit", str(limit),
+                "--json", "number,title,body,labels,closedAt,stateReason",
+            )
+            batch = json.loads(out)
+            if not batch:
+                break
+
+            for issue in batch:
+                closed_at = issue.get("closedAt")
+                if not closed_at:
+                    continue
+                try:
+                    closed_dt = datetime.fromisoformat(closed_at.replace("Z", "+00:00"))
+                except (ValueError, TypeError):
+                    continue
+                # Ensure both datetimes are timezone-aware for comparison
+                if closed_dt.tzinfo is None:
+                    closed_dt = closed_dt.replace(tzinfo=timezone.utc)
+                if closed_dt >= cutoff and issue.get("stateReason") == "NOT_PLANNED":
+                    results.append({
+                        "title": issue.get("title", ""),
+                        "body": issue.get("body", "") or "",
+                        "labels": [l.get("name", "") for l in issue.get("labels", [])],
+                        "closedAt": closed_at,
+                        "stateReason": issue.get("stateReason"),
+                    })
+
+            limit *= 2
+
+        return results
+
+
     def comment(self, number, body, *, agent=True):
         """Console answers are human replies; all conductor comments stay marked."""
         if agent:
