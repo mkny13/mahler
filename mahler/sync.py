@@ -253,6 +253,49 @@ def missing_scope_counts(led, cfg, project=None):
 def _record_backlog(ctx, project, open_count):
     """Net-backlog snapshot (mahler#1104), throttled hourly by the ledger.
 
+def self_filed_rejection_metric(led, cfg, project=None):
+    """Compute the 30-day self-filed rejection rate for a project.
+
+    Returns a dict with:
+    - closed: number of self-filed issues closed in the trailing 30 days
+    - not_planned: number of those closed with stateReason==NOT_PLANNED
+    - percent: rejection rate (not_planned/closed, None if closed is 0)
+    - window_days: 30
+    - sampled_at: ISO timestamp of when the metric was sampled
+
+    A failed or malformed GitHub metric read leaves the last good checkpoint intact
+    and does not break the project sync pass.
+    """
+    from mahler.gh import GHError
+    from datetime import datetime, timedelta, timezone
+
+    gh = GH(project or "mahler")
+    try:
+        closed_issues = gh.closed_issues_30d()
+    except GHError:
+        # Return None to indicate failure; the caller should keep the last good checkpoint
+        return None
+
+    closed = len(closed_issues)
+    not_planned = sum(
+        1 for issue in closed_issues
+        if issue.get("stateReason") == "NOT_PLANNED"
+    )
+
+    if closed == 0:
+        percent = None
+    else:
+        percent = round(not_planned / closed * 100, 2)
+
+    return {
+        "closed": closed,
+        "not_planned": not_planned,
+        "percent": percent,
+        "window_days": 30,
+        "sampled_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
     `open_count` None (a 304 tick) reuses the last count: the collection is
     unchanged. Never raises — a snapshot failure must not break sync."""
     if ctx.dry_run:

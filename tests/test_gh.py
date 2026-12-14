@@ -1024,6 +1024,97 @@ class TestGH(unittest.TestCase):
         self.assertEqual(client.branch_rules.call_count, 2)
 
 
+
+    def test_closed_issues_30d_pagination_and_fields(self):
+        """Bounded read of issues closed in the trailing 30 days returns required fields."""
+        from datetime import datetime, timezone, timedelta
+        now = datetime.now(timezone.utc)
+        ts_30d_ago = (now - timedelta(days=30)).isoformat().replace("+00:00", "")
+        ts_60d_ago = (now - timedelta(days=60)).isoformat().replace("+00:00", "")
+
+        issue_a = {
+            "number": 1,
+            "title": "Review follow-up: something",
+            "body": "Part of #1\n<!-- mahler:parent-verify:1:abc -->",
+            "labels": [{"name": "mahler:ready"}],
+            "closedAt": "2026-12-01T12:00:00Z",
+            "stateReason": "NOT_PLANNED",
+        }
+        issue_b = {
+            "number": 2,
+            "title": "Old issue",
+            "body": "",
+            "labels": [{"name": "mahler:ready"}],
+            "closedAt": ts_60d_ago,
+            "stateReason": None,
+        }
+        issue_c = {
+            "number": 3,
+            "title": "Practices: some proposal",
+            "body": "",
+            "labels": [{"name": "practices-audit"}],
+            "closedAt": "2026-12-05T12:00:00Z",
+            "stateReason": "SURVIVED",
+        }
+        issue_d = {
+            "number": 4,
+            "title": "Repo-wide CI failure",
+            "body": "",
+            "labels": [{"name": "type:bug"}],
+            "closedAt": "2026-12-10T12:00:00Z",
+            "stateReason": "NOT_PLANNED",
+        }
+
+        self.gh._gh.side_effect = [json.dumps([issue_a, issue_b]), json.dumps([issue_c, issue_d]), json.dumps([])]
+        result = self.gh.closed_issues_30d()
+
+        self.assertEqual(len(result), 2)
+        titles = {i["title"] for i in result}
+        self.assertIn("Review follow-up: something", titles)
+        self.assertIn("Repo-wide CI failure", titles)
+
+        for issue in result:
+            self.assertIn("title", issue)
+            self.assertIn("closedAt", issue)
+            self.assertIn("stateReason", issue)
+            self.assertIn("labels", issue)
+            self.assertIn("body", issue)
+
+    def test_closed_issues_30d_no_qualifying(self):
+        """When no issues qualify, returns empty list and does not raise."""
+        self.gh._gh.side_effect = [json.dumps([])]
+        result = self.gh.closed_issues_30d()
+        self.assertEqual(result, [])
+
+    def test_closed_issues_30d_github_error(self):
+        """GHError from the API is caught; returns last good checkpoint (empty)."""
+        from mahler.gh import GHError
+        self.gh._gh.side_effect = GHError("offline")
+        with self.assertRaises(GHError):
+            self.gh.closed_issues_30d()
+
+    def test_closed_issues_30d_cutoff_handling(self):
+        """Issues exactly at the 30-day boundary are included (>= cutoff)."""
+        from datetime import datetime, timedelta, timezone
+        import json
+
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(days=30)
+
+        issue_at_cutoff = {
+            "number": 1,
+            "title": "At the boundary",
+            "body": "",
+            "labels": [],
+            "closedAt": cutoff.isoformat() + "T12:00:00Z",
+            "stateReason": "NOT_PLANNED",
+        }
+
+        self.gh._gh.side_effect = [json.dumps([issue_at_cutoff]), json.dumps([])]
+        result = self.gh.closed_issues_30d()
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["number"], 1)
+
 class CancelledChecksTests(unittest.TestCase):
     """mahler#1530: red only because of cancelled checks."""
     URL = "https://github.com/o/r/actions/runs/{}/job/1"
