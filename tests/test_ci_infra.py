@@ -105,6 +105,25 @@ class InfraRerunTests(unittest.TestCase):
         self.assertEqual(len(events), 1)
         self.assertIn("registry-429", events[0][0])
 
+    def _backoff_with_broken_lookup(self, **kw):
+        start = self.arm({10: MAVEN_429})
+        self.ship()
+        self.gh.ci_retry_runs = mock.Mock(**kw)
+        self.now += timedelta(minutes=2)
+        self.ship()
+        return start
+
+    def test_backoff_survives_run_lookup_error(self):
+        start = self._backoff_with_broken_lookup(
+            side_effect=ts.gh_module.GHError("boom"))
+        self.gh.rerun_failed_jobs.assert_not_called()
+        self.assert_free_pending(start)
+
+    def test_backoff_survives_empty_run_lookup(self):
+        start = self._backoff_with_broken_lookup(return_value=[])
+        self.gh.rerun_failed_jobs.assert_not_called()
+        self.assert_free_pending(start)
+
     def test_real_failure_is_charged(self):
         start = self.arm({10: COMPILE})
         self.ship()

@@ -588,7 +588,13 @@ def _ci_infra_rerun(ctx, project, item, pr, view, required=None):
         return False
 
     if not record.get("next_at"):
+        # Persist the classified selection so backoff ticks never re-derive it
+        # (a GitHub error or emptied run list must not fall to the charged path).
         record = {"count": int(record.get("count", 0)), "pending_run_ids": [],
+                  "retry_runs": [{"id": run["id"],
+                                  "attempt": int(run.get("attempt") or 0)}
+                                 for run in runs],
+                  "pending_pattern": pattern,
                   "next_at": iso(now + timedelta(minutes=ci_infra.INFRA_BACKOFF_MINUTES))}
         led.set_kv(key, json.dumps(record))
     if now < parse(record["next_at"]):
