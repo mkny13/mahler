@@ -118,6 +118,15 @@ DEFAULT_PRACTICES_AUDIT = {
     "cooldown_days": 14,
 }
 
+DEFAULT_CI_DURATION = {
+    "enabled": True,
+    "workflow": "ci",
+    "threshold_pct": 25,
+    "min_runs": 10,
+    "window_short_days": 7,
+    "window_long_days": 30,
+}
+
 DEFAULT_MEASURE = {
     "min_attempts": 8,
     "bars": {"build": 0.70, "fix": 0.70, "sort": 0.80, "plan": 0.75,
@@ -1845,6 +1854,65 @@ def practices_audit_policy(cfg):
     return _merge(DEFAULT_PRACTICES_AUDIT,
                   copy.deepcopy(cfg.get("practices_audit") or {}))
 
+
+
+def ci_duration_policy(cfg, name):
+    """Per-project CI duration policy, overlaid from defaults and project config.
+
+    Returns a dict with keys: enabled, workflow, threshold_pct, min_runs,
+    window_short_days, window_long_days.  Invalid values fall back to defaults.
+    """
+    defaults = DEFAULT_CI_DURATION
+    pol = project_policy(cfg, name)
+    project = pol.get("ci_duration", {})
+    if not isinstance(project, dict):
+        project = {}
+    # Validate and coerce types
+    try:
+        threshold_pct = int(project.get("threshold_pct", defaults["threshold_pct"]))
+        if threshold_pct < 0 or threshold_pct > 100:
+            threshold_pct = defaults["threshold_pct"]
+    except (ValueError, TypeError):
+        threshold_pct = defaults["threshold_pct"]
+    try:
+        min_runs = int(project.get("min_runs", defaults["min_runs"]))
+        if min_runs < 1:
+            min_runs = defaults["min_runs"]
+    except (ValueError, TypeError):
+        min_runs = defaults["min_runs"]
+    try:
+        window_short_days = int(project.get("window_short_days", defaults["window_short_days"]))
+        if window_short_days < 1:
+            window_short_days = defaults["window_short_days"]
+    except (ValueError, TypeError):
+        window_short_days = defaults["window_short_days"]
+    try:
+        window_long_days = int(project.get("window_long_days", defaults["window_long_days"]))
+        if window_long_days < window_short_days:
+            window_long_days = defaults["window_long_days"]
+    except (ValueError, TypeError):
+        window_long_days = defaults["window_long_days"]
+    try:
+        workflow = project.get("workflow", defaults["workflow"])
+        if not isinstance(workflow, str) or not workflow.strip():
+            workflow = defaults["workflow"]
+    except (ValueError, TypeError):
+        workflow = defaults["workflow"]
+    try:
+        enabled = bool(project.get("enabled", defaults["enabled"]))
+    except (ValueError, TypeError):
+        enabled = defaults["enabled"]
+    result = {
+        "enabled": enabled,
+        "workflow": workflow,
+        "threshold_pct": threshold_pct,
+        "min_runs": min_runs,
+        "window_short_days": window_short_days,
+        "window_long_days": window_long_days,
+    }
+    # Merge into defaults so per-project overrides take effect
+    merged = _merge(defaults, result)
+    return merged
 
 def enabled_projects(cfg):
     return [project_policy(cfg, n) for n in cfg["projects"]
