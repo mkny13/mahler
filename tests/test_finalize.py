@@ -16,7 +16,7 @@ from datetime import datetime, time as dtime, timedelta, timezone
 from unittest import mock
 
 import tests
-from mahler import model_availability, config, desktop, failures, finalize, no_change, prompt, router, runner, scheduler, ship, sync, tick
+from mahler import platforms, model_availability, config, desktop, failures, finalize, no_change, prompt, router, runner, scheduler, ship, sync, tick
 from mahler import gh as gh_module
 from mahler.ledger import Ledger, RoutedLedger, iso, remote_lease_operation
 from tests.test_platforms import provider_error_events
@@ -3605,3 +3605,40 @@ class ReviewInconclusiveTests(unittest.TestCase):
                 mock.patch.object(ship.router, "capacity_recovery", return_value=(False,)):
             self.assertEqual(ship._review_route(ctx, "x", item, "sha1")[2], {"claude", "kilo"})
             self.assertEqual(ship._review_route(ctx, "x", item, "sha2")[2], {"claude"})
+
+
+class LongStatusLineTests(unittest.TestCase):
+    PAYLOAD = json.dumps({"mode": "claim", "evidence": ["x" * 200] * 20,
+                          "human_checks": []})
+
+    def _check(self, log):
+        verb, rest = finalize._log_status_line(log)
+        self.assertEqual(verb, "REVIEW-PASS")
+        self.assertEqual(no_change.parse_payload(rest)["mode"], "claim")
+
+    def test_kilo_long_status_line(self):
+        line = "STATUS: REVIEW-PASS " + self.PAYLOAD
+        self.assertGreater(len(line), 4000)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "kilo.log")
+            with open(path, "w") as fh:
+                fh.write(json.dumps({"type": "text", "part": {"type": "text",
+                                                              "text": "done\n" + line}}) + "\n")
+            log = platforms.read_log(path, "kilo")
+        self.assertIsNone(platforms.status_line(log["last_text"])[0])
+        self._check(log)
+
+    def test_plaintext_long_status_line(self):
+        line = "STATUS: REVIEW-PASS " + self.PAYLOAD
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "agent.log")
+            with open(path, "w") as fh:
+                fh.write("working\n" + line + "\n")
+            log = platforms.read_log(path, "copilot")
+        self.assertIsNone(platforms.status_line(log["last_text"])[0])
+        self._check(log)
+
+    def test_final_short_status_wins(self):
+        log = {"final": "STATUS: DONE ok", "terminal_report": "STATUS: BLOCKED x",
+               "last_text": ""}
+        self.assertEqual(finalize._log_status_line(log), ("DONE", "ok"))

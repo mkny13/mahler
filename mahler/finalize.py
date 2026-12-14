@@ -34,6 +34,16 @@ MAX_PR_BODY_CONTENT = 16_000
 MAX_BLOCKER_REPLANS = 2
 
 
+def _log_status_line(log):
+    """STATUS verb/rest from final, else terminal_report, else last_text (the 1,500-char
+    tail can start mid-line and lose a long STATUS line's prefix)."""
+    for key in ("final", "terminal_report", "last_text"):
+        verb, rest = platforms.status_line(log.get(key))
+        if verb is not None:
+            return verb, rest
+    return None, None
+
+
 def _read_pr_body_content(ctx, run):
     """Read the optional run-local Markdown section for the conductor's PR body."""
     log_path = row_get(run, "log_path")
@@ -1119,7 +1129,8 @@ def _parent_evidence_recorded(e):
     parent = sync.parent_verify_parent(e.item)
     if parent is None:
         return True
-    text = e.log.get("final") or e.log.get("last_text") or ""
+    text = (e.log.get("final") or e.log.get("terminal_report")
+            or e.log.get("last_text") or "")
     try:
         entries = sync.parse_parent_evidence(text)
     except ValueError as exc:
@@ -1709,7 +1720,7 @@ def finalize(ctx, run):
     if not ctx.dry_run and isinstance(session_id, str) and session_id.strip():
         led.update_run(run["id"], session_id=session_id)
 
-    verb, rest = platforms.status_line(log["final"] or log["last_text"])
+    verb, rest = _log_status_line(log)
     _record_lessons(ctx, run, log)
     code = runner.exit_code(run)
     setup_failed = code == 97 and run["role"] == "build"   # setup died before the agent ran
