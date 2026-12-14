@@ -1533,6 +1533,13 @@ class InvariantAndOrphanTests(unittest.TestCase):
         self.led = Ledger(":memory:", clock=self.clock)
         self.addCleanup(self.led.close)
 
+    def test_plan_check_lease_release_preserves_waiting_state(self):
+        self.led.upsert_item("p", 1, state="plan-check")
+        self.led.claim("p", 1, "run:1", "auto", 10)
+        self.assertTrue(self.led.release("p", 1, holder="run:1"))
+        self.assertEqual(self.led.item("p", 1)["state"], "plan-check")
+        self.assertIsNone(self.led.lease("p", 1))
+
     def test_release_working_item_sets_ready_atomically(self):
         self.led.upsert_item("p", 1, state="ready")
         self.led.claim("p", 1, "run:1", "auto", 10)

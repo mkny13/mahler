@@ -882,6 +882,21 @@ class PrepareAccountEnvTests(unittest.TestCase):
         self.assertIsNone(prep["branch"])
         self.assertEqual(sh(self.repo, "git", "rev-parse", "--abbrev-ref", "HEAD"), "main")
 
+    def test_plan_check_uses_detached_planning_baseline(self):
+        from mahler import plan_check
+        self.ctx.led = Ledger(":memory:")
+        self.addCleanup(self.ctx.led.close)
+        sha = sh(self.repo, "git", "rev-parse", "HEAD")
+        plan_check.save(self.ctx.led, "acme", 3, {"baseline": sha})
+        sh(self.repo, "git", "commit", "--allow-empty", "-qm", "new base")
+        sh(self.repo, "git", "push", "-q", "origin", "main")
+        item = {"number": 3, "title": "t", "branch": "main"}
+        with mock.patch.object(config, "RUNS_DIR", os.path.join(self.tmp.name, "runs")):
+            prep = runner.prepare(self.ctx, "acme", item, "plan-check", "claude-work", 1)
+        self.assertEqual(sh(prep["worktree"], "git", "rev-parse", "HEAD"), sha)
+        self.assertEqual(sh(prep["worktree"], "git", "rev-parse", "--abbrev-ref", "HEAD"), "HEAD")
+        self.assertIsNone(prep["branch"])
+
     def test_fix_external_conflict_identifies_untouched_worktree(self):
         item = {"number": 3, "title": "t", "branch": "main"}
         with mock.patch.object(config, "RUNS_DIR", os.path.join(self.tmp.name, "runs")):
