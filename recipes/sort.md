@@ -124,6 +124,18 @@ $issue_context
 $rules
 Every issue comment you post must begin with the line `<!-- mahler:agent -->`.
 
+# Test-only self-filed follow-up rejection
+
+If this issue is a self-filed follow-up from Mahler (identified by the `mahler:inbox` label or a `Part of #N` line in its body), and the complete requested work is limited to one of the following categories, close the issue with GitHub's `not planned` reason and end with `STATUS: READY`:
+
+- **Adding tests**: The only work is adding new test code or test functions.
+- **Adding wording/string assertions**: The only work is adding new string assertions, message strings, or test-related text.
+- **Testing test infrastructure**: The only work is testing the test infrastructure itself (e.g., test runners, fixtures, mock frameworks).
+
+Exception: If the finding names a concrete user-visible failure or concrete safety failure, keep and plan the issue. A generic claim that tests improve safety is not sufficient to trigger the rejection.
+
+Every issue comment you post must begin with the line `<!-- mahler:agent -->`.
+
 End your final message with exactly one of these lines:
 STATUS: READY
 STATUS: SPLIT

@@ -91,6 +91,37 @@ class SortRecipeTests(unittest.TestCase):
                                     line.startswith(f"STATUS: {status} ")
                                     for line in self.rendered.splitlines()))
 
+    def test_test_only_self_filed_follow_up_rejection(self):
+        # Test that the rendered sort recipe contains the test-only self-filed follow-up rejection rule
+        for fragment in (
+            "Test-only self-filed follow-up rejection",
+            "self-filed follow-up from Mahler",
+            "mahler:inbox",
+            "Part of #N",
+            "not planned",
+            "STATUS: READY",
+            "Adding tests",
+            "Adding wording/string assertions",
+            "Testing test infrastructure",
+        ):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, self.text)
+
+        # Exception: concrete user-visible or safety failure keeps the issue
+        for fragment in (
+            "concrete user-visible failure",
+            "concrete safety failure",
+        ):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, self.text)
+
+        # Generic safety justification should not trigger rejection
+        for fragment in (
+            "generic claim that tests improve safety",
+        ):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, self.text)
+
 
 class AccessRecipeTests(unittest.TestCase):
     def test_access_feasibility_in_all_four_rendered_recipes(self):
