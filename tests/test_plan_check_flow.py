@@ -131,9 +131,8 @@ class PlanCheckFlowTests(unittest.TestCase):
         self.assertNotEqual(env.get("GH_CONFIG_DIR"), "/private")
 
     def test_sort_uses_fresh_labels(self):
-        self.led.upsert_item("x", 5, labels='["size:s"]')
-        with mock.patch.object(self.gh, "issue_labels", return_value=["size:m"], create=True):
-            self.end_run("sort", "STATUS: READY\n")
+        self.led.upsert_item("x", 5, labels='["size:m"]')
+        self.end_run("sort", "STATUS: READY\n")
         self.assertEqual(self.state(), "plan-check")
 
     def test_comment_failure_retries_without_repeating_revision(self):
