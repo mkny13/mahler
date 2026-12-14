@@ -25,6 +25,7 @@ jobs:
           fi
           python -m mahler.consolidation_gate --base "$BASE_SHA" --head "$HEAD_SHA"
       - run: /bin/sh scripts/verify_sdk_runner.sh
+      - run: apt-get update && apt-get install -y chromium-browser
       - run: python -m unittest discover -s tests -v
       - name: Launcher self-update test gate
         run: python3 -m unittest discover -s "$PWD/tests"

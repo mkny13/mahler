@@ -6,10 +6,10 @@ import re
 import shutil
 import subprocess
 import tempfile
+import unittest
 
 from tests.test_console import make_cfg, make_led
 from mahler.console import page, state
-
 
 MOCK = r"""
 window.requests = [];
@@ -80,36 +80,40 @@ JOURNEY = r"""
 """
 
 
-def main():
-    chrome = (shutil.which("chromium") or shutil.which("google-chrome")
-              or "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-    if not os.path.isfile(chrome):
-        raise RuntimeError("Headless Chrome is required for the attachment journey")
-    led = make_led()
-    try:
-        led.upsert_item("mahler", 1, title="First", state="ready")
-        led.upsert_item("groundwork", 2, title="Second", state="ready")
-        snapshot = state.build(make_cfg(), led, section="backlog")
-        with tempfile.TemporaryDirectory() as tmp:
-            for layout in ("desktop", "phone"):
-                html = page.document(snapshot, layout=layout, view="backlog", tab="backlog")
-                html = html.replace("</head>", "<script>" + MOCK + "</script></head>")
-                html = html.replace("</body>", "<script>" + JOURNEY + "</script></body>")
-                path = Path(tmp, layout + ".html")
-                path.write_text(html, encoding="utf-8")
-                result = subprocess.run(
-                    [chrome, "--headless=new", "--disable-gpu", "--no-sandbox",
-                     "--no-first-run", "--disable-background-networking",
-                     "--user-data-dir=" + str(Path(tmp, "profile-" + layout)),
-                     "--virtual-time-budget=15000", "--dump-dom", path.as_uri()],
-                    capture_output=True, text=True, timeout=60, check=True)
-                if 'data-journey="PASS"' not in result.stdout:
-                    status = re.search(r'data-journey="[^"]*"', result.stdout)
-                    raise AssertionError(f"{layout} journey failed: {status} {result.stderr[-1000:]}")
-                print(layout + ": PASS")
-    finally:
-        led.close()
+class ConsoleBacklogBrowserJourneyTest(unittest.TestCase):
+    @unittest.skipUnless(
+        shutil.which("chromium") or shutil.which("google-chrome") or os.path.isfile("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+        "Headless Chrome is required for the attachment journey"
+    )
+    def test_attachment_journey(self):
+        chrome = (shutil.which("chromium") or shutil.which("google-chrome")
+                  or "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+        self.assertTrue(os.path.isfile(chrome), "Headless Chrome is required for the attachment journey")
+        led = make_led()
+        try:
+            led.upsert_item("mahler", 1, title="First", state="ready")
+            led.upsert_item("groundwork", 2, title="Second", state="ready")
+            snapshot = state.build(make_cfg(), led, section="backlog")
+            with tempfile.TemporaryDirectory() as tmp:
+                for layout in ("desktop", "phone"):
+                    html = page.document(snapshot, layout=layout, view="backlog", tab="backlog")
+                    html = html.replace("</head>", "<script>" + MOCK + "</script></head>")
+                    html = html.replace("</body>", "<script>" + JOURNEY + "</script></body>")
+                    path = Path(tmp, layout + ".html")
+                    path.write_text(html, encoding="utf-8")
+                    result = subprocess.run(
+                        [chrome, "--headless=new", "--disable-gpu", "--no-sandbox",
+                         "--no-first-run", "--disable-background-networking",
+                         "--user-data-dir=" + str(Path(tmp, "profile-" + layout)),
+                         "--virtual-time-budget=15000", "--dump-dom", path.as_uri()],
+                        capture_output=True, text=True, timeout=60, check=True)
+                    if 'data-journey="PASS"' not in result.stdout:
+                        status = re.search(r'data-journey="[^"]*"', result.stdout)
+                        raise AssertionError(f"{layout} journey failed: {status} {result.stderr[-1000:]}")
+                    print(layout + ": PASS")
+        finally:
+            led.close()
 
 
 if __name__ == "__main__":
-    main()
+    unittest.main()
