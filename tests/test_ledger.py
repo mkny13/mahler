@@ -2741,3 +2741,15 @@ class TrelloIdentityTests(unittest.TestCase):
             self.assertEqual(len(set(results)), 1)
             with closing(Ledger(path)) as led:
                 self.assertEqual(led.trello_card('p', 1), results[0])
+
+
+class TransientGateRejectionTests(unittest.TestCase):
+    def test_only_plain_tests_failed_gate_rejection_is_transient(self):
+        from mahler.ledger import is_self_update_blocker
+        row = lambda code, summary="": {"failure_code": code, "summary": summary}
+        self.assertFalse(is_self_update_blocker(row(
+            "self_update_gate_rejected", "x rejected candidate abc (tests_failed))")))
+        for code, summary in (("self_update_gate_rejected", "x (tests_failed_restore_failed))"),
+                              ("self_update_bad_sha", ""), ("self_update_launch_breaker", ""),
+                              ("self_update_ci_failed", "")):
+            self.assertTrue(is_self_update_blocker(row(code, summary)), code)
