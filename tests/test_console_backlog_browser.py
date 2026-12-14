@@ -82,11 +82,13 @@ JOURNEY = r"""
 
 class ConsoleBacklogBrowserJourneyTest(unittest.TestCase):
     @unittest.skipUnless(
-        shutil.which("chromium") or shutil.which("google-chrome") or os.path.isfile("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+        shutil.which("chromium") or shutil.which("chromium-browser") or shutil.which("google-chrome")
+        or os.path.isfile("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
         "Headless Chrome is required for the attachment journey"
     )
     def test_attachment_journey(self):
-        chrome = (shutil.which("chromium") or shutil.which("google-chrome")
+        chrome = (shutil.which("chromium") or shutil.which("chromium-browser")
+                  or shutil.which("google-chrome")
                   or "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
         self.assertTrue(os.path.isfile(chrome), "Headless Chrome is required for the attachment journey")
         led = make_led()
