@@ -277,3 +277,100 @@ class GeneratorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CallCapAndBackoffTests(unittest.TestCase):
+    """mahler#2115: failures count toward the per-pass cap, persist, and facts are stable."""
+
+    def setUp(self):
+        self.led = Ledger(":memory:", thread_safe=True)
+        self.addCleanup(self.led.close)
+        self.cfg = make_cfg()
+        self.slots = [(live_text.BOTTLENECK, {"text": f"Reason {i}."}) for i in range(50)]
+        self.now = 1000.0
+
+    def worker(self, generate):
+        w = live_text.Worker(self.led, lambda: self.cfg, generate, state.build,
+                             wall=lambda: self.now)
+        w.missing = lambda: [(k, f, live_text.input_hash(k, f)) for k, f in self.slots]
+        return w
+
+    def test_always_invalid_output_is_capped_and_persisted(self):
+        calls = []
+        w = self.worker(lambda p: calls.append(p) or "<bad>")
+        self.assertEqual(w.run_once(), 0)
+        self.assertLessEqual(len(calls), live_text.MAX_CALLS_PER_PASS)
+        n = len(calls)
+        self.assertGreater(n, 0)
+        self.now += 3600
+        w.run_once()                                   # next batch only, none repeated
+        self.assertEqual(len(calls), n + live_text.MAX_CALLS_PER_PASS)
+        self.assertEqual(len(set(calls)), len(calls))
+        fresh = self.worker(lambda p: calls.append(p) or "<bad>")
+        before = len(calls)
+        fresh.run_once()                               # new Worker, same ledger
+        self.assertEqual(len(calls), before + live_text.MAX_CALLS_PER_PASS)
+        self.assertEqual(len(set(calls)), len(calls))
+
+    def test_raising_generator_counts_and_backs_off_across_workers(self):
+        calls = []
+
+        def boom(p):
+            calls.append(p)
+            raise RuntimeError("HTTP 500")
+        self.slots = self.slots[:3]
+        self.worker(boom).run_once()
+        self.assertEqual(len(calls), 3)
+        self.worker(boom).run_once()
+        self.assertEqual(len(calls), 3)
+        self.now += live_text.FAIL_BACKOFF_SECONDS + 1  # stale marks are ignored
+        self.worker(boom).run_once()
+        self.assertEqual(len(calls), 6)
+
+    def test_countdown_churn_is_one_call(self):
+        calls = []
+        w = live_text.Worker(self.led, lambda: self.cfg, lambda p: calls.append(p) or "Fine.",
+                             state.build)
+        texts = ["1 account is free now. Work's next window opens at 5:00 am.",
+                 "1 account is free now. Work's next window opens at 6:30 am."]
+        for line in texts:
+            facts = {"line": line, "platforms": []}
+            w.missing = lambda f=facts: [] if live_text.lookup(
+                self.led, live_text.CAPACITY_HEADLINE, f) else [
+                (live_text.CAPACITY_HEADLINE, f,
+                 live_text.input_hash(live_text.CAPACITY_HEADLINE, f))]
+            w.run_once()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(live_text.input_hash("capacity_headline", {"line": texts[0]}),
+                         live_text.input_hash("capacity_headline", {"line": texts[1]}))
+
+    def test_stable_text(self):
+        st = live_text.stable_text
+        self.assertEqual(st("5h in 52m"), "")
+        self.assertEqual(st("Resets in 52m."), "Resets .")
+        self.assertEqual(st("waiting 12m · run 7"), "waiting · run 7")
+        self.assertEqual(st("done 2h 3m ago"), "done")
+        self.assertEqual(st("opens at 5:00 am"), "opens at")
+        self.assertEqual(st("3 runs are in progress"), "3 runs are in progress")
+        self.assertEqual(st("Item mahler#2115 blocked"), "Item mahler#2115 blocked")
+
+    def test_usage_line_from_seeded_spend(self):
+        from datetime import timedelta
+        now = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+        led = Ledger(":memory:", clock=lambda: now)
+        self.addCleanup(led.close)
+
+        def row(key, usd, at, status="settled"):
+            led.con.execute(
+                "INSERT INTO credit_reservations (group_name, grant_id, attempt_key, amount_usd, "
+                "settled_usd, status, created_at, updated_at) VALUES ('g','g1',?,?,?,?,?,?)",
+                (key, 0.5, usd, status, at, at))
+        row("console-text:a", 0.002, api_credits.iso(now - timedelta(hours=1)))
+        row("console-text:b", 0.003, api_credits.iso(now - timedelta(hours=5)))
+        row("console-text:old", 9.0, api_credits.iso(now - timedelta(hours=30)))
+        row("discussion:s:t:x", 7.0, api_credits.iso(now - timedelta(hours=1)))
+        calls, usd = api_credits.console_text_spend(led, now)
+        self.assertEqual(calls, 2)
+        self.assertAlmostEqual(usd, 0.005)
+        from mahler import cli
+        self.assertEqual(cli.console_text_line(led, now), "console text: 2 calls, $0.01 in 24h")

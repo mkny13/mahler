@@ -1702,3 +1702,13 @@ def shutdown_gateways():
             if gw.led is not None and gw.led.path != ":memory:":
                 gw.led.close()
         _GATEWAYS.clear()
+
+
+def console_text_spend(led, now=None, hours=24):
+    """-> (calls, settled USD) for console-text gateway attempts in the last `hours`."""
+    now = now or led.now()
+    cutoff = iso(now - timedelta(hours=hours))
+    rows = led.q("SELECT COALESCE(settled_usd, amount_usd) AS usd FROM credit_reservations "
+                 "WHERE attempt_key LIKE 'console-text:%' AND created_at >= ? "
+                 "AND status != 'released'", (cutoff,))
+    return len(rows), sum(r["usd"] or 0.0 for r in rows)

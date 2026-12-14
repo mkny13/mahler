@@ -11,7 +11,9 @@ fails — the template is the normal copy then (mahler#2047, DESIGN D27/D43).
 """
 import hashlib
 import json
+import re
 import threading
+import time
 
 from .. import redact
 
@@ -24,8 +26,10 @@ KINDS = (RUNNING_HEADLINE, CAPACITY_HEADLINE, NEEDS_WHAT, NEEDS_WHY, BOTTLENECK)
 
 FACT_LIMIT = 280          # per string fact: titles/questions, never transcripts
 MAX_TEXT = 240
-MAX_PER_PASS = 8
-RETRY_SECONDS = 600
+MAX_PER_PASS = 8          # texts stored per pass
+MAX_CALLS_PER_PASS = 8    # provider calls per pass, failures included (mahler#2115)
+FAIL_BACKOFF_SECONDS = 6 * 3600
+FAIL_PREFIX = "console-text-fail:"
 INTERVAL_SECONDS = 60
 INITIAL_DELAY_SECONDS = 5
 MAX_TOKENS = 120
@@ -51,11 +55,30 @@ def _clean(value):
     return redact.redact(str(value))[:FACT_LIMIT]
 
 
+_DUR = r"\d+\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b"
+_VOLATILE = re.compile(rf"(?:\bin\s+)?{_DUR}(?:\s+(?:in\s+)?{_DUR})*(?:\s+ago\b)?"
+                       r"|\b\d{1,2}:\d{2}(?:\s*[ap]m\b)?", re.I)
+VOLATILE_FACTS = ("line", "idle", "meta", "what_t", "why_t", "text")
+
+
+def stable_text(text):
+    """Drop countdowns, elapsed times and clock times so a hash survives the minute."""
+    if not isinstance(text, str):
+        return text
+    return " ".join(_VOLATILE.sub(" ", text).split())
+
+
 def canonical(kind, facts):
-    """The redacted, key-sorted JSON that is both hashed and sent to the model."""
+    """The redacted, key-sorted JSON that is both hashed and sent to the model.
+    Volatile time text is stripped here only; templates keep the displayed text."""
     if kind not in KINDS:
         raise ValueError(f"unknown text kind {kind!r}")
-    return json.dumps({"kind": kind, "facts": _clean(facts)}, sort_keys=True,
+    cleaned = _clean(facts)
+    if isinstance(cleaned, dict):
+        for k in VOLATILE_FACTS:
+            if k in cleaned:
+                cleaned[k] = stable_text(cleaned[k])
+    return json.dumps({"kind": kind, "facts": cleaned}, sort_keys=True,
                       separators=(",", ":"))
 
 
@@ -180,17 +203,16 @@ def prompt(kind, facts):
 class Worker:
     """Serve-owned background generator. `generate(prompt) -> text` goes through
     the metered gateway and raises when unavailable; failures are remembered per
-    hash for RETRY_SECONDS so a broken provider is not hammered."""
+    hash in the ledger for FAIL_BACKOFF_SECONDS so a broken provider is not hammered."""
 
-    def __init__(self, led, load_cfg, generate, build_state, clock=None,
+    def __init__(self, led, load_cfg, generate, build_state, clock=None, wall=None,
                  interval=INTERVAL_SECONDS, initial_delay=INITIAL_DELAY_SECONDS):
-        import time
         self.led, self.load_cfg, self.generate = led, load_cfg, generate
         self.build_state = build_state
         self.clock = clock or time.monotonic
+        self.wall = wall or time.time
         self.interval, self.initial_delay = interval, initial_delay
         self.stop = threading.Event()
-        self.failed = {}
         self.thread = None
 
     def start(self):
@@ -225,26 +247,38 @@ class Worker:
             out.append((kind, facts, digest))
         return out
 
+    def _failed_recently(self, kind, digest, now):
+        try:
+            at = float(self.led.get_kv(f"{FAIL_PREFIX}{kind}:{digest}") or "")
+        except (TypeError, ValueError):
+            return False
+        return 0 <= now - at < FAIL_BACKOFF_SECONDS
+
+    def _mark_failed(self, kind, digest, now):
+        self.led.set_kv(f"{FAIL_PREFIX}{kind}:{digest}", repr(now))
+
     def run_once(self):
-        """One pass. -> number of texts newly stored."""
-        stored = 0
-        now = self.clock()
-        for kind, facts, digest in self.missing()[:MAX_PER_PASS * 4]:
-            if self.stop.is_set() or stored >= MAX_PER_PASS:
+        """One pass. -> number of texts newly stored. Every generate() attempt,
+        failed or not, counts toward MAX_CALLS_PER_PASS."""
+        stored = calls = 0
+        now = self.wall()
+        for kind, facts, digest in self.missing():
+            if self.stop.is_set() or stored >= MAX_PER_PASS or calls >= MAX_CALLS_PER_PASS:
                 break
-            if now - self.failed.get(digest, -RETRY_SECONDS) < RETRY_SECONDS:
+            if self._failed_recently(kind, digest, now):
                 continue
+            calls += 1
             try:
                 text = self.generate(prompt(kind, facts))
             except Unavailable:
                 break
             except Exception:        # noqa: BLE001 - provider error
-                self.failed[digest] = now
+                self._mark_failed(kind, digest, now)
                 continue
             if store(self.led, kind, facts, text):
                 stored += 1
             else:
-                self.failed[digest] = now
+                self._mark_failed(kind, digest, now)
         return stored
 
 
