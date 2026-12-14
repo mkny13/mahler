@@ -91,6 +91,31 @@ class SortRecipeTests(unittest.TestCase):
                                     line.startswith(f"STATUS: {status} ")
                                     for line in self.rendered.splitlines()))
 
+    def test_test_only_self_filed_follow_up_rejection(self):
+        policy = self.text.split("# Test-only self-filed follow-up rejection", 1)[1]
+        policy = policy.split("2. Skim", 1)[0]
+        for fragment in (
+            "self-filed follow-up from Mahler",
+            "<!-- mahler:review-follow-up:",
+            "<!-- mahler:parent-evidence-followup:",
+            "Review follow-up:",
+            "Unmet criterion for #",
+            "Verify remaining completion criteria for #",
+            "`mahler:inbox` and `Part of #N` alone do not identify",
+            "If this is a self-filed follow-up from Mahler and the complete requested work "
+            "is limited to one or more of these categories",
+            "Adding tests",
+            "Adding wording/string assertions",
+            "Testing test infrastructure",
+            "`gh issue close 238 -R example/project --reason 'not planned'`",
+            "after the close succeeds, stop and end with `STATUS: READY`",
+            "If the finding names a concrete user-visible failure or concrete safety failure, "
+            "keep and plan the issue",
+            "A generic claim that tests improve safety is not a concrete safety failure",
+        ):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, policy)
+
 
 class AccessRecipeTests(unittest.TestCase):
     def test_access_feasibility_in_all_four_rendered_recipes(self):
