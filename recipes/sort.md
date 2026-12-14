@@ -17,6 +17,25 @@ to run, verify or UAT something: list it under "Needs a human to check".
    D46-trusted comments. Owner comments that answer an earlier question are authoritative.
    Do not fetch raw issue comments:
 $issue_context
+
+# Test-only self-filed follow-up rejection
+
+Before planning, identify a self-filed follow-up from Mahler using the admitted issue context:
+look for provenance markers such as `<!-- mahler:review-follow-up:... -->` or
+`<!-- mahler:parent-evidence-followup:... -->`, or generated title families
+`Review follow-up:`, `Unmet criterion for #`, and `Verify remaining completion criteria for #`.
+The `mahler:inbox` and `Part of #N` alone do not identify a Mahler self-filed follow-up.
+
+If this is a self-filed follow-up from Mahler and the complete requested work is limited to
+one or more of these categories:
+- **Adding tests**: adding new test code or test functions.
+- **Adding wording/string assertions**: adding assertions about wording or strings.
+- **Testing test infrastructure**: testing the test infrastructure itself, such as runners or fixtures.
+
+Then close it with `gh issue close $number -R $repo --reason 'not planned'`; after the close succeeds, stop and end with `STATUS: READY`.
+
+Exception: If the finding names a concrete user-visible failure or concrete safety failure, keep and plan the issue. A generic claim that tests improve safety is not a concrete safety failure.
+
 2. Skim $worktree for context (README, ROADMAP.md, DESIGN.md, CLAUDE.md / AGENTS.md).
    That checkout is read-only for you: do not edit files, commit, or push.
 3. Rewrite the issue body with `gh issue edit $number -R $repo --body-file <file>` into
@@ -122,18 +141,6 @@ $issue_context
    If it is too big, keep it `size:m`, write the best Plan you can, and end `READY`.
 
 $rules
-Every issue comment you post must begin with the line `<!-- mahler:agent -->`.
-
-# Test-only self-filed follow-up rejection
-
-If this issue is a self-filed follow-up from Mahler (identified by the `mahler:inbox` label or a `Part of #N` line in its body), and the complete requested work is limited to one of the following categories, close the issue with GitHub's `not planned` reason and end with `STATUS: READY`:
-
-- **Adding tests**: The only work is adding new test code or test functions.
-- **Adding wording/string assertions**: The only work is adding new string assertions, message strings, or test-related text.
-- **Testing test infrastructure**: The only work is testing the test infrastructure itself (e.g., test runners, fixtures, mock frameworks).
-
-Exception: If the finding names a concrete user-visible failure or concrete safety failure, keep and plan the issue. A generic claim that tests improve safety is not sufficient to trigger the rejection.
-
 Every issue comment you post must begin with the line `<!-- mahler:agent -->`.
 
 End your final message with exactly one of these lines:

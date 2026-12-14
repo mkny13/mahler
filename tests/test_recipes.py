@@ -92,35 +92,29 @@ class SortRecipeTests(unittest.TestCase):
                                     for line in self.rendered.splitlines()))
 
     def test_test_only_self_filed_follow_up_rejection(self):
-        # Test that the rendered sort recipe contains the test-only self-filed follow-up rejection rule
+        policy = self.text.split("# Test-only self-filed follow-up rejection", 1)[1]
+        policy = policy.split("2. Skim", 1)[0]
         for fragment in (
-            "Test-only self-filed follow-up rejection",
             "self-filed follow-up from Mahler",
-            "mahler:inbox",
-            "Part of #N",
-            "not planned",
-            "STATUS: READY",
+            "<!-- mahler:review-follow-up:",
+            "<!-- mahler:parent-evidence-followup:",
+            "Review follow-up:",
+            "Unmet criterion for #",
+            "Verify remaining completion criteria for #",
+            "`mahler:inbox` and `Part of #N` alone do not identify",
+            "If this is a self-filed follow-up from Mahler and the complete requested work "
+            "is limited to one or more of these categories",
             "Adding tests",
             "Adding wording/string assertions",
             "Testing test infrastructure",
+            "`gh issue close 238 -R example/project --reason 'not planned'`",
+            "after the close succeeds, stop and end with `STATUS: READY`",
+            "If the finding names a concrete user-visible failure or concrete safety failure, "
+            "keep and plan the issue",
+            "A generic claim that tests improve safety is not a concrete safety failure",
         ):
             with self.subTest(fragment=fragment):
-                self.assertIn(fragment, self.text)
-
-        # Exception: concrete user-visible or safety failure keeps the issue
-        for fragment in (
-            "concrete user-visible failure",
-            "concrete safety failure",
-        ):
-            with self.subTest(fragment=fragment):
-                self.assertIn(fragment, self.text)
-
-        # Generic safety justification should not trigger rejection
-        for fragment in (
-            "generic claim that tests improve safety",
-        ):
-            with self.subTest(fragment=fragment):
-                self.assertIn(fragment, self.text)
+                self.assertIn(fragment, policy)
 
 
 class AccessRecipeTests(unittest.TestCase):
