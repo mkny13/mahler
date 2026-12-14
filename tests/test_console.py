@@ -1945,6 +1945,7 @@ class ConsoleHashTests(unittest.TestCase):
 
     def page(self, needs):
         cfg, led = make_cfg(), make_led()
+        self.addCleanup(led.close)
         for n in needs:
             led.upsert_item(n[0], n[1], title=n[2], state="needs_you")
         return console_snapshot.document(state.build(cfg, led))
