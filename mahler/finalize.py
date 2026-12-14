@@ -738,21 +738,10 @@ def _sorted_ready(e):
         # A goal with unfinished sub-issues is never built (mahler#1970).
         e.set_state("parent", "has open sub-issues", sorted_at=None)
     else:
-        labels = json.loads(e.item["labels"] or "[]")
-        min_size = e.ctx.cfg.get("plan_check", {}).get("min_size", "m")
-        parent_item = e.led.item(e.project, e.item["number"])["parent"]
-        goal = bool(parent_item and "type:goal" in json.loads(
-            e.led.item(e.project, parent_item)["labels"] or "[]")) if parent_item else False
-        kv_key = f"plan-check:{e.project}#{e.number}"
-        record = json.loads(e.led.get_kv(kv_key) or "{}")
-        rounds = record.get("rounds", 0)
-        checked = record.get("checked", False)
-        if rounds >= 1 or not plan_check.should_check(labels, min_size, goal):
-            e.set_state("ready", "sorted", sorted_at=iso(e.led.now()))
-        elif not checked:
-            e.set_state("plan-check", "plan check requested", sorted_at=iso(e.led.now()))
-        else:
-            e.set_state("ready", "sorted", sorted_at=iso(e.led.now()))
+        state = plan_check.sorted_state(e.ctx, e.project, e.number,
+                                        e.led.get_kv(f"launch_head:{e.run['id']}"))
+        reason = "plan check requested" if state == "plan-check" else "sorted"
+        e.set_state(state, reason, sorted_at=iso(e.led.now()))
     return True
 
 

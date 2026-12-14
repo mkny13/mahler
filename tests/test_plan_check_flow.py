@@ -135,6 +135,20 @@ class PlanCheckFlowTests(unittest.TestCase):
         self.end_run("sort", "STATUS: READY\n")
         self.assertEqual(self.state(), "plan-check")
 
+    def test_sort_assigned_size_checks_and_saves_baseline(self):
+        self.led.upsert_item("x", 5, labels='["size:s"]')
+        self.gh.issue_labels = lambda n: ["size:m"]
+        self.led.set_kv("launch_head:1", "abc123")
+        self.end_run("sort", "STATUS: READY\n")
+        self.assertEqual(self.state(), "plan-check")
+        self.assertEqual(plan_check.load(self.led, "x", 5).get("baseline"), "abc123")
+
+    def test_revision_sort_clears_revising(self):
+        plan_check.save(self.led, "x", 5, {"checked": True, "rounds": 1, "revising": True})
+        self.end_run("sort", "STATUS: READY\n")
+        self.assertEqual(self.state(), "ready")
+        self.assertFalse(plan_check.load(self.led, "x", 5).get("revising"))
+
     def test_comment_failure_retries_without_repeating_revision(self):
         self.end_run("sort", "STATUS: READY\n")
         with mock.patch.object(self.gh, "comment", side_effect=GHError("offline")):
