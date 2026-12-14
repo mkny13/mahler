@@ -1250,6 +1250,55 @@ class PostMergeTests(unittest.TestCase):
                         self.assertNotIn("private-payload", row["summary"])
         self.assertEqual(len(codes), len(blockers))
 
+    def _gate_setup(self, reason="tests_failed", outcome="rejected"):
+        app, older, merge = self._setup_app_git()
+        state = Path(config.STATE)
+        (state / "launch_ok").write_text(older)
+        (state / "logs").mkdir()
+        log = state / "logs" / "update.log"
+        log.write_text(f"2026-10-08T00:00:00Z head={older} candidate={merge} "
+                       f"outcome={outcome} reason={reason}\n")
+        self.cfg["projects"]["p"]["post_merge"].update(
+            deploy_strategy="watch", live_strategy="mahler", live_command="")
+        self.register(sha=merge)
+        return app, older, merge, log
+
+    def test_transient_gate_rejection_is_held_then_recovers_without_issue(self):
+        app, older, merge, log = self._gate_setup()
+        with mock.patch("mahler.post_merge._remediate") as remediate:
+            self.tick()
+            self.tick()
+            self.assertEqual(self.row(sha=merge)["failure_code"], "self_update_gate_rejected")
+            self.assertEqual(self.row(sha=merge)["status"], "FAIL")
+            remediate.assert_not_called()
+            log.write_text(log.read_text() + f"2026-10-08T00:20:00Z head={older} "
+                           f"candidate={merge} outcome=updated reason=ci_and_tests_passed\n")
+            subprocess.run(["git", "checkout", "-q", "--detach", merge], cwd=app, check=True)
+            (Path(config.STATE) / "launch_ok").write_text(merge)
+            self.now += timedelta(minutes=19)
+            self.tick()
+            self.tick()
+            self.tick()
+            remediate.assert_not_called()
+        self.assertNotEqual(self.row(sha=merge)["status"], "FAIL")
+
+    def test_persistent_gate_rejection_files_issue_after_window(self):
+        app, older, merge, log = self._gate_setup()
+        with mock.patch("mahler.post_merge._remediate") as remediate:
+            self.tick()
+            self.tick()
+            remediate.assert_not_called()
+            self.now += timedelta(seconds=post_merge.RECOVERY_WINDOW_SECONDS + 60)
+            self.tick()
+            remediate.assert_called_once()
+
+    def test_gate_restore_failed_files_issue_immediately(self):
+        app, older, merge, log = self._gate_setup("tests_failed_restore_failed", "blocked")
+        with mock.patch("mahler.post_merge._remediate") as remediate:
+            self.tick()
+            self.tick()
+            remediate.assert_called_once()
+
     def test_blocker_failure_is_not_reopened_by_later_proof(self):
         app, older, merge = self._setup_app_git()
         state = Path(config.STATE)

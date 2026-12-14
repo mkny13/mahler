@@ -39,6 +39,17 @@ SELF_UPDATE_BLOCKER_CODES = ("self_update_bad_sha", "self_update_launch_breaker"
                              "self_update_ci_failed", "self_update_gate_rejected")
 
 
+def transient_gate_rejection(row):
+    """A plain tests_failed gate rejection may self-heal when the launcher retries."""
+    return (row["failure_code"] == "self_update_gate_rejected"
+            and "(tests_failed))" in (row["summary"] or ""))
+
+
+def is_self_update_blocker(row):
+    return (row["failure_code"] in SELF_UPDATE_BLOCKER_CODES
+            and not transient_gate_rejection(row))
+
+
 # Keep duration evidence aligned with outcome_not_started(): launch failures and
 # attempts that lost their claim never ran an agent, so their near-zero elapsed
 # time says nothing about future run duration.  This exact predicate is shared by
@@ -874,7 +885,7 @@ class Ledger:
         with self._tx():
             row = self.post_merge_check(project, number, merge_sha)
             if (not row or row["status"] != "FAIL"
-                    or row["failure_code"] in SELF_UPDATE_BLOCKER_CODES
+                    or is_self_update_blocker(row)
                     or not (row["phase"] == "live" or (allow_smoke_timeout
                         and row["phase"] == "smoke"
                         and row["failure_code"] in ("timeout", "awaiting_self_update")))

@@ -177,7 +177,7 @@ def _gate_rejection(home, app, sha, timeout):
             continue
         if _relevant(app, sha, fields["candidate"], timeout):
             return ((fields["outcome"], fields["reason"]) in _GATE_REJECTIONS
-                    and fields["candidate"])
+                    and (fields["candidate"], fields["reason"]))
     return None
 
 
@@ -218,7 +218,7 @@ def observe_self_update(led, sha, *, project=None, timeout=5, env=None, ci=None)
         rejected = _gate_rejection(home, app, sha, timeout)
         if rejected:
             return Observation("blocker", "self_update_gate_rejected",
-                               f"launcher gate rejected candidate {rejected[:7]} (tests_failed)")
+                               f"launcher gate rejected candidate {rejected[0][:7]} ({rejected[1]})")
         artifact = exact_live(sha, timeout=timeout, env=env)
         awaiting = artifact is AWAITING_SELF_UPDATE
         state = None

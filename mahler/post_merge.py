@@ -91,9 +91,9 @@ RECOVERY_WINDOW_SECONDS = 2 * 3600
 
 
 def _recoverable(policy, row):
-    from .ledger import SELF_UPDATE_BLOCKER_CODES
+    from .ledger import is_self_update_blocker
     return (policy.get("post_merge", {}).get("live_strategy") == "mahler"
-            and row["failure_code"] not in SELF_UPDATE_BLOCKER_CODES
+            and not is_self_update_blocker(row)
             and (row["phase"] == "live"
                  or (row["phase"] == "smoke"
                      and row["failure_code"] in ("timeout", "awaiting_self_update"))))
