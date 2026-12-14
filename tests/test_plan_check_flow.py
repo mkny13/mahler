@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from mahler import config, finalize, plan_check, prompt, runner, scheduler, sync, tick, waits
+from mahler import cline_free, config, finalize, plan_check, platforms, prompt, runner, scheduler, sync, tick, waits
 from mahler.gh import GHError
 from mahler.ledger import Ledger, iso
 
@@ -158,10 +158,15 @@ class PlanCheckFlowTests(unittest.TestCase):
                 "base_ref": "base", "replayed": False, "kept": None}
         meta = {"pid": 42, "worktree": self.tmp, "branch": None, "base_ref": "base",
                 "log_path": "/unused", "status_path": "/unused"}
-        with mock.patch.object(runner, "prepare", return_value=prep) as prepare, \
+        with mock.patch.object(cline_free, "fetch_free_models", return_value=None) as fetch, \
+             mock.patch.object(platforms, "probe_cline_model", return_value=True) as probe, \
+             mock.patch.object(runner, "prepare", return_value=prep) as prepare, \
              mock.patch.object(runner, "launch", return_value=meta) as launch:
             self.assertTrue(tick.start(self.ctx, "x", self.led.item("x", 5),
                                        "plan-check", "cline-free", size="m"))
+        fetch.assert_called_once()
+        probe.assert_called_once_with(self.cfg["platforms"]["cline-free"],
+                                      self.cfg["platforms"]["cline-free"]["model"])
         self.assertEqual(prepare.call_args.args[3], "plan-check")
         self.assertEqual(launch.call_args.args[3], "plan-check")
         lease = self.led.lease("x", 5)
