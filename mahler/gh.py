@@ -1006,7 +1006,20 @@ class GH:
                 return rows
             if not batch:
                 break
-        raise GHError("incomplete workflow run lookup")
+        r
+
+    def workflow_runs_for_branch(self, branch, event="push", per_page=100):
+        """One page of workflow runs for a branch (first page only).
+
+        Returns the workflow_runs list filtered by the given branch and event.
+        """
+        data = self._api_json(
+            "GET",
+            "actions/runs?branch=" + branch
+            + "&event=" + event
+            + "&per_page=" + str(per_page),
+        )
+        return data.get("workflow_runs", "")
 
     def ci_retry_runs(self, head, base, *, reported=False):
         """Select exact-head failures for the bounded retry, without a base baseline."""
