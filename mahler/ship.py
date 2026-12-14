@@ -52,6 +52,7 @@ from .ci_failures import (  # noqa: F401 — re-exported (mahler#1924)
     _rerun_pr_body_failure,
     _stale_red_behind_base,
     _ci_rerun,
+    _ci_infra_rerun,
     _ci_cancelled,
     _red_ci,
     repo_wide_red,
@@ -639,6 +640,8 @@ def _watch_pr(ctx, project, item, pr):
     if _stale_red_behind_base(ctx, project, item, pr, view, req):
         return
     if _ci_rerun(ctx, project, item, pr, view, req):
+        return
+    if _ci_infra_rerun(ctx, project, item, pr, view, req):
         return
     if _ci_cancelled(ctx, project, item, pr, view, req):
         return
