@@ -760,8 +760,9 @@ def _review_wait_followup(ctx, project, item, wait_key, ping_key, pol, pin, busy
                        for kind, names in router.reason_groups(reasons or []).items())
     minutes = int((led.now() - parse(wait["at"])).total_seconds() // 60)
     led.set_kv(ping_key, iso(led.now()))
+    target = f"PR #{pr}" if pr else "no-change claim"
     ctx.ping(f"Review waiting {minutes} min — {project} #{n}",
-             f"No eligible reviewer for PR #{pr} after {minutes} minutes."
+             f"No eligible reviewer for {target} after {minutes} minutes."
              + (f" Blockers — {groups}." if groups else ""),
              project, n, priority="high", tags="warning,hourglass")
 
@@ -779,6 +780,7 @@ def _capacity_wait(ctx, project, item, status_key, cycle, reason, role,
     state = "capacity_wait" if eligible else "missing_tier"
     hours = ctx.policy(project).get("capacity_wait_max_hours", 24)
     pr = row_get(item, "pr")
+    target = f"PR #{pr}" if pr else "no-change claim"
     ci = _kv_json(led, f"ci:{project}#{n}:{pr}") if pr else {}
     if eligible and recovery is None and led.now() - parse(at) >= timedelta(hours=hours):
         state = "capacity_wait_expired"
@@ -789,14 +791,14 @@ def _capacity_wait(ctx, project, item, status_key, cycle, reason, role,
         "recovery_at": iso(recovery) if recovery else None,
     }))
     _ship()._observe_wait(ctx, project, item, role, required_tier)
-    ctx.say(f"{project}#{n}: PR #{item['pr']} — {role} waiting: {reason}")
+    ctx.say(f"{project}#{n}: {target} — {role} waiting: {reason}")
     if state == "capacity_wait":
         return
     why = (f"No configured eligible platform for {role}"
-           f" at required tier {required_tier or 0} on PR #{item['pr']}: {reason}"
+           f" at required tier {required_tier or 0} on {target}: {reason}"
            if state == "missing_tier" else
            f"{role.capitalize()} capacity wait exceeded {hours} hours with no known recovery "
-           f"for PR #{item['pr']}: {reason}")
+           f"for {target}: {reason}")
     waits.hold(led, project, n, "capacity", why, resume="verifying", wake={"role": role})
 
 
