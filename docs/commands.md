@@ -14,6 +14,14 @@ and adds the closing reference. On the next unowned-PR scan (at most every
 the handoff, and runs its normal CI and review gates. Unlabelled PRs are not
 adopted; an old unowned PR still gets the usual one-time ping.
 
+## `mahler config check` (local CLI)
+
+Prints the host concurrency cap, configured versus effective `concurrency.total`,
+the sum of enabled project `max_parallel`, each quota group's `max_runs`, and
+the effective maximum concurrent runs. Prints each load-time warning and exits
+1 if any exist, otherwise 0. It reads configuration without opening the ledger
+or changing the file. See [Running more work safely](burst-safely.md).
+
 ## Commands
 
 Drop these commands as a comment on an issue or PR to instruct the conductor. They take effect on the next tick.

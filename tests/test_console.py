@@ -98,6 +98,8 @@ class SettingsConfigTests(unittest.TestCase):
             path = os.path.join(tmp, "config.toml")
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write('[projects.mahler]\nenabled = true\n'
+                         'allow_self_parallel = true\n'
+                         'allow_self_parallel_until = "2999-01-01T00:00:00Z"\n'
                          '[[projects.mahler.backups]]\nname = "db"\nkind = "postgres"\n')
             form = config.settings(config.load(path))
             form["platforms"][0]["model"] = 'model-"one"'

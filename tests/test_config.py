@@ -1123,7 +1123,7 @@ class SetProjectMaxParallelTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / 'config.toml'
-        self.user = {'concurrency': {'total': 5},
+        self.user = {'host': {'max_concurrent_runs': 6}, 'concurrency': {'total': 5},
                      'projects': {'app': {'enabled': True, 'repo': 'x/app', 'path': '/tmp/app',
                                           'max_parallel': 2},
                                   'off': {'enabled': False, 'repo': 'x/off', 'path': '/tmp/off'}}}

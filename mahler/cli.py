@@ -1466,9 +1466,31 @@ def cmd_atlas(a, cfg, led):
     return 0
 
 
+def cmd_config_check(a, cfg, led=None):
+    envelope = cfg["_envelope"]
+    configured = envelope["configured"]["concurrency"]
+    configured_total = (configured.get("total", config.DEFAULTS["concurrency"]["total"])
+                        if isinstance(configured, dict) else configured)
+    print(f"Host cap: {envelope['cap']}")
+    print(f"concurrency.total: configured {configured_total!r}, "
+          f"effective {cfg['concurrency']['total']}")
+    print(f"Enabled project max_parallel sum: {envelope['project_total']}")
+    for group, runs in sorted(envelope["quota_groups"].items()):
+        print(f"Quota group {group}: max_runs = {runs}")
+    print(f"Effective max concurrent runs: {envelope['effective_max']}")
+    for warning in envelope["warnings"]:
+        print(f"Warning: {warning}")
+    return int(bool(envelope["warnings"]))
+
+
 def build_parser(cfg=None):
     ap = argparse.ArgumentParser(prog="mahler", description="conducts coding agents")
     sub = ap.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("config", help="inspect configuration safety limits")
+    checks = s.add_subparsers(dest="config_cmd", required=True)
+    checks.add_parser("check", help="report the host concurrency envelope").set_defaults(
+        fn=cmd_config_check)
 
     s = sub.add_parser("desktop", help="gate GUI-driving work on the mini being idle: "
                        "`desktop [--project P] [--scheduled]` or `desktop run -- CMD` (D40)")
@@ -1699,6 +1721,8 @@ def main(argv=None):
     ap = build_parser()
     a = ap.parse_args(argv)
     cfg = config.load()
+    if a.cmd == "config":
+        return a.fn(a, cfg)
     config.apply_storage(cfg)
     led = RoutedLedger(Ledger(config.DB_PATH), cfg)
     try:

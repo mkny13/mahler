@@ -3490,3 +3490,31 @@ and sends them to one more sort; after that, build without another check. Even
 if a second REVISE is received, record its findings and build anyway. The
 per-item round and result survive restarts, and comment delivery is retried.
 The check gets no GitHub write token and does not change repository files.
+
+### D61 — Host concurrency envelope (mahler#2165)
+
+The host defaults to four concurrent runs. `[host] max_concurrent_runs` may
+lower that limit or raise it to a hard ceiling of six. Above-ceiling values
+load as six; non-positive or non-integer values load as the default four.
+`concurrency.total` and every platform's `max_runs` are clamped to this cap.
+The effective maximum is the minimum of the total limit, the sum of enabled
+projects' effective `max_parallel`, and the sum of quota-group limits.
+Shared quota groups count once, using the largest enabled member's `max_runs`
+(default one), matching the scheduler's per-platform admission threshold.
+
+**Clamp and warn at load; refuse in writers.** Load runs every tick: rejecting
+the existing total of eight would stop every project on deployment, breaking
+D17. Clamping keeps the daemon running safely without rewriting live config.
+Warnings retain each TOML key, configured value and value used.
+`mahler config check` reports the configured and effective envelope and exits
+one when warnings exist; settings writers refuse unsafe configurations instead
+of persisting them.
+
+Mahler itself remains at one change at a time (D17). A larger
+`projects.mahler.max_parallel` takes effect only with
+`allow_self_parallel = true` and a future ISO datetime in
+`allow_self_parallel_until`; it still cannot exceed the host cap. Missing,
+invalid or expired permission clamps it to one with a warning and is refused
+by writers. Datetimes without an offset are interpreted as UTC. This is an
+explicit, temporary exception, not a new self-hosting default. General
+burn-week overrides and host-load sensing are separate work.
