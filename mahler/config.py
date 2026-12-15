@@ -14,7 +14,7 @@ import os
 import re
 import tempfile
 import tomllib
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timezone
 from contextlib import contextmanager
 
 from . import api_credits
@@ -42,6 +42,7 @@ SETTING_TIMERS = (
 )
 SETTING_ROLES = ("sort", "plan", "build", "plan-check")
 PLATFORM_KINDS = ("agent-sdk", "agy", "claude", "cline", "codex", "copilot", "kilo", "kiro", "vibe")
+HOST_MAX_CONCURRENT_CEILING = 6
 
 
 def ensure_private_dir(path, mode=0o700):
@@ -139,6 +140,7 @@ DEFAULT_POST_MERGE = {
 }
 
 DEFAULTS = {
+    "host": {"max_concurrent_runs": 4},
     "routing_mode": "list",
     "measure": DEFAULT_MEASURE,
     "plan_check": {"min_size": "m"},
@@ -899,6 +901,110 @@ def apply_storage(cfg):
     return RUNS_DIR
 
 
+def apply_host_envelope(cfg, now=None):
+    """Clamp scheduling limits in memory and retain the configured diagnostics."""
+    configured = {key: copy.deepcopy(cfg.get(key, {}))
+                  for key in ("host", "concurrency", "platforms", "projects")}
+    warnings = []
+
+    def warn(key, value, used, reason):
+        warnings.append(f"{key} = {value!r} {reason}; using {used!r}")
+
+    def positive(value):
+        return type(value) is int and value > 0
+
+    def table(key):
+        value = cfg.get(key, {})
+        if not isinstance(value, dict):
+            warn(key, value, {}, "must be a table")
+            value = {}
+        cfg[key] = value
+        return value
+
+    host = table("host")
+    raw_cap = host.get("max_concurrent_runs", DEFAULTS["host"]["max_concurrent_runs"])
+    cap = (min(raw_cap, HOST_MAX_CONCURRENT_CEILING) if positive(raw_cap)
+           else DEFAULTS["host"]["max_concurrent_runs"])
+    if not positive(raw_cap) or cap != raw_cap:
+        warn("host.max_concurrent_runs", raw_cap, cap,
+             f"must be a positive integer no greater than {HOST_MAX_CONCURRENT_CEILING}")
+    host["max_concurrent_runs"] = cap
+
+    def limit(section, key, label, default, maximum):
+        value = section.get(key, default)
+        used = min(value, maximum) if positive(value) else min(default, maximum)
+        if not positive(value):
+            warn(label, value, used, "must be a positive integer")
+        elif used != value:
+            warn(label, value, used,
+                 f"is above host.max_concurrent_runs = {cap} "
+                 f"- lower it, or raise host.max_concurrent_runs (max {HOST_MAX_CONCURRENT_CEILING})")
+        if key in section or used != default:
+            section[key] = used
+        return used
+
+    concurrency = table("concurrency")
+    total = limit(concurrency, "total", "concurrency.total",
+                  DEFAULTS["concurrency"]["total"], cap)
+    concurrency["total"] = total
+    groups = {}
+    for name, pc in table("platforms").items():
+        runs = limit(pc, "max_runs", f"platforms.{name}.max_runs", 1, cap)
+        if pc.get("enabled", True):
+            group = pc.get("quota_group", name)
+            groups[group] = max(groups.get(group, 0), runs)
+
+    current = now if now is not None else datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    project_total = 0
+    for name, project in table("projects").items():
+        default = cfg.get("defaults", {}).get("max_parallel", 1)
+        if not positive(default):
+            default = 1
+        value = project.get("max_parallel", default)
+        if not positive(value):
+            warn(f"projects.{name}.max_parallel", value, 1, "must be a positive integer")
+            project["max_parallel"] = value = 1
+        if name == "mahler" and value > 1:
+            expiry = project.get("allow_self_parallel_until")
+            if isinstance(expiry, str):
+                try:
+                    expiry = datetime.fromisoformat(expiry)
+                except ValueError:
+                    expiry = None
+            if isinstance(expiry, datetime) and expiry.tzinfo is None:
+                expiry = expiry.replace(tzinfo=timezone.utc)
+            permitted = (project.get("allow_self_parallel") is True
+                         and isinstance(expiry, datetime) and expiry > current)
+            used = min(value, cap) if permitted else 1
+            if used != value:
+                warn("projects.mahler.max_parallel", value, used,
+                     f"requires allow_self_parallel = true and a future "
+                     f"allow_self_parallel_until (configured "
+                     f"{project.get('allow_self_parallel')!r}, "
+                     f"{project.get('allow_self_parallel_until')!r}), "
+                     f"and cannot exceed host.max_concurrent_runs = {cap}")
+                project["max_parallel"] = used
+            value = used
+        if project.get("enabled", cfg.get("defaults", {}).get("enabled", False)):
+            project_total += value
+    cfg["_envelope"] = {
+        "cap": cap, "effective_max": min(total, project_total, sum(groups.values())),
+        "configured": configured, "warnings": warnings,
+        "project_total": project_total, "quota_groups": groups,
+    }
+    return cfg
+
+
+def envelope_violations(cfg):
+    """Return refusals for the configured limits, without mutating the caller."""
+    candidate = copy.deepcopy(cfg)
+    candidate.update(candidate.pop("_envelope", {}).get("configured", {}))
+    apply_host_envelope(candidate)
+    return candidate["_envelope"]["warnings"]
+
+
 def load(path=None):
     path = path or CONFIG_PATH
     user = {}
@@ -910,7 +1016,8 @@ def load(path=None):
     validate_plan_check(cfg)
     validate_review_stall_hours(cfg)
     validate_background(cfg)
-    validate_accounts(cfg)
+    validate_accounts(cfg, check_max_runs=False)
+    apply_host_envelope(cfg)
     validate_post_merge(cfg)
     validate_github_app(cfg)
     validate_gui_gate(cfg)
@@ -1345,9 +1452,18 @@ def validate_settings(body, cfg):
     if not isinstance(scheduler, dict) or not all(key in scheduler for key in SETTING_TIMERS):
         raise ValueError("scheduler settings are incomplete")
     clean_scheduler = {key: _settings_int(scheduler[key], key) for key in SETTING_TIMERS}
-    return {"platforms": clean_platforms, "routing": clean_routes,
-            "concurrency": clean_concurrency, "projects": clean_projects,
-            "scheduler": clean_scheduler}
+    clean = {"platforms": clean_platforms, "routing": clean_routes,
+             "concurrency": clean_concurrency, "projects": clean_projects,
+             "scheduler": clean_scheduler}
+    candidate = copy.deepcopy(cfg)
+    original = candidate.pop("_envelope", {}).get("configured", {})
+    for key in ("host", "platforms"):
+        if key in original:
+            candidate[key] = original[key]
+    violations = envelope_violations(_apply_settings(candidate, clean))
+    if violations:
+        raise ValueError(violations[0])
+    return clean
 
 
 def _apply_settings(user, clean):
@@ -1580,7 +1696,7 @@ def account_mode_of(conf):
     return mode
 
 
-def validate_accounts(cfg):
+def validate_accounts(cfg, *, check_max_runs=True):
     """Validate routing/account policy before the scheduler can spend quota."""
     def finite_number(value):
         return (isinstance(value, (int, float)) and not isinstance(value, bool)
@@ -1625,7 +1741,8 @@ def validate_accounts(cfg):
         if not isinstance(tier, int) or isinstance(tier, bool) or tier < 1:
             raise ValueError(f"platform {name!r}: tier must be a positive integer")
         max_runs = pconf.get("max_runs", 1)
-        if not isinstance(max_runs, int) or isinstance(max_runs, bool) or max_runs < 1:
+        if check_max_runs and (not isinstance(max_runs, int) or isinstance(max_runs, bool)
+                               or max_runs < 1):
             raise ValueError(f"platform {name!r}: max_runs must be a positive integer")
         minimum, maximum = pconf.get("min_size"), pconf.get("max_size")
         for label, value in (("min_size", minimum), ("max_size", maximum)):
@@ -1926,6 +2043,9 @@ def set_project_max_parallel(project, value, path=None):
     updated = copy.deepcopy(user)
     updated.setdefault("projects", {}).setdefault(project, {})["max_parallel"] = value
     resolved = resolve_platforms(_merge(DEFAULTS, updated))
+    violations = envelope_violations(resolved)
+    if violations:
+        raise ValueError(violations[0])
     validate_accounts(resolved)
     encoded = dumps_toml(updated)
     resolve_platforms(_merge(DEFAULTS, tomllib.loads(encoded)))
