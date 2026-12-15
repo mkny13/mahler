@@ -6471,6 +6471,17 @@ class TestClassifiedReview(unittest.TestCase):
             ship._review_gate(self.ctx, "x", self.item(), 88, self.gh.pr_view(88))
         return merge, fix, start
 
+    def test_fail_verdict_with_extra_top_level_key_is_not_inconclusive(self):
+        ending = self.ending([self.finding("blocking")])
+        ending.rest = json.dumps({"findings": [self.finding("blocking")],
+                                  "verification": "ran the tests"})
+        with mock.patch.object(finalize, "_review_inconclusive") as inconclusive:
+            self.finish(ending, "fail")
+        inconclusive.assert_not_called()
+        ending.set_state.assert_called()
+        self.assertEqual(ending.set_state.call_args.args[0], "verifying")
+        self.assertTrue(json.loads(self.led.get_kv("reviewfindings:x#5")))
+
     def test_followups_merge_without_fix_and_retries_preserve_links(self):
         ending = self.ending([self.finding()])
         self.finish(ending)

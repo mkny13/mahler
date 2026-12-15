@@ -15,6 +15,25 @@ from mahler.ledger import Ledger, iso
 NOW = datetime(2026, 10, 7, 12, 0, tzinfo=timezone.utc)
 
 
+class ExtraTopLevelKeyTests(unittest.TestCase):
+    FINDING = dict(severity="blocking", category="behavior", location="scorecard.py:317",
+                   scenario="UAT shipment record", consequence="Merge missed")
+
+    def test_extra_keys_ignored(self):
+        for key in ("verification", "review_notes", "summary"):
+            with self.subTest(key=key):
+                text = json.dumps({"findings": [self.FINDING], key: "notes"})
+                self.assertEqual(review.parse("fail", text), [self.FINDING])
+                with self.assertRaisesRegex(ValueError, "contradicts"):
+                    review.parse("pass", text)
+                self.assertEqual(review.parse("pass", json.dumps({"findings": [], key: "ok"})), [])
+
+    def test_missing_or_non_list_findings_rejected(self):
+        for payload in ({}, {"verification": "ok"}, {"findings": "none"}, [1]):
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                review.parse("fail", json.dumps(payload))
+
+
 class SeverityNormalizationTests(unittest.TestCase):
     def test_reviewer_severity_aliases(self):
         for severity, extra, expected in (

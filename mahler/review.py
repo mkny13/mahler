@@ -137,7 +137,7 @@ def parse(verdict, text, issue_body=""):
     if not text.startswith(("{", "[", "```")):
         return None  # Legacy notes/blockers retain their original meaning.
     payload = json.loads(text)
-    if not isinstance(payload, dict) or set(payload) != {"findings"}:
+    if not isinstance(payload, dict) or "findings" not in payload:
         raise ValueError("expected findings object")
     findings = payload["findings"]
     if not isinstance(findings, list):
