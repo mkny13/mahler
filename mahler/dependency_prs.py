@@ -219,7 +219,7 @@ def _dependency_rebase_waits(ctx, project, gh):
                      (len(prefix), prefix)):
         try:
             request = json.loads(row["value"])
-            if request.get("resolved_at") or request.get("alerted_at"):
+            if request.get("resolved_at") or request.get("escalated_at"):
                 continue
             view = gh.dependency_pr_view(request["pr"])
             if (view.get("state") in ("CLOSED", "MERGED")
@@ -227,20 +227,66 @@ def _dependency_rebase_waits(ctx, project, gh):
                 request["resolved_at"] = iso(led.now())
                 led.set_kv(row["key"], json.dumps(request))
                 continue
-            elapsed = led.now() - parse(request["requested_at"])
+            if view.get("mergeStateStatus") == "CLEAN" and _dependency_ready(view):
+                # Green and CLEAN: adoption below ships it without a rebase,
+                # so there is no stall to retry, recreate or escalate.
+                continue
+            now = led.now()
+            elapsed = now - parse(request["requested_at"])
             if (view.get("state") != "OPEN" or view.get("headRefOid") != request["sha"]
                     or elapsed < timedelta(minutes=DEPENDENCY_REBASE_TIMEOUT_MINUTES)):
                 continue
-            request["alerted_at"] = iso(led.now())
+            if not request.get("alerted_at"):
+                # First stall: alert once, then retry with a doubled wait.
+                request.update(alerted_at=iso(now), attempts=1,
+                               next_at=iso(now + timedelta(minutes=2 * DEPENDENCY_REBASE_TIMEOUT_MINUTES)))
+                led.set_kv(row["key"], json.dumps(request))
+                led.event("dependency_rebase_stalled", project, None, request)
+                ctx.ping(f"Dependency rebase stalled — {project} PR #{request['pr']}",
+                         f"{request['url']} remains on {request['sha']} after "
+                         f"{int(elapsed.total_seconds() // 60)} minutes. "
+                         f"Request outcome: {request['outcome']}. "
+                         f"{request.get('error', '')}", tags="hourglass")
+                gh.request_dependency_rebase(request["pr"], request["bot"])
+                continue
+            if not request.get("next_at") or now < parse(request["next_at"]):
+                continue
+            attempts = int(request.get("attempts", 1))
+            if attempts == 1 and request["bot"] == "dependabot":
+                # Second stall: Dependabot ignores rebase; make it recreate the PR.
+                request.update(attempts=2, next_at=iso(now + timedelta(
+                    minutes=4 * DEPENDENCY_REBASE_TIMEOUT_MINUTES)))
+                led.set_kv(row["key"], json.dumps(request))
+                led.event("dependency_rebase_recreate", project, None, request)
+                gh.request_dependency_recreate(request["pr"])
+                continue
+            # Final stall: make it visible as a fix item; never sit open forever.
+            # Escalate before recording escalated_at: a transient GitHub failure
+            # must leave the request retryable on the next tick, not suppress
+            # the fix item forever (mahler#2144 review).
+            _escalate_stalled_dependency(ctx, project, gh, request)
+            request["escalated_at"] = iso(now)
             led.set_kv(row["key"], json.dumps(request))
-            led.event("dependency_rebase_stalled", project, None, request)
-            ctx.ping(f"Dependency rebase stalled — {project} PR #{request['pr']}",
-                     f"{request['url']} remains on {request['sha']} after "
-                     f"{int(elapsed.total_seconds() // 60)} minutes. "
-                     f"Request outcome: {request['outcome']}. "
-                     f"{request.get('error', '')}", tags="hourglass")
+            led.event("dependency_rebase_escalated", project, None, request)
         except Exception as exc:
             ctx.say(f"{project}: dependency rebase reconciliation failed — {exc}")
+
+
+def _escalate_stalled_dependency(ctx, project, gh, request):
+    n, url = request["pr"], request["url"]
+    marker = f"<!-- mahler:dependency-stalled:{n} -->"
+    if not gh.issue_by_marker(marker):
+        gh.create_issue(
+            f"Dependency PR #{n} ignored rebase and recreate requests",
+            f"{marker}\n\n## Problem / goal\n"
+            f"Dependabot never acted on rebase or recreate requests for {url} "
+            f"(stuck on {request['sha']}). Unstick it.\n\n"
+            "## Done when\n- The update is applied and verified, then shipped through review "
+            "(or the PR is merged if it is already green and mergeable).\n"
+            f"- The original PR {url} is merged, superseded or closed.\n\n"
+            "## Needs a human to check\nNothing\n", ["type:chore", "size:m", "p2"])
+    ctx.ping(f"Dependency PR needs a fix — {project} PR #{n}",
+             f"{url} ignored rebase and recreate requests; filed a fix item.", tags="warning")
 
 
 def _request_dependency_rebase(ctx, project, gh, view):
@@ -455,11 +501,15 @@ def _dependency_prs(ctx, project):
                            ("headRefOid", "baseRefName", "headRefName"))):
                 continue
             sha = fresh["headRefOid"]
-            ancestry = gh.base_in_head(pol["path"], fresh["baseRefName"], sha)
-            if ancestry is not True:
-                if ancestry is False:
-                    _request_dependency_rebase(ctx, project, gh, {**fresh, "number": n})
-                continue
+            # A green, CLEAN PR ships without a rebase (mahler#2144): GitHub
+            # has already proven it mergeable with passing checks against the
+            # base, even when the head does not contain the base tip.
+            if fresh.get("mergeStateStatus") != "CLEAN":
+                ancestry = gh.base_in_head(pol["path"], fresh["baseRefName"], sha)
+                if ancestry is not True:
+                    if ancestry is False:
+                        _request_dependency_rebase(ctx, project, gh, {**fresh, "number": n})
+                    continue
             # Persist before the request: an uncertain API response must not allow
             # another adoption or lose a merge that succeeded before a crash.
             led.set_kv(key, json.dumps({"pr": n, "sha": sha,

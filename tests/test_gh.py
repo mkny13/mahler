@@ -186,8 +186,9 @@ class TestGH(unittest.TestCase):
             client.request_dependency_rebase(10, "dependabot")
             self.assertEqual(call.call_args.args,
                              ("issue", "comment", "10", "-R", "work/repo", "--body-file", "-"))
-            self.assertTrue(call.call_args.kwargs["input"].startswith("<!-- mahler:agent -->"))
-            self.assertIn("@dependabot rebase", call.call_args.kwargs["input"])
+            self.assertEqual(call.call_args.kwargs["input"], "@dependabot rebase")
+            client.request_dependency_recreate(10)
+            self.assertEqual(call.call_args.kwargs["input"], "@dependabot recreate")
             self.assertEqual(call.call_args.kwargs["env"], env)
             call.reset_mock()
             call.side_effect = ['[[]]', '', '']
@@ -223,7 +224,7 @@ class TestGH(unittest.TestCase):
                 app.token.assert_not_called()
                 self.assertEqual(call.call_args.kwargs["env"], env)
                 self.assertEqual(call.call_args.kwargs["input"],
-                                 AGENT_NOTE + "\n@dependabot rebase" + HELP_FOOTER)
+                                 "@dependabot rebase")
                 # Other conductor comments still use the configured App.
                 client.comment(10, "ordinary comment")
                 self.assertEqual(call.call_args.kwargs["env"]["GH_TOKEN"],
