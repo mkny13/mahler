@@ -224,7 +224,7 @@ class TestGH(unittest.TestCase):
                 app.token.assert_not_called()
                 self.assertEqual(call.call_args.kwargs["env"], env)
                 self.assertEqual(call.call_args.kwargs["input"],
-                                 AGENT_NOTE + "\n@dependabot rebase" + HELP_FOOTER)
+                                 "@dependabot rebase")
                 # Other conductor comments still use the configured App.
                 client.comment(10, "ordinary comment")
                 self.assertEqual(call.call_args.kwargs["env"]["GH_TOKEN"],
