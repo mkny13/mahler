@@ -1,37 +1,33 @@
 ---
 name: lesson-behaviour-tests-not-wording
-description: When writing or reviewing tests, assert behaviour and STATUS results, not exact prose wording or test-toolling internals. Prefer behaviour-level assertions that verify the agent's actions produce the expected outcome.
+description: When writing or reviewing tests, check that they verify observable behaviour rather than exact prose or test-tooling internals.
 metadata:
-  mahler-id: 35cdf3cb47ca4542
-  created: 2025-01-01
-  updated: 2025-01-01
+  mahler-id: 66edfdd6e7487880
+  created: 2026-12-14
+  updated: 2026-12-14
   source: "mahler#2130"
 ---
 
 ## Trigger
 
-You are writing or reviewing a test and catch yourself checking exact sentence text, asserting recipe wording, or validating the test runner/module internals.
+Use this when writing or reviewing a test and you find yourself pinning prose wording or checking test-tooling internals.
 
 ## What goes wrong
 
-Tests that pin prose wording or test the test tooling instead of verifying behaviour become brittle and miss the actual purpose: confirming the agent's actions produce the correct result.
+Wording and meta tests can break on harmless edits while missing whether the code behaves correctly. Do not confuse them with tests of production validation rules or a test runner's observable contract.
 
 ## Corrective step
 
-**Write behaviour tests, not wording or meta tests.**
+**Write behaviour tests, not wording or meta tests.** Assert parsed results, state changes, or externally observable outcomes.
 
-Instead of asserting an exact recipe sentence, assert the parsed STATUS result or behavioural outcome. Instead of testing whether the test runner executes, rely on CI to run the suite and test the agent actions it triggers.
+## Bad → Good pairs
 
-## Bad → Good pairs (drawn from this repo)
+1. **Bad**: `tests/test_recipes.py::WordingGateRecipeTests.test_both_review_modes_block_added_wording_and_meta_tests` checks for literal recipe fragments. **Good**: `tests/test_plan_check.py::PlanCheckTests.test_parse_status` supplies STATUS output and checks the parsed status and findings.
 
-1. **Bad**: `tests/test_agent_docs.py:54` — `self.assertIn("implement, verify and commit locally, then end with a STATUS line", content)` asserts an exact recipe sentence. **Good**: Assert the parsed STATUS behaviour/result from the recipe output rather than the literal wording.
+2. **Bad**: Inspect `tests/run_strict.py` internals just to prove that CI runs the suite. **Good**: When a runner-specific guarantee matters, exercise its observable contract as `tests/test_suite_runners.py::StrictRunnerGateTests.test_resource_warning_exits_nonzero_and_identifies_cause` does with a fixture suite; rely on CI for ordinary suite execution.
 
-2. **Bad**: `tests/test_recipes.py:1362` — `test_both_review_modes_block_added_wording_and_meta_tests` checks for `"exact wording of prompts, recipes, skills or docs"` and other meta test patterns. **Good**: Focus the test on the behavioural outcome the recipe enforces (e.g., the STATUS result), not on whether wording or meta patterns are blocked.
-
-3. **Bad**: A test that inspects `tests/run_strict.py` or `tests/run_random.py` internals to verify the test runner works. **Good**: Rely on CI to execute the test suite; write behaviour tests that verify the actual agent actions the suite triggers.
-
-4. **Bad**: `tests/test_finalize.py:1725` — `test_design_payload_rejects_credential_wording` tests that specific word choices in justifications are rejected. **Good**: Test that secrets are not leaked and actions complete successfully, regardless of the precise phrasing used.
+3. **Bad**: Assert that `mahler/finalize.py` contains a particular list of credential-related words. **Good**: `tests/test_finalize.py::test_design_payload_rejects_credential_wording` sends unsafe and safe payloads through `_design_payload` and checks the rejection and acceptance results.
 
 ## Exception
 
-AGENTS.md safety-boundary text may be asserted verbatim. This exception allows word-for-word checks of the AGENTS.md safety boundary itself; it does not extend to asserting any other prose, recipe sentences, or test output.
+AGENTS.md safety-boundary text may be asserted verbatim. This exception is limited to those safety boundaries; it does not apply to ordinary recipe, skill, or documentation prose.
