@@ -186,8 +186,9 @@ class TestGH(unittest.TestCase):
             client.request_dependency_rebase(10, "dependabot")
             self.assertEqual(call.call_args.args,
                              ("issue", "comment", "10", "-R", "work/repo", "--body-file", "-"))
-            self.assertTrue(call.call_args.kwargs["input"].startswith("<!-- mahler:agent -->"))
-            self.assertIn("@dependabot rebase", call.call_args.kwargs["input"])
+            self.assertEqual(call.call_args.kwargs["input"], "@dependabot rebase")
+            client.request_dependency_recreate(10)
+            self.assertEqual(call.call_args.kwargs["input"], "@dependabot recreate")
             self.assertEqual(call.call_args.kwargs["env"], env)
             call.reset_mock()
             call.side_effect = ['[[]]', '', '']

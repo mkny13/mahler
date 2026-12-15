@@ -632,7 +632,9 @@ class GH:
             # Dependabot rejects commands authored by GitHub Apps even when
             # posting the comment succeeds. Use the project's existing user
             # credentials, as git writes do, without minting an App token.
-            GH(self.repo, env=self.env).comment(number, "@dependabot rebase")
+            # Dependabot only acts on a command at the very start of the
+            # comment, so post it bare: no agent marker, no help footer.
+            GH(self.repo, env=self.env).comment(number, "@dependabot rebase", agent=False)
         elif bot == "renovate":
             pages = json.loads(self._gh(
                 "api", f"repos/{self.repo}/labels?per_page=100", "--paginate", "--slurp"))
@@ -642,6 +644,10 @@ class GH:
             self.add_label(number, "rebase")
         else:
             raise ValueError(f"Unsupported dependency bot: {bot}")
+
+    def request_dependency_recreate(self, number):
+        """Ask Dependabot to rebuild a PR it ignored rebase commands on (mahler#2144)."""
+        GH(self.repo, env=self.env).comment(number, "@dependabot recreate", agent=False)
 
     def ensure_label(self, name, color=None):
         if color is None:

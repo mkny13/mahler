@@ -7829,6 +7829,43 @@ class DependencyPRTests(unittest.TestCase):
             self.run_pass()
             ping.assert_called_once()
 
+    def test_stalled_rebase_recovery_path(self):
+        self.gh.base_in_head.return_value = False
+        self.gh.issue_by_marker.return_value = None
+        self.run_pass()
+        self.gh.request_dependency_rebase.reset_mock()
+        with mock.patch.object(self.ctx, 'ping') as ping:
+            self.now += timedelta(minutes=60)
+            self.run_pass()  # first stall: alert + retry
+            self.assertEqual(ping.call_count, 1)
+            self.gh.request_dependency_rebase.assert_called_once_with(10, 'dependabot')
+            self.now += timedelta(minutes=119)
+            self.run_pass()  # still inside backoff
+            self.gh.request_dependency_recreate.assert_not_called()
+            self.now += timedelta(minutes=1)
+            self.run_pass()  # second stall: recreate
+            self.gh.request_dependency_recreate.assert_called_once_with(10)
+            self.gh.create_issue.assert_not_called()
+            self.now += timedelta(minutes=240)
+            self.run_pass()  # third stall: visible fix item
+            self.gh.create_issue.assert_called_once()
+            self.assertEqual(ping.call_count, 2)
+            self.now += timedelta(days=2)
+            self.run_pass()
+            self.gh.create_issue.assert_called_once()
+            self.gh.request_dependency_recreate.assert_called_once()
+
+    def test_stalled_rebase_recovers_when_head_moves_after_retry(self):
+        self.gh.base_in_head.return_value = False
+        self.run_pass()
+        self.now += timedelta(minutes=60)
+        self.run_pass()
+        self.views[10]['headRefOid'] = 'c' * 40
+        self.now += timedelta(hours=3)
+        self.run_pass()
+        self.gh.request_dependency_recreate.assert_not_called()
+        self.gh.create_issue.assert_not_called()
+
     def test_rebase_admission_and_timeout_during_each_hold(self):
         self.gh.base_in_head.return_value = False
         for hold in ('disabled', 'dry-run', 'cap', 'ordinary', 'capacity', 'merge'):
