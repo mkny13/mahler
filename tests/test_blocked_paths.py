@@ -31,7 +31,7 @@ class BlockedPathsCase(unittest.TestCase):
     def test_own_worktree_is_not_blocked(self):
         for p in (self.wt, os.path.join(self.wt, "src/foo.py"), os.path.join(self.wt, ".git"),
                   os.path.join(self.wt, ".git/config")):
-            self.assertFalse(self.hit(p), p)
+            self.assertFalse(self.hit(p), msg=p)
 
     def test_sensitive_paths_are_blocked(self):
         s = self.state
@@ -39,11 +39,11 @@ class BlockedPathsCase(unittest.TestCase):
                   s + "/worktrees/other/1-run1/foo.py",
                   s + "/worktrees/proj/13-run2/x.py",
                   self.home + "/.ssh/id_rsa", self.wt + "/.env", self.wt + "/.env.local"):
-            self.assertTrue(self.hit(p), p)
+            self.assertTrue(self.hit(p), msg=p)
 
     def test_env_templates_are_not_blocked(self):
         for n in (".env.example", ".env.sample", ".env.template"):
-            self.assertFalse(self.hit(os.path.join(self.wt, n)), n)
+            self.assertFalse(self.hit(os.path.join(self.wt, n)), msg=n)
 
     def test_keep_paths_are_not_blocked(self):
         out = os.path.join(self.state, "runs", "proj")
