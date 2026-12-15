@@ -445,13 +445,15 @@ class BoundedStateTests(Base):
             elif key.startswith("workflow-watch:"):
                 value = json.dumps({"since": old if key in stale else recent})
             self.led.set_kv(key, value)
+        original_keys = {r["key"] for r in self.led.q("SELECT key FROM kv")}
         self.ctx.dry_run = True
         self.assertEqual(janitor.prune_stale_kv(self.ctx, limit=3), 3)
-        self.assertEqual(len(self.led.q("SELECT key FROM kv")), len(stale + keep))
+        self.assertEqual({r["key"] for r in self.led.q("SELECT key FROM kv")}, original_keys)
         self.ctx.dry_run = False
         self.assertEqual(janitor.prune_stale_kv(self.ctx, limit=3), 3)
         self.assertEqual(janitor.prune_stale_kv(self.ctx), len(stale) - 3)
-        self.assertEqual({r["key"] for r in self.led.q("SELECT key FROM kv")}, set(keep))
+        self.assertEqual({r["key"] for r in self.led.q("SELECT key FROM kv")},
+                         original_keys - set(stale))
 
 
 class BranchTests(Base):

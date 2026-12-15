@@ -33,8 +33,10 @@ import re
 import shutil
 import subprocess
 from datetime import datetime, timedelta
+from itertools import islice
+from pathlib import Path
 
-from . import config, hooks, runner
+from . import config, history, hooks, runner
 from .ledger import iso, parse
 
 KV_KEY = "last_janitor_date"
@@ -43,6 +45,8 @@ SNAP = "mahler/snapshot/"
 ABAN = "mahler/abandoned/"
 FIX_RE = re.compile(r"mahler/(\d+)-[^/]+-r(\d+)$")
 MAX_FIX_BRANCH_DELETIONS = 100
+MAX_RUN_DIR_DELETIONS = 200
+MAX_KV_DELETIONS = 500
 # Console mahler/revert-* refs are deliberately outside the deletion prefixes.
 # They retain the prepared revert for at least 14 days, including after shipping.
 RETENTION_DAYS = 14
@@ -68,19 +72,19 @@ def _maybe_run(ctx):
     led = ctx.led
     recover_cli_state(ctx)
     today = _local_now().date().isoformat()
-    if not ctx.dry_run and led.get_kv(KV_KEY) == today:
-        return                                   # already swept today
-    if not ctx.dry_run:
+    daily = ctx.dry_run or led.get_kv(KV_KEY) != today
+    if daily and not ctx.dry_run:
         try:
             rotated = rotate_serve_log(ctx.cfg)
             if rotated:
                 _say(ctx, f"rotated serve log to {rotated}")
         except Exception as e:                   # noqa: BLE001 — rotation is best-effort
             _say(ctx, f"serve log rotation failed (continuing) — {e}")
-    try:
-        reap_orphan_processes(ctx)
-    except Exception as e:
-        _say(ctx, f"orphan process cleanup failed (continuing) — {e}")
+    if daily:
+        try:
+            reap_orphan_processes(ctx)
+        except Exception as e:
+            _say(ctx, f"orphan process cleanup failed (continuing) — {e}")
     try:
         count, size = prune_run_dirs(ctx)
         if count:
@@ -88,6 +92,14 @@ def _maybe_run(ctx):
                       f" ({size / 1e9:.1f} GB)")
     except Exception as e:                       # noqa: BLE001 — pruning is best-effort
         _say(ctx, f"run folder pruning failed (continuing) — {e}")
+    try:
+        count = prune_stale_kv(ctx)
+        if count:
+            _say(ctx, f"{'would remove' if ctx.dry_run else 'removed'} {count} stale state entries")
+    except Exception as e:                       # noqa: BLE001 — pruning is best-effort
+        _say(ctx, f"stale state pruning failed (continuing) — {e}")
+    if not daily:
+        return
     for pol in config.enabled_projects(ctx.cfg):
         if pol["name"] in getattr(ctx, "unreadable_projects", ()):
             continue                             # mahler#2085: already failed the tick's access check
@@ -109,8 +121,14 @@ DONE_STATES = ("done", "shipped")
 
 def recover_cli_state(ctx):
     """Retry ended-run disposal every pass, independently of log retention."""
-    for run in ctx.led.q("SELECT id, project FROM runs WHERE status='ended'"):
-        runner.cleanup_cli_state(ctx, run["project"], run["id"])
+    manifests = Path(config.RUNS_DIR).glob(f"[0-9]*/{runner.CLI_STATE_MANIFEST}")
+    for manifest in islice(manifests, MAX_RUN_DIR_DELETIONS):
+        if not manifest.parent.name.isdigit():
+            continue
+        run = ctx.led.run(int(manifest.parent.name))
+        if (run and run["status"] == "ended"
+                and run["project"] not in getattr(ctx, "unreadable_projects", ())):
+            runner.cleanup_cli_state(ctx, run["project"], run["id"])
 
 
 def _tree_size(path):
@@ -134,7 +152,7 @@ def _newest_mtime(path):
     return newest
 
 
-def prune_run_dirs(ctx, dirs=None):
+def prune_run_dirs(ctx, dirs=None, limit=MAX_RUN_DIR_DELETIONS):
     """Delete run folders past `janitor.retention_days`. A folder whose run is
     in the ledger goes only once that run ended before the cutoff and its item
     is done or shipped (or gone); one with no run row goes once nothing in it
@@ -146,12 +164,11 @@ def prune_run_dirs(ctx, dirs=None):
         return 0, 0
     days = _cfg(ctx.cfg, "retention_days", RETENTION_DAYS)
     cutoff = led.now() - timedelta(days=days)
-    runs = {r["id"]: r for r in led.q(
-        "SELECT r.id, r.status, r.ended_at, i.state FROM runs r"
-        " LEFT JOIN items i ON i.project = r.project AND i.number = r.number")}
     if dirs is None:
         dirs = list(dict.fromkeys((config.RUNS_DIR, config.DEFAULT_RUNS_DIR)))
     count = size = 0
+    if limit <= 0:
+        return count, size
     for root in dirs:
         if not os.path.isdir(root):
             continue
@@ -162,19 +179,72 @@ def prune_run_dirs(ctx, dirs=None):
             # Keep recovery ownership until disposal succeeds.
             if os.path.lexists(os.path.join(path, runner.CLI_STATE_MANIFEST)):
                 continue
-            run = runs.get(int(name))
+            run = led.q1(
+                "SELECT r.*, i.state AS item_state FROM runs r"
+                " LEFT JOIN items i ON i.project = r.project AND i.number = r.number"
+                " WHERE r.id=?", (int(name),))
             if run is not None:
                 if (run["status"] != "ended" or not run["ended_at"]
                         or parse(run["ended_at"]) >= cutoff
-                        or (run["state"] is not None and run["state"] not in DONE_STATES)):
+                        or (run["item_state"] is not None and run["item_state"] not in DONE_STATES)
+                        or run["project"] in getattr(ctx, "unreadable_projects", ())
+                        or (run["worktree"] and os.path.isdir(run["worktree"]))):
                     continue
+                if not ctx.dry_run:
+                    history.index_run(led, run)
+                    if not history._ensure(led) or not led.q1(
+                            "SELECT run_id FROM run_history WHERE project=? AND run_id=?",
+                            (run["project"], run["id"])):
+                        _say(ctx, f"run {run['id']} folder retained: history indexing failed")
+                        continue
             elif _newest_mtime(path) >= cutoff.timestamp():
                 continue
             size += _tree_size(path)
-            count += 1
             if not ctx.dry_run:
-                shutil.rmtree(path, ignore_errors=True)
+                shutil.rmtree(path)
+            count += 1
+            if count >= limit:
+                return count, size
     return count, size
+
+
+def prune_stale_kv(ctx, limit=MAX_KV_DELETIONS):
+    """Expire bounded, known-lifetime state without treating malformed data as stale."""
+    if limit <= 0:
+        return 0
+    led = ctx.led
+    cutoff = iso(led.now() - timedelta(days=_cfg(ctx.cfg, "retention_days", RETENTION_DAYS)))
+    rows = led.q("""
+        SELECT key FROM kv
+        WHERE value IS NULL
+           OR (key GLOB 'workflow-watch:*'
+               AND CASE WHEN json_valid(value)
+                        THEN julianday(json_extract(value, '$.since')) < julianday(?)
+                        ELSE 0 END)
+           OR (key GLOB 'fallback_verify:*' OR key GLOB 'verify_failed:*'
+               OR key GLOB 'ci-fix:*')
+              AND substr(key, instr(key, ':') + 1) != ''
+              AND substr(key, instr(key, ':') + 1) NOT GLOB '*[^0-9]*'
+              AND NOT EXISTS (
+                  SELECT 1 FROM runs r
+                  WHERE r.id = CAST(substr(kv.key, instr(kv.key, ':') + 1) AS INTEGER)
+                    AND (r.status != 'ended' OR r.ended_at IS NULL
+                         OR julianday(r.ended_at) IS NULL
+                         OR julianday(r.ended_at) >= julianday(?)))
+           OR (key GLOB 'launch_fails:*#*'
+              AND substr(key, instr(key, '#') + 1) != ''
+              AND substr(key, instr(key, '#') + 1) NOT GLOB '*[^0-9]*'
+              AND NOT EXISTS (
+                  SELECT 1 FROM items i
+                  WHERE i.project = substr(kv.key, length('launch_fails:') + 1,
+                                           instr(kv.key, '#') - length('launch_fails:') - 1)
+                    AND i.number = CAST(substr(kv.key, instr(kv.key, '#') + 1) AS INTEGER)
+                    AND i.state NOT IN ('done', 'shipped')))
+        LIMIT ?
+    """, (cutoff, cutoff, limit))
+    if not ctx.dry_run:
+        led.con.executemany("DELETE FROM kv WHERE key=?", ((row["key"],) for row in rows))
+    return len(rows)
 
 
 # ---------- host-wide console log rotation ----------

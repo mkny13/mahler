@@ -6,6 +6,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import datetime, timedelta
 from unittest import mock
 
@@ -20,13 +21,17 @@ class TickScalingTests(unittest.TestCase):
             runs = os.path.join(home, "runs")
             os.mkdir(runs)
             db = os.path.join(home, "mahler.db")
-            with Ledger(db) as led:
+            with closing(Ledger(db)) as led:
                 old = iso(led.now() - timedelta(days=30))
                 for n in range(1, 2001):
                     run_id = led.create_run(project="old", number=n, role="build",
                                             platform="test", epoch=1, status="ended",
                                             started_at=old, ended_at=old)
-                    os.mkdir(os.path.join(runs, str(run_id)))
+                    folder = os.path.join(runs, str(run_id))
+                    os.mkdir(folder)
+                    for name in ("process-marker", "exit"):
+                        with open(os.path.join(folder, name), "w") as f:
+                            f.write("")
                     if n % 3 == 0:
                         key, value = f"fallback_verify:{run_id}", "1"
                     elif n % 3 == 1:
@@ -37,6 +42,7 @@ class TickScalingTests(unittest.TestCase):
                 led.set_kv(janitor.KV_KEY, datetime.now().astimezone().date().isoformat())
                 cfg = copy.deepcopy(config.DEFAULTS)
                 cfg["projects"] = {}
+                cfg["atlas"]["scan_roots"] = []
                 ctx = scheduler.Ctx(cfg, led)
                 result = subprocess.CompletedProcess([], 0, stdout="", stderr="")
                 with mock.patch.dict(os.environ, {"MAHLER_HOME": home}), \
@@ -44,6 +50,7 @@ class TickScalingTests(unittest.TestCase):
                         mock.patch.object(config, "DB_PATH", db), \
                         mock.patch.object(config, "RUNS_DIR", runs), \
                         mock.patch.object(config, "DEFAULT_RUNS_DIR", runs), \
+                        mock.patch("mahler.atlas._history_dir", return_value=home), \
                         mock.patch.object(ctx, "gh") as gh, \
                         mock.patch("subprocess.run", return_value=result) as process, \
                         mock.patch.object(runner, "cleanup_cli_state",
