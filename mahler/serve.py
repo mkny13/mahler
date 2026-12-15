@@ -319,6 +319,8 @@ class _Handler(BaseHTTPRequestHandler):
             _, s = self._state(range_key, section, project_scope, cfg, bool(overlays["project"]))
             build_ms = (time.monotonic() - build_started) * 1000 - self._state_wait_ms
             render_started = time.monotonic()
+            if path != "/api/state" and not write_allowed_from(self.client_address[0]):
+                s = dict(s, read_only={"url": (cfg.get("serve") or {}).get("public_url") or ""})
             if path == "/":
                 out, ctype = page.document(s, **selected), "text/html; charset=utf-8"
             elif path == "/fragment":

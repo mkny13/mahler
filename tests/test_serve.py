@@ -268,6 +268,32 @@ class TestPages(_Served):
                 self.assertEqual(status, 200)
                 self.assertIn('data-project-scope=""', fragment)
 
+    def test_untrusted_address_sees_read_only_banner(self):
+        """mahler#2141: a page whose writes would 403 says so up front."""
+        self.cfg.setdefault("serve", {})["public_url"] = "https://mini.example.ts.net"
+        for path in ("/", "/fragment"):
+            with self.subTest(path=path, trusted=True):
+                with mock.patch.object(serve, "write_allowed_from", return_value=True):
+                    status, _, body = self.request(path)
+                    self.assertEqual(status, 200)
+                    self.assertNotIn("READ-ONLY HERE", body)
+            with self.subTest(path=path, trusted=False):
+                with mock.patch.object(serve, "write_allowed_from", return_value=False):
+                    status, _, body = self.request(path)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(body.count("READ-ONLY HERE"), 1)
+                    self.assertIn('href="https://mini.example.ts.net"', body)
+        # /api/state carries data keys, not the rendered banner text.
+        with mock.patch.object(serve, "write_allowed_from", return_value=False):
+            self.assertNotIn("READ-ONLY", self.request("/api/state")[2])
+        # The write boundary itself is unchanged: writes from this address
+        # still get 403 and nothing is applied.
+        with mock.patch.object(serve, "write_allowed_from", return_value=False):
+            status, _, body = self.post("pause")
+            self.assertEqual(status, 403)
+            self.assertFalse(json.loads(body)["ok"])
+            self.assertFalse(self.led.paused())
+
     def test_unknown_path_404(self):
         self.assertEqual(self.request("/status")[0], 404)
 
