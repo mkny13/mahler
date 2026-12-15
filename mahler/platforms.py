@@ -67,6 +67,7 @@ import subprocess
 import selectors
 import tempfile
 import time
+import tomllib
 from datetime import datetime, timezone
 
 from . import redact
@@ -228,6 +229,130 @@ COPILOT_DENY = [f"shell({stem}:*)" for stem in DENY_STEMS]
 # `kiro-cli chat --help`). Kiro is built with --trust-tools=read,write,glob,grep,
 # which never includes the `shell` tool — DENY_STEMS are unreachable by the agent.
 KIRO_TRUST_TOOLS = "read,write,glob,grep"
+
+# File-path denials (mahler#2071, DESIGN D12). One gitignore-style list, rendered
+# into each CLI's own path-deny rules where it has them
+# (docs/security/file-blocking-coverage.md). Accident-prevention, not containment.
+BLOCKED_PATHS = [
+    "~/.mahler/**", "~/.mahler/github-app-tokens/**", "~/.ssh/**",
+    "**/.env", "**/.env.*",
+]
+# `.env.*` minus .env.example/.sample/.template. No CLI supports negation, so
+# rendering expands the glob to these suffixes.
+ENV_SUFFIXES = ("local", "development", "production", "prod", "dev", "test", "staging",
+                "stage", "ci", "secret", "secrets")
+_STATE_KNOWN = ("config.toml", "mahler.db")
+
+
+def _glob_regex(pattern, home):
+    if pattern.startswith("~/"):
+        pattern = home.rstrip("/") + pattern[1:]
+    out, i = "", 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out += "(?:.*/)?"
+            i += 3
+        elif pattern.startswith("**", i):
+            out += ".*"
+            i += 2
+        elif pattern[i] == "*":
+            out += "[^/]*"
+            i += 1
+        elif pattern[i] == "?":
+            out += "[^/]"
+            i += 1
+        else:
+            out += re.escape(pattern[i])
+            i += 1
+    return re.compile(out + r"\Z")
+
+
+def path_matches(pattern, path, home=None):
+    """Whether a BLOCKED_PATHS-style glob matches an absolute path."""
+    home = home or os.path.expanduser("~")
+    if not pattern.startswith(("/", "~/", "**")):
+        pattern = "**/" + pattern  # relative: matched anywhere, like the CLIs do
+    return bool(_glob_regex(pattern, home).match(os.path.abspath(path)))
+
+
+def _expand_around(root, keep, names=()):
+    """Rules blocking everything under `root` except the path(s) in `keep`."""
+    keep = [k for k in keep if k == root or k.startswith(root + "/")]
+    if root in keep:
+        return []
+    try:
+        entries = set(os.listdir(root)) | set(names)
+    except OSError:
+        entries = set(names)
+    rules = []
+    for name in sorted(entries):
+        child = os.path.join(root, name)
+        if any(k == child for k in keep):
+            continue
+        if any(k.startswith(child + "/") for k in keep):
+            rules += _expand_around(child, keep)
+        elif os.path.isdir(child):
+            rules.append(child + "/**")
+        else:
+            rules.append(child)
+    return rules
+
+
+def project_blocked_paths(worktree):
+    """Validated `blocked_paths = [...]` from the worktree's .mahler/project.toml."""
+    try:
+        with open(os.path.join(worktree, ".mahler", "project.toml"), "rb") as f:
+            value = tomllib.load(f).get("blocked_paths")
+    except (OSError, tomllib.TOMLDecodeError):
+        return []
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError("blocked_paths must be a list of strings")
+    for item in value:
+        if not isinstance(item, str) or not item.strip() or "\0" in item:
+            raise ValueError(f"blocked_paths entries must be non-empty strings: {item!r}")
+    return list(value)
+
+
+def blocked_paths(worktree, extra=(), keep=(), home=None):
+    """Effective blocked-path globs for a run. Projects add entries, never remove.
+
+    `~/.mahler/**` is rendered as explicit siblings that leave out `worktree` and
+    each `keep` path (where the run writes its result); the secret globs still apply.
+    """
+    home = os.path.abspath(home or os.path.expanduser("~"))
+    state = os.path.join(home, ".mahler")
+    worktree = os.path.abspath(worktree)
+    keeps = [worktree] + [os.path.abspath(k) for k in keep]
+    rules = []
+    for rule in BLOCKED_PATHS:
+        if rule == "**/.env.*":
+            rules += [f"**/.env.{s}" for s in ENV_SUFFIXES] + ["**/.env.*.local"]
+        elif rule == "~/.mahler/**" and any(k.startswith(state + "/") for k in keeps):
+            rules += _expand_around(state, keeps, _STATE_KNOWN)
+        else:
+            rules.append(rule)
+    rules += list(extra)
+    rules = list(dict.fromkeys(rules))
+    probes = []
+    for base in keeps:
+        probes += [base, os.path.join(base, "src", "foo.py"), os.path.join(base, ".git"),
+                   os.path.join(base, ".git", "config")]
+    for rule in rules:
+        for probe in probes:
+            if path_matches(rule, probe, home):
+                raise ValueError(f"blocked path rule {rule!r} would cover {probe}")
+    return rules
+
+
+def claude_path_rules(paths):
+    """Claude Code path rules: `~/` home, `//abs` absolute, else cwd-relative gitignore."""
+    out = []
+    for path in paths:
+        spec = "/" + path if path.startswith("/") else path
+        out += [f"Read({spec})", f"Edit({spec})"]
+    return out
 
 
 def which(binary, fallbacks=()):
@@ -455,7 +580,8 @@ def effort_warnings(cfg):
 def claude_argv(pconf, prompt, worktree, role):
     model = pconf.get("sort_model") if role == "sort" else pconf.get("build_model")
     argv = [claude_exe(), "-p", prompt, "--output-format", "stream-json", "--verbose",
-            "--permission-mode", "bypassPermissions", "--disallowedTools", *CLAUDE_DENY]
+            "--permission-mode", "bypassPermissions", "--disallowedTools", *CLAUDE_DENY,
+            *claude_path_rules(blocked_paths(worktree, project_blocked_paths(worktree)))]
     if model:
         argv += ["--model", model]
     argv += effort_args(pconf, role)
@@ -555,7 +681,9 @@ def agent_sdk_argv(pconf, prompt, worktree, role, timeout_minutes=60, run_dir=No
     max_out = (pconf.get("credit_pool") or {}).get("max_output_tokens")
     if max_out:
         argv += ["--max-output-tokens", str(max_out)]
-    for rule in CLAUDE_DENY:
+    keep = [run_dir] if run_dir else []
+    paths = blocked_paths(worktree, project_blocked_paths(worktree), keep=keep)
+    for rule in CLAUDE_DENY + claude_path_rules(paths):
         argv += ["--disallowed-tool", rule]
     return argv
 
