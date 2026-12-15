@@ -7866,6 +7866,61 @@ class DependencyPRTests(unittest.TestCase):
         self.gh.request_dependency_recreate.assert_not_called()
         self.gh.create_issue.assert_not_called()
 
+    def test_green_clean_pr_ships_without_rebase(self):
+        # A green, CLEAN Dependabot PR merges even though its head does not
+        # contain the base tip; no rebase is requested (mahler#2144 review).
+        self.gh.base_in_head.return_value = False
+        self.views[10]['mergeStateStatus'] = 'CLEAN'
+        self.run_pass()
+        self.gh.pr_merge.assert_called_once_with(10, self.views[10]['headRefOid'])
+        self.gh.request_dependency_rebase.assert_not_called()
+        self.assertEqual(self.views[10]['state'], 'MERGED')
+
+    def test_behind_pr_still_requests_rebase_not_merge(self):
+        self.gh.base_in_head.return_value = False
+        self.views[10]['mergeStateStatus'] = 'BEHIND'
+        self.run_pass()
+        self.gh.pr_merge.assert_not_called()
+        self.gh.request_dependency_rebase.assert_called_once_with(10, 'dependabot')
+
+    def test_clean_pr_past_final_stall_merges_instead_of_escalating(self):
+        self.gh.base_in_head.return_value = False
+        self.run_pass()
+        request = self.requests()[0]
+        request.update(attempts=2, alerted_at=iso(self.now),
+                       next_at=iso(self.now - timedelta(minutes=1)))
+        self.led.set_kv(f"dependency-rebase:x:10:{request['sha']}", json.dumps(request))
+        self.views[10]['mergeStateStatus'] = 'CLEAN'
+        self.now += timedelta(minutes=5)
+        self.run_pass()
+        self.gh.create_issue.assert_not_called()
+        self.gh.request_dependency_recreate.assert_not_called()
+        self.gh.pr_merge.assert_called_once()
+        self.assertEqual(self.views[10]['state'], 'MERGED')
+
+    def test_stalled_escalation_retries_after_transient_create_failure(self):
+        self.gh.base_in_head.return_value = False
+        self.gh.issue_by_marker.return_value = None
+        self.run_pass()
+        self.now += timedelta(minutes=60)
+        self.run_pass()  # first stall: alert + retry
+        self.now += timedelta(minutes=120)
+        self.run_pass()  # second stall: recreate
+        self.gh.request_dependency_recreate.assert_called_once_with(10)
+        self.now += timedelta(minutes=240)
+        self.gh.create_issue.side_effect = [
+            gh_module.GHError('transient GitHub failure'),
+            'https://github.com/x/y/issues/124']
+        self.run_pass()  # final stall: escalation attempt fails transiently
+        self.assertEqual(self.gh.create_issue.call_count, 1)
+        self.assertFalse(self.requests()[0].get('escalated_at'))
+        self.run_pass()  # next tick retries instead of suppressing forever
+        self.assertEqual(self.gh.create_issue.call_count, 2)
+        self.assertTrue(self.requests()[0].get('escalated_at'))
+        self.now += timedelta(days=2)
+        self.run_pass()
+        self.assertEqual(self.gh.create_issue.call_count, 2)
+
     def test_rebase_admission_and_timeout_during_each_hold(self):
         self.gh.base_in_head.return_value = False
         for hold in ('disabled', 'dry-run', 'cap', 'ordinary', 'capacity', 'merge'):

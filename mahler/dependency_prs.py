@@ -227,6 +227,10 @@ def _dependency_rebase_waits(ctx, project, gh):
                 request["resolved_at"] = iso(led.now())
                 led.set_kv(row["key"], json.dumps(request))
                 continue
+            if view.get("mergeStateStatus") == "CLEAN" and _dependency_ready(view):
+                # Green and CLEAN: adoption below ships it without a rebase,
+                # so there is no stall to retry, recreate or escalate.
+                continue
             now = led.now()
             elapsed = now - parse(request["requested_at"])
             if (view.get("state") != "OPEN" or view.get("headRefOid") != request["sha"]
@@ -257,10 +261,13 @@ def _dependency_rebase_waits(ctx, project, gh):
                 gh.request_dependency_recreate(request["pr"])
                 continue
             # Final stall: make it visible as a fix item; never sit open forever.
+            # Escalate before recording escalated_at: a transient GitHub failure
+            # must leave the request retryable on the next tick, not suppress
+            # the fix item forever (mahler#2144 review).
+            _escalate_stalled_dependency(ctx, project, gh, request)
             request["escalated_at"] = iso(now)
             led.set_kv(row["key"], json.dumps(request))
             led.event("dependency_rebase_escalated", project, None, request)
-            _escalate_stalled_dependency(ctx, project, gh, request)
         except Exception as exc:
             ctx.say(f"{project}: dependency rebase reconciliation failed — {exc}")
 
@@ -494,11 +501,15 @@ def _dependency_prs(ctx, project):
                            ("headRefOid", "baseRefName", "headRefName"))):
                 continue
             sha = fresh["headRefOid"]
-            ancestry = gh.base_in_head(pol["path"], fresh["baseRefName"], sha)
-            if ancestry is not True:
-                if ancestry is False:
-                    _request_dependency_rebase(ctx, project, gh, {**fresh, "number": n})
-                continue
+            # A green, CLEAN PR ships without a rebase (mahler#2144): GitHub
+            # has already proven it mergeable with passing checks against the
+            # base, even when the head does not contain the base tip.
+            if fresh.get("mergeStateStatus") != "CLEAN":
+                ancestry = gh.base_in_head(pol["path"], fresh["baseRefName"], sha)
+                if ancestry is not True:
+                    if ancestry is False:
+                        _request_dependency_rebase(ctx, project, gh, {**fresh, "number": n})
+                    continue
             # Persist before the request: an uncertain API response must not allow
             # another adoption or lose a merge that succeeded before a crash.
             led.set_kv(key, json.dumps({"pr": n, "sha": sha,
