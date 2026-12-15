@@ -41,6 +41,10 @@ head=$(git -C "$APP" rev-parse --verify HEAD 2>/dev/null) || { head=unknown; sto
 if [ "$rc" -eq 0 ]; then
   echo "$head" > "$M/known_good"
   echo 0 > "$M/tick_failures"
+elif [ "$rc" -eq 75 ]; then
+  # EX_TEMPFAIL: the tick stalled on a host fault (e.g. a wedged drive), not a
+  # code fault. Never count it, roll back, or blacklist the commit.
+  stop_update blocked host_stall
 else
   n=$(( $(cat "$M/tick_failures" 2>/dev/null || echo 0) + 1 ))
   echo "$n" > "$M/tick_failures"

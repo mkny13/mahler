@@ -122,6 +122,19 @@ esac
         self.assertEqual(self.git('rev-parse', 'HEAD'), self.good)
         self.assertEqual(len(self.read('notifications').splitlines()), 1)
 
+    def test_host_stall_is_not_a_code_failure(self):
+        for _ in range(2):
+            self.run_launcher(75)
+            self.assertEqual(self.git('rev-parse', 'HEAD'), self.bad)
+            self.assertFalse((self.home / 'bad_sha').exists())
+            self.assertFalse((self.home / 'tick_failures').exists())
+            self.assert_decision('blocked', 'host_stall', self.bad, 'unknown')
+        self.assertFalse((self.home / 'notifications').exists())
+        for _ in range(2):
+            self.run_launcher(1)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), self.good)
+        self.assertEqual(self.read('bad_sha'), self.bad)
+
     def test_ci_and_tests_still_gate_updates(self):
         self.git('checkout', '-q', '--detach', self.good)
         self.run_launcher(CI_RESULT='wait')

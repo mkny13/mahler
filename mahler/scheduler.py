@@ -144,7 +144,7 @@ class PassBudgetExceeded(BaseException):
 # and, HARD_STALL_GRACE seconds past it, pings the owner and exits the process so
 # the kernel drops the lock and launchd starts a fresh tick.
 HARD_STALL_GRACE = 120
-STALL_EXIT_CODE = 75            # EX_TEMPFAIL: the launcher counts it as a failed tick
+STALL_EXIT_CODE = 75            # EX_TEMPFAIL: the launcher treats it as a host fault (host_stall), not a failed tick
 _hard = {"deadline": None, "name": None}
 
 
