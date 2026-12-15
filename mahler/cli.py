@@ -1468,8 +1468,9 @@ def cmd_atlas(a, cfg, led):
 
 def cmd_config_check(a, cfg, led=None):
     envelope = cfg["_envelope"]
-    configured_total = envelope["configured"]["concurrency"].get(
-        "total", config.DEFAULTS["concurrency"]["total"])
+    configured = envelope["configured"]["concurrency"]
+    configured_total = (configured.get("total", config.DEFAULTS["concurrency"]["total"])
+                        if isinstance(configured, dict) else configured)
     print(f"Host cap: {envelope['cap']}")
     print(f"concurrency.total: configured {configured_total!r}, "
           f"effective {cfg['concurrency']['total']}")

@@ -3,7 +3,7 @@
 A map of the system as shipped. It describes what the code does today and points to the
 records that explain why. It does not repeat them:
 
-- [DESIGN.md](DESIGN.md) is the decision record (D1–D59). It keeps history, so older
+- [DESIGN.md](DESIGN.md) is the decision record (D1–D61). It keeps history, so older
   sections may describe a target that later decisions amended.
 - [ROADMAP.md](ROADMAP.md) says what is done, in progress, and planned.
 - [README.md](README.md) covers setup and operation.
@@ -191,7 +191,7 @@ item tracks draws a "PR nobody is shipping" ping.
 Top-level names accepted by `mahler --help` and its parser (2026-11-27):
 
 - `desktop`, `tick`, `trello-poll`, `status`, `events`, `scorecard`, `review-adjudicate`.
-- `capacity`, `gateway`, `serve`, `hooks`, `warmup`, `usage`.
+- `capacity`, `config`, `gateway`, `serve`, `hooks`, `warmup`, `usage`.
 - `claim`, `heartbeat`, `ship`, `release`, `lease-check`, `ledger-remote-op`.
 - `next-id`, `prioritize`, `atlas`, `pause`, `resume`, `unstick`.
 - `unhold`, `add`, `board`, `notify`, `labels`, `backup`, `restore-ledger`.

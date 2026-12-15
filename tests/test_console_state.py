@@ -1027,10 +1027,12 @@ class ProjectHeaderControlsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.toml"
             path.write_text(config.dumps_toml({"concurrency": {"total": 3}, "projects": {
-                "mahler": {"enabled": True, "repo": "m/m", "path": "/tmp/m", "max_parallel": 2}}}))
+                "mahler": {"enabled": True, "repo": "m/m", "path": "/tmp/m", "max_parallel": 2,
+                           "allow_self_parallel": True,
+                           "allow_self_parallel_until": "2999-01-01T00:00:00Z"}}}))
             cfg = config.load(path)
             _ = page._project_desktop_head(state.build(cfg, self.led, project_scope="mahler"), "overview")
-            path.write_text(path.read_text().replace("total = 3", "total = 9"))  # edited elsewhere
+            path.write_text(path.read_text().replace("total = 3", "total = 4"))  # edited elsewhere
             with mock.patch.object(config, "CONFIG_PATH", path):
                 out = actions.run(cfg, self.led, "set_max_parallel", {"project": "mahler", "value": 3})
                 again = actions.run(config.load(path), self.led, "set_max_parallel",
@@ -1038,7 +1040,7 @@ class ProjectHeaderControlsTests(unittest.TestCase):
             self.assertEqual(out["max_parallel"], 3)
             self.assertTrue(again["deduplicated"])
             loaded = config.load(path)
-            self.assertEqual(loaded["concurrency"]["total"], 9)
+            self.assertEqual(loaded["concurrency"]["total"], 4)
             self.assertEqual(loaded["projects"]["mahler"]["max_parallel"], 3)
             self.assertEqual(len(self.led.q("SELECT 1 FROM events WHERE kind='max_parallel_set'")), 1)
             for bad in ({"project": "ghost", "value": 2}, {"project": "mahler", "value": 65},

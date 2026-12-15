@@ -656,6 +656,9 @@ class TestDynamicConfigReload(_Served):
         self.assertIn('href="https://github.com/mkny13/couch-tour/issues/3"', body)
 
     def test_settings_get_save_and_reload(self):
+        self.write_config('allow_self_parallel = true\n'
+                          'allow_self_parallel_until = "2999-01-01T00:00:00Z"\n'
+                          '[host]\nmax_concurrent_runs = 6\n')
         status, headers, body = self.request("/api/settings")
         self.assertEqual(status, 200)
         self.assertEqual(headers["Content-Type"], "application/json")

@@ -46,6 +46,17 @@ class HostEnvelopeTests(unittest.TestCase):
                 self.assertTrue(any("platforms.copilot-high.max_runs" in w
                                     for w in cfg["_envelope"]["warnings"]))
 
+    def test_bad_total_values_and_tables_are_clamped(self):
+        for value in (0, -1, True, "8", 2.5):
+            with self.subTest(value=value):
+                cfg = self.load({"concurrency": {"total": value}})
+                self.assertEqual(cfg["concurrency"]["total"], 2)
+                self.assertEqual(len(cfg["_envelope"]["warnings"]), 1)
+        cfg = self.load({"host": False, "concurrency": False})
+        self.assertEqual(cfg["_envelope"]["cap"], 4)
+        self.assertEqual(cfg["concurrency"]["total"], 2)
+        self.assertEqual(len(cfg["_envelope"]["warnings"]), 2)
+
     def test_self_parallel_requires_explicit_unexpired_permission(self):
         for permission, expiry, expected in (
                 (False, self.now + timedelta(days=1), 1),
