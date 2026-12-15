@@ -183,7 +183,7 @@ def _owned(ctx, project, number, epoch):
 
 def advance(ctx, project, item):
     """Return true for claim mode so it can never fall through to PR shipping."""
-    from . import ship
+    from . import review_gate, ship
     from .finalize import retry_or_fail, REVIEW_INCONCLUSIVE_CAP
 
     led, n = ctx.led, item["number"]
@@ -321,28 +321,39 @@ def advance(ctx, project, item):
         led.release(project, n, holder=CONDUCTOR)
         return True
     active = led.active_runs()
-    if len(active) >= ctx.cfg["concurrency"]["total"]:
-        return True
     pin, size, exclude = ship._review_route(ctx, project, item, sha)
     busy = ship.busy_platforms(ctx.cfg, active)
     pol = ctx.policy(project)
     min_tier = 2 if led.get_kv(f"reviewescalate:{project}#{n}:{sha}") else 0
     capacity = router.capacity_recovery(ctx.cfg, led, pol, "review", pin, busy,
                                        size=size, burst_lines=ctx.burst_lines, exclude=exclude, min_tier=min_tier)
-    if not capacity[0] or capacity[2]:
+    full = len(active) >= ctx.cfg["concurrency"]["total"]
+    platform, reasons = None, []
+    if not full:
+        platform, reasons = router.pick_for_project(
+            ctx.cfg, led, pol, "review", pin, busy, size=size, exclude=exclude, min_tier=min_tier,
+            scorecard_rows=getattr(ctx, "scorecard_rows", None), burst_lines=ctx.burst_lines,
+            item=item)
+    wait_key, ping_key = f"review-wait:{project}#{n}", f"review-pinged:{project}#{n}"
+    if full or not capacity[0] or capacity[2] or not platform:
+        detail = "every run slot is busy" if full else (
+            "; ".join(reasons) or "no eligible platform for review")
+        review_gate._capacity_wait(ctx, project, item, wait_key, sha, detail, "review",
+                                   (capacity[0], None, None) if full else capacity, min_tier)
+        if not full:
+            review_gate._review_wait_followup(ctx, project, item, wait_key, ping_key, pol, pin, busy,
+                                              size, min_tier, exclude, sha, None, reasons)
         return True
-    platform, _ = router.pick_for_project(
-        ctx.cfg, led, pol, "review", pin, busy, size=size, exclude=exclude, min_tier=min_tier,
-        scorecard_rows=getattr(ctx, "scorecard_rows", None), burst_lines=ctx.burst_lines,
-        item=item)
     if platform:
         gh = ctx.gh(project)
         record["github_facts"] = "\n".join(
             [github_facts(gh, pol.get("base", "main"))]
             + pr_facts(gh, (record.get("evidence") or "") + " " + (record.get("build_evidence") or "")))
         save(led, project, n, record)
-        ship.start(ctx, project, {**item, "claim_base_sha": sha}, "review", platform,
-                   handoff_from=(CONDUCTOR, epoch), size=size)
+        if ship.start(ctx, project, {**item, "claim_base_sha": sha}, "review", platform,
+                      handoff_from=(CONDUCTOR, epoch), size=size):
+            led.set_kv(wait_key, "")
+            led.set_kv(ping_key, "")
     return True
 
 

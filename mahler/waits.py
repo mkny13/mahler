@@ -149,7 +149,7 @@ def _wake_capacity(ctx, project, item, record):
     """Met once normal routing finds a platform for the recorded role (#653/#654)."""
     from . import router
     from .ledger import CONDUCTOR
-    from .ship import _review_preference, busy_platforms
+    from .ship import _review_preference, _review_route, busy_platforms
 
     led, cfg, n = ctx.led, ctx.cfg, item["number"]
     pol = ctx.policy(project)
@@ -165,14 +165,23 @@ def _wake_capacity(ctx, project, item, record):
     size = next((l.split(":", 1)[1] for l in json.loads(item["labels"] or "[]")
                  if l.startswith("size:")), None)
     if role == "review":
-        view = ctx.gh(project).pr_view(item["pr"])
-        route, _, waiting, _ = _review_preference(
-            ctx, project, item, view.get("headRefOid") or "", busy)
-        if waiting and route["pin"] and not router.preferred_for_project(
-                cfg, led, pol, "review", route["pin"], busy=busy,
-                size=route["size"], exclude=route["exclude"],
-                burst_lines=ctx.burst_lines):
-            return False, "preferred reviewer still unavailable"
+        if not item["pr"]:
+            claim = no_change.read(led, project, n)
+            if not claim or not claim.get("base_sha"):
+                return False, "no review target available"
+            sha = claim["base_sha"]
+            pin, size, exclude = _review_route(ctx, project, item, sha)
+            tier = 2 if led.get_kv(f"reviewescalate:{project}#{n}:{sha}") else 0
+            route = dict(pin=pin, size=size, exclude=exclude, min_tier=tier)
+        else:
+            view = ctx.gh(project).pr_view(item["pr"])
+            route, _, waiting, _ = _review_preference(
+                ctx, project, item, view.get("headRefOid") or "", busy)
+            if waiting and route["pin"] and not router.preferred_for_project(
+                    cfg, led, pol, "review", route["pin"], busy=busy,
+                    size=route["size"], exclude=route["exclude"],
+                    burst_lines=ctx.burst_lines):
+                return False, "preferred reviewer still unavailable"
     elif role == "design":
         route = dict(size=size)
     else:
