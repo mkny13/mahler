@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from unittest import mock
 
 import tests
-from mahler import config, janitor, runner, scheduler
+from mahler import config, janitor, post_merge, runner, scheduler
 from mahler.ledger import Ledger, iso
 
 
@@ -20,6 +20,7 @@ class TickScalingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home:
             runs = os.path.join(home, "runs")
             os.mkdir(runs)
+            os.mkdir(os.path.join(home, ".git"))
             db = os.path.join(home, "mahler.db")
             with closing(Ledger(db)) as led:
                 old = iso(led.now() - timedelta(days=30))
@@ -41,7 +42,8 @@ class TickScalingTests(unittest.TestCase):
                     led.set_kv(key, value)
                 led.set_kv(janitor.KV_KEY, datetime.now().astimezone().date().isoformat())
                 cfg = copy.deepcopy(config.DEFAULTS)
-                cfg["projects"] = {}
+                cfg["projects"] = {"old": {"enabled": True, "repo": "example/old",
+                                             "path": home, "worktree_root": home}}
                 cfg["atlas"]["scan_roots"] = []
                 ctx = scheduler.Ctx(cfg, led)
                 result = subprocess.CompletedProcess([], 0, stdout="", stderr="")
@@ -56,13 +58,18 @@ class TickScalingTests(unittest.TestCase):
                         mock.patch.object(runner, "cleanup_cli_state",
                                           wraps=runner.cleanup_cli_state) as cleanup, \
                         mock.patch.object(janitor, "_tree_size",
-                                          wraps=janitor._tree_size) as walks:
+                                          wraps=janitor._tree_size) as walks, \
+                        mock.patch.object(post_merge, "_watch_workflows",
+                                          wraps=post_merge._watch_workflows) as watch:
                     scheduler.tick(ctx)
+                watch.assert_called_once()
                 self.assertLessEqual(process.call_count, 10)
-                self.assertLessEqual(gh.call_count, 2)
+                self.assertLessEqual(gh.call_count, 10)
+                self.assertLessEqual(len(gh.return_value.method_calls), 10)
                 self.assertLessEqual(cleanup.call_count, 200)
                 self.assertLessEqual(walks.call_count, 200)
                 self.assertEqual(len(os.listdir(runs)), 1800)
+                self.assertFalse(any("janitor failed" in line for line in ctx.lines), ctx.lines)
                 self.assertLessEqual(2000 - led.q1(
                     "SELECT COUNT(*) AS n FROM kv WHERE key LIKE 'workflow-watch:%'"
                     " OR key LIKE 'fallback_verify:%' OR key LIKE 'launch_fails:%'")["n"], 500)

@@ -14,10 +14,10 @@ things behind. Once a day the tick sweeps, per project:
     and whose commits are contained in main, the item's current PR head,
     or the item's current branch head when it has no PR.
 
-The same daily pass also copy-and-truncates the host-wide console stderr log
+The daily pass also copy-and-truncates the host-wide console stderr log
 when it exceeds its configured cap.  The live file is never renamed because
 launchd and the running server retain its open file descriptor.  It also
-deletes per-run folders (agent.log, prompt, hooks) older than `retention_days`
+prunes per-run folders (agent.log, prompt, hooks) in bounded batches each tick, older than `retention_days`
 whose run has ended and whose item is done or shipped; folders with no run in
 the ledger go once untouched that long (mahler#1386). Their evidence already
 lives in the run_history index.
@@ -28,13 +28,13 @@ is gated by a kv key (`last_janitor_date`) so it runs once a day; `mahler tick -
 reports what it would do without deleting anything.
 """
 
+import bisect
+import json
 import os
 import re
 import shutil
 import subprocess
 from datetime import datetime, timedelta
-from itertools import islice
-from pathlib import Path
 
 from . import config, history, hooks, runner
 from .ledger import iso, parse
@@ -47,6 +47,9 @@ FIX_RE = re.compile(r"mahler/(\d+)-[^/]+-r(\d+)$")
 MAX_FIX_BRANCH_DELETIONS = 100
 MAX_RUN_DIR_DELETIONS = 200
 MAX_KV_DELETIONS = 500
+MAX_RUN_DIR_CHECKS = 400
+_RUN_DIR_CURSOR = "janitor:run_dirs_cursor"
+_CLI_STATE_CURSOR = "janitor:cli_state_cursor"
 # Console mahler/revert-* refs are deliberately outside the deletion prefixes.
 # They retain the prepared revert for at least 14 days, including after shipping.
 RETENTION_DAYS = 14
@@ -121,14 +124,23 @@ DONE_STATES = ("done", "shipped")
 
 def recover_cli_state(ctx):
     """Retry ended-run disposal every pass, independently of log retention."""
-    manifests = Path(config.RUNS_DIR).glob(f"[0-9]*/{runner.CLI_STATE_MANIFEST}")
-    for manifest in islice(manifests, MAX_RUN_DIR_DELETIONS):
-        if not manifest.parent.name.isdigit():
-            continue
-        run = ctx.led.run(int(manifest.parent.name))
-        if (run and run["status"] == "ended"
-                and run["project"] not in getattr(ctx, "unreadable_projects", ())):
+    led = ctx.led
+    try:
+        cursor = max(0, int(led.get_kv(_CLI_STATE_CURSOR) or 0))
+    except ValueError:
+        cursor = 0
+    # A glob for manifests probes every historical folder even when none match.
+    # Page by indexed run id instead, so both lookups and filesystem probes are bounded.
+    runs = led.q("SELECT id, project, status FROM runs WHERE id > ? ORDER BY id LIMIT ?",
+                 (cursor, MAX_RUN_DIR_DELETIONS))
+    for run in runs:
+        manifest = os.path.join(config.RUNS_DIR, str(run["id"]), runner.CLI_STATE_MANIFEST)
+        if (run["status"] == "ended"
+                and run["project"] not in getattr(ctx, "unreadable_projects", ())
+                and os.path.lexists(manifest)):
             runner.cleanup_cli_state(ctx, run["project"], run["id"])
+    if not ctx.dry_run:
+        led.set_kv(_CLI_STATE_CURSOR, str(runs[-1]["id"] if len(runs) == MAX_RUN_DIR_DELETIONS else 0))
 
 
 def _tree_size(path):
@@ -166,46 +178,70 @@ def prune_run_dirs(ctx, dirs=None, limit=MAX_RUN_DIR_DELETIONS):
     cutoff = led.now() - timedelta(days=days)
     if dirs is None:
         dirs = list(dict.fromkeys((config.RUNS_DIR, config.DEFAULT_RUNS_DIR)))
+    try:
+        cursor = json.loads(led.get_kv(_RUN_DIR_CURSOR) or "null")
+        if (not isinstance(cursor, list) or len(cursor) != 2
+                or not all(isinstance(part, str) for part in cursor) or cursor[0] not in dirs):
+            cursor = None
+    except (ValueError, TypeError):
+        cursor = None
     count = size = 0
+    checked = 0
     if limit <= 0:
         return count, size
-    for root in dirs:
+    start = dirs.index(cursor[0]) if cursor else 0
+    for root in dirs[start:]:
         if not os.path.isdir(root):
             continue
-        for name in os.listdir(root):
+        names = sorted(os.listdir(root))
+        offset = bisect.bisect_right(names, cursor[1]) if cursor and root == cursor[0] else 0
+        for name in names[offset:]:
+            if not name.isdigit():
+                continue
+            checked += 1
             path = os.path.join(root, name)
-            if not name.isdigit() or not os.path.isdir(path) or os.path.islink(path):
-                continue
-            # Keep recovery ownership until disposal succeeds.
-            if os.path.lexists(os.path.join(path, runner.CLI_STATE_MANIFEST)):
-                continue
-            run = led.q1(
-                "SELECT r.*, i.state AS item_state FROM runs r"
-                " LEFT JOIN items i ON i.project = r.project AND i.number = r.number"
-                " WHERE r.id=?", (int(name),))
-            if run is not None:
-                if (run["status"] != "ended" or not run["ended_at"]
-                        or parse(run["ended_at"]) >= cutoff
-                        or (run["item_state"] is not None and run["item_state"] not in DONE_STATES)
-                        or run["project"] in getattr(ctx, "unreadable_projects", ())
-                        or (run["worktree"] and os.path.isdir(run["worktree"]))):
-                    continue
+            size_removed = _prune_run_dir(ctx, path, int(name), cutoff)
+            if size_removed is not None:
+                count += 1
+                size += size_removed
+            if count >= limit or checked >= MAX_RUN_DIR_CHECKS:
                 if not ctx.dry_run:
-                    history.index_run(led, run)
-                    if not history._ensure(led) or not led.q1(
-                            "SELECT run_id FROM run_history WHERE project=? AND run_id=?",
-                            (run["project"], run["id"])):
-                        _say(ctx, f"run {run['id']} folder retained: history indexing failed")
-                        continue
-            elif _newest_mtime(path) >= cutoff.timestamp():
-                continue
-            size += _tree_size(path)
-            if not ctx.dry_run:
-                shutil.rmtree(path)
-            count += 1
-            if count >= limit:
+                    led.set_kv(_RUN_DIR_CURSOR, json.dumps([root, name]))
                 return count, size
+    if not ctx.dry_run and cursor:
+        led.con.execute("DELETE FROM kv WHERE key=?", (_RUN_DIR_CURSOR,))
     return count, size
+
+
+def _prune_run_dir(ctx, path, run_id, cutoff):
+    if (not os.path.isdir(path) or os.path.islink(path)
+            or os.path.lexists(os.path.join(path, runner.CLI_STATE_MANIFEST))):
+        return None
+    led = ctx.led
+    run = led.q1(
+        "SELECT r.*, i.state AS item_state FROM runs r"
+        " LEFT JOIN items i ON i.project = r.project AND i.number = r.number"
+        " WHERE r.id=?", (run_id,))
+    if run is not None:
+        if (run["status"] != "ended" or not run["ended_at"]
+                or parse(run["ended_at"]) >= cutoff
+                or (run["item_state"] is not None and run["item_state"] not in DONE_STATES)
+                or run["project"] in getattr(ctx, "unreadable_projects", ())
+                or (run["worktree"] and os.path.isdir(run["worktree"]))):
+            return None
+        if not ctx.dry_run:
+            history.index_run(led, run)
+            if not history._ensure(led) or not led.q1(
+                    "SELECT run_id FROM run_history WHERE project=? AND run_id=?",
+                    (run["project"], run["id"])):
+                _say(ctx, f"run {run['id']} folder retained: history indexing failed")
+                return None
+    elif _newest_mtime(path) >= cutoff.timestamp():
+        return None
+    size = _tree_size(path)
+    if not ctx.dry_run:
+        shutil.rmtree(path)
+    return size
 
 
 def prune_stale_kv(ctx, limit=MAX_KV_DELETIONS):

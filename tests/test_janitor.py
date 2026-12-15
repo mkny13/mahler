@@ -455,6 +455,40 @@ class BoundedStateTests(Base):
         self.assertEqual({r["key"] for r in self.led.q("SELECT key FROM kv")},
                          original_keys - set(stale))
 
+    def test_recovery_bounds_directory_scans_when_no_manifests_exist(self):
+        root = os.path.join(self.tmp.name, "runs")
+        os.mkdir(root)
+        for _ in range(600):
+            run_id = self.make_run(1, with_wt=False)
+            os.mkdir(os.path.join(root, str(run_id)))
+        manifest = os.path.join(root, str(run_id), runner.CLI_STATE_MANIFEST)
+        write(manifest, "{}")
+        with mock.patch.object(config, "RUNS_DIR", root), \
+                mock.patch("os.lstat", wraps=os.lstat) as stats, \
+                mock.patch.object(runner, "cleanup_cli_state") as cleanup:
+            janitor.recover_cli_state(self.ctx)
+            self.assertLessEqual(stats.call_count, 200)
+            cleanup.assert_not_called()
+            janitor.recover_cli_state(self.ctx)
+            janitor.recover_cli_state(self.ctx)
+            cleanup.assert_called_once_with(self.ctx, "t", run_id)
+
+    def test_pruning_eventually_passes_many_retained_folders(self):
+        root = os.path.join(self.tmp.name, "runs")
+        os.mkdir(root)
+        for _ in range(600):
+            run_id = self.make_run(1, status="running", with_wt=False)
+            os.mkdir(os.path.join(root, str(run_id)))
+        run_id = self.make_run(2, ended_hours_ago=24 * 20, with_wt=False)
+        target = os.path.join(root, str(run_id))
+        os.mkdir(target)
+        with mock.patch("os.path.isdir", wraps=os.path.isdir) as isdir:
+            janitor.prune_run_dirs(self.ctx, dirs=[root])
+        self.assertLessEqual(isdir.call_count, 401)
+        for _ in range(4):
+            janitor.prune_run_dirs(self.ctx, dirs=[root])
+        self.assertFalse(os.path.exists(target))
+
 
 class BranchTests(Base):
     def test_old_snapshot_branch_of_closed_item_deleted(self):
