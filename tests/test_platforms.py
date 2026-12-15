@@ -1054,7 +1054,9 @@ class AgentSdkTests(unittest.TestCase):
                                     "--project-settings", "--max-output-tokens"])
         self.assertEqual(argv[9], "4096")
         denied = [argv[i + 1] for i, a in enumerate(argv) if a == "--disallowed-tool"]
-        self.assertEqual(denied, platforms.CLAUDE_DENY)
+        # Command stems first, then Read/Edit path rules (mahler#2071).
+        self.assertEqual(denied, platforms.CLAUDE_DENY + platforms.claude_path_rules(
+            platforms.blocked_paths("/wt", keep=["/runs/1"])))
 
     def test_no_max_tokens_and_not_resumable(self):
         conf = {"kind": "agent-sdk", "model": "m"}
