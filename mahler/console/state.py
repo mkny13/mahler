@@ -15,7 +15,7 @@ from contextlib import nullcontext
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from .. import api_credits, atlas, ci_blockers, config, desktop, digest as daily_digest, failures, model_availability, presence, review, router, screenshots, waits, warmup
+from .. import api_credits, atlas, ci_blockers, config, desktop, digest as daily_digest, failures, model_availability, no_change, presence, review, router, screenshots, waits, warmup
 from ..gh import dependency_ref, dependency_target
 from ..ledger import iso, parse, row_get
 from . import live_text, outbox
@@ -2579,7 +2579,7 @@ def _launch_breaker_reasons(led, projects, now):
 
 def capacity_wait_text(led, project, item, now):
     """Shared console/CLI copy for the current review or fix capacity wait."""
-    if row_get(item, "state") != "verifying" or not row_get(item, "pr"):
+    if row_get(item, "state") != "verifying":
         return ""
 
     def read(key):
@@ -2590,15 +2590,21 @@ def capacity_wait_text(led, project, item, now):
             return {}
 
     number = item["number"]
-    ci = read(f"ci:{project}#{number}:{item['pr']}")
-    rev_status = review.effective_for_item(led, project, number, pr=item["pr"], sha=ci.get("sha"))
-    if ci.get("state") == "red" or (ci.get("state") == "green"
-                                         and rev_status == "fail"):
-        role, key = "fix", "reviewfix-status"
-    elif ci.get("state") == "green" and rev_status in (None, "pending", "unknown", "required"):
+    claim = not row_get(item, "pr") and no_change.read(led, project, number)
+    if claim:
         role, key = "review", "review-wait"
     else:
-        return ""
+        if not row_get(item, "pr"):
+            return ""
+        ci = read(f"ci:{project}#{number}:{item['pr']}")
+        rev_status = review.effective_for_item(led, project, number, pr=item["pr"], sha=ci.get("sha"))
+        if ci.get("state") == "red" or (ci.get("state") == "green"
+                                             and rev_status == "fail"):
+            role, key = "fix", "reviewfix-status"
+        elif ci.get("state") == "green" and rev_status in (None, "pending", "unknown", "required"):
+            role, key = "review", "review-wait"
+        else:
+            return ""
     wait = read(f"{key}:{project}#{number}")
     if wait.get("state") != "capacity_wait":
         return ""
@@ -2624,7 +2630,8 @@ def capacity_wait_text(led, project, item, now):
             timing = f"next {role} recovery estimate elapsed; will re-check"
         else:
             timing = "retry time unknown; will re-check"
-    return f"{role} waiting for capacity; {timing}"
+    prefix = "no-change claim: " if claim else ""
+    return f"{prefix}{role} waiting for capacity; {timing}"
 
 
 def _verification_wait(led, project, item, now):
@@ -2637,6 +2644,9 @@ def _verification_wait(led, project, item, now):
     """
     number, pr = item["number"], row_get(item, "pr")
     if not pr:
+        capacity = capacity_wait_text(led, project, item, now)
+        if capacity:
+            return f" — {capacity}.", None
         return ".", 0
 
     def read(key):

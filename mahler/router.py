@@ -1448,7 +1448,13 @@ def lease_label(led, lease):
     if holder == "conductor" or holder.endswith("/conductor"):
         item = led.item(row["project"], row["number"])
         pr = item["pr"] if item else None
-        detail = f"conductor (watching PR #{pr})" if pr else "conductor (opening PR)"
+        if pr:
+            detail = f"conductor (watching PR #{pr})"
+        else:
+            from . import no_change
+            detail = ("conductor (no-change claim)"
+                      if item and no_change.read(led, row["project"], row["number"])
+                      else "conductor (opening PR)")
     elif row.get("run_id") and (holder.startswith("run:") or "/" not in holder):
         run = led.run_for_lease(row)
         if run:

@@ -4,9 +4,11 @@ import copy
 import json
 import tempfile
 import unittest
+from datetime import timedelta
 from unittest import mock
 
-from mahler import config, finalize, no_change, scheduler, ship
+from mahler import config, finalize, no_change, router, scheduler, ship, waits
+from mahler.console import state
 from mahler.gh import GHError
 from mahler.ledger import Ledger, iso
 
@@ -218,7 +220,8 @@ class ClaimTests(unittest.TestCase):
 
     def test_capacity_waits_and_launch_reuses_independent_route(self):
         with mock.patch.object(ship, "_review_route", return_value=(None, "m", {"builder"})), \
-                mock.patch.object(no_change.router, "capacity_recovery", return_value=(False, None, None)), \
+                mock.patch.object(no_change.router, "capacity_recovery",
+                                  return_value=(["reviewer"], None, self.led.now() + timedelta(hours=1))), \
                 mock.patch.object(ship, "start") as start:
             self.advance()
             self.advance()
@@ -233,6 +236,79 @@ class ClaimTests(unittest.TestCase):
         self.assertEqual(start.call_args.args[2]["claim_base_sha"], "base")
         self.assertEqual(start.call_args.args[3:5], ("review", "reviewer"))
         self.assertEqual(self.led.item("x", 5)["attempts"], 0)
+
+    def test_capacity_backoff_is_visible_and_cleared_on_launch(self):
+        retry = self.led.now() + timedelta(hours=1)
+        reasons = ["reviewer: hard (backing off)", "builder: excluded"]
+        with mock.patch.object(ship, "_review_route", return_value=(None, "m", {"builder"})), \
+                mock.patch.object(router, "capacity_recovery", return_value=(["reviewer"], retry, retry)), \
+                mock.patch.object(router, "pick_for_project", return_value=(None, reasons)), \
+                mock.patch.object(self.ctx, "say") as say, \
+                mock.patch.object(ship, "start") as start:
+            self.advance()
+        start.assert_not_called()
+        self.assertIn("no-change claim — review waiting: " + "; ".join(reasons),
+                      "\n".join(call.args[0] for call in say.call_args_list))
+        wait = json.loads(self.led.get_kv("review-wait:x#5"))
+        self.assertEqual(wait["state"], "capacity_wait")
+        self.assertEqual(wait["retry_at"], iso(retry))
+        item = self.led.item("x", 5)
+        self.assertIn("conductor (no-change claim)", router.lease_label(self.led, self.led.lease("x", 5)))
+        text = state.capacity_wait_text(self.led, "x", item, self.led.now())
+        self.assertIn("no-change claim: review waiting for capacity", text)
+        self.assertIn(retry.astimezone().strftime("%H:%M"), text)
+        self.assertIn(text, state._verification_wait(self.led, "x", item, self.led.now())[0])
+        self.led.set_kv("review-pinged:x#5", "previous")
+        with mock.patch.object(ship, "_review_route", return_value=(None, "m", {"builder"})), \
+                mock.patch.object(router, "capacity_recovery", return_value=(["reviewer"], None, None)), \
+                mock.patch.object(router, "pick_for_project", return_value=("reviewer", [])), \
+                mock.patch.object(ship, "start", return_value=True):
+            self.advance()
+        self.assertFalse(self.led.get_kv("review-wait:x#5"))
+        self.assertFalse(self.led.get_kv("review-pinged:x#5"))
+
+    def test_missing_reviewer_wait_wakes_using_claim_route(self):
+        with mock.patch.object(ship, "_review_route", return_value=(None, "m", {"builder"})), \
+                mock.patch.object(router, "capacity_recovery", return_value=([], None, None)), \
+                mock.patch.object(router, "pick_for_project",
+                                  return_value=(None, ["builder: excluded"])) as pick, \
+                mock.patch.object(self.ctx, "say") as say:
+            self.advance()
+        self.assertIn("no-change claim — review waiting: builder: excluded",
+                      "\n".join(call.args[0] for call in say.call_args_list))
+        self.assertEqual(json.loads(self.led.get_kv("review-wait:x#5"))["state"], "missing_tier")
+        self.assertEqual(self.led.item("x", 5)["state"], "waiting")
+        wait = waits.load(self.led, "x", 5)
+        self.led.set_kv("reviewescalate:x#5:base", "1")
+        with mock.patch.object(ship, "_review_route", return_value=(None, "m", {"builder"})) as route, \
+                mock.patch.object(router, "pick_for_project", return_value=("reviewer", [])) as pick:
+            ready, _ = waits._wake_capacity(self.ctx, "x", self.led.item("x", 5), wait)
+        self.assertTrue(ready)
+        route.assert_called_once()
+        self.assertEqual(route.call_args.args[3], "base")
+        self.assertEqual(pick.call_args.kwargs["exclude"], {"builder"})
+        self.assertEqual(pick.call_args.kwargs["min_tier"], 2)
+        self.gh.pr_view.assert_not_called()
+        self.assertFalse(self.led.get_kv("review-wait:x#5"))
+
+    def test_full_slots_record_claim_wait(self):
+        self.cfg["concurrency"]["total"] = 0
+        with mock.patch.object(router, "capacity_recovery", return_value=(["reviewer"], None, None)), \
+                mock.patch.object(self.ctx, "say") as say:
+            self.advance()
+        self.assertIn("no-change claim — review waiting: every run slot is busy",
+                      "\n".join(call.args[0] for call in say.call_args_list))
+        self.assertEqual(json.loads(self.led.get_kv("review-wait:x#5"))["state"], "capacity_wait")
+
+    def test_inline_status_is_counted_against_reviewer(self):
+        verb, rest = finalize._log_status_line({"final": "Reviewed it and STATUS: REVIEW-PASS.", "last_text": ""})
+        e = self.ending(rest, verb=verb)
+        no_change.finish(e)
+        self.assertEqual(self.read()["inconclusive"], 1)
+        seen = json.loads(self.led.get_kv("reviewinconclusive:x#5:base"))
+        self.assertEqual(seen, [{"run_id": 2, "platform": "claude"}])
+        _, _, exclude = ship._review_route(self.ctx, "x", self.led.item("x", 5), "base")
+        self.assertIn("claude", exclude)
 
     def test_restart_after_comment_or_close_failure_is_retryable(self):
         for operation in ("comment", "close_issue"):
