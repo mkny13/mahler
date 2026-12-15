@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from unittest import mock
 
 import tests
-from mahler import config, janitor, runner
+from mahler import config, history, janitor, runner
 from mahler.ledger import Ledger, iso
 from mahler.scheduler import Ctx
 
@@ -372,6 +372,122 @@ class RunFolderTests(Base):
         with mock.patch.object(janitor, "shutil") as sh_mod:
             self.assertEqual(janitor.prune_run_dirs(self.ctx), (0, 0))
         sh_mod.rmtree.assert_not_called()
+
+    def test_batch_preserves_history_and_retained_worktrees(self):
+        self.led.upsert_item("t", 1, state="done")
+        for _ in range(205):
+            run_id = self.make_run(1, ended_hours_ago=24 * 20, with_wt=False)
+            path = self.folder(run_id)
+            self.led.update_run(run_id, log_path=os.path.join(path, "agent.log"))
+        first = os.path.join(self.tmp.name, "runs", "1", "agent.log")
+        write(first, "distinctive evidence survives")
+        kept = self.make_run(1, ended_hours_ago=24 * 20, with_wt=False)
+        worktree = os.path.join(self.tmp.name, "retained")
+        os.mkdir(worktree)
+        self.led.update_run(kept, worktree=worktree)
+        kept_path = self.folder(kept)
+        stopping = self.make_run(1, status="stopping", with_wt=False)
+        stopping_path = self.folder(stopping)
+
+        self.assertEqual(self.prune()[0], 200)
+        self.assertFalse(os.path.exists(os.path.dirname(first)))
+        self.assertTrue(history.search(self.led, "t", "distinctive evidence"))
+        self.assertEqual(self.prune()[0], 5)
+        self.assertTrue(os.path.isdir(kept_path))
+        self.assertTrue(os.path.isdir(stopping_path))
+
+    def test_failed_history_index_keeps_folder(self):
+        self.led.upsert_item("t", 1, state="done")
+        run_id = self.make_run(1, ended_hours_ago=24 * 20, with_wt=False)
+        path = self.folder(run_id)
+        with mock.patch.object(history, "index_run", return_value=0):
+            self.assertEqual(self.prune()[0], 0)
+        self.assertTrue(os.path.isdir(path))
+
+
+class BoundedStateTests(Base):
+    def test_recover_only_ended_manifests_without_scanning_runs(self):
+        root = os.path.join(self.tmp.name, "runs")
+        os.mkdir(root)
+        ended = self.make_run(1, with_wt=False)
+        active = self.make_run(2, status="running", with_wt=False)
+        for run_id in (ended, active):
+            os.mkdir(os.path.join(root, str(run_id)))
+            write(os.path.join(root, str(run_id), runner.CLI_STATE_MANIFEST), "{}")
+        for _ in range(300):
+            self.make_run(3, with_wt=False)
+        statements = []
+        self.led.con.set_trace_callback(statements.append)
+        self.addCleanup(self.led.con.set_trace_callback, None)
+        with mock.patch.object(config, "RUNS_DIR", root), \
+                mock.patch.object(runner, "cleanup_cli_state") as cleanup:
+            janitor.recover_cli_state(self.ctx)
+        cleanup.assert_called_once_with(self.ctx, "t", ended)
+        self.assertFalse(any("WHERE status='ended'" in s for s in statements))
+
+    def test_stale_kv_and_dry_run(self):
+        old = iso(self.led.now() - timedelta(days=20))
+        recent = iso(self.led.now() - timedelta(days=1))
+        ended = self.make_run(1, ended_hours_ago=24 * 20, with_wt=False)
+        active = self.make_run(2, status="running", with_wt=False)
+        self.led.upsert_item("t", 1, state="done")
+        self.led.upsert_item("t", 2, state="ready")
+        stale = ["tombstone", "workflow-watch:t:1:old",
+                 f"fallback_verify:{ended}", f"verify_failed:{ended}",
+                 f"ci-fix:{ended}", "ci-fix:99999",
+                 "launch_fails:t#1", "launch_fails:t#999"]
+        keep = ["workflow-watch:t:2:new", f"fallback_verify:{active}",
+                "launch_fails:t#2", "unrelated"]
+        for key in stale + keep:
+            value = "1"
+            if key == "tombstone":
+                value = None
+            elif key.startswith("workflow-watch:"):
+                value = json.dumps({"since": old if key in stale else recent})
+            self.led.set_kv(key, value)
+        original_keys = {r["key"] for r in self.led.q("SELECT key FROM kv")}
+        self.ctx.dry_run = True
+        self.assertEqual(janitor.prune_stale_kv(self.ctx, limit=3), 3)
+        self.assertEqual({r["key"] for r in self.led.q("SELECT key FROM kv")}, original_keys)
+        self.ctx.dry_run = False
+        self.assertEqual(janitor.prune_stale_kv(self.ctx, limit=3), 3)
+        self.assertEqual(janitor.prune_stale_kv(self.ctx), len(stale) - 3)
+        self.assertEqual({r["key"] for r in self.led.q("SELECT key FROM kv")},
+                         original_keys - set(stale))
+
+    def test_recovery_bounds_directory_scans_when_no_manifests_exist(self):
+        root = os.path.join(self.tmp.name, "runs")
+        os.mkdir(root)
+        for _ in range(600):
+            run_id = self.make_run(1, with_wt=False)
+            os.mkdir(os.path.join(root, str(run_id)))
+        manifest = os.path.join(root, str(run_id), runner.CLI_STATE_MANIFEST)
+        write(manifest, "{}")
+        with mock.patch.object(config, "RUNS_DIR", root), \
+                mock.patch("os.lstat", wraps=os.lstat) as stats, \
+                mock.patch.object(runner, "cleanup_cli_state") as cleanup:
+            janitor.recover_cli_state(self.ctx)
+            self.assertLessEqual(stats.call_count, 200)
+            cleanup.assert_not_called()
+            janitor.recover_cli_state(self.ctx)
+            janitor.recover_cli_state(self.ctx)
+            cleanup.assert_called_once_with(self.ctx, "t", run_id)
+
+    def test_pruning_eventually_passes_many_retained_folders(self):
+        root = os.path.join(self.tmp.name, "runs")
+        os.mkdir(root)
+        for _ in range(600):
+            run_id = self.make_run(1, status="running", with_wt=False)
+            os.mkdir(os.path.join(root, str(run_id)))
+        run_id = self.make_run(2, ended_hours_ago=24 * 20, with_wt=False)
+        target = os.path.join(root, str(run_id))
+        os.mkdir(target)
+        with mock.patch("os.path.isdir", wraps=os.path.isdir) as isdir:
+            janitor.prune_run_dirs(self.ctx, dirs=[root])
+        self.assertLessEqual(isdir.call_count, 401)
+        for _ in range(4):
+            janitor.prune_run_dirs(self.ctx, dirs=[root])
+        self.assertFalse(os.path.exists(target))
 
 
 class BranchTests(Base):
