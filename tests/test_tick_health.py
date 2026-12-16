@@ -7,8 +7,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from mahler import config, scheduler
-from mahler.ledger import Ledger
+from mahler import config, scheduler, tick_health
+from mahler.ledger import Ledger, iso
 
 
 class TickHealthTests(unittest.TestCase):
@@ -217,6 +217,62 @@ class TickHealthTests(unittest.TestCase):
             self.assertEqual(th["freshness"], "stale")
             self.assertGreater(th["age_seconds"], 600)
             self.assertTrue(any(b["kind"] == "TICK HEALTH STALE" for b in built["banners"]))
+
+    def test_stale_bootstrap_latch_restart_failure_rollback_and_rearm(self):
+        start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        with closing(Ledger(self.path)) as led:
+            def check(seconds):
+                return tick_health.check_stale(led, self.cfg, start + timedelta(seconds=seconds))
+            check(0)
+            check(-100)
+            check(900)
+            self.send.assert_not_called()
+            self.send.side_effect = OSError("offline")
+            with self.assertRaises(OSError):
+                check(901)
+            self.send.side_effect = None
+            check(902)
+            self.assertEqual(self.send.call_count, 1)
+        with closing(Ledger(self.path)) as led:
+            tick_health.check_stale(led, self.cfg, start + timedelta(seconds=903))
+            self.assertEqual(self.send.call_count, 1)
+            record = {"started_at": iso(start), "completed_at": iso(start + timedelta(seconds=904)),
+                      "elapsed_seconds": 10, "status": "completed", "stalls": [],
+                      "skipped_passes": [], "loadavg": None}
+            led.record_tick_health(record, 600)
+            tick_health.check_stale(led, self.cfg, start + timedelta(seconds=904))
+            tick_health.check_stale(led, self.cfg, start + timedelta(seconds=1804))
+            self.assertEqual(self.send.call_count, 1)
+            tick_health.check_stale(led, self.cfg, start + timedelta(seconds=1805))
+            self.assertEqual(self.send.call_count, 2)
+            self.assertEqual(self.send.call_args.kwargs["priority"], "high")
+
+    def test_competing_checks_claim_only_once_and_release_lock_before_send(self):
+        import threading
+        start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        with closing(Ledger(self.path)) as led:
+            tick_health.check_stale(led, self.cfg, start)
+        barrier = threading.Barrier(2)
+        errors = []
+        def send(*args, **kwargs):
+            with closing(Ledger(self.path)) as other:
+                other.set_kv("notification_lock_test", "ok")
+        self.send.side_effect = send
+        def check():
+            try:
+                with closing(Ledger(self.path)) as led:
+                    barrier.wait(timeout=5)
+                    tick_health.check_stale(led, self.cfg, start + timedelta(seconds=901))
+            except Exception as exc:
+                errors.append(exc)
+        threads = [threading.Thread(target=check) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(self.send.call_count, 1)
 
 
 if __name__ == "__main__":

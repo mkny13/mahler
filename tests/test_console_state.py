@@ -1,6 +1,7 @@
 """Models state from synthetic run history."""
 import json
 import unittest
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
@@ -9,6 +10,26 @@ from tests import console_snapshot
 from mahler import config
 from mahler.console import actions, page, state
 from mahler.ledger import Ledger, iso
+
+
+class TickHealthDisplayTests(unittest.TestCase):
+    def test_duration_missing_and_completed_not_interrupted(self):
+        now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        with closing(Ledger(":memory:", clock=lambda: now)) as led:
+            cfg = {"projects": {}, "platforms": {}}
+            built = state.build(cfg, led)
+            self.assertIsNone(built["tick_health"]["last_duration_seconds"])
+            self.assertIn("unknown", " ".join(b["text"] for b in built["banners"]).lower())
+            record = {"started_at": iso(now), "completed_at": iso(now),
+                      "elapsed_seconds": 125, "status": "completed",
+                      "stalls": [], "skipped_passes": [], "loadavg": None}
+            led.record_tick_health(record, 600)
+            led.record_tick_health({**record, "status": "interrupted",
+                                    "elapsed_seconds": 5}, 600)
+            built = state.build(cfg, led)
+            self.assertEqual(built["tick_health"]["last_duration_seconds"], 125)
+            self.assertIn("2 min", " ".join(b["text"] for b in built["banners"]))
+            self.assertIn("2 min", page._banners(built))
 
 
 class ModelsTests(unittest.TestCase):
