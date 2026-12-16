@@ -19,7 +19,7 @@ class TickHealthDisplayTests(unittest.TestCase):
             cfg = config.resolve_platforms(config._merge(config.DEFAULTS, {"projects": {}}))
             built = state.build(cfg, led)
             self.assertIsNone(built["tick_health"]["last_duration_seconds"])
-            self.assertIn("unknown", " ".join(b["text"] for b in built["banners"]).lower())
+            self.assertIn("unknown", page._banners(built).lower())
             record = {"started_at": iso(now), "completed_at": iso(now),
                       "elapsed_seconds": 125, "status": "completed",
                       "stalls": [], "skipped_passes": [], "loadavg": None}
@@ -28,7 +28,6 @@ class TickHealthDisplayTests(unittest.TestCase):
                                     "elapsed_seconds": 5}, 600)
             built = state.build(cfg, led)
             self.assertEqual(built["tick_health"]["last_duration_seconds"], 125)
-            self.assertIn("2 min", " ".join(b["text"] for b in built["banners"]))
             self.assertIn("2 min", page._banners(built))
 
     def test_bootstrap_grace_and_stale_banner_clear_on_completion(self):
