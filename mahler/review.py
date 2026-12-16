@@ -344,6 +344,16 @@ def file_followups(ctx, project, item):
                 continue  # conductor-managed metadata is a note, not builder work
             effective_finding = {**f, "severity": f.get("effective_severity", f["severity"])}
             reason = f.get("disposition_reason", record.get("reason", "Classified as nonblocking by the independent reviewer."))
+            if (dict(item).get("title") or "").startswith("Review follow-up:"):
+                try:
+                    gh.comment(record["pr"], f"Review follow-up: {render([effective_finding])}\n\n"
+                               + reason + "\n\nNo issue filed: review follow-up depth cap.")
+                    f["linked"] = True
+                    ctx.led.set_kv(key, json.dumps(records))
+                except GHError as err:
+                    ctx.say(f"{project}#{item['number']}: follow-up comment pending — {err}")
+                    return False
+                continue
             try:
                 if not f.get("url"):
                     url = gh.issue_by_marker(f["marker"])

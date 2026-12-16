@@ -10,6 +10,7 @@ from unittest import mock
 
 from mahler import config, finalize, review, runner, scheduler, ship
 from mahler.console import state
+from mahler.gh import GHError
 from mahler.ledger import Ledger, iso
 
 NOW = datetime(2026, 10, 7, 12, 0, tzinfo=timezone.utc)
@@ -64,6 +65,55 @@ class SeverityNormalizationTests(unittest.TestCase):
 
 
 class TestMetadataFollowups(unittest.TestCase):
+    def test_followup_depth_cap_and_first_generation(self):
+        for title, capped in (("Review follow-up: original finding", True),
+                              ("Ordinary source issue", False)):
+            with self.subTest(title=title):
+                led = Ledger(":memory:")
+                self.addCleanup(led.close)
+                gh = mock.Mock()
+                gh.issue_by_marker.return_value = None
+                gh.create_issue.return_value = "https://github.com/x/y/issues/99"
+                ctx = SimpleNamespace(led=led, dry_run=False, gh=lambda _: gh,
+                                      policy=lambda _: {"repo": "x/y"})
+                finding = dict(location="parser.py:19", scenario="Parser drops fields",
+                               consequence="Data is missing", severity="follow-up",
+                               category="behavior", marker="<!-- finding:1 -->")
+                led.set_kv("reviewresults:x#5", json.dumps({"1": {
+                    "pr": 854, "run_id": 1, "sha": "head", "findings": [finding],
+                    "reason": "Nonblocking finding"}}))
+                item = {"number": 5, "pr": 854, "title": title}
+                self.assertTrue(review.file_followups(ctx, "x", item))
+                self.assertTrue(review.file_followups(ctx, "x", item))
+                self.assertEqual(gh.create_issue.call_count, 0 if capped else 1)
+                gh.comment.assert_called_once()
+                pr, body = gh.comment.call_args.args
+                self.assertEqual(pr, 854)
+                self.assertIn(finding["scenario"], body)
+                self.assertIn("Nonblocking finding", body)
+                self.assertEqual("https://github.com/x/y/issues/99" in body, not capped)
+
+    def test_capped_comment_failure_retries_without_linking(self):
+        led = Ledger(":memory:")
+        self.addCleanup(led.close)
+        gh = mock.Mock()
+        gh.comment.side_effect = [GHError("temporary failure"), None]
+        ctx = SimpleNamespace(led=led, dry_run=False, gh=lambda _: gh,
+                              policy=lambda _: {"repo": "x/y"}, say=mock.Mock())
+        finding = dict(location="parser.py:19", scenario="Parser drops fields",
+                       consequence="Data is missing", severity="follow-up",
+                       category="behavior", marker="<!-- finding:1 -->")
+        led.set_kv("reviewresults:x#5", json.dumps({"1": {
+            "pr": 854, "run_id": 1, "sha": "head", "findings": [finding]}}))
+        item = {"number": 5, "pr": 854, "title": "Review follow-up: original"}
+        self.assertFalse(review.file_followups(ctx, "x", item))
+        stored = json.loads(led.get_kv("reviewresults:x#5"))["1"]["findings"][0]
+        self.assertFalse(stored.get("linked"))
+        self.assertTrue(review.file_followups(ctx, "x", item))
+        self.assertTrue(review.file_followups(ctx, "x", item))
+        self.assertEqual(gh.comment.call_count, 2)
+        gh.create_issue.assert_not_called()
+
     def test_followup_includes_issue_prerequisites(self):
         led = Ledger(":memory:")
         self.addCleanup(led.close)

@@ -3518,3 +3518,10 @@ invalid or expired permission clamps it to one with a warning and is refused
 by writers. Datetimes without an offset are interpreted as UTC. This is an
 explicit, temporary exception, not a new self-hosting default. General
 burn-week overrides and host-load sensing are separate work.
+
+### Decision 2132 — Depth cap for self-filed advisory work (#2127)
+
+Agent-generated advisory work needs a depth brake to prevent unbounded chains.
+When the reviewed PR's source issue is already a `Review follow-up:`, the
+conductor records further follow-up findings on the PR instead of filing more
+issues. Concrete blocking findings retain their existing behavior.
