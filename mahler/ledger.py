@@ -1550,8 +1550,21 @@ class Ledger:
 
     def tick_health_state(self):
         raw = self.get_kv("tick_health")
-        return json.loads(raw) if raw else {
-            "last_completed": None, "latest": None, "alerted": False, "unhealthy": []}
+        state = json.loads(raw) if raw else {}
+        return {
+            "last_completed": state.get("last_completed"),
+            "latest": state.get("latest"),
+            "alerted": bool(state.get("alerted", False)),
+            "unhealthy": list(state.get("unhealthy") or []),
+            "in_progress": state.get("in_progress"),
+        }
+
+    def start_tick_health(self, started_at):
+        """Record an active tick start so hard exits remain detectable."""
+        with self._tx():
+            state = self.tick_health_state()
+            state["in_progress"] = started_at
+            self.set_kv("tick_health", json.dumps(state))
 
     def tick_health_records(self):
         rows = self.con.execute("SELECT * FROM tick_health ORDER BY id").fetchall()
@@ -1579,6 +1592,7 @@ class Ledger:
                 "DELETE FROM tick_health WHERE id NOT IN "
                 "(SELECT id FROM tick_health ORDER BY id DESC LIMIT 10080)")
             state["latest"] = record
+            state["in_progress"] = None
             action = None
             if record["status"] != "completed":
                 state["unhealthy"] = []

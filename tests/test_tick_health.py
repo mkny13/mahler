@@ -150,6 +150,74 @@ class TickHealthTests(unittest.TestCase):
                     scheduler.PassBudgetExceeded("sync:11")), reap=False)
         self.assertEqual(self.run_tick(1, action), 0)
 
+    def test_hard_exit_leaves_freshness_stale_in_console_state(self):
+        import os
+        import subprocess
+        import sys
+        import textwrap
+        from mahler.console import state as console_state
+
+        root = str(Path(__file__).resolve().parent.parent)
+        script = textwrap.dedent(f"""
+            import os, sys
+            sys.path.insert(0, {root!r})
+            from mahler import config, scheduler
+            from mahler.ledger import Ledger
+            config.STATE = {self.tmp!r}
+            config.LOCK_PATH = {self.tmp!r} + "/tick.lock"
+            scheduler.tick = lambda ctx: os._exit(75)
+            cfg = {{"projects": {{}}, "platforms": {{}}, "tick": {{"max_minutes": 10}}}}
+            scheduler.main_tick(cfg, Ledger({self.path!r}))
+        """)
+        proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 75)
+
+        with closing(Ledger(self.path)) as led:
+            th_state = led.tick_health_state()
+            self.assertIsNone(th_state["last_completed"])
+            self.assertIsNotNone(th_state["in_progress"])
+            built = console_state.build(self.cfg, led)
+            th = built["tick_health"]
+            self.assertFalse(th["fresh"])
+            self.assertTrue(th["stale"])
+            self.assertEqual(th["freshness"], "missing")
+            self.assertIsNotNone(th["in_progress"])
+
+        # A subsequent normal tick completes, clears in_progress, and makes console state fresh.
+        self.run_tick(5)
+        with closing(Ledger(self.path)) as led:
+            built = console_state.build(self.cfg, led)
+            th = built["tick_health"]
+            self.assertTrue(th["fresh"])
+            self.assertFalse(th["stale"])
+            self.assertEqual(th["freshness"], "fresh")
+            self.assertIsNone(th["in_progress"])
+            self.assertIsNotNone(th["last_completed"])
+
+    def test_console_tick_health_freshness_expires_after_budget(self):
+        from mahler.console import state as console_state
+
+        start = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
+        with mock.patch("mahler.tick_health.utcnow", side_effect=[start, start + timedelta(seconds=5)]):
+            self.run_tick(5)
+
+        # Within 10-minute budget -> fresh
+        with closing(Ledger(self.path, clock=lambda: start + timedelta(minutes=5))) as led:
+            th = console_state.build(self.cfg, led)["tick_health"]
+            self.assertTrue(th["fresh"])
+            self.assertFalse(th["stale"])
+            self.assertEqual(th["freshness"], "fresh")
+
+        # Past 10-minute budget (e.g. subsequent tick hard-exited) -> stale
+        with closing(Ledger(self.path, clock=lambda: start + timedelta(minutes=11))) as led:
+            built = console_state.build(self.cfg, led)
+            th = built["tick_health"]
+            self.assertFalse(th["fresh"])
+            self.assertTrue(th["stale"])
+            self.assertEqual(th["freshness"], "stale")
+            self.assertGreater(th["age_seconds"], 600)
+            self.assertTrue(any(b["kind"] == "TICK HEALTH STALE" for b in built["banners"]))
+
 
 if __name__ == "__main__":
     unittest.main()

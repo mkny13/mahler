@@ -19,6 +19,9 @@ class TickHealth:
         self.stalls = []
         self.valid = True
 
+    def start(self, led):
+        led.start_tick_health(self.started_at)
+
     def stalled(self, name, operation):
         self.stalls.append({"pass": _location(name), "operation": _location(operation)})
 

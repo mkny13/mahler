@@ -537,6 +537,7 @@ def main_tick(cfg, led, dry_run=False, hot_hold=True):
         if not dry_run:
             try:
                 health = tick_health.TickHealth()
+                health.start(led)
             except Exception as exc:
                 tick_health.log_failure(exc)
         completed = False
