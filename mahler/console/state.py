@@ -15,7 +15,7 @@ from contextlib import nullcontext
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from .. import api_credits, atlas, ci_blockers, config, desktop, digest as daily_digest, failures, model_availability, no_change, presence, review, router, screenshots, waits, warmup
+from .. import api_credits, atlas, ci_blockers, config, desktop, digest as daily_digest, failures, host_pressure, model_availability, no_change, presence, review, router, screenshots, waits, warmup
 from ..gh import dependency_ref, dependency_target
 from ..ledger import iso, parse, row_get
 from . import live_text, outbox
@@ -2396,6 +2396,11 @@ def _project_hold_reason(cfg, h, pending, hot, led):
     """Project-wide holds use current leases and session state."""
     kind, project = h.get("kind"), h.get("project")
     pol = config.project_policy(cfg, project)
+    if kind == "host_pressure":
+        measured = {k: h.get(k) for k in ("load5", "max_load", "prev_tick_seconds",
+                    "tick_budget_seconds", "volume_probe_seconds", "volume_failed")}
+        return {"text": f"{project} waits for host pressure: cap "
+                        f"{h.get('effective_cap')}/{h.get('total_cap')}; {measured}."}
     if kind == "ci_blocker" and led:
         blocker = ci_blockers.active(led, project, clear=False)
         if not blocker:
@@ -3485,6 +3490,8 @@ def _project_overview_state(cfg, led, project, s, now):
             "max_value": 64,
             "mahler_active": len(led.active_runs()),
             "mahler_total": cfg["concurrency"]["total"],
+            "effective_total": host_pressure.effective_cap(cfg, led),
+            "host_pressure": host_pressure.state(led),
         },
         "project_paused": project_paused,
         "background": pol.get("background") is True,

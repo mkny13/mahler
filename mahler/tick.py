@@ -10,7 +10,7 @@ import re
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
-from . import capacity, ci_blockers, cline_free, config, model_availability, launch_health, platforms, presence, prompt, review_stall, router, runner, waits
+from . import capacity, ci_blockers, cline_free, config, host_pressure, model_availability, launch_health, platforms, presence, prompt, review_stall, router, runner, waits
 from .gh import GHError, dependency_target
 from .ledger import CONDUCTOR, iso, parse, row_get
 from .usage import compute_burst
@@ -1020,17 +1020,18 @@ def _background_margin_ok(ctx, platform, st):
 def _schedule_background(ctx, background, st, visit=None):
     """Try each background candidate once, after every foreground one (#1955)."""
     cfg = ctx.cfg
+    cap = host_pressure.effective_cap(cfg, ctx.led, ctx)
     reserve = cfg.get("scheduling", {}).get("background_reserve_slots", 2)
     for p, role, it in background:
         name, n = p["name"], it["number"]
-        if st["total"] >= cfg["concurrency"]["total"]:
+        if st["total"] >= cap:
             return
         if visit:
             visit((p, role, it))
         if not launch_health.allowed(ctx, name, n):
             _observe(ctx, p, role, it, "launch_breaker")
             continue
-        if st["total"] + 1 + reserve > cfg["concurrency"]["total"]:
+        if st["total"] + 1 + reserve > cap:
             _background_yield(ctx, p, role, it, "slot_reserve", reserve=reserve)
             continue
         eligible, area, item_files = _check_eligible(ctx, p, role, it, st)
@@ -1069,6 +1070,7 @@ def schedule(ctx, projects, *, visit=None, prepared=None):
     hot hold and the settle/dependency gates all still apply.
     """
     cfg = ctx.cfg
+    cap = host_pressure.effective_cap(cfg, ctx.led, ctx)
     from . import work_order
     if prepared is None:
         st = _init_schedule_state(ctx, projects)
@@ -1085,7 +1087,7 @@ def schedule(ctx, projects, *, visit=None, prepared=None):
     # Background projects (#1955) only get what the finite foreground set leaves.
     background = [c for c in work if c[0].get("background")]
     work = [c for c in work if not c[0].get("background")]
-    while work and st["total"] < cfg["concurrency"]["total"]:
+    while work and st["total"] < cap:
         started = set()      # projects that took a slot this pass
         for cand in list(work):
             p, role, it = cand
@@ -1099,7 +1101,7 @@ def schedule(ctx, projects, *, visit=None, prepared=None):
             if work_order.defer(cand, started):
                 continue                    # its next item waits for the next pass
             work.remove(cand)
-            if st["total"] >= cfg["concurrency"]["total"]:
+            if st["total"] >= cap:
                 work.clear()
                 break
             if visit:
@@ -1123,15 +1125,21 @@ def schedule(ctx, projects, *, visit=None, prepared=None):
             started.add(name)
     if background:
         _schedule_background(ctx, background, st, visit=visit)
-    if st["total"] >= cfg["concurrency"]["total"]:
+    if st["total"] >= cap:
         # The global ceiling stopped the loop: still record who was waiting on it.
         for p, role, it in candidates:
             name, n = p["name"], it["number"]
             if capacity.of(ctx).seen(name, n, role) or ctx.led.lease(name, n):
                 continue
-            _routing_role, _pin, required_tier, effective_size = _route_inputs(it, role)
-            _observe(ctx, p, role, it, "global_slots", diag=_diagnose(ctx, p, role, it, st),
-                     effective_size=effective_size, required_tier=required_tier)
+            if cap < cfg["concurrency"]["total"]:
+                pressure = getattr(ctx, "_host_pressure", None) or host_pressure.state(ctx.led)
+                ctx.hold("host_pressure", project=name, number=n, effective_cap=cap,
+                         total_cap=cfg["concurrency"]["total"], **pressure.get("measured", {}))
+                _observe(ctx, p, role, it, "host_pressure")
+            else:
+                _routing_role, _pin, required_tier, effective_size = _route_inputs(it, role)
+                _observe(ctx, p, role, it, "global_slots", diag=_diagnose(ctx, p, role, it, st),
+                         effective_size=effective_size, required_tier=required_tier)
 
 
 LAUNCH_FAIL_LIMIT = 3

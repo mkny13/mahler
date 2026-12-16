@@ -11,7 +11,7 @@ import json
 import re
 from datetime import timedelta
 
-from . import ci_blockers, ci_infra, failures, redact, router, waits
+from . import ci_blockers, ci_infra, failures, host_pressure, redact, router, waits
 from . import gh as gh_module
 from .gh import GHError, checks_state, failing_checks
 from .ledger import CONDUCTOR, iso, parse, row_get
@@ -836,7 +836,7 @@ def _red_ci(ctx, project, item, pr, view, *, allow_exhausted=False):
         size = "m"
     if effective_min_tier >= 2 and size == "s":
         size = "m"
-    if len(active) >= cfg["concurrency"]["total"]:
+    if len(active) >= host_pressure.effective_cap(cfg, led, ctx):
         ctx.say(f"{project}#{n}: PR #{pr} — CI red, but every run slot is busy; "
                 "the fix waits for the next tick")
         reasons = []

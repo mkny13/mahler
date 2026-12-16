@@ -11,7 +11,7 @@ import json
 import re
 from datetime import timedelta
 
-from . import platforms, review, router, waits
+from . import host_pressure, platforms, review, router, waits
 from .ci_failures import _record_fix_charge
 from .gh import GHError, checks_state
 from .ledger import CONDUCTOR, iso, row_get
@@ -471,7 +471,7 @@ def _review_triggered_fix(ctx, project, item, pr, view, findings, *, base_confli
         size = "m"
     if effective_min_tier >= 2 and size == "s":
         size = "m"
-    if len(active) >= cfg["concurrency"]["total"]:
+    if len(active) >= host_pressure.effective_cap(cfg, led, ctx):
         ctx.say(f"{project}#{n}: PR #{pr} — review failed, but every run slot is busy; "
                 "the fix waits for the next tick")
         due = _stall_due(ctx, project, item, "fix")

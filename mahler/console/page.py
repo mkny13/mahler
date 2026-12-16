@@ -178,7 +178,12 @@ def _stepper(ov):
 
 def _wide_text(ov):
     par = ov.get("parallel") or {}
-    return f'Mahler-wide: {par.get("mahler_active", 0)} of {par.get("mahler_total", 0)} in use'
+    text = f'Mahler-wide: {par.get("mahler_active", 0)} of {par.get("mahler_total", 0)} in use'
+    pressure = par.get("host_pressure") or {}
+    if pressure.get("engaged"):
+        text += (f'; host pressure cap {par.get("effective_total")}; '
+                 f'{pressure.get("measured", {})}')
+    return text
 
 
 def _project_pause_button(ov, cls="btn"):
