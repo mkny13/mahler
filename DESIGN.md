@@ -657,15 +657,6 @@ count as "unknown", and the router treats unknown as "over soft". The probe show
 `overageStatus: rejected`, so extra usage is currently refused at the account level. Mahler
 doesn't rely on that and stops on its own thresholds regardless.
 
-
-
-### D10 — Depth cap for self-filed advisory work
-
-The conductor does not file a review follow-up when the reviewed PR's source issue is itself a review follow-up (depth > 1). Instead it records the finding as a PR comment only. Covered by #2127.
-
-### Rationale
-Agent-generated advisory work must have a depth brake, while concrete blocking failures retain their existing behavior. This prevents unbounded agent-generated work chains while preserving existing behavior for blocking findings.
-
 ### D9 — Handoff protocol
 
 **Current state (2026-11-27):** D18 and `mahler/finalize.py` specialize this
@@ -3527,3 +3518,10 @@ invalid or expired permission clamps it to one with a warning and is refused
 by writers. Datetimes without an offset are interpreted as UTC. This is an
 explicit, temporary exception, not a new self-hosting default. General
 burn-week overrides and host-load sensing are separate work.
+
+### Decision 2132 — Depth cap for self-filed advisory work (#2127)
+
+Agent-generated advisory work needs a depth brake to prevent unbounded chains.
+When the reviewed PR's source issue is already a `Review follow-up:`, the
+conductor records further follow-up findings on the PR instead of filing more
+issues. Concrete blocking findings retain their existing behavior.

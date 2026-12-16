@@ -316,27 +316,6 @@ def pr_metadata_only(finding):
                for field in ("location", "scenario"))
 
 
-
-
-
-
-
-def _get_issue_title(gh, repo, issue_number):
-    """Fetch the title of a GitHub issue, for use in depth-cap predicates."""
-    try:
-        raw = gh._gh("issue", "view", str(issue_number), "-R", repo,                     "--json", "title")
-        data = json.loads(raw)
-        return data.get("title")
-    except Exception:
-        return None
-
-
-def _is_review_followup_source(gh, repo, issue_number):
-    """Determine whether an issue was self-generated as a Review follow-up."""
-    title = _get_issue_title(gh, repo, issue_number)
-    if title is None:
-        return False
-    return title.startswith("Review follow-up:")
 def file_followups(ctx, project, item):
     """Retry intake before merge; remote exact markers recover lost local writes."""
     if ctx.dry_run:
@@ -363,24 +342,18 @@ def file_followups(ctx, project, item):
                 continue
             if pr_metadata_only(f):
                 continue  # conductor-managed metadata is a note, not builder work
-            # Depth cap: if the source issue is itself a "Review follow-up:" issue,
-            # skip creating a new issue and record the finding as a PR comment only.
-            if _is_review_followup_source(gh, pol["repo"], item["number"]):
-                # Still post the finding as a PR comment; the chain is capped at one
-                # generated issue. Mark linked after the comment succeeds so replays are
-                # idempotent.
-                effective_finding = {**f, "severity": f.get("effective_severity", f["severity"])}
-                reason = f.get("disposition_reason", record.get("reason", "Classified as nonblocking by the independent reviewer."))
+            effective_finding = {**f, "severity": f.get("effective_severity", f["severity"])}
+            reason = f.get("disposition_reason", record.get("reason", "Classified as nonblocking by the independent reviewer."))
+            if (dict(item).get("title") or "").startswith("Review follow-up:"):
                 try:
-                    gh.comment(record["pr"], f"Review follow-up: {render([effective_finding])}\n\n" + reason)
+                    gh.comment(record["pr"], f"Review follow-up: {render([effective_finding])}\n\n"
+                               + reason + "\n\nNo issue filed: review follow-up depth cap.")
                     f["linked"] = True
                     ctx.led.set_kv(key, json.dumps(records))
                 except GHError as err:
                     ctx.say(f"{project}#{item['number']}: follow-up comment pending — {err}")
                     return False
                 continue
-            effective_finding = {**f, "severity": f.get("effective_severity", f["severity"])}
-            reason = f.get("disposition_reason", record.get("reason", "Classified as nonblocking by the independent reviewer."))
             try:
                 if not f.get("url"):
                     url = gh.issue_by_marker(f["marker"])
