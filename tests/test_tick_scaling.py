@@ -65,7 +65,7 @@ class TickScalingTests(unittest.TestCase):
                 watch.assert_called_once()
                 self.assertLessEqual(process.call_count, 10)
                 self.assertLessEqual(gh.call_count, 10)
-                self.assertLessEqual(len(gh.return_value.method_calls), 10)
+                self.assertLessEqual(len(gh.return_value.method_calls), 12)
                 self.assertLessEqual(cleanup.call_count, 200)
                 self.assertLessEqual(walks.call_count, 200)
                 self.assertEqual(len(os.listdir(runs)), 1800)

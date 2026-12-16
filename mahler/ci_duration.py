@@ -83,10 +83,10 @@ def _check(ctx: scheduler.Ctx, project: Dict[str, Any]) -> None:
         long_days = policy.get("window_long_days", 30)
         since_7d, since_30d = _iso_7d_30d(now, short_days, long_days)
 
-        # Short window
-        runs_7d = ctx.gh(project).workflow_runs_since(workflow, since_7d)
-        # Long window (includes the short window runs)
-        runs_30d = ctx.gh(project).workflow_runs_since(workflow, since_30d)
+        # Short window & long window (long window includes the short window runs)
+        client = ctx.gh(project)
+        runs_7d = client.workflow_runs_since(workflow, since_7d)
+        runs_30d = client.workflow_runs_since(workflow, since_30d)
 
         # Compute durations: (run_started_at -> updated_at) in seconds
         durations_7d: List[float] = []
@@ -119,7 +119,7 @@ def _check(ctx: scheduler.Ctx, project: Dict[str, Any]) -> None:
             # Check for existing open issue with marker; let errors abort to outer handler
             # so a transient API failure never causes duplicate alerts or issues.
             marker = "<!-- mahler:ci-slowdown -->"
-            existing_issue = ctx.gh(project).issue_by_marker(marker)
+            existing_issue = client.issue_by_marker(marker)
 
             if existing_issue:
                 ctx.say(
@@ -151,7 +151,7 @@ def _check(ctx: scheduler.Ctx, project: Dict[str, Any]) -> None:
             # Create the CI slowdown issue
             issue_body = body.strip() + "\n\n"
             try:
-                ctx.gh(project).create_issue(
+                client.create_issue(
                     title="CI slowdown",
                     body=issue_body,
                     labels=("ci-slowdown",),
