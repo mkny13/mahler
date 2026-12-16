@@ -268,6 +268,7 @@ def _build(cfg, led, stats_range, section, project_scope, project_overlay):
                            if section in (None, "projects", "browse") or project_overlay
                            else {"rows": [], "early": 0}),
         "capture": _capture(cfg, led, project_names, now),
+        "tick_health": _tick_health(cfg, led, now),
         "settings": config.settings(cfg),
     }
     s["idle"] = None if runs else _idle(cfg, led, s, hot, now)
@@ -2311,6 +2312,48 @@ def _silent_runs(led, quota):
     return out
 
 
+def _tick_health(cfg, led, now):
+    """Completed-tick health and freshness for the console state/API."""
+    raw = led.get_kv("tick_health")
+    try:
+        state = json.loads(raw) if raw else {}
+        if not isinstance(state, dict):
+            state = {}
+    except (ValueError, TypeError):
+        state = {}
+    last_completed = state.get("last_completed")
+    in_progress = state.get("in_progress")
+    max_seconds = cfg.get("tick", {}).get("max_minutes", 10) * 60
+    age_seconds = None
+    if last_completed:
+        try:
+            age_seconds = max(0.0, (now - parse(last_completed)).total_seconds())
+        except (ValueError, TypeError):
+            age_seconds = None
+    in_progress_age_seconds = None
+    if in_progress:
+        try:
+            in_progress_age_seconds = max(0.0, (now - parse(in_progress)).total_seconds())
+        except (ValueError, TypeError):
+            in_progress_age_seconds = None
+    fresh = age_seconds is not None and age_seconds <= max_seconds
+    stale = not fresh
+    freshness = "fresh" if fresh else ("missing" if age_seconds is None else "stale")
+    return {
+        "last_completed": last_completed,
+        "latest": state.get("latest"),
+        "alerted": bool(state.get("alerted", False)),
+        "unhealthy": list(state.get("unhealthy") or []),
+        "in_progress": in_progress,
+        "age_seconds": age_seconds,
+        "in_progress_age_seconds": in_progress_age_seconds,
+        "max_seconds": max_seconds,
+        "fresh": fresh,
+        "stale": stale,
+        "freshness": freshness,
+    }
+
+
 def _banners(cfg, led, paused, quota, hot, now):
     """Persistent notices for blocked states, most severe first. Only
     Triage / Needs you shows them, and only the first is expanded."""
@@ -2347,6 +2390,16 @@ def _banners(cfg, led, paused, quota, hot, now):
     if holder:
         out.append({"kind": "DESKTOP LOCK STUCK", "tone": "bad",
                     "text": desktop.stray_lock_text(holder)})
+    th = _tick_health(cfg, led, now)
+    if th["alerted"]:
+        out.append({"kind": "SLOW TICKS", "tone": "bad",
+                    "text": "Three or more consecutive ticks exceeded the tick health budget or "
+                            "timed out in passes."})
+    elif (th["last_completed"] is not None and th["stale"]) or (
+        th["in_progress_age_seconds"] is not None and th["in_progress_age_seconds"] > th["max_seconds"]
+    ):
+        out.append({"kind": "TICK HEALTH STALE", "tone": "warn",
+                    "text": "No tick has completed within the configured tick budget."})
     return out
 
 

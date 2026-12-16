@@ -4,6 +4,10 @@
 # safe to enable for personal projects even while candidates are unproven.
 routing_mode = "list"
 
+[tick]
+# Completed ticks taking longer than this are considered unhealthy.
+max_minutes = 10
+
 # ~/.mahler/config.toml — only what differs from the defaults in mahler/config.py.
 # Nothing is managed until a project here says enabled = true.
 
