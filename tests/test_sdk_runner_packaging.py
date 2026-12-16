@@ -52,6 +52,11 @@ class SDKRunnerPackagingTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('entry point', result.stdout + result.stderr)
 
+    def test_missing_readme_fails(self):
+        result = self.run_gate(('readme = "README.md"\n', ''))
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('packaged README', result.stdout + result.stderr)
+
     def test_missing_packaged_module_fails(self):
         result = self.run_gate(('py-modules = ["mahler_sdk_run"]',
                                 'py-modules = ["missing_runner"]'))
