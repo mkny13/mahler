@@ -88,6 +88,7 @@ def _remediate(ctx, row, policy):
 
 
 RECOVERY_WINDOW_SECONDS = 2 * 3600
+WORKFLOW_FALLBACK_LIMIT = 20
 
 
 def _recoverable(policy, row):
@@ -208,37 +209,41 @@ def _watch_workflows(ctx, name, policy):
         _register_workflows(ctx, name, uat["number"], {
             "mergeCommit": {"oid": uat["sha"]}, "mergedAt": uat["shipped_at"]})
     prefix = f"workflow-watch:{name}:"
-    # Step 1: Try branch-level call (bounded per tick), fall back to per-SHA calls
     gh = ctx.gh(name)
     runs_by_sha = {}
     try:
-        branch_settings = gh.default_branch_settings()
-        branch = branch_settings["default_branch"]
-        branch_runs = gh.workflow_runs_for_branch(branch)
-        if isinstance(branch_runs, list):
-            for run in branch_runs:
-                sha = run.get("head_sha")
-                if sha:
-                    runs_by_sha.setdefault(sha, []).append(run)
+        branch = gh.default_branch_settings()["default_branch"]
+        for run in gh.workflow_runs_for_branch(branch):
+            sha = run.get("head_sha")
+            if sha:
+                runs_by_sha.setdefault(sha, []).append(run)
     except Exception:
-        branch = None
+        ctx.say(f"{name}: post-merge workflow observation unavailable")
+        return
 
     watches = ctx.led.q("SELECT key,value FROM kv WHERE substr(key,1,?)=?",
                        (len(prefix), prefix))
-    branch = None
     observed = {}
     complete = True
+    fallback_count = 0
+    retire = []
     for watch in watches:
         try:
             row = json.loads(watch["value"])
-            if ctx.led.now() >= parse(row["since"]) + timedelta(days=14):
+            if row.get("done") or ctx.led.now() >= parse(row["since"]) + timedelta(days=14):
                 continue
-            if branch is None:
-                branch = ctx.gh(name).default_branch_settings()["default_branch"]
             if row.get("base") and row["base"] != branch:
                 continue
+            if row["sha"] in runs_by_sha:
+                runs = runs_by_sha[row["sha"]]
+            elif fallback_count < WORKFLOW_FALLBACK_LIMIT:
+                fallback_count += 1
+                runs = gh.workflow_runs_for_commit(row["sha"])
+            else:
+                complete = False
+                continue
             latest = {}
-            for run in ctx.gh(name).workflow_runs_for_commit(row["sha"]):
+            for run in runs:
                 if (run.get("head_sha") != row["sha"] or run.get("head_branch") != branch
                         or run.get("event") != "push"):
                     continue
@@ -249,6 +254,11 @@ def _watch_workflows(ctx, name, policy):
             for identity, (order, run) in latest.items():
                 if identity not in observed or order > observed[identity][0]:
                     observed[identity] = (order, run, row)
+            if latest and all(
+                    run.get("status") == "completed"
+                    and run.get("conclusion") not in {"failure", "timed_out", "startup_failure"}
+                    for _, run in latest.values()):
+                retire.append((watch["key"], row))
         except Exception:
             complete = False
             ctx.say(f"{name}: post-merge workflow observation unavailable")
@@ -264,7 +274,12 @@ def _watch_workflows(ctx, name, policy):
             elif complete and run.get("conclusion") == "success":
                 _recover_workflow(ctx, name, branch, run)
         except Exception:
+            complete = False
             ctx.say(f"{name}: post-merge workflow observation unavailable")
+    if complete:
+        for key, row in retire:
+            row["done"] = True
+            ctx.led.set_kv(key, json.dumps(row))
 
 
 def _recover_workflow(ctx, name, branch, run):

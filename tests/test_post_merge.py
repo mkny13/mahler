@@ -86,6 +86,22 @@ class WorkflowWatchBatchTests(unittest.TestCase):
                         .issubset(set(shas)))
         self.assertFalse(json.loads(self.led.get_kv(f"workflow-watch:p:1:{shas[0]}")).get("done"))
 
+    def test_missing_sha_fallback_can_retire_after_success(self):
+        sha = self.watch(1)
+        self.gh.workflow_runs_for_commit.return_value = [self.run_for(sha, 1)]
+        self.tick()
+        self.gh.workflow_runs_for_commit.assert_called_once_with(sha)
+        self.assertTrue(json.loads(self.led.get_kv(f"workflow-watch:p:1:{sha}"))["done"])
+
+    @mock.patch("mahler.post_merge._recover_workflow", side_effect=RuntimeError("offline"))
+    def test_recovery_failure_keeps_watch_for_retry(self, recover):
+        sha = self.watch(1)
+        self.gh.workflow_runs_for_branch.return_value = [self.run_for(sha, 1)]
+        self.tick()
+        self.assertFalse(json.loads(self.led.get_kv(f"workflow-watch:p:1:{sha}")).get("done"))
+        self.tick()
+        self.assertEqual(recover.call_count, 2)
+
 
 class PostMergeTests(unittest.TestCase):
     def setUp(self):
@@ -105,6 +121,7 @@ class PostMergeTests(unittest.TestCase):
         self.addCleanup(lambda: self.led.close())
         self.ctx = scheduler.Ctx(self.cfg, self.led)
         self.gh = mock.Mock()
+        self.gh.workflow_runs_for_branch.return_value = []
         self.gh.issue_comments.return_value = []
         self.gh.create_issue.return_value = "https://github.com/x/y/issues/99"
         self.gh.issue_by_marker.return_value = None
@@ -392,7 +409,8 @@ class PostMergeTests(unittest.TestCase):
         self.tick()
         self.assertTrue(all(self.led.item("p", n)["state"] == "needs_you" for n in (81, 82, 83)))
         self.gh.comment_create.assert_not_called()
-        self.gh.workflow_runs_for_commit.return_value = [self.workflow()]
+        self.register("b" * 40)
+        self.gh.workflow_runs_for_commit.return_value = [self.workflow(head_sha="b" * 40)]
         self.tick()
         self.gh.create_issue.assert_called_once()
 

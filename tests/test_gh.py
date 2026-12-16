@@ -36,6 +36,12 @@ class TestGH(unittest.TestCase):
             with self.assertRaises(GHError):
                 self.gh.workflow_runs_for_commit(sha)
 
+    def test_workflow_runs_for_branch_fetches_one_page_with_escaped_parameters(self):
+        with patch.object(self.gh, "_api_json", return_value={"workflow_runs": [{"id": 1}]}) as api:
+            self.assertEqual(self.gh.workflow_runs_for_branch("release/x&y"), [{"id": 1}])
+            api.assert_called_once_with(
+                "GET", "actions/runs?branch=release%2Fx%26y&event=push&per_page=100")
+
     def test_pr_view_enriches_duplicate_cli_check_rows_from_actions_metadata(self):
         sha = "a" * 40
         cancelled = {
