@@ -224,7 +224,7 @@ def _parked_blockers(cfg, led, project_filter=None):
 
 
 def cmd_status(a, cfg, led):
-    from . import host_pressure, post_merge
+    from . import host_pressure, post_merge, tick_health
     from .console.state import capacity_wait_text
     from .sync import missing_scope_counts, self_filed_rejection_counts
 
@@ -235,6 +235,7 @@ def cmd_status(a, cfg, led):
     update_stall = _daemon_update_stall(now)
     lock_holder = desktop.stray_lock_escalation(now)
     pressure = host_pressure.state(led)
+    tick_status = tick_health.last_completed(led)
     if not a.json:
         for warning in platforms.effort_warnings(cfg) + config.routing_warnings(cfg):
             print(warning)
@@ -262,6 +263,7 @@ def cmd_status(a, cfg, led):
             leases = [l for l in leases if l["project"] == a.project]
         print(json.dumps({
             "paused": led.paused(),
+            "tick_health": tick_status,
             "host_pressure": pressure,
             "runs": runs,
             "items": items,
@@ -300,6 +302,7 @@ def cmd_status(a, cfg, led):
         return f" https://github.com/{repo}/issues/{number}"
 
     print("PAUSED — nothing new will start (mahler resume)\n" if led.paused() else "", end="")
+    print(tick_health.duration_text(tick_status))
     if pressure.get("engaged"):
         print(f"Host pressure: cap {host_pressure.effective_cap(cfg, led)}/"
               f"{cfg.get('concurrency', {}).get('total', 2)}; {pressure.get('measured', {})}")
