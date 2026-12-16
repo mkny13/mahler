@@ -87,16 +87,29 @@ class CiDurationTests(unittest.TestCase):
 
     def test_marker_existing_issue_no_duplicate(self):
         """When an open issue with the marker exists, no new issue or notify."""
-        # Set up existing issue with the marker
-        self.gh.workflow_runs_since.return_value = []
+        self._feed([130]*10, [100]*30)
         self.gh.issue_by_marker.return_value = "https://github.com/org/myproject/issues/42"
 
         project = self._make_project()
         ci_duration.check(self.ctx, [project])
 
+        self.gh.issue_by_marker.assert_called_once_with("<!-- mahler:ci-slowdown -->")
         # No ping sent (marker already found existing issue)
         self.ctx.ping.assert_not_called()
         self.gh.create_issue.assert_not_called()
+
+    def test_issue_by_marker_error_no_notify_no_issue(self):
+        """Transient GH/API error in issue_by_marker must not notify or create a duplicate."""
+        self._feed([130]*10, [100]*30)
+        self.gh.issue_by_marker.side_effect = GHError("transient search failure")
+
+        project = self._make_project()
+        ci_duration.check(self.ctx, [project])
+
+        self.ctx.ping.assert_not_called()
+        self.gh.create_issue.assert_not_called()
+        self.ctx.say.assert_called()
+        self.assertIsNotNone(self.led.get_kv("ci_duration:myproject:last"))
 
     # -- Test (d): fewer than min_runs in a window → nothing --
 
@@ -203,6 +216,58 @@ class CiDurationTests(unittest.TestCase):
         self.assertEqual(ci_duration._median([1.0, 2.0, 3.0, 4.0]), 2.5)
         self.assertEqual(ci_duration._median([5.0]), 5.0)
         self.assertEqual(ci_duration._median([]), 0.0)
+
+    def test_dry_run_does_not_write_throttle_or_alert(self):
+        """With ctx.dry_run=True, no throttle kv, ping, or issue is written."""
+        self.ctx.dry_run = True
+        self._feed([130]*10, [100]*30)
+        project = self._make_project()
+        ci_duration.check(self.ctx, [project])
+
+        self.assertIsNone(self.led.get_kv("ci_duration:myproject:last"))
+        self.ctx.ping.assert_not_called()
+        self.gh.create_issue.assert_not_called()
+
+    def test_dry_run_insufficient_runs_does_not_write_throttle(self):
+        """With ctx.dry_run=True and insufficient runs, no throttle kv is written."""
+        self.ctx.dry_run = True
+        self._feed([130]*2, [100]*2)
+        project = self._make_project()
+        ci_duration.check(self.ctx, [project])
+
+        self.assertIsNone(self.led.get_kv("ci_duration:myproject:last"))
+
+    def test_custom_window_days_honored(self):
+        """Configured window_short_days and window_long_days control workflow_runs_since."""
+        self.cfg['projects']['myproject']['ci_duration'] = {
+            'window_short_days': 3,
+            'window_long_days': 14,
+        }
+        now = self.led.now()
+        expected_short = (now - timedelta(days=3)).date().isoformat()
+        expected_long = (now - timedelta(days=14)).date().isoformat()
+        self.gh.workflow_runs_since.return_value = []
+
+        project = self._make_project()
+        ci_duration.check(self.ctx, [project])
+
+        calls = [c.args for c in self.gh.workflow_runs_since.call_args_list]
+        self.assertEqual(calls, [("ci", expected_short), ("ci", expected_long)])
+
+    def test_scheduler_imports_ci_duration_and_runs_pass(self):
+        """scheduler._tick must import ci_duration and run ci_duration.check without NameError."""
+        self.assertTrue(hasattr(scheduler, "ci_duration"))
+        with unittest.mock.patch.object(scheduler, "run_pass") as mock_run_pass, \
+             unittest.mock.patch.object(scheduler, "record_holds"), \
+             unittest.mock.patch.object(scheduler, "_project_ok", return_value=True), \
+             unittest.mock.patch.object(scheduler, "relearn_due", return_value=False):
+            scheduler._tick(self.ctx)
+        ci_calls = [c for c in mock_run_pass.call_args_list if len(c.args) >= 2 and c.args[1] == "ci_duration.check"]
+        self.assertEqual(len(ci_calls), 1)
+        # Execute the lambda passed to run_pass to ensure no NameError
+        with unittest.mock.patch.object(scheduler.ci_duration, "check") as mock_check:
+            ci_calls[0].args[2]()
+        mock_check.assert_called_once()
 
 
 if __name__ == '__main__':

@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 
-from . import atlas, backup, capacity, config, digest, failures, handoff, host_pressure, janitor, notify, platform_audit, practices_audit, review_stall
+from . import atlas, backup, capacity, ci_duration, config, digest, failures, handoff, host_pressure, janitor, notify, platform_audit, practices_audit, review_stall
 from .console import outbox
 from . import board_events, trello_poll
 from .gh import project_client, GHError

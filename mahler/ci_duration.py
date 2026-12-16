@@ -26,11 +26,17 @@ from mahler import config, gh, ledger, notify, scheduler
 log = logging.getLogger(__name__)
 
 
-def _iso_7d_30d(now: datetime) -> Tuple[str, str]:
-    """Return ISO format strings for 7-day and 30-day windows ending at *now*."""
-    since_7d = (now - timedelta(days=7)).date().isoformat()
-    since_30d = (now - timedelta(days=30)).date().isoformat()
-    return since_7d, since_30d
+def _iso_7d_30d(now: datetime, short_days: int = 7, long_days: int = 30) -> Tuple[str, str]:
+    """Return ISO format strings for short and long windows ending at *now*."""
+    since_short = (now - timedelta(days=short_days)).date().isoformat()
+    since_long = (now - timedelta(days=long_days)).date().isoformat()
+    return since_short, since_long
+
+
+def _record_throttle(ctx: scheduler.Ctx, throttle_key: str, now: datetime) -> None:
+    """Persist the daily throttle timestamp unless running in dry-run mode."""
+    if not ctx.dry_run:
+        ctx.led.set_kv(throttle_key, now.isoformat())
 
 
 def _median(durations: List[float]) -> float:
@@ -70,14 +76,16 @@ def _check(ctx: scheduler.Ctx, project: Dict[str, Any]) -> None:
         ctx.say(f"ci_duration: throttle read failed for {project['name']}: {e}")
 
     # Fetch runs via gh.py
+    now = ctx.led.now()
     try:
         workflow = policy.get("workflow", "ci")
-        now = ctx.led.now()
-        since_7d, since_30d = _iso_7d_30d(now)
+        short_days = policy.get("window_short_days", 7)
+        long_days = policy.get("window_long_days", 30)
+        since_7d, since_30d = _iso_7d_30d(now, short_days, long_days)
 
-        # 7-day window
+        # Short window
         runs_7d = ctx.gh(project).workflow_runs_since(workflow, since_7d)
-        # 30-day window (includes the 7-day runs)
+        # Long window (includes the short window runs)
         runs_30d = ctx.gh(project).workflow_runs_since(workflow, since_30d)
 
         # Compute durations: (run_started_at -> updated_at) in seconds
@@ -99,7 +107,7 @@ def _check(ctx: scheduler.Ctx, project: Dict[str, Any]) -> None:
                 f" 7d={len(durations_7d)} 30d={len(durations_30d)} min={min_runs}"
             )
             # Record throttle timestamp even on insufficient data
-            ctx.led.set_kv(throttle_key, now.isoformat())
+            _record_throttle(ctx, throttle_key, now)
             return
 
         median_7d = _median(durations_7d)
@@ -108,12 +116,10 @@ def _check(ctx: scheduler.Ctx, project: Dict[str, Any]) -> None:
         # Alert if 7-day median > 30-day median * (1 + threshold_pct/100)
         threshold_multiplier = 1 + threshold_pct / 100.0
         if median_7d > median_30d * threshold_multiplier:
-            # Check for existing open issue with marker
+            # Check for existing open issue with marker; let errors abort to outer handler
+            # so a transient API failure never causes duplicate alerts or issues.
             marker = "<!-- mahler:ci-slowdown -->"
-            try:
-                existing_issue = ctx.gh(project).issue_by_marker(marker)
-            except Exception:
-                existing_issue = None
+            existing_issue = ctx.gh(project).issue_by_marker(marker)
 
             if existing_issue:
                 ctx.say(
@@ -121,7 +127,7 @@ def _check(ctx: scheduler.Ctx, project: Dict[str, Any]) -> None:
                     f"project {project['name']} ({existing_issue})"
                 )
                 # Still record throttle timestamp
-                ctx.led.set_kv(throttle_key, now.isoformat())
+                _record_throttle(ctx, throttle_key, now)
                 return
 
             # Send notify
@@ -135,7 +141,6 @@ def _check(ctx: scheduler.Ctx, project: Dict[str, Any]) -> None:
             )
             if ctx.dry_run:
                 ctx.say("ci_duration: (dry-run) would send notify and create issue")
-                ctx.led.set_kv(throttle_key, now.isoformat())
                 return
             ctx.ping(
                 title=f"CI slowdown: {project['name']}",
@@ -155,20 +160,20 @@ def _check(ctx: scheduler.Ctx, project: Dict[str, Any]) -> None:
                 ctx.say(f"ci_duration: failed to create issue for {project['name']}: {e}")
 
             # Record throttle timestamp after successful alert
-            ctx.led.set_kv(throttle_key, now.isoformat())
+            _record_throttle(ctx, throttle_key, now)
         else:
             ctx.say(
                 f"ci_duration: within threshold for project {project['name']}"
                 f" 7d median={median_7d:,.1f}s 30d median={median_30d:,.1f}s"
             )
             # Record throttle timestamp even when no alert
-            ctx.led.set_kv(throttle_key, now.isoformat())
+            _record_throttle(ctx, throttle_key, now)
 
     except Exception as e:
         ctx.say(f"ci_duration: unexpected error for project {project['name']}: {e}")
         # Still record throttle timestamp so errors wait a day
         try:
-            ctx.led.set_kv(throttle_key, now.isoformat())
+            _record_throttle(ctx, throttle_key, now)
         except Exception:
             pass
 
