@@ -664,6 +664,54 @@ class GH:
     def ensure_area_label(self, area_name):
         self.ensure_label(f"area:{area_name}", AREA_COLOR)
 
+    def workflow_runs_since(self, workflow, since_iso):
+        """Page actions/runs?status=success&created=>={since}&per_page=100,
+        keep runs whose workflow name equals *workflow*, return (created_at, updated_at)
+        pairs (or durations in seconds from run_started_at to updated_at).
+
+        Raises GHError if the result is incomplete.
+        """
+        all_runs = []
+        page = 1
+        while True:
+            out = self._gh('api', f"repos/{self.repo}/actions/runs?status=success&created>={since_iso}&per_page=100&page={page}")
+            data = json.loads(out)
+            if not isinstance(data, dict):
+                raise GHError('actions/runs response not JSON')
+            batch = data.get('workflow_runs', [])
+            if not isinstance(batch, list):
+                raise GHError('actions/runs: workflow_runs not a list')
+            all_runs.extend(batch)
+            if len(batch) < 100:
+                break
+            page += 1
+        # Filter by workflow name
+        runs = [r for r in all_runs if r.get('name') == workflow]
+        # Raise if incomplete
+        if data.get('total_count', len(all_runs)) > len(all_runs):
+            raise GHError('actions/runs: incomplete result')
+        # Build (created_at, updated_at, duration) entries
+        from datetime import datetime, timezone
+        result = []
+        for run in runs:
+            created = run.get('created_at')
+            updated = run.get('updated_at')
+            started = run.get('run_started_at')
+            if not created or not updated:
+                continue
+            try:
+                created_dt = datetime.fromisoformat(created.replace('Z', '+00:00'))
+                updated_dt = datetime.fromisoformat(updated.replace('Z', '+00:00'))
+            except (ValueError, TypeError):
+                continue
+            if started:
+                started_dt = datetime.fromisoformat(started.replace('Z', '+00:00'))
+                duration = max(0, (updated_dt - started_dt).total_seconds())
+            else:
+                duration = max(0, (updated_dt - created_dt).total_seconds())
+            result.append((created, updated, duration))
+        return result
+
     def issue_by_marker(self, marker):
         """Exact body match in bounded search, with a recent index-lag fallback."""
         if marker in self._markers:

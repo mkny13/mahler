@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 
-from . import atlas, backup, capacity, config, digest, failures, handoff, host_pressure, janitor, notify, platform_audit, practices_audit, review_stall
+from . import atlas, backup, capacity, ci_duration, config, digest, failures, handoff, host_pressure, janitor, notify, platform_audit, practices_audit, review_stall
 from .console import outbox
 from . import board_events, trello_poll
 from .gh import project_client, GHError
@@ -320,6 +320,7 @@ def _tick(ctx):
         run_pass(ctx, "queue_maintenance", lambda: queue_maintenance(ctx, projects))
         run_pass(ctx, "platform_audit.queue", lambda: platform_audit.queue(ctx, projects))
         run_pass(ctx, "practices_audit.queue", lambda: practices_audit.queue(ctx, projects))
+        run_pass(ctx, "ci_duration.check", lambda: ci_duration.check(ctx, projects))
         run_pass(ctx, "schedule", lambda: schedule(ctx, projects))
     record_holds(ctx)
     # The durable timer represents a continuous scheduler stall.  Shipping also
