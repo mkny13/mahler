@@ -304,7 +304,6 @@ def _record_backlog(ctx, project, open_count):
 def sync(ctx, project):
     led, gh = ctx.led, ctx.gh(project)
     pol = ctx.policy(project)
-    _record_self_filed_rejection(ctx, project, gh)
     migrate_capacity_waits(ctx, project)
     _bootstrap_release_baseline(ctx, project, gh)
     # Conditional poll (mahler#90): a 304 means the open-issue collection is
@@ -314,6 +313,7 @@ def sync(ctx, project):
     # mid-tick, the next tick probes with the old etag and re-fetches.
     etag_key = f"etag:{project}"
     poll_changed, poll_etag = gh.issues_changed(led.get_kv(etag_key))
+    _record_self_filed_rejection(ctx, project, gh)
     # Reparse once after dependency rules change, even on an unchanged collection.
     # Version 4 adds GitHub's native blocked-by relationships. Version 3 removed
     # self/ancestor deadlocks as well as preserving qualifiers.
