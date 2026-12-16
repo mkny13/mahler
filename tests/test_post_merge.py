@@ -17,6 +17,110 @@ SHA = "a" * 40
 NOW = datetime(2026, 10, 8, tzinfo=timezone.utc)
 
 
+class WorkflowWatchBatchTests(unittest.TestCase):
+    def setUp(self):
+        self.led = Ledger(":memory:", clock=lambda: NOW)
+        self.addCleanup(self.led.close)
+        self.gh = mock.Mock()
+        self.gh.default_branch_settings.return_value = {"default_branch": "main"}
+        self.gh.workflow_runs_for_branch.return_value = []
+        self.gh.workflow_runs_for_commit.return_value = []
+        self.ctx = mock.Mock(led=self.led)
+        self.ctx.gh.return_value = self.gh
+
+    def watch(self, number):
+        sha = f"{number:040x}"
+        post_merge._register_workflows(self.ctx, "p", number, {
+            "mergeCommit": {"oid": sha}, "mergedAt": iso(NOW)})
+        return sha
+
+    def run_for(self, sha, number, **changes):
+        return dict({"id": number, "workflow_id": number, "name": f"CI {number}",
+                     "head_sha": sha, "head_branch": "main", "event": "push",
+                     "status": "completed", "conclusion": "success"}, **changes)
+
+    def tick(self):
+        post_merge._watch_workflows(self.ctx, "p", {})
+
+    def test_many_completed_watches_retire_without_commit_lookups(self):
+        runs = [self.run_for(self.watch(i), i) for i in range(1, 401)]
+        self.gh.workflow_runs_for_branch.return_value = runs
+        self.led.add_uat("p", 1, 4, runs[0]["head_sha"], "shipped", "verify",
+                         shipped_at=iso(NOW))
+        self.tick()
+        self.gh.workflow_runs_for_branch.assert_called_once_with("main")
+        self.gh.workflow_runs_for_commit.assert_not_called()
+        for i, run in enumerate(runs, 1):
+            self.assertTrue(json.loads(self.led.get_kv(
+                f"workflow-watch:p:{i}:{run['head_sha']}"))["done"])
+        self.tick()
+        self.assertEqual(self.gh.workflow_runs_for_branch.call_count, 2)
+        self.gh.workflow_runs_for_commit.assert_not_called()
+
+    @mock.patch("mahler.failures.report_post_merge")
+    def test_failure_is_reported_and_watch_remains_live(self, report):
+        sha = self.watch(1)
+        run = self.run_for(sha, 1, conclusion="failure")
+        self.gh.workflow_runs_for_branch.return_value = [run]
+        self.tick()
+        report.assert_called_once()
+        self.assertEqual(report.call_args.args[1:6], ("p", 1, sha, "workflow", "actions_failed"))
+        self.assertFalse(json.loads(self.led.get_kv(f"workflow-watch:p:1:{sha}")).get("done"))
+        self.gh.workflow_runs_for_commit.assert_not_called()
+
+    def test_pending_watch_is_polled_again(self):
+        sha = self.watch(1)
+        self.gh.workflow_runs_for_branch.return_value = [
+            self.run_for(sha, 1, status="in_progress", conclusion=None)]
+        self.tick()
+        self.tick()
+        self.assertEqual(self.gh.workflow_runs_for_branch.call_count, 2)
+        self.gh.workflow_runs_for_commit.assert_not_called()
+        self.assertFalse(json.loads(self.led.get_kv(f"workflow-watch:p:1:{sha}")).get("done"))
+
+    def test_missing_shas_use_bounded_fallback(self):
+        shas = [self.watch(i) for i in range(1, 31)]
+        self.tick()
+        self.assertEqual(self.gh.workflow_runs_for_commit.call_count, 20)
+        self.assertTrue(set(call.args[0] for call in self.gh.workflow_runs_for_commit.call_args_list)
+                        .issubset(set(shas)))
+        self.assertFalse(json.loads(self.led.get_kv(f"workflow-watch:p:1:{shas[0]}")).get("done"))
+
+    def test_missing_sha_fallback_can_retire_after_success(self):
+        sha = self.watch(1)
+        self.gh.workflow_runs_for_commit.return_value = [self.run_for(sha, 1)]
+        self.tick()
+        self.gh.workflow_runs_for_commit.assert_called_once_with(sha)
+        self.assertTrue(json.loads(self.led.get_kv(f"workflow-watch:p:1:{sha}"))["done"])
+
+    @mock.patch("mahler.post_merge._recover_workflow")
+    def test_fallback_cap_does_not_block_observed_success(self, recover):
+        for number in range(1, 22):
+            self.watch(number)
+        sha = self.watch(22)
+        run = self.run_for(sha, 22)
+        self.gh.workflow_runs_for_branch.return_value = [run]
+
+        self.tick()
+
+        recover.assert_called_once_with(self.ctx, "p", "main", run)
+        self.assertTrue(json.loads(self.led.get_kv(f"workflow-watch:p:22:{sha}"))["done"])
+        self.assertEqual(self.gh.workflow_runs_for_commit.call_count, 20)
+        self.tick()
+        recover.assert_called_once()
+        self.assertEqual(self.gh.workflow_runs_for_branch.call_count, 2)
+        self.assertEqual(self.gh.workflow_runs_for_commit.call_count, 40)
+
+    @mock.patch("mahler.post_merge._recover_workflow", side_effect=RuntimeError("offline"))
+    def test_recovery_failure_keeps_watch_for_retry(self, recover):
+        sha = self.watch(1)
+        self.gh.workflow_runs_for_branch.return_value = [self.run_for(sha, 1)]
+        self.tick()
+        self.assertFalse(json.loads(self.led.get_kv(f"workflow-watch:p:1:{sha}")).get("done"))
+        self.tick()
+        self.assertEqual(recover.call_count, 2)
+
+
 class PostMergeTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -35,6 +139,7 @@ class PostMergeTests(unittest.TestCase):
         self.addCleanup(lambda: self.led.close())
         self.ctx = scheduler.Ctx(self.cfg, self.led)
         self.gh = mock.Mock()
+        self.gh.workflow_runs_for_branch.return_value = []
         self.gh.issue_comments.return_value = []
         self.gh.create_issue.return_value = "https://github.com/x/y/issues/99"
         self.gh.issue_by_marker.return_value = None
@@ -322,7 +427,8 @@ class PostMergeTests(unittest.TestCase):
         self.tick()
         self.assertTrue(all(self.led.item("p", n)["state"] == "needs_you" for n in (81, 82, 83)))
         self.gh.comment_create.assert_not_called()
-        self.gh.workflow_runs_for_commit.return_value = [self.workflow()]
+        self.register("b" * 40)
+        self.gh.workflow_runs_for_commit.return_value = [self.workflow(head_sha="b" * 40)]
         self.tick()
         self.gh.create_issue.assert_called_once()
 
@@ -2179,6 +2285,8 @@ class NamedFailureReleaseTests(unittest.TestCase):
         ambiguous = projects + [{"name": "couch-tour", "repo": "other/something", "enabled": True}]
         self.assertIsNone(dependency_target({"repo": "couch-tour", "number": 842}, "mahler", ambiguous))
         self.assertEqual(referenced_items("couch-tour#842", "mahler", ambiguous), [])
+
+
 
 
 if __name__ == "__main__":
