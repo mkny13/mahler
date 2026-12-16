@@ -1038,6 +1038,8 @@ def validate_host_pressure(cfg):
                                    ("tick", "max_minutes", False)):
         table = cfg.get(section)
         if not isinstance(table, dict):
+            if section == "host":
+                continue  # apply_host_envelope repairs malformed host tables
             raise ValueError(f"{section} must be a table")
         value = table.get(key)
         if optional and value is None:

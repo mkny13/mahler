@@ -14,6 +14,8 @@ def state(led):
 
 def effective_cap(cfg, led, ctx=None):
     total = cfg.get("concurrency", {}).get("total", 2)
+    if total < 1:
+        return total
     saved = getattr(ctx, "_host_pressure", None) if ctx is not None else None
     value = (saved if saved is not None else state(led)).get("effective_cap", total)
     return max(1, min(total, value if type(value) is int else total))

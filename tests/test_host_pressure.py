@@ -57,6 +57,7 @@ class HostPressureTests(unittest.TestCase):
         self.assertEqual(self.ctx.holds[0]["load5"], 11)
         self.assertFalse(any("platform" in h for h in self.ctx.holds))
         self.assertTrue(self.ctx.capacity.seen("example", 123, "build"))
+        self.assertEqual(self.ctx.capacity.obs[("example", 123, "build")]["platforms"], {})
 
     def test_status_exposes_measurements(self):
         from mahler import cli
@@ -106,6 +107,29 @@ class HostPressureTests(unittest.TestCase):
             scheduler.tick(self.ctx)
         self.assertEqual(float(self.led.get_kv("last_tick_seconds")), 601)
         self.assertEqual(self.evaluate(0)["effective_cap"], 4)
+
+    def test_tick_evaluates_preflight_before_scheduling(self):
+        project = {"name": "example", "repo": "a/b", "path": "/unused"}
+        self.ctx.dry_run = True
+        caps = []
+
+        def run_pass(ctx, name, action, **kwargs):
+            if name in ("host_pressure", "schedule"):
+                return action()
+
+        def schedule(ctx, projects):
+            from mahler import host_pressure
+            caps.append(host_pressure.effective_cap(ctx.cfg, ctx.led, ctx))
+
+        with patch.object(config, "enabled_projects", return_value=[project]), \
+             patch.object(scheduler, "_access_failures",
+                          return_value=[("/unused", "timeout", "")]), \
+             patch.object(scheduler, "run_pass", side_effect=run_pass), \
+             patch.object(scheduler, "schedule", side_effect=schedule), \
+             patch("os.getloadavg", return_value=(0, 0, 0)):
+            scheduler.tick(self.ctx)
+        self.assertEqual(caps, [4])
+        self.assertEqual(self.ctx._host_pressure["reasons"], ["volume"])
 
     def test_configuration_rejects_invalid_values(self):
         for field in ("host.max_load", "host.volume_slow_seconds", "tick.max_minutes"):

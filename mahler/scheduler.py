@@ -249,7 +249,10 @@ def tick(ctx):
         return _tick(ctx)
     finally:
         if not ctx.dry_run:
-            ctx.led.set_kv("last_tick_seconds", str(time.monotonic() - started))
+            try:
+                ctx.led.set_kv("last_tick_seconds", str(time.monotonic() - started))
+            except Exception as e:  # noqa: BLE001 — telemetry must not break a tick
+                ctx.say(f"couldn't record tick duration: {e}")
 
 
 def _tick(ctx):
