@@ -41,7 +41,8 @@ dist = distribution('mahler-sdk-runner')
 assert dist.metadata['Name'] == project['name'], 'distribution name'
 assert dist.version == project['version'], 'distribution version'
 assert dist.metadata['Requires-Python'] == project['requires-python'], 'Python requirement'
-assert dist.metadata.get_payload().strip(), 'packaged README'
+readme = (dist.metadata.get('Description') or dist.metadata.get_payload() or '').strip()
+assert readme, 'packaged README'
 entries = [e for e in dist.entry_points if e.group == 'console_scripts'
            and e.name == 'mahler-sdk-run']
 assert len(entries) == 1 and entries[0].value == 'mahler_sdk_run:main', 'invalid entry point'
