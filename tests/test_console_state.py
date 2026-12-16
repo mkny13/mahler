@@ -16,7 +16,7 @@ class TickHealthDisplayTests(unittest.TestCase):
     def test_duration_missing_and_completed_not_interrupted(self):
         now = datetime(2026, 12, 1, tzinfo=timezone.utc)
         with closing(Ledger(":memory:", clock=lambda: now)) as led:
-            cfg = {"projects": {}, "platforms": {}}
+            cfg = config.resolve_platforms(config._merge(config.DEFAULTS, {"projects": {}}))
             built = state.build(cfg, led)
             self.assertIsNone(built["tick_health"]["last_duration_seconds"])
             self.assertIn("unknown", " ".join(b["text"] for b in built["banners"]).lower())
@@ -30,6 +30,26 @@ class TickHealthDisplayTests(unittest.TestCase):
             self.assertEqual(built["tick_health"]["last_duration_seconds"], 125)
             self.assertIn("2 min", " ".join(b["text"] for b in built["banners"]))
             self.assertIn("2 min", page._banners(built))
+
+    def test_bootstrap_grace_and_stale_banner_clear_on_completion(self):
+        from mahler import tick_health
+        now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        clock = [now]
+        with closing(Ledger(":memory:", clock=lambda: clock[0])) as led:
+            cfg = config.resolve_platforms(config._merge(config.DEFAULTS, {"projects": {}}))
+            with mock.patch("mahler.notify.send"):
+                tick_health.check_stale(led, cfg, now)
+                for seconds, stale in ((-100, False), (900, False), (901, True)):
+                    clock[0] = now + timedelta(seconds=seconds)
+                    built = state.build(cfg, led)
+                    self.assertEqual(any(b["kind"] == "TICK HEALTH STALE"
+                                         for b in built["banners"]), stale)
+                record = {"started_at": iso(now), "completed_at": iso(clock[0]),
+                          "elapsed_seconds": 10, "status": "completed",
+                          "stalls": [], "skipped_passes": [], "loadavg": None}
+                led.record_tick_health(record, 600)
+                self.assertFalse(any(b["kind"] == "TICK HEALTH STALE"
+                                     for b in state.build(cfg, led)["banners"]))
 
 
 class ModelsTests(unittest.TestCase):

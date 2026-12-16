@@ -7,6 +7,7 @@ import json
 import os
 import queue
 import re
+import sqlite3
 import tempfile
 import threading
 import time
@@ -1017,26 +1018,99 @@ class DiscussionSupervisorTests(unittest.TestCase):
 
 
 class TickMonitorTests(unittest.TestCase):
+    def test_monitor_recovers_from_loader_failure_and_closes_its_connection(self):
+        from mahler import tick_health
+        checked = threading.Event()
+        closed = threading.Event()
+        calls = []
+        real_connect = sqlite3.connect
+        class TrackedConnection(sqlite3.Connection):
+            def close(self):
+                try:
+                    super().close()
+                finally:
+                    closed.set()
+        def connect(*args, **kwargs):
+            return real_connect(*args, **kwargs, factory=TrackedConnection)
+        def load():
+            calls.append(1)
+            if len(calls) == 1:
+                raise OSError("temporarily unavailable")
+            return make_cfg()
+        real_check = tick_health.check_stale
+        def check(*args):
+            result = real_check(*args)
+            checked.set()
+            return result
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "ledger.db")
+            with closing(Ledger(path)):
+                pass
+            with mock.patch.object(tick_health.sqlite3, "connect", side_effect=connect), \
+                    mock.patch.object(tick_health, "check_stale", side_effect=check), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO):
+                monitor = tick_health.StaleMonitor(path, load, interval=0.02)
+                monitor.start()
+                try:
+                    self.assertTrue(checked.wait(5))
+                    self.assertGreaterEqual(len(calls), 2)
+                finally:
+                    monitor.close()
+                self.assertTrue(closed.is_set())
+                self.assertFalse(monitor.thread.is_alive())
+
     def test_monitor_runs_without_requests_when_paused_and_stops_cleanly(self):
         from mahler import tick_health
         now = [datetime(2026, 12, 1, tzinfo=timezone.utc)]
-        observed = threading.Event()
-        alerted = threading.Event()
+        observed = threading.Condition()
+        checks = []
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "ledger.db")
             with closing(Ledger(path)) as led:
                 led.set_kv("paused", "1")
             def load():
-                observed.set()
                 return make_cfg()
-            with mock.patch("mahler.notify.send", side_effect=lambda *a, **k: alerted.set()) as send:
+            real_check = tick_health.check_stale
+            def check(*args):
+                result = real_check(*args)
+                with observed:
+                    checks.append(args[2])
+                    observed.notify_all()
+                return result
+            def wait_for(instant):
+                with observed:
+                    self.assertTrue(observed.wait_for(lambda: instant in checks, timeout=5))
+            with mock.patch("mahler.notify.send") as send, \
+                    mock.patch.object(tick_health, "check_stale", side_effect=check):
                 monitor = tick_health.StaleMonitor(path, load, clock=lambda: now[0], interval=0.02)
                 monitor.start()
                 try:
-                    self.assertTrue(observed.wait(5))
-                    now[0] += timedelta(seconds=901)
-                    self.assertTrue(alerted.wait(5))
+                    wait_for(now[0])
+                    now[0] += timedelta(seconds=900)
+                    wait_for(now[0])
+                    send.assert_not_called()
+                    now[0] += timedelta(seconds=1)
+                    wait_for(now[0])
                     self.assertEqual(send.call_count, 1)
+                finally:
+                    monitor.close()
+                self.assertFalse(monitor.thread.is_alive())
+                checks.clear()
+                monitor = tick_health.StaleMonitor(path, load, clock=lambda: now[0], interval=0.02)
+                monitor.start()
+                try:
+                    wait_for(now[0])
+                    self.assertEqual(send.call_count, 1)
+                    with closing(Ledger(path)) as led:
+                        record = {"started_at": now[0].isoformat(), "completed_at": now[0].isoformat(),
+                                  "elapsed_seconds": 5, "status": "completed", "stalls": [],
+                                  "skipped_passes": [], "loadavg": None}
+                        led.record_tick_health(record, 600)
+                    now[0] += timedelta(seconds=1)
+                    wait_for(now[0])
+                    now[0] += timedelta(seconds=900)
+                    wait_for(now[0])
+                    self.assertEqual(send.call_count, 2)
                 finally:
                     monitor.close()
                 self.assertFalse(monitor.thread.is_alive())

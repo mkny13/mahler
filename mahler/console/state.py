@@ -15,7 +15,7 @@ from contextlib import nullcontext
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from .. import api_credits, atlas, ci_blockers, config, desktop, digest as daily_digest, failures, host_pressure, model_availability, no_change, presence, review, router, screenshots, waits, warmup
+from .. import api_credits, atlas, ci_blockers, config, desktop, digest as daily_digest, failures, host_pressure, model_availability, no_change, presence, review, router, screenshots, tick_health, waits, warmup
 from ..gh import dependency_ref, dependency_target
 from ..ledger import iso, parse, row_get
 from . import live_text, outbox
@@ -262,7 +262,9 @@ def _build(cfg, led, stats_range, section, project_scope, project_overlay):
         "events": events,
         "recent_problems": _recent_problems(cfg, led, now, project_scope),
         "digest": digest,
-        "banners": _banners(cfg, led, paused, quota, hot, now),
+        "banners": _banners(cfg, led, paused, quota, hot, now) + [
+            {"kind": "LAST TICK", "tone": "mut",
+             "text": tick_health.duration_text(tick_health.last_completed(led))}],
         "projects": project_names,
         "projects_atlas": (_projects(cfg, led, now)
                            if section in (None, "projects", "browse") or project_overlay
@@ -2340,6 +2342,7 @@ def _tick_health(cfg, led, now):
     stale = not fresh
     freshness = "fresh" if fresh else ("missing" if age_seconds is None else "stale")
     return {
+        **tick_health.last_completed(led),
         "last_completed": last_completed,
         "latest": state.get("latest"),
         "alerted": bool(state.get("alerted", False)),
@@ -2395,9 +2398,9 @@ def _banners(cfg, led, paused, quota, hot, now):
         out.append({"kind": "SLOW TICKS", "tone": "bad",
                     "text": "Three or more consecutive ticks exceeded the tick health budget or "
                             "timed out in passes."})
-    elif (th["last_completed"] is not None and th["stale"]) or (
-        th["in_progress_age_seconds"] is not None and th["in_progress_age_seconds"] > th["max_seconds"]
-    ):
+    if (th["last_completed"] is not None and th["stale"]) or (
+        (age := tick_health.stale_age(led, now, th["last_completed"])) is not None
+          and age > tick_health.STALE_SECONDS):
         out.append({"kind": "TICK HEALTH STALE", "tone": "warn",
                     "text": "No tick has completed within the configured tick budget."})
     return out

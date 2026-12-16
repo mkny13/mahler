@@ -1,5 +1,6 @@
 """Completed tick health and durable notification episodes."""
 import copy
+import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
@@ -273,6 +274,33 @@ class TickHealthTests(unittest.TestCase):
             self.assertFalse(thread.is_alive())
         self.assertEqual(errors, [])
         self.assertEqual(self.send.call_count, 1)
+
+    def test_busy_ledger_is_unavailable_not_an_alert(self):
+        start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        with closing(Ledger(self.path)) as owner, closing(Ledger(self.path)) as checker:
+            tick_health.check_stale(owner, self.cfg, start)
+            checker.con.execute("PRAGMA busy_timeout=10")
+            owner.con.execute("BEGIN IMMEDIATE")
+            try:
+                with self.assertRaises(sqlite3.OperationalError):
+                    tick_health.check_stale(checker, self.cfg, start + timedelta(seconds=901))
+                self.send.assert_not_called()
+            finally:
+                owner.con.execute("ROLLBACK")
+            tick_health.check_stale(checker, self.cfg, start + timedelta(seconds=901))
+            self.assertEqual(self.send.call_count, 1)
+
+    def test_stale_episode_rearms_even_when_fresh_completion_was_not_polled(self):
+        start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        with closing(Ledger(self.path)) as led:
+            tick_health.check_stale(led, self.cfg, start)
+            tick_health.check_stale(led, self.cfg, start + timedelta(seconds=901))
+            record = {"started_at": iso(start), "completed_at": iso(start + timedelta(seconds=902)),
+                      "elapsed_seconds": 2, "status": "completed", "stalls": [],
+                      "skipped_passes": [], "loadavg": None}
+            led.record_tick_health(record, 600)
+            tick_health.check_stale(led, self.cfg, start + timedelta(seconds=1803))
+            self.assertEqual(self.send.call_count, 2)
 
 
 if __name__ == "__main__":

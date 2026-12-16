@@ -29,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import config, redact
+from . import config, redact, tick_health
 from .console import actions, live_text, page, state
 from .ledger import Ledger, RoutedLedger, _inflate
 from . import version as _version
@@ -529,11 +529,18 @@ def serve(cfg, led, host="127.0.0.1", port=8787,
     discussion = Supervisor(led.path)
     discussion.start()
     text_worker = _start_live_text(led)
+    monitor = tick_health.StaleMonitor(led.path, config.load, clock=led.clock)
     try:
+        try:
+            monitor.start()
+        except Exception as exc:
+            sys.stderr.write(f"serve: tick monitor not started: {type(exc).__name__}\n")
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        if monitor.thread.ident is not None:
+            monitor.close()
         if text_worker is not None:
             text_worker.close()
         discussion.close()

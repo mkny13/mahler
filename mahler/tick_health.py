@@ -1,11 +1,110 @@
 """Bounded completed-tick telemetry and durable slow-tick episodes."""
 import os
+import json
 import re
+import sqlite3
 import sys
+import threading
+from pathlib import Path
 from time import monotonic
 
 from . import notify, redact
-from .ledger import iso, utcnow
+from .ledger import Ledger, iso, parse, utcnow
+
+STALE_SECONDS = 900
+STALE_KEY = "tick_stale_monitor"
+
+
+def last_completed(led):
+    row = led.q1("SELECT completed_at, elapsed_seconds FROM tick_health "
+                 "WHERE status='completed' ORDER BY id DESC LIMIT 1")
+    state = led.tick_health_state()
+    return {"last_completed": state["last_completed"],
+            "last_duration_seconds": row["elapsed_seconds"] if row else None}
+
+
+def duration_text(health):
+    seconds = health["last_duration_seconds"]
+    if seconds is None:
+        return "Last tick duration unknown."
+    return f"Last tick took {seconds / 60:.0f} min (completed {health['last_completed']})."
+
+
+def stale_age(led, now, completed):
+    raw = led.get_kv(STALE_KEY)
+    state = json.loads(raw) if raw else {}
+    since = completed or state.get("first_observed")
+    if not since:
+        return None
+    return (now - parse(since)).total_seconds()
+
+
+def check_stale(led, cfg, now):
+    """Reserve one notification per completion episode, then notify outside the lock."""
+    with led._tx():
+        health = led.tick_health_state()
+        completed = health["last_completed"]
+        row = led.q1("SELECT id FROM tick_health WHERE status='completed' ORDER BY id DESC LIMIT 1")
+        episode = f"completed:{row['id']}" if row else (
+            f"completed:{completed}" if completed else "bootstrap")
+        raw = led.get_kv(STALE_KEY)
+        state = json.loads(raw) if raw else {}
+        if not state.get("first_observed"):
+            state["first_observed"] = iso(now)
+        since = completed or state["first_observed"]
+        age = (now - parse(since)).total_seconds()
+        alert = age > STALE_SECONDS and state.get("alerted_episode") != episode
+        if alert:
+            state["alerted_episode"] = episode
+        elif 0 <= age <= STALE_SECONDS and state.get("alerted_episode") != episode:
+            state.pop("alerted_episode", None)
+        led.set_kv(STALE_KEY, json.dumps(state))
+    if alert:
+        if not notify.send(cfg, "Mahler ticks are stale",
+                           "No tick has completed for more than 15 minutes.",
+                           priority="high", tags="warning"):
+            print("serve: tick stale notification failed or not configured", file=sys.stderr)
+    return alert
+
+
+class StaleMonitor:
+    """A server-owned worker with an independent, bounded-wait ledger connection."""
+    def __init__(self, path, load_cfg, clock=utcnow, interval=60, timeout=0.25):
+        self.path, self.load_cfg, self.clock = path, load_cfg, clock
+        self.interval, self.timeout = interval, timeout
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._run, name="tick-stale-monitor", daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def close(self):
+        self.stop.set()
+        self.thread.join()
+
+    def _run(self):
+        led = None
+        try:
+            while not self.stop.is_set():
+                try:
+                    if led is None:
+                        if self.path == ":memory:":
+                            raise sqlite3.OperationalError("independent in-memory ledger unavailable")
+                        con = sqlite3.connect(Path(self.path).resolve().as_uri() + "?mode=rw",
+                                              uri=True, isolation_level=None, timeout=self.timeout)
+                        con.row_factory = sqlite3.Row
+                        led = Ledger.__new__(Ledger)
+                        led.path, led.con = self.path, con
+                    check_stale(led, self.load_cfg(), self.clock())
+                except Exception as exc:  # Keep the console serving and retry unavailable checks.
+                    print(f"serve: tick monitor check failed ({type(exc).__name__})", file=sys.stderr)
+                    if isinstance(exc, sqlite3.Error) and led is not None:
+                        led.close()
+                        led = None
+                self.stop.wait(self.interval)
+        finally:
+            if led is not None and hasattr(led, "con"):
+                led.close()
 
 
 def _location(value):
