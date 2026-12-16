@@ -34,12 +34,17 @@ class TickHealthLedgerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "ledger.db")
             with closing(Ledger(path, clock=clock)) as led:
+                led.con.execute("DROP TABLE tick_health")
+            with closing(Ledger(path, clock=clock)) as led:
                 record = {"started_at": iso(clock()), "completed_at": iso(clock()),
                           "elapsed_seconds": 601, "status": "completed",
                           "stalls": [], "skipped_passes": [], "loadavg": None}
                 for _ in range(3):
                     led.record_tick_health(record, 600)
                 self.assertTrue(led.tick_health_state()["alerted"])
+            with closing(Ledger(path, clock=clock)) as led:
+                self.assertTrue(led.tick_health_state()["alerted"])
+                self.assertEqual(len(led.tick_health_records()), 3)
                 clock.advance(days=8)
                 record = dict(record, started_at=iso(clock()), completed_at=iso(clock()),
                               elapsed_seconds=1)

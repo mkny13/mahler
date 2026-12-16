@@ -33,7 +33,7 @@ from .tick import expire, queue_maintenance, reconcile_priority_boost, schedule
 from .usage import compute_burst, refresh_usage
 from .watchdog import watchdog
 from .warmup import relearn, relearn_due, warmup_pass
-from . import plan_check, post_merge, resets
+from . import plan_check, post_merge, resets, tick_health
 
 
 class Ctx:
@@ -48,6 +48,7 @@ class Ctx:
         self._scorecard_rows = None
         self.burst_lines = None    # D23: set by compute_burst during this tick
         self.capacity = capacity.Observer(self)   # mahler#734: this tick's waiting work
+        self.tick_health = None
 
     @property
     def scorecard_rows(self):
@@ -209,8 +210,15 @@ def run_pass(ctx, name, action, *, budget=300, reap=True, propagate=False):
     failed = False
     try:
         return action()
-    except PassBudgetExceeded:
+    except PassBudgetExceeded as exc:
         failed = True
+        health = getattr(ctx, "tick_health", None)
+        if isinstance(health, tick_health.TickHealth):
+            try:
+                health.stalled(name, exc.operation)
+            except Exception as telemetry_exc:
+                health.valid = False
+                tick_health.log_failure(telemetry_exc)
         if propagate:
             raise GHError(f"{name}: pass budget exhausted") from None
     except Exception as exc:
@@ -525,14 +533,28 @@ def main_tick(cfg, led, dry_run=False, hot_hold=True):
         return 0
     guard = start_stall_guard(cfg)
     try:
+        health = None
+        if not dry_run:
+            try:
+                health = tick_health.TickHealth()
+            except Exception as exc:
+                tick_health.log_failure(exc)
+        completed = False
         try:
             ctx = Ctx(cfg, led, dry_run=dry_run, hot_hold=hot_hold)
+            ctx.tick_health = health
             tick(ctx)
             # Inspect the breaker before closing the ledger. CLI returns this code
             # to the stable launcher even when all tick passes survived.
             from .launch_health import tick_exit_code
             rc = tick_exit_code(led)
+            completed = True
         finally:
+            if health is not None and health.valid:
+                try:
+                    health.finish(cfg, led, completed)
+                except Exception as exc:
+                    tick_health.log_failure(exc)
             led.close()
         for line in ctx.lines:
             print(line)

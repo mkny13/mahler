@@ -298,6 +298,16 @@ CREATE TABLE IF NOT EXISTS trello_writes (
 CREATE INDEX IF NOT EXISTS idx_trello_writes_unmatched ON trello_writes(kind, created_at)
     WHERE matched_at IS NULL;
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS tick_health (
+    id INTEGER PRIMARY KEY,
+    started_at TEXT NOT NULL,
+    completed_at TEXT NOT NULL,
+    elapsed_seconds REAL NOT NULL,
+    status TEXT NOT NULL,
+    stalls TEXT NOT NULL,
+    skipped_passes TEXT NOT NULL,
+    loadavg REAL
+);
 CREATE TABLE IF NOT EXISTS lesson_usage (   -- D44: scoped to one project and account (D25)
     project      TEXT NOT NULL,
     account      TEXT NOT NULL,
@@ -1537,6 +1547,55 @@ class Ledger:
 
     def set_kv(self, key, value):
         self.con.execute("INSERT OR REPLACE INTO kv (key, value) VALUES (?,?)", (key, value))
+
+    def tick_health_state(self):
+        raw = self.get_kv("tick_health")
+        return json.loads(raw) if raw else {
+            "last_completed": None, "latest": None, "alerted": False, "unhealthy": []}
+
+    def tick_health_records(self):
+        rows = self.con.execute("SELECT * FROM tick_health ORDER BY id").fetchall()
+        result = []
+        for row in rows:
+            record = dict(row)
+            for key in ("stalls", "skipped_passes"):
+                record[key] = json.loads(record[key])
+            result.append(record)
+        return result
+
+    def record_tick_health(self, record, max_seconds):
+        """Atomically save history and reserve any episode notification."""
+        with self._tx():
+            state = self.tick_health_state()
+            self.con.execute(
+                "INSERT INTO tick_health (started_at, completed_at, elapsed_seconds, status, "
+                "stalls, skipped_passes, loadavg) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (record["started_at"], record["completed_at"], record["elapsed_seconds"],
+                 record["status"], json.dumps(record["stalls"]),
+                 json.dumps(record["skipped_passes"]), record["loadavg"]))
+            cutoff = iso(parse(record["completed_at"]) - timedelta(days=7))
+            self.con.execute("DELETE FROM tick_health WHERE completed_at < ?", (cutoff,))
+            self.con.execute(
+                "DELETE FROM tick_health WHERE id NOT IN "
+                "(SELECT id FROM tick_health ORDER BY id DESC LIMIT 10080)")
+            state["latest"] = record
+            action = None
+            if record["status"] != "completed":
+                state["unhealthy"] = []
+            else:
+                state["last_completed"] = record["completed_at"]
+                if record["elapsed_seconds"] > max_seconds or len(record["stalls"]) >= 3:
+                    state["unhealthy"] = (state["unhealthy"] + [record])[-3:]
+                    if len(state["unhealthy"]) == 3 and not state["alerted"]:
+                        state["alerted"] = True
+                        action = "alert"
+                else:
+                    state["unhealthy"] = []
+                    if state["alerted"]:
+                        state["alerted"] = False
+                        action = "recovery"
+            self.set_kv("tick_health", json.dumps(state))
+        return action, state
 
     # ---------- timed project priority (mahler#1123) ----------
 

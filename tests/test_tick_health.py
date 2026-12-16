@@ -3,6 +3,7 @@ import copy
 import tempfile
 import unittest
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -104,6 +105,50 @@ class TickHealthTests(unittest.TestCase):
             with closing(Ledger(self.path)) as led:
                 scheduler.main_tick(self.cfg, led)
         self.assertEqual(len(self.state()[1]), 1)
+
+    def test_exact_threshold_and_two_stalls_are_healthy(self):
+        def action(ctx):
+            for _ in range(2):
+                scheduler.run_pass(ctx, "sync", lambda: (_ for _ in ()).throw(
+                    scheduler.PassBudgetExceeded("worker:42")), reap=False)
+            scheduler.run_pass(ctx, "ordinary", lambda: 1 / 0, reap=False)
+        for _ in range(3):
+            self.run_tick(600, action)
+        state, rows = self.state()
+        self.assertEqual(self.send.call_count, 0)
+        self.assertEqual(len(rows[-1]["stalls"]), 2)
+        self.assertEqual(state["unhealthy"], [])
+
+    def test_propagated_timeout_and_nested_watchdog_count_once_each(self):
+        def action(ctx):
+            def nested():
+                scheduler.run_pass(ctx, "watchdog", lambda: (_ for _ in ()).throw(
+                    scheduler.PassBudgetExceeded("worker:9")), reap=False)
+                raise scheduler.PassBudgetExceeded("other:10")
+            scheduler.run_pass(ctx, "outer", nested, reap=False)
+            with self.assertRaises(scheduler.GHError):
+                scheduler.run_pass(ctx, "sync", lambda: (_ for _ in ()).throw(
+                    scheduler.PassBudgetExceeded("sync:11")), reap=False, propagate=True)
+        self.run_tick(1, action)
+        self.assertEqual([s["pass"] for s in self.state()[1][0]["stalls"]],
+                         ["watchdog", "outer", "sync"])
+
+    def test_tick_timestamps_use_utc_wall_clock_not_monotonic(self):
+        start = datetime(2026, 12, 1, 0, tzinfo=timezone.utc)
+        with mock.patch("mahler.tick_health.utcnow", side_effect=[start, start + timedelta(seconds=12)]):
+            self.run_tick(9)
+        row = self.state()[1][0]
+        self.assertEqual(row["started_at"], start.isoformat())
+        self.assertEqual(row["completed_at"], (start + timedelta(seconds=12)).isoformat())
+        self.assertEqual(row["elapsed_seconds"], 9)
+
+    def test_stall_telemetry_failure_does_not_change_pass_behavior(self):
+        from mahler import tick_health
+        def action(ctx):
+            with mock.patch.object(tick_health.TickHealth, "stalled", side_effect=OSError("disk")):
+                scheduler.run_pass(ctx, "sync", lambda: (_ for _ in ()).throw(
+                    scheduler.PassBudgetExceeded("sync:11")), reap=False)
+        self.assertEqual(self.run_tick(1, action), 0)
 
 
 if __name__ == "__main__":

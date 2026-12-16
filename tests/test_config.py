@@ -59,6 +59,17 @@ class AgyClaudeDefaultTests(unittest.TestCase):
                          "claude-sonnet-5-5-high")
 
 
+class TickHealthConfigTests(unittest.TestCase):
+    def test_default_override_and_finite_positive_validation(self):
+        self.assertEqual(config.DEFAULTS["tick"]["max_minutes"], 10)
+        example = Path(__file__).resolve().parents[1] / "config.example.toml"
+        self.assertEqual(tomllib.loads(example.read_text())["tick"]["max_minutes"], 10)
+        for value in (0, -1, True, float("inf"), float("nan"), "10"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                config.validate_host_pressure({"tick": {"max_minutes": value}})
+        config.validate_host_pressure({"tick": {"max_minutes": 0.5}})
+
+
 class SmokePolicyTests(unittest.TestCase):
     def load(self, user):
         with tempfile.TemporaryDirectory() as tmp:
