@@ -1,6 +1,7 @@
 """`mahler serve`: the console's HTTP surface (DESIGN D10, D27)."""
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from contextlib import closing
 import io
 import json
 import os
@@ -1013,6 +1014,46 @@ class DiscussionSupervisorTests(unittest.TestCase):
         supervisor.return_value.start.assert_called_once()
         supervisor.return_value.close.assert_called_once()
         server.return_value.server_close.assert_called_once()
+
+
+class TickMonitorTests(unittest.TestCase):
+    def test_monitor_runs_without_requests_when_paused_and_stops_cleanly(self):
+        from mahler import tick_health
+        now = [datetime(2026, 12, 1, tzinfo=timezone.utc)]
+        observed = threading.Event()
+        alerted = threading.Event()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "ledger.db")
+            with closing(Ledger(path)) as led:
+                led.set_kv("paused", "1")
+            def load():
+                observed.set()
+                return make_cfg()
+            with mock.patch("mahler.notify.send", side_effect=lambda *a, **k: alerted.set()) as send:
+                monitor = tick_health.StaleMonitor(path, load, clock=lambda: now[0], interval=0.02)
+                monitor.start()
+                try:
+                    self.assertTrue(observed.wait(5))
+                    now[0] += timedelta(seconds=901)
+                    self.assertTrue(alerted.wait(5))
+                    self.assertEqual(send.call_count, 1)
+                finally:
+                    monitor.close()
+                self.assertFalse(monitor.thread.is_alive())
+            with closing(Ledger(path)) as led:
+                self.assertEqual(led.get_kv("paused"), "1")
+
+    def test_serve_starts_and_closes_tick_monitor(self):
+        led = make_led()
+        self.addCleanup(led.close)
+        with mock.patch("mahler.discuss.Supervisor"), \
+                mock.patch("mahler.serve._start_live_text"), \
+                mock.patch("mahler.serve.tick_health.StaleMonitor") as monitor, \
+                mock.patch("mahler.serve.ThreadingHTTPServer") as server:
+            server.return_value.serve_forever.side_effect = KeyboardInterrupt
+            serve.serve(make_cfg(), led, port=0, get_head=lambda: None)
+        monitor.return_value.start.assert_called_once()
+        monitor.return_value.close.assert_called_once()
 
 
 class LiveTextWorkerOwnershipTests(unittest.TestCase):

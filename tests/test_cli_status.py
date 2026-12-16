@@ -39,6 +39,29 @@ class StatusCliTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_status_reports_last_completed_tick_and_missing_history(self):
+        for duration in (None, 125):
+            if duration is not None:
+                record = {"started_at": "2026-12-01T00:00:00+00:00",
+                          "completed_at": "2026-12-01T00:02:05+00:00",
+                          "elapsed_seconds": duration, "status": "completed",
+                          "stalls": [], "skipped_passes": [], "loadavg": None}
+                self.led.record_tick_health(record, 600)
+                self.led.record_tick_health({**record, "status": "interrupted",
+                                             "elapsed_seconds": 9}, 600)
+            for as_json in (False, True):
+                buf = io.StringIO()
+                with patch("sys.stdout", buf):
+                    cli.cmd_status(SimpleNamespace(json=as_json, project=None), self.cfg, self.led)
+                if as_json:
+                    health = json.loads(buf.getvalue())["tick_health"]
+                    self.assertEqual(health["last_duration_seconds"], duration)
+                    self.assertEqual(health["last_completed"],
+                                     record["completed_at"] if duration is not None else None)
+                else:
+                    self.assertIn("last tick", buf.getvalue().lower())
+                    self.assertIn("2 min" if duration else "unknown", buf.getvalue().lower())
+
     def test_status_reports_post_merge_pause_and_timestamp(self):
         self.led.set_kv("post_merge_paused:proj", "1")
         self.led.set_kv("post_merge_paused_at:proj", "2026-10-29T18:40:00Z")
