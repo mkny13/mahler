@@ -262,9 +262,7 @@ def _build(cfg, led, stats_range, section, project_scope, project_overlay):
         "events": events,
         "recent_problems": _recent_problems(cfg, led, now, project_scope),
         "digest": digest,
-        "banners": _banners(cfg, led, paused, quota, hot, now) + [
-            {"kind": "LAST TICK", "tone": "mut",
-             "text": tick_health.duration_text(tick_health.last_completed(led))}],
+        "banners": _banners(cfg, led, paused, quota, hot, now),
         "projects": project_names,
         "projects_atlas": (_projects(cfg, led, now)
                            if section in (None, "projects", "browse") or project_overlay
@@ -2341,8 +2339,10 @@ def _tick_health(cfg, led, now):
     fresh = age_seconds is not None and age_seconds <= max_seconds
     stale = not fresh
     freshness = "fresh" if fresh else ("missing" if age_seconds is None else "stale")
+    completed = tick_health.last_completed(led)
     return {
-        **tick_health.last_completed(led),
+        **completed,
+        "duration_text": tick_health.duration_text(completed),
         "last_completed": last_completed,
         "latest": state.get("latest"),
         "alerted": bool(state.get("alerted", False)),

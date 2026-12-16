@@ -287,7 +287,10 @@ def _state_label(s):
 
 
 def _banners(s):
-    b = s["banners"]
+    b = list(s["banners"])
+    if "tick_health" in s:
+        b.append({"kind": "LAST TICK", "tone": "mut",
+                  "text": s["tick_health"]["duration_text"]})
     if not b:
         return ""
     out = ['<div class="banners">']
