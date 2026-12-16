@@ -1,0 +1,110 @@
+"""Completed tick health and durable notification episodes."""
+import copy
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest import mock
+
+from mahler import config, scheduler
+from mahler.ledger import Ledger
+
+
+class TickHealthTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.path = str(Path(self.tmp) / "ledger.db")
+        self.cfg = copy.deepcopy(config.DEFAULTS)
+        self.lock = mock.Mock()
+        self.guard = mock.Mock()
+        self.enterContext(mock.patch.object(scheduler, "take_lock", return_value=self.lock))
+        self.enterContext(mock.patch.object(scheduler, "start_stall_guard", return_value=self.guard))
+        self.enterContext(mock.patch("mahler.launch_health.tick_exit_code", return_value=0))
+        self.send = self.enterContext(mock.patch("mahler.notify.send", return_value=True))
+
+    def run_tick(self, elapsed, action=None, dry_run=False, load=(1.25, 0, 0)):
+        with mock.patch("mahler.tick_health.monotonic", side_effect=[100, 100 + elapsed]), \
+                mock.patch("mahler.tick_health.os.getloadavg", return_value=load), \
+                mock.patch.object(scheduler, "tick", side_effect=action or (lambda ctx: None)):
+            return scheduler.main_tick(self.cfg, Ledger(self.path), dry_run=dry_run)
+
+    def state(self):
+        with closing(Ledger(self.path)) as led:
+            return led.tick_health_state(), led.tick_health_records()
+
+    def test_slow_episode_survives_reopen_and_recovers_once(self):
+        for duration in (601, 602, 603, 604):
+            self.run_tick(duration)
+        self.assertEqual(self.send.call_count, 1)
+        self.assertEqual(self.send.call_args.kwargs["priority"], "high")
+        message = self.send.call_args.args[2]
+        for duration in ("601", "602", "603"):
+            self.assertIn(duration, message)
+        self.run_tick(600)
+        self.run_tick(20)
+        self.assertEqual(self.send.call_count, 2)
+        state, rows = self.state()
+        self.assertFalse(state["alerted"])
+        self.assertEqual(rows[-1]["elapsed_seconds"], 20)
+        self.assertEqual(rows[-1]["loadavg"], 1.25)
+        self.assertEqual(rows[-1]["skipped_passes"], [])
+        self.assertEqual(state["last_completed"], rows[-1]["completed_at"])
+
+    def test_stalls_trigger_alert_and_capture_locations_once_per_invocation(self):
+        def action(ctx):
+            for name in ("sync", "ship", "watchdog"):
+                scheduler.run_pass(ctx, name,
+                                   lambda: (_ for _ in ()).throw(
+                                       scheduler.PassBudgetExceeded("worker:42")),
+                                   reap=False)
+        for _ in range(3):
+            self.run_tick(10, action)
+        self.assertEqual(self.send.call_count, 1)
+        self.assertIn("sync", self.send.call_args.args[2])
+        self.assertIn("worker:42", self.send.call_args.args[2])
+        _, rows = self.state()
+        self.assertEqual([s["pass"] for s in rows[-1]["stalls"]],
+                         ["sync", "ship", "watchdog"])
+
+    def test_interruption_breaks_streak_without_advancing_freshness(self):
+        self.run_tick(601)
+        self.run_tick(601)
+        before, _ = self.state()
+        with self.assertRaisesRegex(RuntimeError, "original"):
+            self.run_tick(5, lambda ctx: (_ for _ in ()).throw(RuntimeError("original")))
+        state, rows = self.state()
+        self.assertEqual(state["last_completed"], before["last_completed"])
+        self.assertEqual(rows[-1]["status"], "interrupted")
+        self.run_tick(601)
+        self.assertEqual(self.send.call_count, 0)
+
+    def test_failure_to_send_latches_and_dry_run_does_not_record(self):
+        self.send.side_effect = OSError("offline")
+        for _ in range(4):
+            self.run_tick(601)
+        self.assertEqual(self.send.call_count, 1)
+        self.run_tick(10, dry_run=True)
+        self.assertEqual(len(self.state()[1]), 4)
+        self.run_tick(10)
+        self.assertEqual(self.send.call_count, 2)
+
+    def test_telemetry_failure_does_not_mask_original_exception(self):
+        with mock.patch.object(Ledger, "record_tick_health", side_effect=OSError("disk")):
+            with self.assertRaisesRegex(RuntimeError, "original"):
+                self.run_tick(1, lambda ctx: (_ for _ in ()).throw(RuntimeError("original")))
+            self.assertEqual(self.run_tick(1), 0)
+
+    def test_unavailable_load_and_lock_contention(self):
+        with mock.patch("mahler.tick_health.monotonic", side_effect=[1, 2]), \
+                mock.patch("mahler.tick_health.os.getloadavg", side_effect=OSError), \
+                mock.patch.object(scheduler, "tick"):
+            scheduler.main_tick(self.cfg, Ledger(self.path))
+        self.assertIsNone(self.state()[1][0]["loadavg"])
+        with mock.patch.object(scheduler, "take_lock", return_value=None):
+            with closing(Ledger(self.path)) as led:
+                scheduler.main_tick(self.cfg, led)
+        self.assertEqual(len(self.state()[1]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

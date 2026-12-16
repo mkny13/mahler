@@ -28,6 +28,35 @@ class Clock:
         self.t += timedelta(**kw)
 
 
+class TickHealthLedgerTests(unittest.TestCase):
+    def test_retention_and_state_survive_migration_and_reopen(self):
+        clock = Clock()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "ledger.db")
+            with closing(Ledger(path, clock=clock)) as led:
+                record = {"started_at": iso(clock()), "completed_at": iso(clock()),
+                          "elapsed_seconds": 601, "status": "completed",
+                          "stalls": [], "skipped_passes": [], "loadavg": None}
+                for _ in range(3):
+                    led.record_tick_health(record, 600)
+                self.assertTrue(led.tick_health_state()["alerted"])
+                clock.advance(days=8)
+                record = dict(record, started_at=iso(clock()), completed_at=iso(clock()),
+                              elapsed_seconds=1)
+                led.record_tick_health(record, 600)
+                self.assertEqual(len(led.tick_health_records()), 1)
+                led.con.executemany(
+                    "INSERT INTO tick_health (started_at, completed_at, elapsed_seconds, status, stalls, skipped_passes, loadavg) "
+                    "VALUES (?, ?, 1, 'completed', '[]', '[]', NULL)",
+                    [(iso(clock()), iso(clock()))] * 10080)
+                led.record_tick_health(record, 600)
+                self.assertEqual(len(led.tick_health_records()), 10080)
+            with closing(Ledger(path, clock=clock)) as led:
+                self.assertEqual(len(led.tick_health_records()), 10080)
+                self.assertEqual(led.tick_health_state()["last_completed"], iso(clock()))
+                self.assertFalse(led.tick_health_state()["alerted"])
+
+
 class QueueRankTests(unittest.TestCase):
     def test_existing_item_migrates_with_no_rank(self):
         with tempfile.TemporaryDirectory() as tmp:
