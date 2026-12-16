@@ -10,7 +10,7 @@ import json
 import re
 from datetime import timedelta
 
-from . import ci_blockers, no_change
+from . import ci_blockers, host_pressure, no_change
 from .ledger import iso, parse
 
 CAUSES = ("ci_repo_wide", "ci_stalled", "ci_missing", "ci_cancelled", "merge_queue", "capacity", "github", "setup",
@@ -155,7 +155,7 @@ def _wake_capacity(ctx, project, item, record):
     pol = ctx.policy(project)
     role = (record.get("wake") or {}).get("role") or "fix"
     active = led.active_runs()
-    if (len(active) >= cfg["concurrency"]["total"]
+    if (len(active) >= host_pressure.effective_cap(cfg, led, ctx)
             or any(r["project"] == project and r["number"] == n for r in active)):
         return False, "every run slot is busy"
     lease = led.lease(project, n)

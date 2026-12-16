@@ -3,7 +3,7 @@
 import json
 import re
 
-from . import config, practices_audit, redact, router, runner, waits
+from . import config, host_pressure, practices_audit, redact, router, runner, waits
 from .ledger import CONDUCTOR
 
 
@@ -327,7 +327,7 @@ def advance(ctx, project, item):
     min_tier = 2 if led.get_kv(f"reviewescalate:{project}#{n}:{sha}") else 0
     capacity = router.capacity_recovery(ctx.cfg, led, pol, "review", pin, busy,
                                        size=size, burst_lines=ctx.burst_lines, exclude=exclude, min_tier=min_tier)
-    full = len(active) >= ctx.cfg["concurrency"]["total"]
+    full = len(active) >= host_pressure.effective_cap(ctx.cfg, led, ctx)
     platform, reasons = None, []
     if not full:
         platform, reasons = router.pick_for_project(

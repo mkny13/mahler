@@ -13,7 +13,7 @@ import json
 import re
 from datetime import timedelta
 
-from . import capacity, review, review_stall, router, waits
+from . import capacity, host_pressure, review, review_stall, router, waits
 from .finalize import CAPACITY_STOPS
 from .gh import checks_state
 from .ledger import CONDUCTOR, iso, parse, row_get
@@ -219,7 +219,7 @@ def _maybe_start_design(ctx, project, item, pr, view, sha, info):
     capacity = router.capacity_recovery(
         cfg, led, pol, "design", pin=None, busy=busy, size=size,
         burst_lines=ctx.burst_lines)
-    full = len(active) >= cfg["concurrency"]["total"]
+    full = len(active) >= host_pressure.effective_cap(cfg, led, ctx)
     if full or not capacity[0] or capacity[2]:
         _capacity_wait(ctx, project, item, wait_key, sha,
                        "every run slot is busy" if full else "no eligible platform for design",
@@ -635,7 +635,7 @@ def _start_review_run(ctx, project, item, pr, view, sha):
     capacity = router.capacity_recovery(
         cfg, led, pol, "review", pin, busy, size=size, min_tier=tier,
         burst_lines=ctx.burst_lines, exclude=exclude)
-    full = len(active) >= cfg["concurrency"]["total"]
+    full = len(active) >= host_pressure.effective_cap(cfg, led, ctx)
     previous = _kv_json(led, f"reviewdone:{project}#{n}:{pr}:{sha}").get("reviewer")
     platform, reasons, stall_escalation = None, [], None
     due = _stall_due(ctx, project, item, "review")

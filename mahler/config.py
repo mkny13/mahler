@@ -140,7 +140,8 @@ DEFAULT_POST_MERGE = {
 }
 
 DEFAULTS = {
-    "host": {"max_concurrent_runs": 4},
+    "host": {"max_concurrent_runs": 4, "max_load": None, "volume_slow_seconds": 2.0},
+    "tick": {"max_minutes": 10},
     "routing_mode": "list",
     "measure": DEFAULT_MEASURE,
     "plan_check": {"min_size": "m"},
@@ -1012,6 +1013,7 @@ def load(path=None):
         with open(path, "rb") as fh:
             user = tomllib.load(fh)
     cfg = resolve_platforms(_merge(DEFAULTS, user))
+    validate_host_pressure(cfg)
     trello_policy(cfg)
     validate_plan_check(cfg)
     validate_review_stall_hours(cfg)
@@ -1028,6 +1030,21 @@ def load(path=None):
     for name, project in cfg["projects"].items():
         project["maintenance"] = maintenance_policy(cfg, name)
     return cfg
+
+
+def validate_host_pressure(cfg):
+    for section, key, optional in (("host", "max_load", True),
+                                   ("host", "volume_slow_seconds", False),
+                                   ("tick", "max_minutes", False)):
+        table = cfg.get(section)
+        if not isinstance(table, dict):
+            raise ValueError(f"{section} must be a table")
+        value = table.get(key)
+        if optional and value is None:
+            continue
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or value <= 0):
+            raise ValueError(f"{section}.{key} must be a positive finite number")
 
 
 def validate_plan_check(cfg):

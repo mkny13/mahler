@@ -1,6 +1,8 @@
 import copy
 import io
 import json
+import os
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -68,6 +70,57 @@ class HostPressureTests(unittest.TestCase):
                 self.assertEqual(json.loads(out.getvalue())["host_pressure"]["measured"]["load5"], 11)
             else:
                 self.assertIn("11", out.getvalue())
+
+    def test_console_shows_cap_and_measurements(self):
+        from mahler.console import page, state
+        pressure = self.evaluate(11)
+        hold = {"kind": "host_pressure", "project": "example", "number": 123,
+                "effective_cap": 4, "total_cap": 8, **pressure["measured"]}
+        pending = {"example": [{"number": 123}]}
+        reasons = state._hold_reasons(self.cfg, [hold], pending, [], self.led.now(), self.led)
+        self.assertIn("11", reasons[0]["text"])
+        text = page._wide_text({"parallel": {"mahler_total": 8, "effective_total": 4,
+                                             "host_pressure": pressure}})
+        self.assertIn("4", text)
+        self.assertIn("11", text)
+
+    def test_probe_results_are_measured_and_feed_tick(self):
+        self.ctx.dry_run = True
+        project = {"name": "example", "repo": "a/b", "path": "/unused"}
+        with patch.object(scheduler, "_access_failures", return_value=[("/unused", "timeout", "")]), \
+             patch.object(scheduler.time, "monotonic", side_effect=[10, 13]):
+            self.assertFalse(scheduler._project_ok(self.ctx, project))
+        self.assertEqual(self.ctx._volume_probe_seconds, 3)
+        self.assertTrue(self.ctx._volume_failed)
+        with patch("os.getloadavg", return_value=(0, 0, 0)):
+            from mahler import host_pressure
+            result = host_pressure.evaluate(self.ctx, self.ctx._volume_probe_seconds,
+                                            self.ctx._volume_failed)
+        self.assertEqual(result["effective_cap"], 4)
+        self.assertIsNone(self.led.get_kv("host_pressure"))
+        self.assertEqual(host_pressure.effective_cap(self.cfg, self.led, self.ctx), 4)
+
+    def test_tick_records_duration(self):
+        with patch.object(scheduler, "_tick", return_value=[]), \
+             patch.object(scheduler.time, "monotonic", side_effect=[100, 701]):
+            scheduler.tick(self.ctx)
+        self.assertEqual(float(self.led.get_kv("last_tick_seconds")), 601)
+        self.assertEqual(self.evaluate(0)["effective_cap"], 4)
+
+    def test_configuration_rejects_invalid_values(self):
+        for field in ("host.max_load", "host.volume_slow_seconds", "tick.max_minutes"):
+            section, key = field.split(".")
+            for value in (0, -1, True, float("inf")):
+                cfg = copy.deepcopy(config.DEFAULTS)
+                cfg[section][key] = value
+                with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                    config.validate_host_pressure(cfg)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "config.toml")
+            with open(path, "w") as f:
+                f.write("[host]\nmax_load = 0\n")
+            with self.assertRaises(ValueError):
+                config.load(path)
 
 
 if __name__ == "__main__":

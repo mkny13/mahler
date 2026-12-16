@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 
-from . import atlas, backup, capacity, config, digest, failures, handoff, janitor, notify, platform_audit, practices_audit, review_stall
+from . import atlas, backup, capacity, config, digest, failures, handoff, host_pressure, janitor, notify, platform_audit, practices_audit, review_stall
 from .console import outbox
 from . import board_events, trello_poll
 from .gh import project_client, GHError
@@ -244,6 +244,15 @@ def trello_poll_fallback(ctx):
 
 
 def tick(ctx):
+    started = time.monotonic()
+    try:
+        return _tick(ctx)
+    finally:
+        if not ctx.dry_run:
+            ctx.led.set_kv("last_tick_seconds", str(time.monotonic() - started))
+
+
+def _tick(ctx):
     if ctx.dry_run:
         ctx.tick_id = None
     else:
@@ -255,7 +264,11 @@ def tick(ctx):
             ctx.say(f"couldn't record host-problem tick: {e}")
     ctx.holds = []
     ctx._scorecard_rows = None
+    ctx._volume_probe_seconds = 0
+    ctx._volume_failed = False
     projects = [p for p in config.enabled_projects(ctx.cfg) if _project_ok(ctx, p)]
+    run_pass(ctx, "host_pressure", lambda: host_pressure.evaluate(
+        ctx, ctx._volume_probe_seconds, ctx._volume_failed))
     run_pass(ctx, "reconcile_priority_boost", lambda: reconcile_priority_boost(ctx))
     run_pass(ctx, "trello_poll", lambda: trello_poll_fallback(ctx))
     run_pass(ctx, "board_events.route_pending", lambda: board_events.route_pending(ctx))
@@ -477,12 +490,19 @@ def _project_ok(ctx, p):
     if not p.get("repo") or not p.get("path"):
         ctx.say(f"{p['name']}: needs both repo and path in config")
         return False
+    started = time.monotonic()
     try:
         failures = _access_failures(p)
     except Exception as e:  # noqa: BLE001 — one project's probe must not break the tick
+        ctx._volume_failed = True
         ctx.say(f"{p['name']}: access check failed ({e}) — skipping")
         ctx.unreadable_projects.add(p["name"])
         return False
+    finally:
+        ctx._volume_probe_seconds = max(getattr(ctx, "_volume_probe_seconds", 0),
+                                        time.monotonic() - started)
+    if failures:
+        ctx._volume_failed = True
     _path_access_result(ctx, p, failures)
     if failures:
         ctx.unreadable_projects.add(p["name"])
