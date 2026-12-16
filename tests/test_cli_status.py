@@ -94,6 +94,35 @@ class StatusCliTests(unittest.TestCase):
                         self.assertEqual("b: 3 (mahler)" in buf.getvalue(), project is None)
                         self.assertNotIn("proj: 99", buf.getvalue())
 
+    def test_self_filed_rejection_text_json_and_project_filter(self):
+        snapshots = {
+            "proj": {"closed": 12, "not_planned": 0, "percent": 0,
+                     "window_days": 30, "sampled_at": "2026-12-16T12:00:00Z"},
+            "other": {"closed": 4, "not_planned": 1, "percent": 25,
+                      "window_days": 30, "sampled_at": "2026-12-16T12:00:00Z"},
+            "empty": {"closed": 0, "not_planned": 0, "percent": None,
+                      "window_days": 30, "sampled_at": "2026-12-16T12:00:00Z"},
+        }
+        for name, value in snapshots.items():
+            self.cfg["projects"][name] = {"enabled": True, "repo": "owner/" + name}
+            self.led.set_kv("self_filed_rejection:" + name, json.dumps(value))
+        for project in (None, "proj", "other", "empty"):
+            for as_json in (False, True):
+                with self.subTest(project=project, json=as_json):
+                    buf = io.StringIO()
+                    with patch("sys.stdout", buf):
+                        cli.cmd_status(SimpleNamespace(json=as_json, project=project),
+                                       self.cfg, self.led)
+                    if as_json:
+                        expected = {k: v for k, v in snapshots.items()
+                                    if project is None or k == project}
+                        self.assertEqual(json.loads(buf.getvalue())["self_filed_rejection"], expected)
+                    else:
+                        for name, text in (("proj", "0/12 not planned (0%)"),
+                                           ("other", "1/4 not planned (25%)"),
+                                           ("empty", "0/0 not planned (n/a)")):
+                            self.assertEqual(text in buf.getvalue(), project in (None, name))
+
     def test_parked_blocker_dependents_reason_and_filter(self):
         self.cfg["projects"]["other"] = {"enabled": True, "repo": "owner/other"}
         self.led.upsert_item("proj", 1, state="ready")

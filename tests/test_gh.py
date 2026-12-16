@@ -1031,6 +1031,52 @@ class TestGH(unittest.TestCase):
         self.assertEqual(client.branch_rules.call_count, 2)
 
 
+
+    def test_closed_issues_30d_pagination_and_fields(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 12, 16, 12, tzinfo=timezone.utc)
+        issue = {"number": 1, "title": "Review follow-up: example",
+                 "body": "<!-- mahler:example -->", "labels": [{"name": "mahler"}],
+                 "closedAt": "2026-12-01T12:00:00Z", "stateReason": "COMPLETED"}
+        first = [dict(issue, number=n) for n in range(100)]
+        last = dict(issue, number=100, stateReason="NOT_PLANNED")
+        self.gh._gh.side_effect = [json.dumps(first), json.dumps(first + [last])]
+        result = self.gh.closed_issues_30d(now=now)
+        self.assertEqual(result, first + [last])
+        self.assertEqual(self.gh._gh.call_count, 2)
+        args = self.gh._gh.call_args.args
+        for field in ("title", "body", "labels", "closedAt", "stateReason"):
+            self.assertIn(field, args[args.index("--json") + 1].split(","))
+        self.assertIn("closed:>=2026-11-16", args[args.index("--search") + 1])
+
+    def test_closed_issues_30d_no_qualifying(self):
+        """When no issues qualify, returns empty list and does not raise."""
+        self.gh._gh.side_effect = [json.dumps([])]
+        result = self.gh.closed_issues_30d()
+        self.assertEqual(result, [])
+
+    def test_closed_issues_30d_github_error(self):
+        self.gh._gh.side_effect = GHError("offline")
+        with self.assertRaises(GHError):
+            self.gh.closed_issues_30d()
+
+    def test_closed_issues_30d_cutoff_handling(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 12, 16, 12, tzinfo=timezone.utc)
+        issue = {"number": 1, "title": "At the boundary", "body": "", "labels": [],
+                 "closedAt": "2026-11-16T12:00:00Z", "stateReason": None}
+        old = dict(issue, number=2, closedAt="2026-11-16T11:59:59Z")
+        future = dict(issue, number=3, closedAt="2026-12-16T12:00:01Z")
+        self.gh._gh.return_value = json.dumps([issue, old, future])
+        self.assertEqual(self.gh.closed_issues_30d(now=now), [issue])
+
+    def test_closed_issues_30d_rejects_malformed_response(self):
+        for payload in ({}, [{"title": "missing fields"}], "not an issue list"):
+            with self.subTest(payload=payload):
+                self.gh._gh.return_value = json.dumps(payload)
+                with self.assertRaises(GHError):
+                    self.gh.closed_issues_30d()
+
 class CancelledChecksTests(unittest.TestCase):
     """mahler#1530: red only because of cancelled checks."""
     URL = "https://github.com/o/r/actions/runs/{}/job/1"

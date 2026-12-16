@@ -574,6 +574,54 @@ class GH:
                  "id": c.get("id"), "url": c.get("html_url")}
                 for page in pages for c in page]
 
+    def closed_issues_30d(self, *, now=None):
+        """Return all issues closed in the trailing 30 days, or fail closed."""
+        from datetime import datetime, timedelta, timezone
+
+        now = now or datetime.now(timezone.utc)
+        cutoff = now - timedelta(days=30)
+        limit = 100
+        while True:
+            out = self._gh(
+                "issue", "list", "-R", self.repo,
+                "--state", "closed",
+                "--search", f"closed:>={cutoff.date().isoformat()}",
+                "--limit", str(limit),
+                "--json", "number,title,body,labels,closedAt,stateReason",
+            )
+            try:
+                issues = json.loads(out)
+            except (ValueError, TypeError) as exc:
+                raise GHError("invalid closed issue inventory JSON") from exc
+            if not isinstance(issues, list) or len(issues) > limit:
+                raise GHError("invalid closed issue inventory")
+            if len(issues) < limit:
+                break
+            if limit == 1000:
+                raise GHError("closed issue inventory exceeds GitHub search limit")
+            limit = min(limit * 2, 1000)
+        results = []
+        for issue in issues:
+            if (not isinstance(issue, dict)
+                    or not isinstance(issue.get("number"), int)
+                    or not isinstance(issue.get("title"), str)
+                    or not isinstance(issue.get("body"), str)
+                    or not isinstance(issue.get("labels"), list)
+                    or any(not isinstance(label, dict) or not isinstance(label.get("name"), str)
+                           for label in issue["labels"])
+                    or "stateReason" not in issue
+                    or issue["stateReason"] not in (None, "", "COMPLETED", "NOT_PLANNED")):
+                raise GHError("invalid closed issue inventory entry")
+            try:
+                closed_at = datetime.fromisoformat(issue["closedAt"].replace("Z", "+00:00"))
+                if closed_at.utcoffset() is None:
+                    raise ValueError("missing timezone")
+            except (KeyError, AttributeError, TypeError, ValueError) as exc:
+                raise GHError("invalid closed issue timestamp") from exc
+            if cutoff <= closed_at <= now:
+                results.append(issue)
+        return results
+
     def comment(self, number, body, *, agent=True):
         """Console answers are human replies; all conductor comments stay marked."""
         if agent:
