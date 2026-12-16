@@ -3,6 +3,7 @@
 Uses Ledger(':memory:') and a fake gh client, no network or real ~/.mahler.
 """
 import copy
+from datetime import timedelta
 import unittest
 from unittest.mock import Mock
 
@@ -40,27 +41,20 @@ class CiDurationTests(unittest.TestCase):
             project.update(overrides)
         return project
 
+    def _feed(self, recent, older):
+        """Fake the runs API: 7-day call gets *recent*; 30-day call gets recent+older."""
+        def fake(workflow, since_iso):
+            cutoff = (self.led.now() - timedelta(days=15)).date().isoformat()
+            rec = [("c", "u", float(d)) for d in recent]
+            old = [("c", "u", float(d)) for d in older]
+            return rec if since_iso > cutoff else rec + old
+        self.gh.workflow_runs_since.side_effect = fake
+
     # -- Test (a): under threshold → no notify or issue --
 
     def test_under_threshold_no_notify_no_issue(self):
         """When medians are within threshold, nothing is sent."""
-        # 7-day median 100s, 30-day median 120s, threshold 25% → 120 * 1.25 = 150s, 100 < 150 → no alert
-        self.gh.workflow_runs_since.return_value = [
-            # 7 runs in 7-day window
-            ("2026-12-01", "2026-12-07", 80.0),
-            ("2026-11-25", "2026-12-02", 90.0),
-            ("2026-11-20", "2026-11-27", 110.0),
-            ("2026-11-15", "2026-11-22", 100.0),
-            ("2026-11-10", "2026-11-17", 95.0),
-            ("2026-11-05", "2026-11-12", 105.0),
-            ("2026-11-01", "2026-11-08", 120.0),
-            # 20 runs in 30-day window (includes the 7 above + more)
-            ("2026-11-01", "2026-11-30", 115.0),
-            ("2026-10-22", "2026-11-21", 110.0),
-            ("2026-10-15", "2026-11-14", 125.0),
-            ("2026-10-08", "2026-11-07", 105.0),
-            ("2026-10-01", "2026-10-31", 115.0),
-        ]
+        self._feed([100]*10, [120]*10)
         project = self._make_project()
         ci_duration.check(self.ctx, [project])
 
@@ -72,42 +66,15 @@ class CiDurationTests(unittest.TestCase):
 
     def test_over_threshold_one_notify_one_issue(self):
         """When 7-day median exceeds 30-day median by > threshold, one notify + one issue."""
-        # 7-day median 130s, 30-day median 100s, threshold 25% → 100 * 1.25 = 125, 130 > 125 → alert
-        # 7 runs in 7d, 20 runs in 30d
-        self.gh.workflow_runs_since.return_value = [
-            # 7 runs in 7-day window
-            ("2026-12-01", "2026-12-07", 130.0),
-            ("2026-11-25", "2026-12-02", 130.0),
-            ("2026-11-20", "2026-11-27", 130.0),
-            ("2026-11-15", "2026-11-22", 130.0),
-            ("2026-11-10", "2026-11-17", 130.0),
-            ("2026-11-05", "2026-11-12", 130.0),
-            ("2026-11-01", "2026-11-08", 130.0),
-            # 20 runs in 30-day window (includes the 7 above)
-            ("2026-11-01", "2026-11-30", 110.0),
-            ("2026-10-22", "2026-11-21", 100.0),
-            ("2026-10-15", "2026-11-14", 100.0),
-            ("2026-10-08", "2026-11-07", 100.0),
-            ("2026-10-01", "2026-10-31", 100.0),
-            ("2026-09-24", "2026-10-23", 100.0),
-            ("2026-09-17", "2026-10-16", 100.0),
-            ("2026-09-10", "2026-10-09", 100.0),
-            ("2026-09-03", "2026-10-02", 100.0),
-            ("2026-08-27", "2026-09-29", 100.0),
-            ("2026-08-20", "2026-09-20", 100.0),
-            ("2026-08-13", "2026-09-12", 100.0),
-            ("2026-08-06", "2026-09-05", 100.0),
-            ("2026-07-30", "2026-08-29", 100.0),
-            ("2026-07-23", "2026-08-22", 100.0),
-        ]
+        self._feed([130]*10, [100]*30)
         project = self._make_project()
         ci_duration.check(self.ctx, [project])
 
         # One ping (notify) was sent
         self.assertEqual(self.ctx.ping.call_count, 1)
         ping_args = self.ctx.ping.call_args
-        self.assertIn("CI slowdown", ping_args[0][0])
-        self.assertIn("myproject", ping_args[0][0])
+        self.assertIn("CI slowdown", ping_args.kwargs["title"])
+        self.assertIn("myproject", ping_args.kwargs["title"])
 
         # One issue was created
         self.assertEqual(self.gh.create_issue.call_count, 1)
@@ -135,21 +102,7 @@ class CiDurationTests(unittest.TestCase):
 
     def test_fewer_runs_than_minimum(self):
         """When there are fewer than min_runs in a window, no alert."""
-        # Only 5 runs in 7d (min_runs=10), 15 in 30d → should not alert
-        self.gh.workflow_runs_since.return_value = [
-            # 5 runs in 7-day window (below min_runs=10)
-            ("2026-12-01", "2026-12-07", 100.0),
-            ("2026-11-25", "2026-12-02", 110.0),
-            ("2026-11-20", "2026-11-27", 95.0),
-            ("2026-11-15", "2026-11-22", 105.0),
-            ("2026-11-10", "2026-11-17", 90.0),
-            # 15 runs in 30-day window (above min but 7d is below)
-            ("2026-11-01", "2026-11-30", 115.0),
-            ("2026-10-22", "2026-11-21", 110.0),
-            ("2026-10-15", "2026-11-14", 120.0),
-            ("2026-10-08", "2026-11-07", 105.0),
-            ("2026-10-01", "2026-10-31", 115.0),
-        ]
+        self._feed([130]*5, [100]*10)
         project = self._make_project()
         ci_duration.check(self.ctx, [project])
 
@@ -183,39 +136,21 @@ class CiDurationTests(unittest.TestCase):
 
     def test_daily_throttle_second_call(self):
         """Second call within 24h should skip API calls."""
-        # First call
-        self.gh.workflow_runs_since.return_value = [
-            # 7 runs in 7d, 20 in 30d - enough for both windows
-            ("2026-12-01", "2026-12-07", 130.0),
-            ("2026-11-25", "2026-12-02", 130.0),
-            ("2026-11-20", "2026-11-27", 130.0),
-            ("2026-11-15", "2026-11-22", 130.0),
-            ("2026-11-10", "2026-11-17", 130.0),
-            ("2026-11-05", "2026-11-12", 130.0),
-            ("2026-11-01", "2026-11-08", 130.0),
-            ("2026-11-01", "2026-11-30", 115.0),
-            ("2026-10-22", "2026-11-21", 110.0),
-            ("2026-10-15", "2026-11-14", 115.0),
-            ("2026-10-08", "2026-11-07", 110.0),
-            ("2026-10-01", "2026-10-31", 115.0),
-            ("2026-09-24", "2026-10-23", 115.0),
-            ("2026-09-17", "2026-10-16", 110.0),
-            ("2026-09-10", "2026-10-09", 115.0),
-            ("2026-09-03", "2026-10-02", 115.0),
-        ]
+        self._feed([130]*10, [100]*30)
         project = self._make_project()
         ci_duration.check(self.ctx, [project])
 
         # First call recorded throttle
         first_last = self.led.get_kv("ci_duration:myproject:last")
+        calls_after_first = self.gh.workflow_runs_since.call_count
+        self.assertGreater(calls_after_first, 0)
 
         # Second call within 24h (mock ledger.now returning same day)
-        import unittest
         with unittest.mock.patch.object(self.led, 'now', return_value=self.led.now()):
             ci_duration.check(self.ctx, [project])
 
         # API should not have been called again
-        self.assertEqual(self.gh.workflow_runs_since.call_count, 1)
+        self.assertEqual(self.gh.workflow_runs_since.call_count, calls_after_first)
         # Throttle was updated (or kept)
         second_last = self.led.get_kv("ci_duration:myproject:last")
 

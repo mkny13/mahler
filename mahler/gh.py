@@ -664,8 +664,6 @@ class GH:
     def ensure_area_label(self, area_name):
         self.ensure_label(f"area:{area_name}", AREA_COLOR)
 
-    def issue_by_marker(self, marker):
-
     def workflow_runs_since(self, workflow, since_iso):
         """Page actions/runs?status=success&created=>={since}&per_page=100,
         keep runs whose workflow name equals *workflow*, return (created_at, updated_at)
@@ -714,6 +712,7 @@ class GH:
             result.append((created, updated, duration))
         return result
 
+    def issue_by_marker(self, marker):
         """Exact body match in bounded search, with a recent index-lag fallback."""
         if marker in self._markers:
             return self._markers[marker]
