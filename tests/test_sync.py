@@ -788,6 +788,52 @@ class OpenCompletionTests(unittest.TestCase):
         self.gh.comment.assert_not_called()
 
 
+class SelfFiledRejectionSyncTests(unittest.TestCase):
+    def setUp(self):
+        MissingScopeTests.setUp(self)
+        self.gh.open_issues.return_value = []
+
+    def test_counts_only_named_families_on_full_and_unchanged_sync(self):
+        def issue(title, body="", reason="COMPLETED"):
+            return {"title": title, "body": body, "labels": [],
+                    "closedAt": iso(self.led.now()), "stateReason": reason}
+        self.gh.closed_issues_30d.return_value = [
+            issue("Review follow-up: finding", reason="NOT_PLANNED"),
+            issue("Practices: proposal"),
+            issue("other", "<!-- mahler:practices-audit:abc -->"),
+            issue("Repo-wide CI failure: checks"),
+            issue("Post-merge deploy fail: x#1"),
+            issue("renamed", "<!-- mahler:post-merge-failure project=x -->"),
+            issue("Platform Tier/Capability Assumptions Audit"),
+            issue("Unrelated", reason="NOT_PLANNED"),
+        ]
+        for changed in (True, False):
+            self.gh.issues_changed.return_value = (changed, "etag")
+            sync.sync(self.ctx, "x")
+            metric = json.loads(self.led.get_kv("self_filed_rejection:x"))
+            self.assertEqual((metric["closed"], metric["not_planned"], metric["percent"]),
+                             (7, 1, round(100 / 7, 2)))
+            self.assertEqual(metric["window_days"], 30)
+            self.assertEqual(metric["sampled_at"], iso(self.led.now()))
+
+    def test_empty_failure_and_dry_run(self):
+        self.gh.closed_issues_30d.return_value = []
+        sync.sync(self.ctx, "x")
+        key = "self_filed_rejection:x"
+        previous = self.led.get_kv(key)
+        self.assertEqual(json.loads(previous)["percent"], None)
+        for bad in (GHError("offline"), ValueError("malformed")):
+            self.gh.closed_issues_30d.side_effect = bad
+            sync.sync(self.ctx, "x")
+            self.assertEqual(self.led.get_kv(key), previous)
+        self.gh.closed_issues_30d.side_effect = None
+        self.ctx.dry_run = True
+        self.gh.closed_issues_30d.reset_mock()
+        sync.sync(self.ctx, "x")
+        self.gh.closed_issues_30d.assert_not_called()
+        self.assertEqual(self.led.get_kv(key), previous)
+
+
 class BacklogSnapshotSyncTests(unittest.TestCase):
     """sync records the net-backlog snapshot from data in hand (mahler#1104)."""
 
