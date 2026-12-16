@@ -240,7 +240,8 @@ def _watch_workflows(ctx, name, policy):
                 fallback_count += 1
                 runs = gh.workflow_runs_for_commit(row["sha"])
             else:
-                complete = False
+                # Budget deferral is not an observation error: successfully
+                # fetched runs can still recover incidents and retire watches.
                 continue
             latest = {}
             for run in runs:

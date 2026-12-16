@@ -93,6 +93,24 @@ class WorkflowWatchBatchTests(unittest.TestCase):
         self.gh.workflow_runs_for_commit.assert_called_once_with(sha)
         self.assertTrue(json.loads(self.led.get_kv(f"workflow-watch:p:1:{sha}"))["done"])
 
+    @mock.patch("mahler.post_merge._recover_workflow")
+    def test_fallback_cap_does_not_block_observed_success(self, recover):
+        for number in range(1, 22):
+            self.watch(number)
+        sha = self.watch(22)
+        run = self.run_for(sha, 22)
+        self.gh.workflow_runs_for_branch.return_value = [run]
+
+        self.tick()
+
+        recover.assert_called_once_with(self.ctx, "p", "main", run)
+        self.assertTrue(json.loads(self.led.get_kv(f"workflow-watch:p:22:{sha}"))["done"])
+        self.assertEqual(self.gh.workflow_runs_for_commit.call_count, 20)
+        self.tick()
+        recover.assert_called_once()
+        self.assertEqual(self.gh.workflow_runs_for_branch.call_count, 2)
+        self.assertEqual(self.gh.workflow_runs_for_commit.call_count, 40)
+
     @mock.patch("mahler.post_merge._recover_workflow", side_effect=RuntimeError("offline"))
     def test_recovery_failure_keeps_watch_for_retry(self, recover):
         sha = self.watch(1)
