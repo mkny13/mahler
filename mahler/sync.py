@@ -250,6 +250,40 @@ def missing_scope_counts(led, cfg, project=None):
     return counts
 
 
+def self_filed_rejection_counts(led, cfg, project=None):
+    counts = {}
+    for name in cfg.get("projects", {}):
+        if (project and name != project) or not config.project_policy(cfg, name).get("enabled", True):
+            continue
+        value = led.get_kv(f"self_filed_rejection:{name}")
+        counts[name] = json.loads(value) if value is not None else None
+    return counts
+
+
+def _record_self_filed_rejection(ctx, project, gh):
+    if ctx.dry_run:
+        return
+    try:
+        now = ctx.led.now()
+        issues = gh.closed_issues_30d(now=now)
+        def self_filed(issue):
+            title, body = issue["title"], issue["body"]
+            return (title.startswith(("Review follow-up:", "Practices:", "Repo-wide CI failure:"))
+                    or bool(re.match(r"^Post-merge .+ fail:", title))
+                    or title == "Platform Tier/Capability Assumptions Audit"
+                    or "<!-- mahler:practices-audit:" in body
+                    or "<!-- mahler:post-merge-failure" in body)
+        qualifying = [issue for issue in issues if self_filed(issue)]
+        closed = len(qualifying)
+        not_planned = sum(issue["stateReason"] == "NOT_PLANNED" for issue in qualifying)
+        value = {"closed": closed, "not_planned": not_planned,
+                 "percent": round(100 * not_planned / closed, 2) if closed else None,
+                 "window_days": 30, "sampled_at": iso(now)}
+        ctx.led.set_kv(f"self_filed_rejection:{project}", json.dumps(value))
+    except Exception as e:  # noqa: BLE001 — metrics must not break project sync
+        ctx.say(f"{project}: self-filed rejection snapshot failed: {e}")
+
+
 def _record_backlog(ctx, project, open_count):
     """Net-backlog snapshot (mahler#1104), throttled hourly by the ledger.
     `open_count` None (a 304 tick) reuses the last count: the collection is
@@ -270,6 +304,7 @@ def _record_backlog(ctx, project, open_count):
 def sync(ctx, project):
     led, gh = ctx.led, ctx.gh(project)
     pol = ctx.policy(project)
+    _record_self_filed_rejection(ctx, project, gh)
     migrate_capacity_waits(ctx, project)
     _bootstrap_release_baseline(ctx, project, gh)
     # Conditional poll (mahler#90): a 304 means the open-issue collection is

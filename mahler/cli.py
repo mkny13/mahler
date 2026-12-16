@@ -226,9 +226,10 @@ def _parked_blockers(cfg, led, project_filter=None):
 def cmd_status(a, cfg, led):
     from . import host_pressure, post_merge
     from .console.state import capacity_wait_text
-    from .sync import missing_scope_counts
+    from .sync import missing_scope_counts, self_filed_rejection_counts
 
     missing_scope = missing_scope_counts(led, cfg, getattr(a, "project", None))
+    self_filed_rejection = self_filed_rejection_counts(led, cfg, getattr(a, "project", None))
     blockers = _parked_blockers(cfg, led, getattr(a, "project", None))
     now = led.now()
     update_stall = _daemon_update_stall(now)
@@ -266,6 +267,7 @@ def cmd_status(a, cfg, led):
             "items": items,
             "leases": leases,
             "missing_scope_counts": missing_scope,
+            "self_filed_rejection": self_filed_rejection,
             "post_merge_paused": {p: since for p, since in _post_merge_paused(cfg, led).items()
                                   if not project_filter or p == project_filter},
             "post_merge_diagnostics": {
@@ -345,6 +347,13 @@ def cmd_status(a, cfg, led):
         for project, count in missing_scope.items():
             label = config.project_policy(cfg, project)["scope_label"]
             print(f"  {project}: {count if count is not None else 'not yet synced'} ({label})")
+    for project, metric in self_filed_rejection.items():
+        if metric is None:
+            print(f"\n{project}: Self-filed rejection (30d): not yet synced")
+        else:
+            percent = f"{metric['percent']:g}%" if metric["percent"] is not None else "n/a"
+            print(f"\n{project}: Self-filed rejection (30d): "
+                  f"{metric['not_planned']}/{metric['closed']} not planned ({percent})")
     print("\nQuota")
     burst_lines = router.all_bursts(cfg, led)
     burst_kind = router.burst_kind(burst_lines) if burst_lines else None
