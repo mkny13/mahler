@@ -82,6 +82,20 @@ class BlockedPathsCase(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 platforms.project_blocked_paths(self.wt)
 
+    def test_negated_extras_rejected(self):
+        for neg in ("!**/.env", "!~/.ssh/**"):
+            with self.assertRaises(ValueError, msg=neg):
+                self.rules(extra=[neg])
+            os.makedirs(os.path.join(self.wt, ".mahler"), exist_ok=True)
+            with open(os.path.join(self.wt, ".mahler", "project.toml"), "w") as f:
+                f.write(f'blocked_paths = ["{neg}"]\n')
+            with self.assertRaises(ValueError, msg=neg):
+                platforms.project_blocked_paths(self.wt)
+        self.assertTrue(self.hit(os.path.join(self.wt, ".env"), extra=["secrets/**"]))
+        self.assertTrue(self.hit(os.path.expanduser("~/.ssh/id_rsa").replace(
+            os.path.expanduser("~"), self.home), extra=["secrets/**"]))
+        self.assertFalse(self.hit(os.path.join(self.wt, ".env.example")))
+
     def test_claude_render(self):
         self.assertEqual(platforms.claude_path_rules(["~/.ssh/**", "/a/b/**", "**/.env", "x/**"]),
                          ["Read(~/.ssh/**)", "Edit(~/.ssh/**)", "Read(//a/b/**)", "Edit(//a/b/**)",

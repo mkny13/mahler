@@ -307,6 +307,16 @@ def _expand_around(root, keep, names=()):
     return rules
 
 
+def _validate_extra_paths(value):
+    """Additive-only entries: non-empty strings, no null bytes, no `!` negation."""
+    for item in value:
+        if not isinstance(item, str) or not item.strip() or "\0" in item:
+            raise ValueError(f"blocked_paths entries must be non-empty strings: {item!r}")
+        if item.lstrip().startswith("!"):
+            raise ValueError(f"blocked_paths entries cannot negate defaults: {item!r}")
+    return list(value)
+
+
 def project_blocked_paths(worktree):
     """Validated `blocked_paths = [...]` from the worktree's .mahler/project.toml."""
     try:
@@ -318,10 +328,7 @@ def project_blocked_paths(worktree):
         return []
     if not isinstance(value, list):
         raise ValueError("blocked_paths must be a list of strings")
-    for item in value:
-        if not isinstance(item, str) or not item.strip() or "\0" in item:
-            raise ValueError(f"blocked_paths entries must be non-empty strings: {item!r}")
-    return list(value)
+    return _validate_extra_paths(value)
 
 
 def blocked_paths(worktree, extra=(), keep=(), home=None):
@@ -340,7 +347,7 @@ def blocked_paths(worktree, extra=(), keep=(), home=None):
             rules += _expand_around(state, keeps, _STATE_KNOWN)
         else:
             rules.append(rule)
-    rules += list(extra)
+    rules += _validate_extra_paths(extra)
     rules = list(dict.fromkeys(rules))
     probes = []
     for base in keeps:
