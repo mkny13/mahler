@@ -5,6 +5,7 @@ import re
 import sqlite3
 import sys
 import threading
+import time as _time
 from pathlib import Path
 from time import monotonic
 
@@ -115,8 +116,18 @@ class TickHealth:
     def __init__(self):
         self.started_at = iso(utcnow())
         self.started = monotonic()
+        self.budget_started = budget_now()
         self.stalls = []
+        self.skipped = []
+        self.degraded = False
         self.valid = True
+
+    def over_budget(self, cfg):
+        """Latch degraded mode once the whole tick exceeds tick.max_minutes."""
+        if not self.degraded:
+            limit = cfg.get("tick", {}).get("max_minutes", 10) * 60
+            self.degraded = budget_now() - self.budget_started > limit
+        return self.degraded
 
     def start(self, led):
         led.start_tick_health(self.started_at)
@@ -132,7 +143,7 @@ class TickHealth:
             load = None
         record = {"started_at": self.started_at, "completed_at": iso(utcnow()),
                   "elapsed_seconds": elapsed, "status": "completed" if completed else "interrupted",
-                  "stalls": self.stalls, "skipped_passes": [], "loadavg": load}
+                  "stalls": self.stalls, "skipped_passes": self.skipped, "loadavg": load}
         action, state = led.record_tick_health(
             record, cfg.get("tick", {}).get("max_minutes", 10) * 60)
         if action == "alert":
@@ -147,6 +158,11 @@ class TickHealth:
             notify.send(cfg, "Mahler tick health recovered",
                         f"Tick completed in {elapsed:.1f}s with {len(self.stalls)} timed-out passes.",
                         priority="default", tags="white_check_mark")
+
+
+def budget_now():
+    """Separate from the duration clock so tests can fake each independently."""
+    return _time.monotonic()
 
 
 def log_failure(exc):

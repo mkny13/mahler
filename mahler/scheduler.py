@@ -179,6 +179,22 @@ def start_stall_guard(cfg, **kw):
     return stop
 
 
+SKIPPED = object()
+# Passes still admitted once the whole-tick budget is spent (record_holds and
+# capacity flush are not passes; health finalization runs in main_tick).
+ESSENTIAL_PASSES = frozenset({"watchdog", "ship", "handoff.reconcile"})
+
+
+def _skip_over_budget(ctx, name):
+    health = getattr(ctx, "tick_health", None)
+    if not isinstance(health, tick_health.TickHealth) or name.split(":")[0] in ESSENTIAL_PASSES:
+        return False
+    if not health.over_budget(ctx.cfg):
+        return False
+    health.skipped.append(name)
+    return True
+
+
 def run_pass(ctx, name, action, *, budget=300, reap=True, propagate=False):
     """Bound a main-thread conductor pass without a competing ledger thread.
 
@@ -186,6 +202,8 @@ def run_pass(ctx, name, action, *, budget=300, reap=True, propagate=False):
     restores the caller's timer. The handler reports stack locations only,
     never argv, frame locals or credentials.
     """
+    if _skip_over_budget(ctx, name):
+        return SKIPPED
     started = time.monotonic()
     if reap and started - getattr(ctx, '_last_watchdog', started) >= 60:
         run_pass(ctx, 'watchdog', lambda: watchdog(ctx), reap=False)
@@ -289,7 +307,9 @@ def _tick(ctx):
     run_pass(ctx, "watchdog", lambda: watchdog(ctx), reap=False)
     for p in projects:
         try:
-            run_pass(ctx, f"sync:{p['name']}", lambda: sync(ctx, p["name"]), propagate=True)
+            if run_pass(ctx, f"sync:{p['name']}", lambda: sync(ctx, p["name"]),
+                        propagate=True) is SKIPPED:
+                continue
         except Exception as e:
             ctx.say(f"{p['name']}: GitHub sync failed — {e}")
             _sync_access_result(ctx, p, e)
@@ -357,6 +377,9 @@ def _tick(ctx):
     run_pass(ctx, "atlas.maybe_scan", lambda: atlas.maybe_scan(ctx), budget=30)   # mahler#1532: hourly, also while paused
     run_pass(ctx, "janitor.maybe_run", lambda: janitor.maybe_run(ctx))                  # daily sweep (mahler#7): also while paused
     run_pass(ctx, "watchdog", lambda: watchdog(ctx), reap=False)
+    health = getattr(ctx, "tick_health", None)
+    if isinstance(health, tick_health.TickHealth) and health.skipped:
+        ctx.say("tick over budget: skipped " + ", ".join(health.skipped))
     return ctx.lines
 
 

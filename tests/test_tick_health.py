@@ -12,6 +12,112 @@ from mahler import config, scheduler, tick_health
 from mahler.ledger import Ledger, iso
 
 
+PASS_FUNCS = ("host_pressure.evaluate", "reconcile_priority_boost", "trello_poll_fallback",
+              "board_events.route_pending", "outbox.drain", "compute_burst", "watchdog",
+              "sync", "failures.backfill", "ensure_needs_you_comments", "plan_check.flush_project",
+              "expire", "recheck_blocked", "close_finished_parents", "refresh_usage",
+              "resets.spend_banked", "relearn_due", "warmup_pass", "queue_maintenance",
+              "platform_audit.queue", "practices_audit.queue", "ci_duration.check", "schedule",
+              "review_stall.refresh", "ship", "post_merge.advance", "handoff.reconcile",
+              "mirror_labels", "backup.run_ledger", "digest.maybe_send", "atlas.maybe_scan",
+              "janitor.maybe_run", "backup.run")
+
+
+class OverBudgetTests(unittest.TestCase):
+    """Whole-tick ceiling driven through the real _tick with a fake clock."""
+    def setUp(self):
+        self.tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.path = str(Path(self.tmp) / "ledger.db")
+        self.cfg = copy.deepcopy(config.DEFAULTS)
+        self.now = 0.0
+        self.calls = []
+        self.send = self.enterContext(mock.patch("mahler.notify.send", return_value=True))
+        self.enterContext(mock.patch.object(scheduler, "take_lock", return_value=mock.Mock()))
+        self.enterContext(mock.patch.object(scheduler, "start_stall_guard", return_value=mock.Mock()))
+        self.enterContext(mock.patch("mahler.launch_health.tick_exit_code", return_value=0))
+        self.enterContext(mock.patch("mahler.tick_health.budget_now", lambda: self.now))
+        self.enterContext(mock.patch("mahler.tick_health.monotonic", lambda: self.now))
+        self.enterContext(mock.patch.object(scheduler, "_project_ok", return_value=True))
+        self.enterContext(mock.patch.object(scheduler, "record_holds",
+                                            lambda ctx: self.calls.append("record_holds")))
+        self.enterContext(mock.patch.object(scheduler.capacity, "of"))
+        self.project = {"name": "proj", "backups": [{"x": 1}]}
+        self.enterContext(mock.patch.object(config, "enabled_projects", return_value=[self.project]))
+        self.slow = set()
+        for dotted in PASS_FUNCS:
+            self.enterContext(mock.patch(f"mahler.scheduler.{dotted}",
+                                         side_effect=self.make(dotted)))
+        self.enterContext(mock.patch("mahler.github_wait_status.reconcile",
+                                     side_effect=self.make("github_wait_status.reconcile")))
+
+    def make(self, dotted):
+        def fn(*a, **k):
+            self.calls.append(dotted)
+            if dotted in self.slow:        # a returning 300 s pass timeout
+                self.now += 300
+            return False if dotted == "relearn_due" else None
+        return fn
+
+    def tick(self, paused=False, dry_run=False):
+        led = Ledger(self.path)
+        with mock.patch.object(Ledger, "paused", return_value=paused):
+            scheduler.main_tick(self.cfg, led, dry_run=dry_run)
+
+    def records(self):
+        with closing(Ledger(self.path)) as led:
+            return led.tick_health_state(), led.tick_health_records()
+
+    def test_crossing_skips_optional_passes_but_keeps_essential_tail(self):
+        self.slow = {"outbox.drain", "compute_burst", "trello_poll_fallback"}     # 900 s > 600 s
+        self.tick()
+        self.assertNotIn("schedule", self.calls)
+        self.assertNotIn("backup.run_ledger", self.calls)
+        self.assertNotIn("post_merge.advance", self.calls)
+        self.assertNotIn("digest.maybe_send", self.calls)
+        self.assertEqual(self.calls.count("ship"), 1)
+        self.assertIn("handoff.reconcile", self.calls)
+        self.assertIn("record_holds", self.calls)
+        self.assertEqual(self.calls[-1], "watchdog")
+        skipped = self.records()[1][-1]["skipped_passes"]
+        self.assertIn("schedule", skipped)
+        self.assertIn("sync:proj", skipped)
+        self.assertIn("backup.run", skipped)
+        self.assertNotIn("ship", skipped)
+        self.assertNotIn("watchdog", skipped)
+
+    def test_paused_over_budget_never_ships(self):
+        self.slow = {"outbox.drain", "compute_burst", "watchdog"}
+        self.tick(paused=True)
+        self.assertNotIn("ship", self.calls)
+        self.assertNotIn("schedule", self.calls)
+        self.assertIn("handoff.reconcile", self.calls)
+
+    def test_below_budget_runs_everything(self):
+        self.slow = {"outbox.drain"}                              # 300 s only
+        self.tick()
+        for name in ("schedule", "ship", "post_merge.advance", "backup.run",
+                     "backup.run_ledger", "digest.maybe_send", "janitor.maybe_run"):
+            self.assertIn(name, self.calls)
+        self.assertEqual(self.records()[1][-1]["skipped_passes"], [])
+
+    def test_degraded_ticks_alert_then_normal_tick_recovers(self):
+        self.slow = {"outbox.drain", "compute_burst", "trello_poll_fallback"}
+        for _ in range(3):
+            self.tick()
+        self.assertEqual(self.send.call_count, 1)
+        self.assertEqual(self.send.call_args.args[1], "Mahler ticks are slow")
+        self.slow = set()
+        self.tick()
+        self.assertEqual(self.send.call_count, 2)
+        self.assertEqual(self.send.call_args.args[1], "Mahler tick health recovered")
+
+    def test_dry_run_records_nothing(self):
+        self.slow = {"outbox.drain", "compute_burst", "trello_poll_fallback"}
+        self.tick(dry_run=True)
+        self.assertIn("schedule", self.calls)
+        self.assertEqual(self.records()[1], [])
+
+
 class TickHealthTests(unittest.TestCase):
     def setUp(self):
         self.tmp = self.enterContext(tempfile.TemporaryDirectory())
