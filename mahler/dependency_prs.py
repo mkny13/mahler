@@ -237,9 +237,15 @@ def _dependency_rebase_waits(ctx, project, gh):
                     or elapsed < timedelta(minutes=DEPENDENCY_REBASE_TIMEOUT_MINUTES)):
                 continue
             if not request.get("alerted_at"):
-                # First stall: alert once, then retry with a doubled wait.
-                request.update(alerted_at=iso(now), attempts=1,
-                               next_at=iso(now + timedelta(minutes=2 * DEPENDENCY_REBASE_TIMEOUT_MINUTES)))
+                # First stall: all bots get one alert.  Only Dependabot enters
+                # the recovery state machine; Renovate's label-based flow is
+                # intentionally unaffected by these retries.
+                request["alerted_at"] = iso(now)
+                if request.get("bot") == "dependabot":
+                    request.update(
+                        attempts=1,
+                        next_at=iso(now + timedelta(
+                            minutes=2 * DEPENDENCY_REBASE_TIMEOUT_MINUTES)))
                 led.set_kv(row["key"], json.dumps(request))
                 led.event("dependency_rebase_stalled", project, None, request)
                 ctx.ping(f"Dependency rebase stalled — {project} PR #{request['pr']}",
@@ -247,7 +253,8 @@ def _dependency_rebase_waits(ctx, project, gh):
                          f"{int(elapsed.total_seconds() // 60)} minutes. "
                          f"Request outcome: {request['outcome']}. "
                          f"{request.get('error', '')}", tags="hourglass")
-                gh.request_dependency_rebase(request["pr"], request["bot"])
+                if request.get("bot") == "dependabot":
+                    gh.request_dependency_rebase(request["pr"], request["bot"])
                 continue
             if not request.get("next_at") or now < parse(request["next_at"]):
                 continue
