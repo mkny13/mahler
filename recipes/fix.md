@@ -79,6 +79,12 @@ This rule does not override the destructive-action cautions in rule 8.
 locally, and end with `STATUS: DONE <one-line summary of what you fixed>`. Do not open a
 PR, watch CI, merge, or comment on the issue — Mahler's conductor re-runs CI on the new
 SHA and merges when it's green.
+For PR-body sections, including `## Existing tests changed (and why)` or evidence,
+write the required Markdown to the path in `MAHLER_PR_BODY_FILE`; do not run `gh pr edit`.
+The conductor applies it to the PR before retrying CI, or comments it if the edit is
+refused, including on a merged PR. For parent verification, also provide evidence
+in the required evidence block. A GitHub write HTTP 403 is expected: never end
+`NEEDS-YOU` or `BLOCKED` over it; finish the work and end `STATUS: DONE`.
 6. Stop only for a decision genuinely only the owner can make (product intent, credentials,
 payment, accounts, destructive data). Post it as an issue comment and end with
 `STATUS: NEEDS-YOU [<category>] <the question, on one line> [OPTIONS: <choice> | <choice>]`.

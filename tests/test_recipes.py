@@ -118,6 +118,16 @@ class SortRecipeTests(unittest.TestCase):
 
 
 class AccessRecipeTests(unittest.TestCase):
+    def test_build_and_fix_expose_pr_body_handoff(self):
+        for role in ("build", "fix"):
+            with self.subTest(role=role):
+                text = prompt.render(role).lower()
+                self.assertIn("mahler_pr_body_file", text)
+                self.assertIn("existing tests changed (and why)", text)
+                self.assertIn("merged pr", text)
+                self.assertIn("403", text)
+                self.assertIn("gh pr edit", text)
+
     def test_access_feasibility_in_all_four_rendered_recipes(self):
         for role in ("sort", "design", "build", "fix"):
             with self.subTest(role=role):

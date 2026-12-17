@@ -601,6 +601,7 @@ def _watch_pr(ctx, project, item, pr):
     if not _ship_lease(ctx, project, item):
         return
     if view["state"] == "MERGED":
+        view = _apply_run_pr_body(led, project, item, pr, gh, view)
         led.set_kv(f"pr-lookup:{project}#{n}:{pr}", None)
         _shipped(ctx, project, n, pr, led.item(project, n), view, merged=False)
         return
@@ -933,6 +934,8 @@ def _open_pr(ctx, project, item, gh, pol, unconfirmed=False):
         try:
             existing_view = gh.pr_view(item["pr"])
             if existing_view["state"] == "MERGED":
+                existing_view = _apply_run_pr_body(
+                    led, project, item, item["pr"], gh, existing_view)
                 _shipped(ctx, project, n, item["pr"], item, existing_view, merged=False)
                 return
             if existing_view.get("headRefName"):
@@ -967,11 +970,9 @@ def _open_pr(ctx, project, item, gh, pol, unconfirmed=False):
                 led.set_kv(body_key, None)
         else:
             if body_section:
-                current_body = (existing_view or gh.pr_view(pr)).get("body") or ""
-                updated_body = gh_module.merge_pr_body(current_body, body_section)
-                if updated_body != current_body:
-                    gh.pr_edit_body(pr, updated_body)
-                led.set_kv(body_key, None)
+                current_view = (existing_view if item["pr"] == pr and existing_view
+                                else gh.pr_view(pr))
+                _apply_run_pr_body(led, project, item, pr, gh, current_view)
             if existing_view and old_head and sha and sha != old_head:
                 last_run = led.last_run(project, n, roles=("build", "fix"))
                 if (last_run and row_get(last_run, "role") == "fix"

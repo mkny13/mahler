@@ -1062,6 +1062,41 @@ class RunTests(unittest.TestCase):
         self.assertEqual(self.led.item("x", 5)["state"], "ready")
         ping.assert_not_called()
 
+    def test_pr_body_write_questions_retry_with_guidance(self):
+        for role, question, saved, branch, expected in (
+            ("build", "[credentials] gh pr edit returned HTTP 403: the repo owner must add it via GitHub", None, None, "ready"),
+            ("build", "[credentials] the repo owner must add it via GitHub", None, None, "ready"),
+            ("fix", "[credentials] the repo owner must add it via GitHub", None, None, "verifying"),
+            ("build", "[product] Accept PR #228 as-is or update its body?", None, "saved", "verifying"),
+            ("fix", "[product] Accept PR #228 as-is or update its body?", None, None, "verifying"),
+            ("fix", "gh pr edit returned 403 Resource not accessible by integration", None, None, "verifying"),
+            ("fix", "[credentials] PR body edit failed with HTTP 403", None, None, "verifying"),
+            ("build", "[product] The repo owner must add the PR body section via GitHub", None, None, "ready"),
+        ):
+            with self.subTest(role=role, question=question):
+                self.setUp()
+                self.run["role"] = role
+                self.led.update_run(self.run_id, role=role)
+                self.led.upsert_item("x", 5, branch=branch, pr=88 if role == "fix" else None)
+                Path(self.log).write_text("STATUS: NEEDS-YOU " + question + "\n")
+                with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                        mock.patch.object(runner, "snapshot", return_value=saved), \
+                        mock.patch.object(runner, "remove_worktree"), \
+                        mock.patch.object(self.ctx, "ping") as ping:
+                    finalize.finalize(self.ctx, self.run)
+                self.assertEqual(self.led.item("x", 5)["state"], expected)
+                guidance = json.loads(self.led.get_kv("decide-yourself:x#5"))
+                self.assertIn("PR", guidance["question"])
+                ping.assert_not_called()
+
+    def test_pr_body_question_with_real_owner_decision_still_parks(self):
+        question = "[product] Accept PR #228 as-is or update its body and delete production data?"
+        Path(self.log).write_text("STATUS: NEEDS-YOU " + question + "\n")
+        with mock.patch.object(self.ctx, "ping") as ping:
+            self.finalize()
+        self.assertEqual(self.led.item("x", 5)["state"], "needs_you")
+        ping.assert_called_once()
+
     def test_mixed_github_access_owner_decision_is_not_absorbed(self):
         for question in (
             "Grant GitHub write access and approve deleting production data",

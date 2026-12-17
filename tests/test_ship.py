@@ -2544,6 +2544,43 @@ class ShipTests(unittest.TestCase):
         self.assertEqual(self.item()["attempts"], 0)
         self.assertEqual(self.item()["state"], "verifying")
 
+    def test_pending_pr_body_is_delivered_before_merged_shipment(self):
+        addition = "## Commits ported\n- abc123"
+        for path in ("watch", "open"):
+            for forbidden in (False, True):
+                with self.subTest(path=path, forbidden=forbidden):
+                    self.gh = FakeGH()
+                    self.gh.view_state = "MERGED"
+                    self.led.upsert_item("x", 5, pr=88)
+                    self.led.set_kv("pr-body:x#5", addition)
+                    if forbidden:
+                        self.gh.pr_edit_body = mock.Mock(side_effect=gh_module.GHError("HTTP 403"))
+                    with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                            mock.patch.object(ship, "_ship_lease", return_value=True), \
+                            mock.patch.object(ship, "_shipped") as shipped:
+                        if path == "watch":
+                            ship._watch_pr(self.ctx, "x", self.item(), 88)
+                        else:
+                            ship._open_pr(self.ctx, "x", self.item(), self.gh,
+                                          self.cfg["projects"]["x"])
+                    shipped.assert_called_once()
+                    self.assertIsNone(self.led.get_kv("pr-body:x#5"))
+                    if forbidden:
+                        self.assertTrue(any(addition in c for c in self.gh.comments))
+                        self.assertNotIn(addition, shipped.call_args.args[5]["body"])
+                    else:
+                        self.assertIn(addition, shipped.call_args.args[5]["body"])
+
+    def test_open_existing_pr_forbidden_edit_posts_pending_section(self):
+        self.led.upsert_item("x", 5, pr=88)
+        self.led.set_kv("pr-body:x#5", "## Evidence\nDetails")
+        self.gh.existing_pr = 88
+        self.gh.pr_edit_body = mock.Mock(side_effect=gh_module.GHError("HTTP 403"))
+        ship._open_pr(self.ctx, "x", self.item(), self.gh, self.cfg["projects"]["x"])
+        self.assertTrue(any("## Evidence\nDetails" in c for c in self.gh.comments))
+        self.assertIsNone(self.led.get_kv("pr-body:x#5"))
+        self.assertEqual(self.item()["state"], "verifying")
+
     def test_pr_body_fresh_push_uses_updated_body_and_new_head(self):
         repo = Path(self.tmp, "repo")
         remote = Path(self.tmp, "remote.git")
@@ -9003,6 +9040,44 @@ class TestShip(unittest.TestCase):
         self.assertEqual(self.item()["pr"], 88)
 
 class ManualStepsShippingTests(unittest.TestCase):
+    def test_pr_body_forbidden_falls_back_to_comment_and_preserves_view(self):
+        led = Ledger(":memory:")
+        self.addCleanup(led.close)
+        led.upsert_item("x", 5)
+        addition = "## Evidence\nPorted commits: abc"
+        led.set_kv("pr-body:x#5", addition)
+        gh = mock.Mock()
+        gh.pr_edit_body.side_effect = gh_module.GHError("Resource not accessible by integration (HTTP 403)")
+        view = {"body": "Original"}
+        self.assertEqual(ship._apply_run_pr_body(led, "x", led.item("x", 5), 12, gh, view), view)
+        gh.comment.assert_called_once_with(12, addition)
+        self.assertIsNone(led.get_kv("pr-body:x#5"))
+
+    def test_pr_body_other_errors_and_failed_comment_keep_pending(self):
+        led = Ledger(":memory:")
+        self.addCleanup(led.close)
+        led.upsert_item("x", 5)
+        for edit_error, comment_error in (("HTTP 500", None), ("HTTP 403", "HTTP 500")):
+            with self.subTest(edit_error=edit_error):
+                led.set_kv("pr-body:x#5", "## Evidence\nDetails")
+                gh = mock.Mock()
+                gh.pr_edit_body.side_effect = gh_module.GHError(edit_error)
+                if comment_error:
+                    gh.comment.side_effect = gh_module.GHError(comment_error)
+                with self.assertRaises(gh_module.GHError):
+                    ship._apply_run_pr_body(led, "x", led.item("x", 5), 12, gh, {"body": ""})
+                self.assertIsNotNone(led.get_kv("pr-body:x#5"))
+
+    def test_forbidden_manual_steps_are_not_repeated_each_tick(self):
+        led = Ledger(":memory:")
+        self.addCleanup(led.close)
+        led.upsert_item("x", 5, manual_steps="None")
+        gh = mock.Mock()
+        gh.pr_edit_body.side_effect = gh_module.GHError("HTTP 403")
+        for _ in range(2):
+            ship._apply_run_pr_body(led, "x", led.item("x", 5), 12, gh, {"body": ""})
+        gh.comment.assert_called_once()
+
     def test_stored_steps_survive_restart_and_replace_pr_body(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "ledger.db")

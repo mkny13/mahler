@@ -7,6 +7,7 @@ starts fix runs. ship.py re-exports these names, so callers and tests keep
 using ship.*.
 """
 
+import hashlib
 import json
 import re
 from datetime import timedelta
@@ -60,8 +61,20 @@ def _apply_run_pr_body(led, project, item, pr, gh, view):
         return view
     body = view.get("body") or ""
     updated = gh_module.merge_pr_body(body, addition)
+    comment_key = f"pr-body-comment:{project}#{item['number']}:{pr}"
     if updated != body:
-        gh.pr_edit_body(pr, updated)
+        try:
+            gh.pr_edit_body(pr, updated)
+        except GHError as exc:
+            if not re.search(r"\b(?:HTTP\s*)?403\b", str(exc), re.IGNORECASE):
+                raise
+            digest = hashlib.sha256(addition.encode("utf-8")).hexdigest()
+            if led.get_kv(comment_key) != digest:
+                gh.comment(pr, addition)
+                led.set_kv(comment_key, digest)
+            led.set_kv(key, None)
+            return view
+    led.set_kv(comment_key, None)
     led.set_kv(key, None)
     return {**view, "body": updated}
 
