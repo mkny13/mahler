@@ -394,7 +394,7 @@ _PR_BODY_WRITE_ASK = re.compile(
     r"(?:gh pr edit|PR body edit) (?:returned|failed(?: with)?|got) (?:HTTP )?403"
     r"(?:[: (]+Resource not accessible by integration\)?)?"
     r"(?:[;:. ]+the repo owner must add it via GitHub)?"
-    r"|the repo owner must add the PR body section via GitHub"
+    r"|the repo owner must add (?:it|the PR body section) via GitHub"
     r"|(?:please )?accept PR #\d+ as[- ]is or update its body"
     r")[.?!]?", re.IGNORECASE)
 

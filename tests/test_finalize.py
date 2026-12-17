@@ -1065,6 +1065,8 @@ class RunTests(unittest.TestCase):
     def test_pr_body_write_questions_retry_with_guidance(self):
         for role, question, saved, branch, expected in (
             ("build", "[credentials] gh pr edit returned HTTP 403: the repo owner must add it via GitHub", None, None, "ready"),
+            ("build", "[credentials] the repo owner must add it via GitHub", None, None, "ready"),
+            ("fix", "[credentials] the repo owner must add it via GitHub", None, None, "verifying"),
             ("build", "[product] Accept PR #228 as-is or update its body?", None, "saved", "verifying"),
             ("fix", "[product] Accept PR #228 as-is or update its body?", None, None, "verifying"),
             ("fix", "gh pr edit returned 403 Resource not accessible by integration", None, None, "verifying"),
