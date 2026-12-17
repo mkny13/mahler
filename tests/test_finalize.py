@@ -928,6 +928,41 @@ class RunTests(unittest.TestCase):
             finalize.finalize(self.ctx, self.run)
         return snap, rm
 
+    def test_zero_turn_template_output_retries_without_charging_attempts(self):
+        self.run["platform"] = "claude"
+        self.led.update_run(self.run_id, platform="claude")
+        self.led.upsert_item("x", 5, attempts=2)
+        text = ("STATUS: NEEDS-YOU [<category>] <the question, on one line> "
+                "[OPTIONS: <choice> | <choice>]\nSTATUS: YIELDED <handoff summary>")
+        Path(self.log).write_text(json.dumps({
+            "type": "result", "subtype": "success", "num_turns": 0, "result": text}) + "\n")
+        with mock.patch.object(self.ctx, "ping") as ping:
+            self.finalize()
+        item = self.led.item("x", 5)
+        self.assertEqual((item["state"], item["attempts"]), ("ready", 2))
+        self.assertEqual(self.led.run(self.run_id)["stop_reason"], "zero_turns")
+        ping.assert_not_called()
+
+    def test_zero_turn_review_does_not_count_as_inconclusive(self):
+        self.run.update(platform="claude", role="review")
+        self.led.update_run(self.run_id, platform="claude", role="review")
+        self.led.upsert_item("x", 5, pr=88, attempts=2)
+        key = "reviewinconclusive:x#5:" + self.gh.head
+        previous = [{"run_id": i, "platform": "kilo"} for i in range(10, 13)]
+        self.led.set_kv(key, json.dumps(previous))
+        self.led.set_kv("review:x#5", json.dumps({
+            "run_id": self.run_id, "pr": 88, "sha": self.gh.head}))
+        Path(self.log).write_text(json.dumps({
+            "type": "result", "subtype": "success", "num_turns": 0,
+            "result": "STATUS: NEEDS-YOU [<category>] <the question>"}))
+        with mock.patch.object(self.ctx, "ping") as ping:
+            self.finalize()
+        item = self.led.item("x", 5)
+        self.assertEqual((item["state"], item["attempts"]), ("verifying", 2))
+        self.assertEqual(self.led.run(self.run_id)["stop_reason"], "zero_turns")
+        self.assertEqual(json.loads(self.led.get_kv(key)), previous)
+        ping.assert_not_called()
+
     def test_run_gh_auth_retries_without_owner_or_attempt_charge(self):
         incident = ("STATUS: NEEDS-YOU [credentials] gh CLI has invalid GH_TOKEN; "
                     "cannot push issue edit or labels. Run: "

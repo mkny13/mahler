@@ -1913,6 +1913,8 @@ def _read_claude_event(res, ev, texts, first_quota):
     elif t == "result":
         res["final"] = ev.get("result")
         _note_result(res, res["final"])
+        if isinstance(ev.get("num_turns"), int) and not isinstance(ev["num_turns"], bool):
+            res["num_turns"] = ev["num_turns"]
         res["ok"] = ev.get("subtype") == "success" and not ev.get("is_error")
         if not res["ok"]:
             _note_log_error(res, ev)
@@ -2105,6 +2107,7 @@ def read_log(path, kind, model=None):
              'last_text': str, 'terminal_report': str, 'model': str|None, 'session_id': str|None,
              'last_error': str|None, 'model_unavailable': bool,
              'auth_denied': bool,
+             'num_turns': int|None,
              'tokens': {in, cached, out, reasoning},
              'cost_usd': float|None, 'credits': float|None, 'quota_used': dict,
              'requests': int|None, 'request_buckets': {day: {model: n}}|None,
@@ -2124,7 +2127,7 @@ def read_log(path, kind, model=None):
            "model": model, "session_id": None,
            "last_error": None, "model_unavailable": False, "auth_denied": False,
            "tokens": dict.fromkeys(("in", "cached", "out", "reasoning")),
-           "cost_usd": None, "credits": None, "quota_used": {}}
+           "cost_usd": None, "credits": None, "quota_used": {}, "num_turns": None}
     from .run_usage import collect, finish_requests, new_requests, note_request
     res["_requests"] = new_requests()
     first_quota = {}
@@ -2227,6 +2230,8 @@ def status_line(text):
         line = line.strip().strip("`*_~")
         if line.upper().startswith("STATUS:"):
             body = line.split(":", 1)[1].strip()
+            if re.search(r"<(?!redacted>)[^<>\n]{2,}>", body):
+                continue
             verb, _, rest = body.partition(" ")
             return verb.strip("`*_~").upper(), rest.strip()
     return None, None

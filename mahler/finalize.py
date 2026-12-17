@@ -20,7 +20,7 @@ from .usage import quota_peers, record_claude_usage
 
 CAPACITY_STOPS = ("quota", "no_credit", "model_unavailable", "auth_denied")
 
-NO_ATTEMPT = ("quota", "no_credit", "preempted", "closed", "parked", "lost-lease", "silent", "handoff",
+NO_ATTEMPT = ("quota", "no_credit", "preempted", "closed", "parked", "lost-lease", "silent", "zero_turns", "handoff",
               "model_unavailable", "resume_rejected", "auth_denied")
 
 # How long a platform whose login a project's runs can't use stays off that
@@ -1042,11 +1042,11 @@ def _review_inconclusive(e):
         except ValueError:
             seen = []
         if e.run["id"] not in [r.get("run_id") for r in seen]:
-            if getattr(e, "reason", None) not in (*CAPACITY_STOPS, "silent"):
+            if getattr(e, "reason", None) not in (*CAPACITY_STOPS, "silent", "zero_turns"):
                 seen.append({"run_id": e.run["id"], "platform": e.run["platform"]})
                 e.led.set_kv(key, json.dumps(seen))
     e.led.set_kv(_review_kv_key(e.project, e.number), None)
-    if getattr(e, "reason", None) in (*CAPACITY_STOPS, "silent"):
+    if getattr(e, "reason", None) in (*CAPACITY_STOPS, "silent", "zero_turns"):
         # Launch/credit/quota failures say nothing about the PR head;
         # they must not push it toward the cap.
         e.set_state("verifying", f"review run ended without a verdict ({e.outcome}) — retrying")
@@ -1736,7 +1736,8 @@ def finalize(ctx, run):
              ("model_unavailable" if _model_unavailable_fast(run, log, code, verb) else None) or \
              ("setup-failed" if setup_failed else None) or \
              ("silent" if not verb and (not run["log_path"] or not run["status_path"]
-                                         or (not run["pid"] and not run["worktree"])) else None)
+                                         or (not run["pid"] and not run["worktree"])) else None) or \
+             ("zero_turns" if not verb and log.get("num_turns") == 0 else None)
     outcome = ("setup failed" if setup_failed
                else verb or (f"exit {code}" if code else "no status line"))
     if verb in ("BLOCKED", "WAITING", "YIELDED") and rest and not setup_failed:
@@ -2372,6 +2373,7 @@ REASON_TEXT = {
     "quota": "quota line reached", "preempted": "you took over in a session",
     "hung": "no progress for too long", "timeout": "hit the time limit",
     "silent": "never started — printed nothing",
+    "zero_turns": "never started — completed zero turns",
     "closed": "the issue was closed", "parked": "parked", "lost-lease": "lost its lease",
     "setup-failed": "the project's setup step failed (exit 97)",
     "model_unavailable": "the CLI rejected its model",
