@@ -268,6 +268,7 @@ class InsufficientBalanceTests(Base):
 
     def test_audit_probes_the_list_itself_on_a_fresh_ledger(self):
         from mahler import platform_audit
+        self.cfg["platforms"]["cline-free"]["enabled"] = True
         with mock.patch.object(cline_free, "fetch_free_models",
                                return_value=["other/free"]) as fetch:
             body = platform_audit.build_body(self.cfg, self.led,
@@ -278,6 +279,7 @@ class InsufficientBalanceTests(Base):
 
     def test_audit_flags_model_absent_from_free_list(self):
         from mahler import platform_audit
+        self.cfg["platforms"]["cline-free"]["enabled"] = True
         self.choose(opener_for([{"id": "other/free"}]))
         body = platform_audit.build_body(self.cfg, self.led, config.platform_audit_policy(self.cfg))
         section = body.split("### Configured models flagged by availability evidence", 1)[1]

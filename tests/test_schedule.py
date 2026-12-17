@@ -1285,6 +1285,8 @@ class TierBudgetScheduleTests(unittest.TestCase):
         """Regression guard: with no by_tier configured, two active
         cline-free (tier 1) runs don't stop a third from starting."""
         ctx, led = mk_ctx({"a": proj(max_parallel=6)}, total=6, max_runs=5)
+        ctx.cfg["platforms"]["cline-free"]["enabled"] = True
+        ctx.cfg["routing"]["build"].insert(2, "cline-free")
         self.addCleanup(led.close)
         led.create_run(project="a", number=1, role="build", platform="cline-free", epoch=1)
         led.create_run(project="a", number=2, role="build", platform="cline-free", epoch=2)
@@ -1297,6 +1299,8 @@ class TierBudgetScheduleTests(unittest.TestCase):
         """by_tier = {1: 3}: two active tier-1 runs (cline-free) leave room
         for a third — the budget isn't reached yet."""
         ctx, led = mk_ctx({"a": proj(max_parallel=6)}, total=6, max_runs=5)
+        ctx.cfg["platforms"]["cline-free"]["enabled"] = True
+        ctx.cfg["routing"]["build"].insert(2, "cline-free")
         self.addCleanup(led.close)
         ctx.cfg["concurrency"]["by_tier"] = {1: 3}
         led.create_run(project="a", number=1, role="build", platform="cline-free", epoch=1)
@@ -1311,6 +1315,8 @@ class TierBudgetScheduleTests(unittest.TestCase):
         block a fourth, even though each platform's own max_runs has
         headroom left."""
         ctx, led = mk_ctx({"a": proj(max_parallel=6)}, total=6, max_runs=5)
+        ctx.cfg["platforms"]["cline-free"]["enabled"] = True
+        ctx.cfg["routing"]["build"].insert(2, "cline-free")
         self.addCleanup(led.close)
         ctx.cfg["concurrency"]["by_tier"] = {1: 3}
         led.create_run(project="a", number=1, role="build", platform="cline-free", epoch=1)

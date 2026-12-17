@@ -180,6 +180,9 @@ class RouterTests(unittest.TestCase):
     def test_size_m_skips_s_only_platforms(self):
         # D8 rule 2: m fits Antigravity or Claude only; Copilot, Kilo and
         # Cline-free are capped at size s.
+        self.cfg = copy.deepcopy(self.cfg)
+        self.cfg["platforms"]["cline-free"]["enabled"] = True
+        self.cfg["routing"]["build"].insert(2, "cline-free")
         led = led_with(**{"agy-claude": (95, 95), "agy-gemini": (95, 95),
                           "claude": (59, 10)})
         name, reasons = router.pick(self.cfg, led, "build", size="m")
@@ -303,11 +306,17 @@ class RouterTests(unittest.TestCase):
         self.assertIn("(in 35m)", detail)
 
     def test_cline_is_unmetered_but_small_items_only(self):
+        self.cfg = copy.deepcopy(self.cfg)
+        self.cfg["platforms"]["cline-free"]["enabled"] = True
+        self.cfg["routing"]["build"].insert(2, "cline-free")
         led = led_with(**{"agy-claude": (95, 95), "agy-gemini": (95, 95), "claude": (5, 5)})
         self.assertEqual(router.pick(self.cfg, led, "build", size="s")[0], "cline-free")
         self.assertEqual(router.pick(self.cfg, led, "build", size="m")[0], "claude")
 
     def test_cline_backs_off_after_a_quota_error(self):
+        self.cfg = copy.deepcopy(self.cfg)
+        self.cfg["platforms"]["cline-free"]["enabled"] = True
+        self.cfg["routing"]["build"].insert(2, "cline-free")
         led = led_with(**{"agy-claude": (95, 95), "agy-gemini": (95, 95), "claude": (80, 5)})
         for name in ("cline-free", "kilo"):
             led.record_usage(name, "5h", 100.0, iso(NOW + timedelta(minutes=30)))
@@ -569,7 +578,7 @@ class BurstTests(unittest.TestCase):
     def test_burst_build_order_moves_claude_first(self):
         self.assertEqual(router.burst_build_order(self.cfg),
                          ["claude-opus", "claude", "agy-claude", "agy-gemini",
-                          "cline-free", "copilot", "copilot-high", "kilo"])
+                          "copilot", "copilot-high", "kilo"])
 
     def test_pick_without_burst_prefers_free_tier(self):
         led = led_with(**{"claude": (85, 85), "agy-claude": (10, 10), "agy-gemini": (10, 10)})
