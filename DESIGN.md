@@ -1277,6 +1277,10 @@ observations. Console revert PRs are shipped; platform rollback remains planned.
   - Android: the previous APK stays installable from GitHub Releases
   - macOS: the previous release via the Sparkle appcast or GitHub Release
 - Unmerged `mahler/*` branches are never deleted for 14 days.
+- **File-path rules** (`BLOCKED_PATHS`, mahler#2071) are rendered into each CLI's own deny
+  rules where it has them. Like the command rules they catch accidents; they are not
+  containment, since a shell command, a symlink or an unsupported CLI can bypass them.
+  Coverage per kind: [docs/security/file-blocking-coverage.md](docs/security/file-blocking-coverage.md).
 
 **Data is the part that isn't reversible, so it gets the hard rules:**
 

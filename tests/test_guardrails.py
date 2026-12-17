@@ -47,7 +47,9 @@ class TestGuardrails(unittest.TestCase):
         argv = platforms.argv_for({"kind": "copilot", "model": ""},
                                   "prompt", "/tmp/wt", "build", 60)
         deny_values = [argv[i + 1] for i, a in enumerate(argv) if a == "--deny-tool"]
-        self.assertEqual(deny_values, platforms.COPILOT_DENY)
+        self.assertEqual([value for value in deny_values if value.startswith("shell(")],
+                         platforms.COPILOT_DENY)
+        self.assertIn("write(.env)", deny_values)
         self.assertIn("--allow-all-tools", argv)  # non-interactive mode stays intact
         self.assertIn("--allow-all-paths", argv)
         self.assertIn("--allow-all-urls", argv)
