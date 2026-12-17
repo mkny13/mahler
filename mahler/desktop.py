@@ -452,7 +452,15 @@ def stray_lock_escalation(now=None, min_hours=STRAY_LOCK_ESCALATE_HOURS):
         if not markers or not _lock_is_held():
             return None
         holders = _lock_holders(lock_path())
-        holder_pids = None if holders is None else {pid for pid, _ in holders}
+        holder_pids = None
+        if holders is not None:
+            try:
+                with open(lock_path()) as lf:
+                    wrapper_pid = int(lf.read().strip())
+            except (OSError, ValueError):
+                wrapper_pid = None
+            holder_pids = {pid for pid, _ in holders
+                           if pid != wrapper_pid and pid != os.getpid()}
         best = None
         for path in markers:
             rec = _read_marker(path)

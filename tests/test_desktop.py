@@ -720,6 +720,19 @@ class ProcessTests(unittest.TestCase):
                     if expected:
                         self.assertEqual(esc["pid"], pid)
 
+    def test_stray_escalation_ignores_marker_for_wrapper_holder(self):
+        pid = 4242
+        Path(self.state, desktop.LOCK_NAME).write_text(f"{pid}\n")
+        marker = Path(self.state, "desktop.lock.alert.wrapper")
+        marker.write_text(f"{pid} python\n")
+        old = time.time() - 5 * 3600
+        os.utime(marker, (old, old))
+        with patch.object(config, "STATE", self.state), \
+                patch.object(desktop, "_lock_is_held", return_value=True), \
+                patch.object(desktop, "_pid_alive", return_value=True), \
+                patch.object(desktop, "_lock_holders_lsof", return_value=[(pid, "python")]):
+            self.assertIsNone(desktop.stray_lock_escalation())
+
     def test_proc_holder_lookup_distinguishes_unavailable_from_empty(self):
         proc_root = Path(self.state, "proc")
         self.assertIsNone(desktop._lock_holders_proc("lock", proc_root=proc_root))
