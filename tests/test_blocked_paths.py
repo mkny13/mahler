@@ -99,7 +99,7 @@ class BlockedPathsCase(unittest.TestCase):
     def test_unsupported_platforms_unchanged(self):
         for kind in ("agy", "cline", "codex", "kilo", "kiro", "vibe", "copilot"):
             argv = platforms.argv_for({"kind": kind, "model": "m"}, "p", "/tmp/wt", "build", 60)
-            self.assertFalse([a for a in argv if "~/.ssh" in a or a.startswith(("Read(", "Edit("))], kind)
+            self.assertFalse([a for a in argv if a and ("~/.ssh" in a or a.startswith(("Read(", "Edit(")))], kind)
 
 
 if __name__ == "__main__":
