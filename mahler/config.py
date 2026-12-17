@@ -16,6 +16,7 @@ import tempfile
 import tomllib
 from datetime import date, datetime, time, timezone
 from contextlib import contextmanager
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import api_credits
 
@@ -911,6 +912,120 @@ def apply_storage(cfg):
     return RUNS_DIR
 
 
+def apply_burst_override(cfg, user, now=None):
+    """Apply the permitted temporary settings, retaining diagnostics for load."""
+    warnings = []
+    changes = {}
+    raw = user.get("burst_override")
+    until = raw.get("until") if isinstance(raw, dict) else None
+    state = "none" if "burst_override" not in user else "invalid"
+    expiry = None
+    if isinstance(until, str):
+        try:
+            expiry = datetime.fromisoformat(until)
+            if expiry.tzinfo is None:
+                expiry = expiry.astimezone()
+        except (ValueError, OverflowError):
+            pass
+    current = now if now is not None else datetime.now().astimezone()
+    if current.tzinfo is None:
+        current = current.astimezone()
+    if expiry is not None:
+        state = "active" if current < expiry else "expired"
+    if state == "invalid":
+        warnings.append("burst_override.until must be a valid ISO datetime; ignoring override")
+
+    # Relaxations must be explicitly present in the temporary table, not in base.
+    for section, key, unsafe in (("burst", "human_quiet_minutes", 0),
+                                  ("claude_peak", "enabled", False)):
+        table = cfg.get(section)
+        value = table.get(key) if isinstance(table, dict) else None
+        is_unsafe = (value is False if key == "enabled"
+                     else type(value) in (int, float) and value == unsafe)
+        if is_unsafe:
+            table[key] = DEFAULTS[section][key]
+            warnings.append(f"{section}.{key} requires [burst_override] with an until; "
+                            f"using {table[key]!r}")
+
+    def warn(path):
+        warnings.append(f"burst_override.{path} is unknown or invalid; ignored")
+
+    def valid(section, key, value):
+        if section == "burst":
+            default = DEFAULTS["burst"][key]
+            if isinstance(default, bool):
+                return isinstance(value, bool)
+            return (type(value) in (int, float) and math.isfinite(value) and value >= 0
+                    and (key not in ("soft", "hard") or value <= 100))
+        if section == "claude_peak":
+            if key == "enabled":
+                return isinstance(value, bool)
+            if key == "weekdays":
+                return isinstance(value, list) and all(type(v) is int and 0 <= v <= 6 for v in value)
+            if not isinstance(value, str):
+                return False
+            try:
+                if key == "tz":
+                    ZoneInfo(value)
+                else:
+                    time.fromisoformat(value)
+                return True
+            except (ValueError, ZoneInfoNotFoundError):
+                return False
+        return type(value) is int and value > 0
+
+    def assign(section, key, value, path, parent=None):
+        target = cfg[section] if parent is None else cfg[section].setdefault(parent, {})
+        if not isinstance(target, dict):
+            warn(path)
+            return
+        old = target.get(key)
+        target[key] = value
+        changes[path] = {"before": old, "section": section, "name": parent, "key": key}
+
+    if isinstance(raw, dict):
+        for section, data in raw.items():
+            if section == "until":
+                continue
+            if section not in ("burst", "claude_peak", "concurrency", "platforms", "projects") or not isinstance(data, dict):
+                warn(section)
+                continue
+            if section in ("platforms", "projects"):
+                allowed = "max_runs" if section == "platforms" else "max_parallel"
+                for name, entries in data.items():
+                    if not isinstance(entries, dict):
+                        warn(f"{section}.{name}")
+                        continue
+                    for key, value in entries.items():
+                        path = f"{section}.{name}.{key}"
+                        if (key != allowed or not valid(section, key, value)
+                                or not isinstance(cfg.get(section), dict)
+                                or (section == "platforms" and name not in cfg[section])):
+                            warn(path)
+                        elif state == "active":
+                            assign(section, key, value, path, name)
+            else:
+                keys = set(DEFAULTS[section])
+                if section == "concurrency":
+                    keys.add("by_tier")
+                for key, value in data.items():
+                    path = f"{section}.{key}"
+                    if key == "by_tier" and section == "concurrency":
+                        ok = (isinstance(value, dict) and all(
+                            str(k) in ("1", "2", "3", "4") and type(v) is int and v > 0
+                            for k, v in value.items()))
+                    else:
+                        ok = key in keys and valid(section, key, value)
+                    if not ok or not isinstance(cfg.get(section), dict):
+                        warn(path)
+                    elif state == "active":
+                        if key == "by_tier":
+                            value = _merge(cfg[section].get(key, {}), value)
+                        assign(section, key, value, path)
+    cfg["_burst_override"] = {"state": state, "until": until, "changes": changes}
+    return warnings
+
+
 def apply_host_envelope(cfg, now=None):
     """Clamp scheduling limits in memory and retain the configured diagnostics."""
     configured = {key: copy.deepcopy(cfg.get(key, {}))
@@ -985,8 +1100,10 @@ def apply_host_envelope(cfg, now=None):
                     expiry = None
             if isinstance(expiry, datetime) and expiry.tzinfo is None:
                 expiry = expiry.replace(tzinfo=timezone.utc)
-            permitted = (project.get("allow_self_parallel") is True
-                         and isinstance(expiry, datetime) and expiry > current)
+            override = cfg.get("_burst_override", {})
+            override_permitted = override.get("state") == "active"
+            permitted = (override_permitted or (project.get("allow_self_parallel") is True
+                         and isinstance(expiry, datetime) and expiry > current))
             used = min(value, cap) if permitted else 1
             if used != value:
                 warn("projects.mahler.max_parallel", value, used,
@@ -1015,20 +1132,23 @@ def envelope_violations(cfg):
     return candidate["_envelope"]["warnings"]
 
 
-def load(path=None):
+def load(path=None, now=None):
     path = path or CONFIG_PATH
     user = {}
     if os.path.exists(path):
         with open(path, "rb") as fh:
             user = tomllib.load(fh)
-    cfg = resolve_platforms(_merge(DEFAULTS, user))
+    cfg = _merge(DEFAULTS, user)
+    warnings = apply_burst_override(cfg, user, now=now)
+    cfg = resolve_platforms(cfg)
     validate_host_pressure(cfg)
     trello_policy(cfg)
     validate_plan_check(cfg)
     validate_review_stall_hours(cfg)
     validate_background(cfg)
     validate_accounts(cfg, check_max_runs=False)
-    apply_host_envelope(cfg)
+    apply_host_envelope(cfg, now=now)
+    cfg["_envelope"]["warnings"].extend(warnings)
     validate_post_merge(cfg)
     validate_github_app(cfg)
     validate_gui_gate(cfg)

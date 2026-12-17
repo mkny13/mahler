@@ -25,4 +25,37 @@ Even temporary permission cannot exceed the host cap.
 
 ## Temporary burn-week overrides
 
-To be documented in #2166.
+Use a temporary override instead of changing the normal settings for a burn
+week. For example, choose a future expiry and add:
+
+```toml
+[burst_override]
+until = "2026-12-20T09:00:00-05:00"
+
+[burst_override.burst]
+hard = 99
+weekly_lead_hours = 168
+human_quiet_minutes = 0
+
+[burst_override.claude_peak]
+enabled = false
+
+[burst_override.concurrency]
+total = 6
+
+[burst_override.platforms.copilot]
+max_runs = 4
+
+[burst_override.projects.mahler]
+max_parallel = 2
+```
+
+Only `max_runs` is supported under platforms, and only `max_parallel` under
+projects. Other unknown keys are ignored with a warning. The host cap still
+applies, including to Mahler's own parallelism. An expiry without an offset is
+local time. At `until` the override switches itself off, normal settings resume,
+and Mahler logs the change and pings once; the table can then be deleted.
+Missing or invalid expiry disables the override. Set quiet minutes to zero or
+disable Claude peak only inside an active override, not in the base config.
+Run `mahler config check` to see the state, expiry, effective overrides and
+warnings.

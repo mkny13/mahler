@@ -1485,6 +1485,15 @@ def cmd_atlas(a, cfg, led):
 
 def cmd_config_check(a, cfg, led=None):
     envelope = cfg["_envelope"]
+    override = cfg["_burst_override"]
+    print(f"Burst override: {override['state']}; until: {override['until']}")
+    for path, change in sorted(override["changes"].items()):
+        table = cfg[change["section"]]
+        if change["name"] is not None:
+            table = table[change["name"]]
+        value = table[change["key"]]
+        if value != change["before"]:
+            print(f"Override {path}: {change['before']!r} -> {value!r} (effective)")
     configured = envelope["configured"]["concurrency"]
     configured_total = (configured.get("total", config.DEFAULTS["concurrency"]["total"])
                         if isinstance(configured, dict) else configured)

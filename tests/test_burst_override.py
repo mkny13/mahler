@@ -81,12 +81,13 @@ class BurstOverrideTests(unittest.TestCase):
             self.assertIn(key, warnings)
 
     def test_cli_reports_active_override_and_effective_values(self):
-        self.path.write_text(config.dumps_toml({"burst_override": {"until": FUTURE,
+        until = "2999-12-20T09:00:00-05:00"
+        self.path.write_text(config.dumps_toml({"burst_override": {"until": until,
             "burst": {"hard": 99, "weekly_lead_hours": 168}}}))
         out = io.StringIO()
         with patch.object(config, "CONFIG_PATH", self.path), redirect_stdout(out):
             self.assertEqual(cli.main(["config", "check"]), 0)
-        for part in ("active", FUTURE, "burst.hard", "99", "burst.weekly_lead_hours", "168"):
+        for part in ("active", until, "burst.hard", "99", "burst.weekly_lead_hours", "168"):
             self.assertIn(part, out.getvalue())
 
     def test_expiry_notifies_once_per_until_and_failure_does_not_stop_tick(self):
