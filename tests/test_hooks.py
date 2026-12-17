@@ -3,13 +3,14 @@ import io
 import unittest
 import os
 import json
+import shlex
 import stat
 import tempfile
 import subprocess
 from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
 from datetime import datetime, timedelta, timezone
-from mahler import cli, config, runner, scheduler, watchdog
+from mahler import cli, config, hooks, runner, scheduler, watchdog
 from mahler.ledger import Ledger, iso, parse
 
 class TestHooks(unittest.TestCase):
@@ -53,7 +54,12 @@ class TestHooks(unittest.TestCase):
                 for grp in entries:
                     for h in grp.get("hooks", []):
                         found += 1
-                        self.assertIn('"$CLAUDE_PROJECT_DIR"/.claude/hooks/', h["command"], path)
+                        if path.startswith(self.repo_dir):
+                            command = shlex.split(h["command"])
+                            self.assertEqual(command[0], "python3")
+                            self.assertTrue(command[1].startswith(
+                                os.path.join(self.repo_dir, ".claude", "hooks") + os.sep))
+                            self.assertNotIn("$CLAUDE_PROJECT_DIR", h["command"])
                         self.assertNotRegex(h["command"], r'(^|\s)\.claude/')
             self.assertGreater(found, 0)
 
@@ -81,15 +87,17 @@ class TestHooks(unittest.TestCase):
         def cmds(entries):
             return [h["command"] for grp in entries for h in grp.get("hooks", [])
                     if h.get("type") == "command"]
+        def command(script):
+            return f"python3 {shlex.quote(os.path.join(self.repo_dir, '.claude', 'hooks', script))}"
         self.assertEqual(cmds(d["hooks"]["SessionStart"]),
-                         ['python3 "$CLAUDE_PROJECT_DIR"/.claude/hooks/session_start.py'])
+                         [command("session_start.py")])
         pt = d["hooks"]["PreToolUse"]
         self.assertEqual([grp.get("matcher") for grp in pt], ["Edit|Write|Bash"])
-        self.assertEqual(cmds(pt), ['python3 "$CLAUDE_PROJECT_DIR"/.claude/hooks/pre_tool_use.py'])
+        self.assertEqual(cmds(pt), [command("pre_tool_use.py")])
         self.assertEqual(cmds(d["hooks"]["PostToolUse"]),
-                         ['python3 "$CLAUDE_PROJECT_DIR"/.claude/hooks/heartbeat.py'])
+                         [command("heartbeat.py")])
         self.assertEqual(cmds(d["hooks"]["UserPromptSubmit"]),
-                         ['python3 "$CLAUDE_PROJECT_DIR"/.claude/hooks/heartbeat.py'])
+                         [command("heartbeat.py")])
         
         # The yield check must honor MAHLER_RUNS_DIR so tests can keep
         # their hands off the real ~/.mahler state (mahler#93).
@@ -300,6 +308,75 @@ class TestHooksLocalSettings(unittest.TestCase):
         self.assertEqual(d["permissions"], {"allow": ["x"]})
         self.assertIn("SessionStart", d["hooks"])
         self.assertFalse(os.path.exists(self.shared))
+
+    def test_migrate_normalizes_existing_commands_and_preserves_custom_hooks(self):
+        self.init_repo()
+        os.makedirs(self.claude)
+        custom = {"type": "command", "command": "echo custom"}
+        commands = ["python3 .claude/hooks/heartbeat.py",
+                    'python3 "$CLAUDE_PROJECT_DIR"/.claude/hooks/pre_tool_use.py',
+                    "python3 '/stale path/.claude/hooks/session_start.py'"]
+        data = {"permissions": {"allow": ["x"]}, "hooks": {
+            "PreToolUse": [{"matcher": "Bash", "hooks":
+                            [custom] + [{"type": "command", "command": c}
+                                        for c in commands]}]}}
+        with open(self.local, "w") as f:
+            json.dump(data, f)
+        with open(self.local) as f:
+            before = f.read()
+        self.assertTrue(hooks.migrate_project_hooks(self.repo, dry_run=True))
+        with open(self.local) as f:
+            self.assertEqual(f.read(), before)
+        self.assertTrue(hooks.migrate_project_hooks(self.repo))
+        result = self.load(self.local)
+        self.assertEqual(result["permissions"], data["permissions"])
+        entries = result["hooks"]["PreToolUse"][0]["hooks"]
+        self.assertEqual(entries[0], custom)
+        for entry, name in zip(entries[1:], ("heartbeat.py", "pre_tool_use.py", "session_start.py")):
+            self.assertEqual(shlex.split(entry["command"]),
+                             ["python3", os.path.join(self.claude, "hooks", name)])
+        with open(self.local) as f:
+            normalized = f.read()
+        self.assertEqual(hooks.migrate_project_hooks(self.repo), [])
+        with open(self.local) as f:
+            self.assertEqual(f.read(), normalized)
+
+    def test_migrate_shared_relative_commands(self):
+        self.init_repo()
+        os.makedirs(self.claude)
+        with open(self.shared, "w") as f:
+            json.dump({"hooks": {"UserPromptSubmit": [{"hooks": [
+                {"type": "command", "command": "python3 .claude/hooks/heartbeat.py"}]}]}}, f)
+        self.assertTrue(hooks.migrate_project_hooks(self.repo, dry_run=True))
+        self.assertTrue(os.path.exists(self.shared))
+        self.assertFalse(os.path.exists(self.local))
+        self.assertTrue(hooks.migrate_project_hooks(self.repo))
+        cmd = self.load(self.local)["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
+        self.assertEqual(shlex.split(cmd), ["python3", os.path.join(self.claude, "hooks", "heartbeat.py")])
+        self.assertFalse(os.path.exists(self.shared))
+        self.assertEqual(hooks.migrate_project_hooks(self.repo), [])
+
+    def test_installed_hooks_execute_from_checkout_without_untracked_scripts(self):
+        self.init_repo()
+        self.repo = os.path.join(self.tmp.name, "repo with spaces")
+        os.rename(os.path.join(self.tmp.name, "repo"), self.repo)
+        self.cfg["projects"]["testproj"]["path"] = self.repo
+        self.claude = os.path.join(self.repo, ".claude")
+        self.local = os.path.join(self.claude, "settings.local.json")
+        self.run_hooks()
+        checkout = os.path.join(self.tmp.name, "run")
+        self.git("clone", "-q", "--shared", self.repo, checkout)
+        self.assertFalse(os.path.exists(os.path.join(checkout, ".claude", "hooks")))
+        env = dict(os.environ, MAHLER_RUN_ID="test", MAHLER_RUNS_DIR=self.tmp.name,
+                   MAHLER_HOME=self.tmp.name, CLAUDE_PROJECT_DIR=checkout)
+        for groups in self.load(self.local)["hooks"].values():
+            for group in groups:
+                for entry in group["hooks"]:
+                    args = shlex.split(entry["command"])
+                    self.assertTrue(os.path.isfile(args[1]))
+                    result = subprocess.run(entry["command"], shell=True, cwd=checkout,
+                                            input="{}", text=True, capture_output=True, env=env)
+                    self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_migrate_skips_tracked_and_non_mahler(self):
         self.init_repo()
