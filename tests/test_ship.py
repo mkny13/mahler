@@ -7866,6 +7866,29 @@ class DependencyPRTests(unittest.TestCase):
             self.gh.create_issue.assert_called_once()
             self.gh.request_dependency_recreate.assert_called_once()
 
+    def test_stalled_renovate_rebase_alerts_once_without_recovery(self):
+        self.add(10, bot='renovate')
+        self.gh.base_in_head.return_value = False
+        self.run_pass()
+        self.gh.request_dependency_rebase.reset_mock()
+        with mock.patch.object(self.ctx, 'ping') as ping:
+            self.now += timedelta(minutes=60)
+            self.run_pass()
+            self.assertEqual(ping.call_count, 1)
+            self.gh.request_dependency_rebase.assert_not_called()
+            self.gh.request_dependency_recreate.assert_not_called()
+            self.gh.create_issue.assert_not_called()
+
+            self.now += timedelta(minutes=120)
+            self.run_pass()
+            self.now += timedelta(minutes=240)
+            self.run_pass()
+
+            self.assertEqual(ping.call_count, 1)
+            self.gh.request_dependency_rebase.assert_not_called()
+            self.gh.request_dependency_recreate.assert_not_called()
+            self.gh.create_issue.assert_not_called()
+
     def test_stalled_rebase_recovers_when_head_moves_after_retry(self):
         self.gh.base_in_head.return_value = False
         self.run_pass()
