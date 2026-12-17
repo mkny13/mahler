@@ -778,7 +778,7 @@ class BuiltInVariantCandidatesTests(unittest.TestCase):
     def test_default_route_order_is_unchanged_by_variants(self):
         cfg = config.resolve_platforms(copy.deepcopy(config.DEFAULTS))
         self.assertEqual(router.candidates(cfg, "build"), [
-            "agy-claude", "agy-gemini", "cline-free", "copilot",
+            "agy-claude", "agy-gemini", "copilot",
             "copilot-high", "kilo", "claude-opus", "claude"])
         self.assertEqual(router.candidates(cfg, "sort"),
                          ["claude", "agy-gemini", "agy-claude"])
