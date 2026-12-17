@@ -145,6 +145,21 @@ class CreditExhaustionTests(unittest.TestCase):
         self.assertEqual(platforms.status_line("STATUS: MERGED by mistake"),
                          ("MERGED", "by mistake"))
 
+    def test_status_line_skips_templates_but_keeps_real_and_redacted_statuses(self):
+        templates = (
+            "STATUS: NEEDS-YOU [<category>] <the question, on one line> [OPTIONS: <choice> | <choice>]",
+            "STATUS: YIELDED <handoff summary>",
+            "STATUS: BLOCKED <reason>",
+        )
+        for line in templates:
+            with self.subTest(line=line):
+                self.assertEqual(platforms.status_line(line), (None, None))
+        self.assertEqual(platforms.status_line("\n".join(templates)), (None, None))
+        self.assertEqual(platforms.status_line("STATUS: DONE fixed\n" + "\n".join(templates)),
+                         ("DONE", "fixed"))
+        self.assertEqual(platforms.status_line("STATUS: BLOCKED token <redacted>"),
+                         ("BLOCKED", "token <redacted>"))
+
 
 class ReadLogResumeInfoTests(unittest.TestCase):
     def test_claude_and_sdk_verification_tool_tails(self):
@@ -614,6 +629,15 @@ class ReadLogContractTests(unittest.TestCase):
                     stream.write((line if isinstance(line, str) else json.dumps(line)) + '\n')
             return platforms.read_log(path, kind, model='configured')
 
+    def test_claude_result_turn_count_is_integer_only(self):
+        result = {'type': 'result', 'subtype': 'success'}
+        self.assertEqual(self.read('claude', [dict(result, num_turns=0)])['num_turns'], 0)
+        self.assertEqual(self.read('claude', [dict(result, num_turns=3)])['num_turns'], 3)
+        for value in (True, False, None, '0', 0.0):
+            with self.subTest(value=value):
+                self.assertIsNone(self.read('claude', [dict(result, num_turns=value)])['num_turns'])
+        self.assertIsNone(self.read('copilot', [dict(result, num_turns=0)])['num_turns'])
+
     def test_structured_session_identities(self):
         cases = (
             ('claude', {'type': 'system', 'subtype': 'init'}, 'session_id'),
@@ -646,7 +670,7 @@ class ReadLogContractTests(unittest.TestCase):
                     last_text='', terminal_report='', model='configured', session_id=None,
                     last_error=None, model_unavailable=False, auth_denied=False,
                     tokens=dict.fromkeys(('in', 'cached', 'out', 'reasoning')),
-                    cost_usd=None, credits=None, quota_used={}, requests=None, request_buckets=None,
+                    cost_usd=None, credits=None, quota_used={}, num_turns=None, requests=None, request_buckets=None,
                     request_coverage=None, rate_limited=None)
 
     def test_empty_missing_and_non_object_logs_have_identical_schema(self):
