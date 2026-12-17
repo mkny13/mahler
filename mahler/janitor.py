@@ -365,13 +365,24 @@ def sweep(ctx, pol):
     # fetched/pruned with the wrong account's git credential helper (mahler#296).
     env = config.run_env(ctx.cfg, config.gh_account_of(pol))
     primary_changed = False
+    hooks_acts = []
     for wt, branch, run_id, number in _stale_worktrees(ctx, pol):
         acts.append(("worktree", wt, branch, run_id, number))
     try:
         runner.git(repo, "fetch", "--quiet", "--prune", "origin", env=env)
     except runner.GitError as e:
         _say(ctx, f"skipping branch sweep, fetch failed — {e}")
+        fetched = False
     else:
+        fetched = True
+    try:
+        hooks_acts = hooks.migrate_project_hooks(
+            repo, base=pol.get("base", "main"), dry_run=ctx.dry_run)
+        for act in hooks_acts:
+            _say(ctx, f"hooks migration — {act}")
+    except Exception as e:      # never let cleanup stop the sweep
+        _say(ctx, f"hooks migration failed — {e}")
+    if fetched:
         primary_changed = _fast_forward_primary(ctx, pol, repo, env)
         for name in _stale_branches(ctx, pol, repo, env):
             acts.append(("branch", name))
@@ -399,7 +410,7 @@ def sweep(ctx, pol):
             else:
                 _delete_remote_branch(repo, act[1], env)
     runner.git(repo, "worktree", "prune", check=False)   # stale entries go either way
-    return bool(acts) or primary_changed
+    return bool(acts) or primary_changed or bool(hooks_acts)
 
 
 def _untracked_blockers(text):
@@ -454,11 +465,6 @@ def _fast_forward_primary(ctx, pol, repo, env=None):
     if ctx.dry_run:
         _say(ctx, f"would fast-forward primary {old} -> {target}")
         return True
-    try:
-        for act in hooks.migrate_project_hooks(repo, base=base):
-            _say(ctx, f"hooks migration — {act}")
-    except Exception as e:      # never let cleanup stop the sweep
-        _say(ctx, f"hooks migration failed — {e}")
     kv_key = f"primary_ff_untracked:{pol['name']}"
     try:
         runner.git(repo, "merge", "--ff-only", f"origin/{base}", env=env)
