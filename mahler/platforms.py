@@ -236,11 +236,8 @@ KIRO_TRUST_TOOLS = "read,write,glob,grep"
 BLOCKED_PATHS = [
     "~/.mahler/**", "~/.mahler/github-app-tokens/**", "~/.ssh/**",
     "**/.env", "**/.env.*",
+    "!**/.env.example", "!**/.env.sample", "!**/.env.template",
 ]
-# `.env.*` minus .env.example/.sample/.template. No CLI supports negation, so
-# rendering expands the glob to these suffixes.
-ENV_SUFFIXES = ("local", "development", "production", "prod", "dev", "test", "staging",
-                "stage", "ci", "secret", "secrets")
 _STATE_KNOWN = ("config.toml", "mahler.db")
 
 
@@ -270,9 +267,21 @@ def _glob_regex(pattern, home):
 def path_matches(pattern, path, home=None):
     """Whether a BLOCKED_PATHS-style glob matches an absolute path."""
     home = home or os.path.expanduser("~")
+    if pattern.startswith("!"):
+        pattern = pattern[1:]
     if not pattern.startswith(("/", "~/", "**")):
         pattern = "**/" + pattern  # relative: matched anywhere, like the CLIs do
     return bool(_glob_regex(pattern, home).match(os.path.abspath(path)))
+
+
+def paths_match(patterns, path, home=None):
+    """Whether an ordered gitignore-style rule list blocks `path`."""
+    blocked = False
+    for pattern in patterns:
+        negated = pattern.startswith("!")
+        if path_matches(pattern, path, home):
+            blocked = not negated
+    return blocked
 
 
 def _expand_around(root, keep, names=()):
@@ -327,9 +336,7 @@ def blocked_paths(worktree, extra=(), keep=(), home=None):
     keeps = [worktree] + [os.path.abspath(k) for k in keep]
     rules = []
     for rule in BLOCKED_PATHS:
-        if rule == "**/.env.*":
-            rules += [f"**/.env.{s}" for s in ENV_SUFFIXES] + ["**/.env.*.local"]
-        elif rule == "~/.mahler/**" and any(k.startswith(state + "/") for k in keeps):
+        if rule == "~/.mahler/**" and any(k.startswith(state + "/") for k in keeps):
             rules += _expand_around(state, keeps, _STATE_KNOWN)
         else:
             rules.append(rule)
@@ -339,10 +346,9 @@ def blocked_paths(worktree, extra=(), keep=(), home=None):
     for base in keeps:
         probes += [base, os.path.join(base, "src", "foo.py"), os.path.join(base, ".git"),
                    os.path.join(base, ".git", "config")]
-    for rule in rules:
-        for probe in probes:
-            if path_matches(rule, probe, home):
-                raise ValueError(f"blocked path rule {rule!r} would cover {probe}")
+    for probe in probes:
+        if paths_match(rules, probe, home):
+            raise ValueError(f"blocked path rules would cover {probe}")
     return rules
 
 
@@ -352,6 +358,21 @@ def claude_path_rules(paths):
     for path in paths:
         spec = "/" + path if path.startswith("/") else path
         out += [f"Read({spec})", f"Edit({spec})"]
+    return out
+
+
+def copilot_path_rules(paths):
+    """Copilot's exact/trailing-name write denials; globs/negation are unsupported."""
+    out = []
+    for path in paths:
+        # A bare filename matches that trailing component at any depth. This
+        # preserves the useful exact `.env` rule without pretending Copilot
+        # 1.0.x understands the gitignore globs accepted by Claude Code.
+        if path.startswith("**/") and not any(c in path[3:] for c in "*?["):
+            path = path[3:]
+        if path.startswith("!") or any(c in path for c in "*?["):
+            continue
+        out.append(f"write({path})")
     return out
 
 
@@ -623,7 +644,8 @@ def copilot_argv(pconf, prompt, worktree, role, timeout_minutes=60):
             "--output-format", "json", "--no-color", "--no-auto-update"]
     # Denials take precedence over allow rules (`copilot help
     # permissions`), so these stay enforced in the all-tools mode runs need.
-    for pattern in COPILOT_DENY:
+    paths = blocked_paths(worktree, project_blocked_paths(worktree))
+    for pattern in COPILOT_DENY + copilot_path_rules(paths):
         argv += ["--deny-tool", pattern]
     if pconf.get("model"):
         argv += ["--model", pconf["model"]]
