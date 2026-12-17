@@ -16,6 +16,28 @@ from .ledger import CONDUCTOR, iso, parse, row_get
 from .usage import compute_burst
 
 
+def notice_burst_override_expiry(ctx):
+    if ctx.dry_run:
+        return
+    override = ctx.cfg.get("_burst_override", {})
+    if override.get("state") != "expired":
+        return
+    try:
+        until = override["until"]
+        key = f"burst_override_reverted:{until}"
+        if ctx.led.get_kv(key):
+            return
+        message = (f"Burn-week override ended at {until}; Mahler is back on normal settings. "
+                   "You can delete [burst_override] from config.")
+        ctx.led.event("burst_override_reverted", detail={"until": until})
+        ctx.led.set_kv(key, iso(ctx.led.now()))
+        ctx.say(message)
+        if not ctx.ping("Burn-week override ended", message):
+            ctx.say("burst override expiry notification was not delivered")
+    except Exception as e:  # noqa: BLE001 — expiry diagnostics must not abort the tick
+        ctx.say(f"burst override expiry notice failed: {e}")
+
+
 MAINTENANCE_TEXT = {
     "security": ("Security & Surface Area Audit", "Security & Surface Area Audit — credential boundaries (`.env` leaks, unpooled URLs), subshell executions (`subprocess.run` argument sanitization), permission boundaries, denial list checks, dependency scans."),
     "health": ("Codebase Health & Refactoring Pass", "Codebase Health & Refactoring Pass — unclosed resource leaks (DB connections, file descriptors), dead code / orphaned helpers, cyclomatic complexity hotspots."),

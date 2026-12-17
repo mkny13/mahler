@@ -29,7 +29,7 @@ from datetime import timedelta
 from .finalize import ensure_needs_you_comments, recheck_blocked
 from .ship import ship
 from .sync import close_finished_parents, mirror_labels, sync
-from .tick import expire, queue_maintenance, reconcile_priority_boost, schedule
+from .tick import expire, notice_burst_override_expiry, queue_maintenance, reconcile_priority_boost, schedule
 from .usage import compute_burst, refresh_usage
 from .watchdog import watchdog
 from .warmup import relearn, relearn_due, warmup_pass
@@ -282,6 +282,7 @@ def tick(ctx):
 
 
 def _tick(ctx):
+    notice_burst_override_expiry(ctx)
     if ctx.dry_run:
         ctx.tick_id = None
     else:
