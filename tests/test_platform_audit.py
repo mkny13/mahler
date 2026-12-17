@@ -209,6 +209,24 @@ class VerifiedDateParsingTests(unittest.TestCase):
         self.assertIsInstance(dates, dict)
 
 
+class DisabledClineAuditTests(unittest.TestCase):
+    def test_default_cline_free_is_not_probed_or_reported(self):
+        cfg = {"platforms": {"cline-free": copy.deepcopy(
+            config.DEFAULTS["platforms"]["cline-free"])}}
+        led = Ledger(":memory:")
+        self.addCleanup(led.close)
+        catalog = {"status": "off", "models": [], "context": "personal"}
+        with (mock.patch.object(platform_audit.cline_free, "refresh") as refresh,
+              mock.patch.object(platform_audit.cline_free, "flagged",
+                                return_value=["cline-free/solar-mini4"]) as flagged,
+              mock.patch.object(platform_audit.cline_free, "fetch_free_models") as fetch):
+            lines = platform_audit._availability_lines(cfg, led, {}, catalog)
+        refresh.assert_not_called()
+        flagged.assert_not_called()
+        fetch.assert_not_called()
+        self.assertNotIn("cline-free", "\n".join(lines))
+
+
 class StaleReportTests(unittest.TestCase):
     def _cfg(self):
         return {"platforms": {"a": {"enabled": True}, "b": {"enabled": True},

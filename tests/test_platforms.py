@@ -583,6 +583,13 @@ class KiroArgvTests(unittest.TestCase):
 
 
 class ClineProviderTests(unittest.TestCase):
+    def test_cline_free_disabled_and_unrouted_by_default(self):
+        cfg = config.resolve_platforms(copy.deepcopy(config.DEFAULTS))
+        self.assertFalse(cfg["platforms"]["cline-free"]["enabled"])
+        for role in ("plan-check", "build"):
+            self.assertNotIn("cline-free", cfg["routing"][role])
+            self.assertNotIn("cline-free", router.candidates(cfg, role))
+
     def test_provider_is_passed_to_cline(self):
         pconf = config.DEFAULTS["platforms"]["jetstream"]
         for build in (platforms.cline_argv, platforms.cline_resume_argv):
