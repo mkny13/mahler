@@ -69,6 +69,12 @@ merge, or comment on the issue — Mahler's conductor does that, in code, after 
 A refused `git push` or `gh` write (HTTP 403) is expected because the conductor pushes
 your saved branch/snapshot. Never end `NEEDS-YOU` or `BLOCKED` over push or
 issue-write access.
+For PR-body sections, including `## Existing tests changed (and why)` or evidence,
+write the required Markdown to the path in `MAHLER_PR_BODY_FILE`; do not run `gh pr edit`.
+The conductor applies it to the PR, or comments it if the edit is refused, including
+on a merged PR. For parent verification, also provide evidence in the required
+evidence block. Never end `NEEDS-YOU` or `BLOCKED` over an HTTP 403 GitHub write;
+finish the work and end `STATUS: DONE`.
 5. Stop only for a decision genuinely only the owner can make (product intent, credentials,
 payment, accounts, destructive data). End with
 `STATUS: NEEDS-YOU [<category>] <the question, on one line> [OPTIONS: <choice> | <choice>]`.

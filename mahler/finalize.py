@@ -389,11 +389,23 @@ _GITHUB_WRITE_REQUEST = re.compile(
     r"(?: and " + _GITHUB_WRITE_OPERATION + r")*|git push stops returning 403))?"
     r"[.?!]?", re.IGNORECASE)
 
+_PR_BODY_WRITE_ASK = re.compile(
+    r"(?:"
+    r"(?:gh pr edit|PR body edit) (?:returned|failed(?: with)?|got) (?:HTTP )?403"
+    r"(?:[: (]+Resource not accessible by integration\)?)?"
+    r"(?:[;:. ]+the repo owner must add it via GitHub)?"
+    r"|the repo owner must add the PR body section via GitHub"
+    r"|(?:please )?accept PR #\d+ as[- ]is or update its body"
+    r")[.?!]?", re.IGNORECASE)
+
 
 def _asks_github_write_access(e):
     if e.verb != "NEEDS-YOU" or e.run["role"] not in ("build", "fix"):
         return False
     category, rest = parse_needs_you_category(e.rest)
+    if category in (None, "credentials", "product") and _PR_BODY_WRITE_ASK.fullmatch(
+            (rest or "").strip()):
+        return True
     if category not in (None, "credentials"):
         return False
     # Include OPTIONS in the match: unknown alternatives may be owner decisions.
@@ -462,8 +474,18 @@ def ensure_needs_you_comments(ctx, projects):
 
 def _ended_write_access_ask(e):
     """Saved work already went through the conductor's push path in _save_work."""
-    e.led.set_kv(_decide_key(e.project, e.number), None)
-    if e.saved or e.item["branch"]:
+    category, rest = parse_needs_you_category(e.rest)
+    pr_body_ask = bool(_PR_BODY_WRITE_ASK.fullmatch((rest or "").strip()))
+    if pr_body_ask:
+        cycle = e.led.get_kv(f"attempt_cycle:{e.project}#{e.number}") or ""
+        question = ("PR body update needed: write the required sections to "
+                    "MAHLER_PR_BODY_FILE for the conductor; for parent verification, "
+                    "include evidence in the required evidence block. " + rest)
+        e.led.set_kv(_decide_key(e.project, e.number),
+                     json.dumps({"question": question, "cycle": cycle}))
+    else:
+        e.led.set_kv(_decide_key(e.project, e.number), None)
+    if e.saved or e.item["branch"] or (pr_body_ask and e.run["role"] == "fix"):
         e.set_state("verifying", "GitHub writes belong to the conductor — shipping saved work",
                     summary=e.item["summary"] or e.item["title"])
     else:

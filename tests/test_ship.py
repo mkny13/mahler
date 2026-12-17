@@ -9068,6 +9068,16 @@ class ManualStepsShippingTests(unittest.TestCase):
                     ship._apply_run_pr_body(led, "x", led.item("x", 5), 12, gh, {"body": ""})
                 self.assertIsNotNone(led.get_kv("pr-body:x#5"))
 
+    def test_forbidden_manual_steps_are_not_repeated_each_tick(self):
+        led = Ledger(":memory:")
+        self.addCleanup(led.close)
+        led.upsert_item("x", 5, manual_steps="None")
+        gh = mock.Mock()
+        gh.pr_edit_body.side_effect = gh_module.GHError("HTTP 403")
+        for _ in range(2):
+            ship._apply_run_pr_body(led, "x", led.item("x", 5), 12, gh, {"body": ""})
+        gh.comment.assert_called_once()
+
     def test_stored_steps_survive_restart_and_replace_pr_body(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "ledger.db")

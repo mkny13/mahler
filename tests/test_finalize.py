@@ -1068,6 +1068,8 @@ class RunTests(unittest.TestCase):
             ("build", "[product] Accept PR #228 as-is or update its body?", None, "saved", "verifying"),
             ("fix", "[product] Accept PR #228 as-is or update its body?", None, None, "verifying"),
             ("fix", "gh pr edit returned 403 Resource not accessible by integration", None, None, "verifying"),
+            ("fix", "[credentials] PR body edit failed with HTTP 403", None, None, "verifying"),
+            ("build", "[product] The repo owner must add the PR body section via GitHub", None, None, "ready"),
         ):
             with self.subTest(role=role, question=question):
                 self.setUp()
