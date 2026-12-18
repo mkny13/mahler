@@ -92,6 +92,37 @@ class PlanBlockerTests(unittest.TestCase):
         self.assertEqual((out, deps, note), (body, [], ""))
         ctx.gh.return_value.edit_issue_body.assert_not_called()
 
+    VERIFY95 = ("Part of #88\n<!-- mahler:parent-verify:88:abc -->\n"
+                "## Plan\n- Check each remaining criterion of #88.\n"
+                "## Done when\n"
+                "- [ ] one line for each of these two criteria, worded exactly as in #88: "
+                "\"#89, #90 and #91 are closed with their PRs merged.\" and "
+                "“#89 is merged” and `#90 closed`.\n")
+
+    def test_parent_verify_does_not_depend_on_parent_or_quoted_criteria(self):
+        """mahler#2213: mental-jukebox#95 deadlocked on its own parent #88."""
+        self.assertEqual(sync.plan_blockers(self.VERIFY95, "mental-jukebox", 95),
+                         {"dependencies": [], "policy": []})
+        ctx = mock.MagicMock()
+        ctx.cfg = {"projects": {"mental-jukebox": {"repo": "mkny13/mental-jukebox"}}}
+        ctx.dry_run = False
+        ctx.led.items.return_value = []
+        ctx.led.item.return_value = None
+        ctx.led.get_kv.return_value = None
+        out, deps, note = sync.prepare_plan(
+            ctx, "mental-jukebox", 95, self.VERIFY95, open_nums={88, 89, 90, 91, 95})
+        self.assertEqual((out, deps, note), (self.VERIFY95, [], ""))
+        ctx.gh.return_value.edit_issue_body.assert_not_called()
+
+    def test_child_part_of_parent_ref_is_not_dependency(self):
+        body = "Part of #88\n## Done when\n- [ ] #88 closed with merged PR\n- [ ] #233 merged\n"
+        self.assertEqual(sync.plan_blockers(body, "p", 95)["dependencies"], ["#233"])
+
+    def test_parent_verify_unquoted_prerequisite_still_detected(self):
+        body = self.VERIFY95 + "- [ ] #233 closed with merged PR\n"
+        self.assertEqual(sync.plan_blockers(body, "mental-jukebox", 95)["dependencies"],
+                         ["#233"])
+
     def test_non_actions_and_quoted_history_do_not_block(self):
         body = ("> Read issue comments.\n## Problem / goal\nFetch issue comments.\n"
                 "## Plan\n- Implement fetching issue comments in the application.\n"

@@ -68,22 +68,36 @@ def plan_blockers(body, project=None, number=None, projects=None):
     (groundwork#556 looped 32 sorts on its own #556, mahler#2055)."""
     dependencies, policy = [], []
     declared = depends_of(body)
+    parent = body_parent(body)
+    parent_verify = bool(VERIFY_PARENT_RE.search(body or ""))
     section = None
+    in_verify_blockers = False
     for line in (body or "").splitlines():
+        if "<!-- mahler:verify-blockers:start -->" in line:
+            in_verify_blockers = True
+        if in_verify_blockers:
+            if "<!-- mahler:verify-blockers:end -->" in line:
+                in_verify_blockers = False
+            continue
         heading = re.match(r"^##\s+(.+?)\s*$", line)
         if heading:
             section = heading[1].casefold().replace("-", " ")
             continue
         if section not in ("plan", "done when") or line.lstrip().startswith((">", "Depends on:")):
             continue
-        if (not _PLAN_NEGATED.search(line) and _PLAN_DEPENDENCY.search(line)
-                and not _is_out_of_scope_or_later(line)):
-            for match in _PLAN_REF.finditer(line):
-                if re.search(r"\b(?:pr|pull request)\s*$", line[:match.start()], re.I):
+        # Quoted criterion text in a parent-verify item is not a prerequisite (#2213).
+        dep_line = (re.sub(r'"[^"\n]*"|\u201c[^\u201d\n]*\u201d|`[^`\n]*`', " ", line)
+                    if parent_verify else line)
+        if (not _PLAN_NEGATED.search(dep_line) and _PLAN_DEPENDENCY.search(dep_line)
+                and not _is_out_of_scope_or_later(dep_line)):
+            for match in _PLAN_REF.finditer(dep_line):
+                if re.search(r"\b(?:pr|pull request)\s*$", dep_line[:match.start()], re.I):
                     continue
                 ref = match.group()
                 parsed = depends_of("Depends on: " + ref)[0]
                 if _is_self_ref(parsed, project, number, projects):
+                    continue
+                if parent is not None and _is_self_ref(parsed, project, parent, projects):
                     continue
                 if parsed not in declared and ref not in dependencies:
                     dependencies.append(ref)
