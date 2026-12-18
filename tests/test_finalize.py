@@ -1565,6 +1565,24 @@ class RunTests(unittest.TestCase):
         self.assertIn("no-change DONE awaiting independent base review", event)
         self.assertEqual(self.led.item("x", 5)["attempts"], 0)
 
+    def test_second_no_change_claim_after_rejection_is_refused_without_attempt(self):
+        self.no_work_done(explanation="src.py:10 satisfies acceptance")
+        record = no_change.read(self.led, "x", 5)
+        record.update(phase="rejected", verdict="fail", review_evidence=["src.py:10 does not"])
+        no_change.save(self.led, "x", 5, record)
+        self.next_no_work_run()
+        self.no_work_done(explanation="still fine")
+        after = no_change.read(self.led, "x", 5)
+        self.assertEqual(after["phase"], "rejected")
+        self.assertEqual(after["claim_run"], record["claim_run"])
+        self.assertEqual(len(after["refusals"]), 1)
+        self.assertEqual(self.led.item("x", 5)["state"], "ready")
+        self.assertEqual(self.led.item("x", 5)["attempts"], 0)
+        self.next_no_work_run()
+        self.no_work_done(explanation="really fine")
+        self.assertEqual(self.led.item("x", 5)["state"], "parked")
+        self.assertEqual(self.led.item("x", 5)["attempts"], 0)
+
     def test_no_change_done_with_open_pr_keeps_existing_ship_path(self):
         self.led.upsert_item("x", 5, pr=88, branch="mahler/5-x")
         self.gh.pr_state = "OPEN"

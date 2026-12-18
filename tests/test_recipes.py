@@ -205,6 +205,30 @@ class RebuildContextTests(unittest.TestCase):
         self.assertIn("app.py:3 leaks a token", rebuilt)
 
 
+class RejectedNoChangePromptTests(unittest.TestCase):
+    def test_build_prompt_carries_rejected_no_change_evidence(self):
+        from mahler import no_change
+        from mahler.ledger import Ledger
+
+        class Ctx:
+            led = Ledger(":memory:")
+
+            def policy(self, proj):
+                return {"repo": "a/b", "rules": ""}
+        ctx = Ctx()
+        item = {"number": 1, "title": "T", "pr": None}
+        prep = {"worktree": "/tmp", "branch": "b", "replayed": False, "kept": None}
+        self.assertNotIn("no-change claim was rejected", prompt.build(ctx, "p", item, "build", "claude", prep))
+        no_change.save(ctx.led, "p", 1, {"phase": "rejected", "claim_run": 7,
+                                         "review_evidence": ["desktop.py:454 permits any live marker"],
+                                         "practices_evidence": ["Practices x: gap"]})
+        text = prompt.build(ctx, "p", item, "build", "claude", prep)
+        self.assertIn("no-change claim was rejected", text)
+        self.assertIn("desktop.py:454 permits any live marker", text)
+        self.assertIn("Practices x: gap", text)
+        self.assertIn("BLOCKED", text)
+
+
 class SizeTargetTests(unittest.TestCase):
     def test_size_target_of(self):
         # returns "s" for account = "work"
