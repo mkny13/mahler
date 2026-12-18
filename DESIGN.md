@@ -3023,6 +3023,10 @@ end of each grant and don't roll over.
   under `api_credits`.
 - Credits-first routing replaces the old build-only burst promotion, as described above.
 
+#### History
+
+Superseded 2026-12-04: The "confirmed grants only" policy and fixed $20 allowance gave way to grant-derived allowances.
+
 
 ### D43 — Operator-started discussions: issue-only workers (mahler#921, #922)
 
