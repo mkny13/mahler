@@ -659,5 +659,86 @@ class StrayDesktopLockStatusTests(unittest.TestCase):
         self.assertNotIn("desktop_lock_holder", json.loads(self.status(json_output=True)))
 
 
+class StatusSummaryTests(StatusCliTests):
+    SCRIPT = Path(cli.__file__).resolve().parent.parent / ".claude/skills/mini-status/mini-status.sh"
+
+    def summary(self, project=None):
+        buf = io.StringIO()
+        with patch("sys.stdout", buf), patch.object(cli, "_launchctl_state", return_value="running"):
+            rc = cli.cmd_status(SimpleNamespace(json=False, project=project, summary=True),
+                                self.cfg, self.led)
+        self.assertEqual(rc, 0)
+        return buf.getvalue()
+
+    def test_idle(self):
+        out = self.summary()
+        self.assertIn("Running:\n  none", out)
+        self.assertIn("Shipped: 0", out)
+        self.assertIn("no completed tick", out)
+
+    def test_busy_orders_sections_and_counts_shipped_only(self):
+        self.led.upsert_item("proj", 1, title="Queued thing", state="ready")
+        self.led.upsert_item("proj", 2, title="Secret shipped title", state="done")
+        out = self.summary()
+        self.assertIn("proj#1", out)
+        self.assertNotIn("Secret shipped title", out)
+        self.assertNotIn("proj#2", out)
+        self.assertIn("Shipped: 1", out)
+        heads = ["Needs you:", "Blocked/failed:", "Running:", "Next up:", "Quota:",
+                 "Services:", "Errors 24h:", "Shipped:"]
+        self.assertEqual([out.index(h) for h in heads], sorted(out.index(h) for h in heads))
+
+    def test_blocked_and_needs_you_show_reason(self):
+        self.led.upsert_item("proj", 3, title="Pick", state="needs_you", question="Which colour?")
+        self.led.upsert_item("proj", 4, title="Broke", state="failed", summary="tests keep failing")
+        out = self.summary()
+        self.assertRegex(out, r"Needs you:\n  proj#3.*Which colour\?")
+        self.assertIn("proj#4 failed: tests keep failing", out)
+
+    def test_quota_exhausted(self):
+        self.cfg["platforms"] = {"plat": {"kind": "claude", "enabled": True}}
+        with patch.object(cli.router, "usage_state", return_value=("hard", "week at 99%")), \
+                patch.object(cli.router, "window_countdowns", return_value=[("wk", "in 2h")]):
+            out = self.summary()
+        self.assertIn("plat hard week at 99% [wk in 2h]", out)
+
+    def test_project_filter_explains_nothing_running(self):
+        self.cfg["projects"]["other"] = {"enabled": True}
+        self.led.upsert_item("proj", 5, title="Waits on you", state="needs_you", question="ok?")
+        self.led.upsert_item("other", 6, title="Other work", state="ready")
+        out = self.summary("proj")
+        self.assertIn("nothing running on proj", out)
+        self.assertNotIn("other#6", out)
+
+    def test_line_cap(self):
+        for n in range(100):
+            self.led.upsert_item("proj", n + 10, title="t", state="ready")
+            self.led.upsert_item("proj", n + 500, title="t", state="failed", summary="x")
+        out = self.summary()
+        self.assertLessEqual(len(out.splitlines()), 40)
+        self.assertIn("more)", out)
+
+    def _run_script(self, env_extra, *args):
+        bindir = tempfile.mkdtemp(dir=self.tmp.name)
+        ssh = Path(bindir) / "ssh"
+        ssh.write_text("#!/bin/sh\nexit 255\n")
+        ssh.chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if k != "MAHLER_MINI_HOST"}
+        env["PATH"] = f"{bindir}:{env['PATH']}"
+        env.update(env_extra)
+        return subprocess.run(["/bin/sh", str(self.SCRIPT), *args], env=env,
+                              capture_output=True, text=True, timeout=30)
+
+    def test_script_unreachable_host_one_line_nonzero(self):
+        r = self._run_script({"MAHLER_MINI_HOST": "unreachable.invalid"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(len((r.stdout + r.stderr).strip().splitlines()), 1)
+
+    def test_script_requires_host(self):
+        r = self._run_script({})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("MAHLER_MINI_HOST", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

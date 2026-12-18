@@ -219,6 +219,14 @@ mkdir -p ~/.claude/skills && curl -fsSL https://codeload.github.com/mkny13/mahle
 
 ## Operate Mahler
 
+`mahler status --summary [--project P]` prints a read-only digest of at most 40 lines.
+To check it from another machine, install the `mini-status` Claude Code skill there with
+one command, then set `MAHLER_MINI_HOST` to the ssh host:
+
+```bash
+mkdir -p ~/.claude/skills && curl -fsSL https://codeload.github.com/mkny13/mahler/tar.gz/main | tar -xz -C ~/.claude/skills --strip-components=3 mahler-main/.claude/skills/mini-status
+```
+
 Useful local CLI commands:
 
 ```bash

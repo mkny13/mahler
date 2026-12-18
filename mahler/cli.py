@@ -223,11 +223,135 @@ def _parked_blockers(cfg, led, project_filter=None):
     return blockers
 
 
+SUMMARY_MAX_LINES = 40
+
+
+def _launchctl_state(label):
+    """'running' / 'loaded' / 'not loaded' / 'unknown' for a launchd label (read-only)."""
+    import subprocess
+    try:
+        r = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{label}"],
+                           capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    if r.returncode != 0:
+        return "not loaded"
+    return "running" if "state = running" in r.stdout else "loaded"
+
+
+def _status_summary(a, cfg, led):
+    """Compact, read-only status: at most SUMMARY_MAX_LINES lines (mahler#2206)."""
+    from . import tick_health
+    project = getattr(a, "project", None)
+    now = led.now()
+    items = [dict(i) for i in led.items() if not project or i["project"] == project]
+    active = [i for i in items if i["state"] != "done"]
+    shipped = sum(1 for i in items if i["state"] == "done")
+    runs = [r for r in led.active_runs() if not project or r["project"] == project]
+
+    def ref(i):
+        return f"{i['project']}#{i['number']}"
+
+    def reason(i):
+        text = i.get("question") or i.get("summary")
+        if not text:
+            ev = led.q1("SELECT detail FROM events WHERE project=? AND number=? "
+                        "AND detail IS NOT NULL AND detail != '' ORDER BY id DESC LIMIT 1",
+                        (i["project"], i["number"]))
+            text = ev["detail"] if ev else "no reason recorded"
+        return " ".join(str(text).split())[:70]
+
+    sections = []
+
+    def section(title, rows, empty="none"):
+        sections.append([title, rows or [empty]])
+
+    owner = [f"{ref(i)} {(i['title'] or '')[:40]} — {reason(i)}"
+             for i in active if i["state"] == "needs_you"]
+    if led.paused():
+        owner.append("conductor is PAUSED — nothing new will start")
+    for name in _post_merge_paused(cfg, led):
+        if project in (None, name):
+            owner.append(f"{name}: post-merge checks paused")
+    section("Needs you", owner)
+    section("Blocked/failed", [f"{ref(i)} {i['state']}: {reason(i)}" for i in active
+                               if i["state"] in ("failed", "parked", "waiting")])
+    run_rows = []
+    for r in runs:
+        mins = int((now - parse(r["started_at"])).total_seconds() // 60)
+        run_rows.append(f"run {r['id']} {r['project']}#{r['number']} {r['role']} "
+                        f"{r['platform']} {mins}m")
+    section("Running", run_rows)
+    nxt = [f"{ref(i)} {i['state']} p{i['priority']} {(i['title'] or '')[:40]}"
+           for i in active if i["state"] in ("ready", "inbox", "plan-check")]
+    if project and not runs:
+        held = [i for i in active if i["state"] in ("needs_you", "failed", "parked", "waiting")]
+        if held:
+            why = f"{len(held)} item(s) blocked or waiting on you"
+        elif nxt:
+            why = "queued work is waiting for a free slot, quota or the next tick"
+        else:
+            why = "no open work queued"
+        nxt.insert(0, f"nothing running on {project}: {why}")
+    section("Next up", nxt)
+    quota = []
+    for name, pconf in cfg["platforms"].items():
+        state, detail = router.usage_state(led, name, pconf)
+        chips = router.window_countdowns(led, name, pconf)
+        tags = f" [{' · '.join(f'{l} {c}' for l, c in chips)}]" if chips else ""
+        quota.append(f"{name} {state} {detail[:60]}{tags}")
+    section("Quota", quota)
+    done = tick_health.last_completed(led)["last_completed"]
+    try:
+        tick = f"last tick {_ago(now - parse(done))} ago" if done else "no completed tick"
+    except (ValueError, TypeError):
+        tick = "last tick unreadable"
+    section("Services", [f"conductor {_launchctl_state('local.mahler')}, "
+                         f"console {_launchctl_state('local.mahler.serve')}; {tick}"])
+    since = (now - timedelta(hours=24)).isoformat()
+    errs = [e for e in led.q("SELECT * FROM events WHERE at >= ? ORDER BY id DESC LIMIT 200",
+                             (since,))
+            if (not project or e["project"] == project)
+            and any(w in (e["kind"] or "") for w in ("error", "fail", "crash", "stall"))]
+    section("Errors 24h", [f"{parse(e['at']).astimezone().strftime('%H:%M')} {e['kind']} "
+                           f"{e['project'] or ''}#{e['number'] or ''} "
+                           f"{' '.join((e['detail'] or '').split())[:60]}" for e in errs])
+
+    # Fit within the cap: one header line per section; shrink the longest bodies.
+    cap = SUMMARY_MAX_LINES - 1 - len(sections)  # reserve the shipped line and headers
+    shown = [len(rows) for _, rows in sections]
+    while sum(shown) > cap:
+        k = max(range(len(shown)), key=lambda n: shown[n])
+        shown[k] -= 1
+    out = []
+    for (title, rows), n in zip(sections, shown):
+        out.append(f"{title}{' (' + project + ')' if project else ''}:")
+        if n < len(rows):
+            out.extend(f"  {r}" for r in rows[:max(n - 1, 0)])
+            out.append(f"  (+{len(rows) - max(n - 1, 0)} more)")
+        else:
+            out.extend(f"  {r}" for r in rows)
+    out.append(f"Shipped: {shipped}")
+    print("\n".join(out))
+    return 0
+
+
+def _ago(delta):
+    secs = int(delta.total_seconds())
+    if secs < 90:
+        return f"{secs}s"
+    if secs < 5400:
+        return f"{secs // 60}m"
+    return f"{secs // 3600}h{secs % 3600 // 60:02d}m"
+
+
 def cmd_status(a, cfg, led):
     from . import host_pressure, post_merge, tick_health
     from .console.state import capacity_wait_text
     from .sync import missing_scope_counts, self_filed_rejection_counts
 
+    if getattr(a, "summary", False):
+        return _status_summary(a, cfg, led)
     missing_scope = missing_scope_counts(led, cfg, getattr(a, "project", None))
     self_filed_rejection = self_filed_rejection_counts(led, cfg, getattr(a, "project", None))
     blockers = _parked_blockers(cfg, led, getattr(a, "project", None))
@@ -1523,6 +1647,8 @@ def build_parser(cfg=None):
     s = sub.add_parser("status", help="running work, items, quota, recent events")
     s.add_argument("--json", action="store_true")
     s.add_argument("--project", help="filter by project")
+    s.add_argument("--summary", action="store_true",
+                   help="read-only digest of at most 40 lines (owner, blocked, running, quota, health)")
     s.set_defaults(fn=cmd_status)
 
     s = sub.add_parser("events", help="inspect ledger event history, newest first")
