@@ -5086,6 +5086,9 @@ class ShipTests(unittest.TestCase):
         self.assertEqual(record["checks"], 1)
 
     def test_evidence_only_review_failure_gets_fresh_review_on_unchanged_head(self):
+        self.cfg["platforms"]["cline-free"]["enabled"] = True
+        self.cfg["routing"]["build"].insert(2, "cline-free")
+        self.cfg["routing"]["plan-check"].insert(1, "cline-free")
         self._clock()
         self.led.upsert_item("x", 5, pr=88, labels=json.dumps(["size:m"]))
         text = ("lacks required evidence from the conductor's dependency-vetting gate. "
@@ -5110,6 +5113,7 @@ class ShipTests(unittest.TestCase):
         review_start.assert_called_once()
 
     def test_review_start_never_spawns_cline_probe(self):
+        self.cfg["platforms"]["cline-free"]["enabled"] = True
         self.cfg["routing"]["review"] = ["cline-free"]
         self.led.upsert_item("x", 5, state="verifying", pr=88,
                              labels=json.dumps(["size:m"]))

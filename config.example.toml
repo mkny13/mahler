@@ -272,7 +272,7 @@ screenshot_path = []              # inherited operator absolute executable direc
 # Priority projects reject broken references and undeclared accounts.
 # The console preserves @tokens when saving settings.
 # [groups]
-# free = ["agy-claude", "agy-gemini", "cline-free", "copilot", "kilo"]
+# free = ["agy-claude", "agy-gemini", "copilot", "kilo"]
 # personal-build = ["@free", "copilot-high", "agy-gemini-pro", "claude-opus", "claude"]
 # work-plan = ["work-claude-high", "work-codex-gpt1-high", "work-codex-gpt1-astra"]
 # work-build = ["work-copilot", "work-codex-gpt1-low", "work-codex-gpt1-medium", "work-codex-gpt1-high", "work-codex-gpt1-astra", "work-claude-high", "work-claude-medium", "work-claude-low"]
@@ -284,7 +284,7 @@ screenshot_path = []              # inherited operator absolute executable direc
 #                                #   Opus 5.5 medium also competes as a build/fix variant on `claude`)
 # sort = ["claude", "agy-gemini", "agy-claude"]
 # build = ["@personal-build"]
-# plan-check = ["agy-gemini", "cline-free", "claude"]  # read-only plan second look (D33: cheapest
+# plan-check = ["agy-gemini", "claude"]  # read-only plan second look (D33: cheapest
 #                                # proven variant; bar 0.80, explore_share 0.10; omit for this default)
 # A machine logged into ChatGPT through Codex CLI can opt in explicitly:
 # plan = ["codex", "claude-opus"]
@@ -311,7 +311,7 @@ screenshot_path = []              # inherited operator absolute executable direc
 # enabled = true
 # # model = "codestral-latest"
 # [routing]
-# build = ["agy-claude", "agy-gemini", "cline-free", "copilot", "kilo", "vibe", "claude"]
+# build = ["agy-claude", "agy-gemini", "copilot", "kilo", "vibe", "claude"]
 
 # Team-plan Claude API credits (DESIGN D41, mahler#903). Work account only:
 # validation refuses an enabled credits platform on any other account. The

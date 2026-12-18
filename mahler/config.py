@@ -307,11 +307,11 @@ DEFAULTS = {
         "plan": ["claude-opus"],
         # plan-check is a read-only second look at a plan (no Opus, no GitHub
         # writes), so it takes the cheap free pools first and falls back to Claude
-        "plan-check": ["agy-gemini", "cline-free", "claude"],
+        "plan-check": ["agy-gemini", "claude"],
         # copilot-high sits right after copilot: min_size: "l" gates it to
         # size:l items only (mahler#192), so it never changes routing for
         # normal-size items.
-        "build": ["agy-claude", "agy-gemini", "cline-free", "copilot",
+        "build": ["agy-claude", "agy-gemini", "copilot",
                   "copilot-high", "kilo", "claude-opus", "claude"],
     },
     "platforms": {
@@ -475,13 +475,10 @@ DEFAULTS["platforms"]["codex-high"] = {
     "quota_group": "codex",
 }
 
-# Cline's free models report no quota at all (verified 2026-09-12): it is
-# "unmetered" — available until a rate-limit/quota error, then backed off.
-# Pin the free model explicitly: Cline's saved provider default is mutable and
-# may point at a missing or paid model. Its free models are weaker, so it only
-# takes small items.
+# Retired compatibility definition: Cline's hosted provider is ending by
+# 2027-01-15 (https://cline.bot/announcement, 2026-12-16).
 DEFAULTS["platforms"]["cline-free"] = {
-    "enabled": True, "kind": "cline", "model": "cline-free/solar-mini4", "plan": "free tier",
+    "enabled": False, "kind": "cline", "model": "cline-free/solar-mini4", "plan": "free tier",
     "free_models_url": "https://api.cline.bot/api/v1/ai/cline/recommended-models",
     "metered": False, "backoff_minutes": 60, "max_size": "s", "tier": 1,
     "soft": {"5h": 100, "weekly": 100}, "hard": {"5h": 100, "weekly": 100},

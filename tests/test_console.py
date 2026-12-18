@@ -53,6 +53,13 @@ def make_cfg(**over):
     return config.resolve_platforms(config._merge(copy.deepcopy(config.DEFAULTS), user))
 
 
+def enable_cline(cfg):
+    cfg["platforms"]["cline-free"]["enabled"] = True
+    if "cline-free" not in cfg["routing"]["build"]:
+        cfg["routing"]["build"].insert(2, "cline-free")
+    return cfg
+
+
 def make_led(t=SAT_NOON):
     return Ledger(":memory:", clock=Clock(t))
 
@@ -440,7 +447,7 @@ class QuotaTests(unittest.TestCase):
         self.assertNotIn("codex", rows)                # in no route by default
 
     def test_labels_and_tones(self):
-        cfg, led = make_cfg(), make_led()
+        cfg, led = enable_cline(make_cfg()), make_led()
         all_fresh(led)
         fresh(led, "claude", "5h", 63)
         for w in ("5h", "weekly"):
@@ -463,6 +470,7 @@ class QuotaTests(unittest.TestCase):
         cfg = make_cfg(accounts={"work": {"routing": {"build": ["codex-work"]}}},
                        platforms={"codex-work": {"from": "codex", "account": "work"}},
                        routing={"build": ["codex", "cline-free", "kilo"]})
+        enable_cline(cfg)
         rows = self.rows(cfg, make_led())
         self.assertEqual(rows["codex"]["model"], "free tier")
         self.assertEqual(rows["cline-free"]["model"],
@@ -501,7 +509,7 @@ class QuotaTests(unittest.TestCase):
                           "work-codex-gpt1-high"])
 
     def test_capabilities_are_sectioned_by_largest_route_size(self):
-        cfg = make_cfg(routing={"build": ["cline-free", "claude", "claude-opus"]})
+        cfg = enable_cline(make_cfg(routing={"build": ["cline-free", "claude", "claude-opus"]}))
         sections = state.build(cfg, make_led())["capability_sections"]
         self.assertEqual([s["size"] for s in sections], ["large", "medium", "small"])
         self.assertIn("claude-opus", [c["name"] for c in sections[0]["capabilities"]])
@@ -770,7 +778,7 @@ class BrowseQuotaPageTests(unittest.TestCase):
     """mahler#436: Browse quota rows hide detail behind a chevron toggle."""
 
     def setUp(self):
-        self.cfg, self.led = make_cfg(), make_led()
+        self.cfg, self.led = enable_cline(make_cfg()), make_led()
         all_fresh(self.led)
         fresh(self.led, "claude", "5h", 63)
         fresh(self.led, "claude", "weekly", 44)
@@ -955,7 +963,7 @@ class IdleReasonTests(unittest.TestCase):
                       "scheduler won't start there.", texts)
 
     def test_backoff_offers_to_clear(self):
-        cfg, led = make_cfg(), make_led()
+        cfg, led = enable_cline(make_cfg()), make_led()
         all_fresh(led)
         for p in ("kilo", "cline-free"):
             for w in ("5h", "weekly"):
@@ -1504,7 +1512,7 @@ class ActionTests(unittest.TestCase):
         self.assertEqual(json.loads(event["detail"])["by"], "console")
 
     def test_held_platform_cards_offer_unhold(self):
-        cfg, led = make_cfg(), make_led()
+        cfg, led = enable_cline(make_cfg()), make_led()
         until = iso(led.now() + timedelta(hours=24))
         led.record_usage("cline-free", router.HOLD, 100, until)
         led.set_kv("hold_reason:cline-free", "silent")

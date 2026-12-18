@@ -95,8 +95,9 @@ status is summarized above; remaining work is consolidated below.
 - [x] **S2 — Antigravity CLI.** `agy` 1.1.23 is installed and signed in; headless edit, run
       and commit work. `--add-dir` is required. `/usage` gives JSON quota for free across
       **two pools** (Gemini; Claude/GPT). (DESIGN D8)
-- [x] **S3 — Cline CLI on free models.** `cline --cwd --json` works unattended at $0 with no
-      quota reporting → routed as unmetered, `size:s` only. (DESIGN D8)
+- [x] **S3 — Cline CLI on free models.** Historically routed as unmetered, `size:s` only.
+      `cline-free` retired 2026-12-16 after [Cline's announcement](https://cline.bot/announcement):
+      hosted credits and ClinePass end 2027-01-15. BYO Jetstream remains. (DESIGN D8)
 - [ ] **S4 — Reach from the phone** (`tailscale serve`, CORS from app origins). Filed as an
       issue.
 - [x] **S5 — GitHub polling cost with ETags.** Shipped (mahler#90): sync() probes the
@@ -189,7 +190,8 @@ Prove the hard parts on a real app. Each bullet is an issue in the Mahler repo.
    - [x] a minimal **MCP server** (mahler/mcp.py): `list_items`, `add_item`, `claim`,
      `heartbeat`, `release`, `handoff`, `next_id` — Cline and Antigravity chats can
      participate, though `ask_user`/`report_progress`/`get_context` (Phase 3) aren't there yet
-2. [x] **S3 Cline spike → Cline backend** (free models, `s` items) — `cline-free` platform.
+2. [x] **S3 Cline spike → Cline backend** — `cline-free` retired 2026-12-16
+   ([announcement](https://cline.bot/announcement)); BYO Jetstream retains the backend.
 3. [x] **groundwork onboarding:**
    - [x] project policy in `~/.mahler/config.toml` (verify, `scope = "label"`, `worktree_root`,
      `link`, production-migration rules)
