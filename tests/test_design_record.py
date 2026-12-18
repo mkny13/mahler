@@ -8,6 +8,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 HEADING = re.compile(r"^### (D[0-9]+)\b")
+HEADING_GAPS = {"D32", "D37", "D38", "D42", "D48", "D49"}
 STATUS = re.compile(
     r"^\*\*Status:\*\* (?:"
     r"(?:Amended|Superseded) by (?P<decision>D[0-9]+) \((?P<decision_date>\d{4}-\d{2}-\d{2})\)"
@@ -21,12 +22,13 @@ REFERENCES = re.compile(
     re.IGNORECASE,
 )
 DATA_HISTORY = re.compile(
-    r"\bhistorical(?:ly)? (?:"
+    r"\bhistorical(?:ly)?\s+(?:"
     r"IDs|#930 skip|done rows|storage|prices|unmetered|"
+    r"on the first quota or rate-limit error|"
     r"`uat` table|rows|`timeout`/`awaiting_self_update` failures|"
     r"legacy notes|machine\s+observations|CI|names|"
     r"base-slot(?: observations)?|passes|verdict storage|UAT passes|board activity"
-    r")\b|\bhistorical-table \(`uat`\)",
+    r")\b|\bhistorical(?:-table \(`uat`\)|/base-slot observations)",
     re.IGNORECASE,
 )
 OLD_WORDING = re.compile(r"\b(?:superseded|historical(?:ly)?)\b", re.IGNORECASE)
@@ -40,23 +42,26 @@ def design_errors(text):
     current = None
     in_lead = False
     in_history = False
+    seen_history = False
     dates = []
     for number, line in enumerate(lines, 1):
         heading = HEADING.match(line)
         if heading:
             current = heading.group(1)
             sections[current] = {"status": set(), "body": []}
-            in_lead, in_history, dates = True, False, []
+            in_lead, in_history, seen_history, dates = True, False, False, []
             continue
         if line.startswith("### ") or line.startswith("## "):
             current, in_lead, in_history = None, False, False
-        if line.startswith("**Status:**"):
+        if line.lstrip().startswith("**Status:**"):
             match = STATUS.fullmatch(line)
             if not current or not in_lead:
                 errors.append(f"line {number}: misplaced status")
             if not match:
                 errors.append(f"line {number}: malformed status")
                 continue
+            if re.search(r"[.!?]\s+\S", match.group("summary")):
+                errors.append(f"line {number}: status must be one sentence")
             date = match.group("decision_date", "retired_date", "issue_date")
             date = next(value for value in date if value)
             try:
@@ -67,8 +72,9 @@ def design_errors(text):
                 errors.append(f"line {number}: status order")
             dates.append(date)
             target = match.group("decision")
-            if target and target not in headings:
-                errors.append(f"line {number}: unknown decision {target}")
+            for cited in re.findall(r"\bD\d+\b", line):
+                if cited not in headings or cited in HEADING_GAPS:
+                    errors.append(f"line {number}: unknown decision {cited}")
             if current and in_lead and target:
                 sections[current]["status"].add(target)
             continue
@@ -77,7 +83,10 @@ def design_errors(text):
         if not current:
             continue
         if line.startswith("#### "):
+            if seen_history:
+                errors.append(f"line {number}: History must be last and unique")
             in_history = line == "#### History"
+            seen_history |= in_history
         sections[current]["body"].append((number, line, in_history))
 
     for source, section in sections.items():
@@ -108,6 +117,8 @@ class DesignRecordTests(unittest.TestCase):
         self.assertEqual([], design_errors(fixed))
         passive = "### D23 — New\n\nD41's allowance is replaced.\n### D41 — Old\n\nRule.\n"
         self.assertTrue(design_errors(passive))
+        superseded = passive.replace("is replaced", "is superseded")
+        self.assertTrue(design_errors(superseded))
 
     def test_status_placement_grammar_and_reference(self):
         for status in (
@@ -124,6 +135,25 @@ class DesignRecordTests(unittest.TestCase):
         text = "### D1 — Rule\n\nThe historical rule is superseded.\n"
         self.assertTrue(design_errors(text))
         self.assertEqual([], design_errors(text.replace("\n\n", "\n#### History\n")))
+
+    def test_status_variants_order_and_history_boundary(self):
+        text = (
+            "### D1 — Old\n"
+            "**Status:** Amended (2026-12-05, mahler#12): The rule changed.\n"
+            "**Status:** Superseded by D2 (2026-12-04): The rule was replaced.\n"
+            "#### History\nThe historical rule is superseded.\n"
+            "### D2 — New\n\nThis replaces D1.\n"
+            "### D3 — Retired\n"
+            "**Status:** Retired (2026-10-06): The rule ended.\n"
+        )
+        self.assertEqual([], design_errors(text))
+        self.assertTrue(design_errors(text.replace("2026-12-05", "2026-12-03")))
+        self.assertTrue(design_errors(text.replace("### D2", "#### More\nText.\n### D2")))
+        self.assertTrue(design_errors(text.replace("The rule changed.", "The rule changed. Another change.")))
+        self.assertTrue(design_errors(text.replace("The rule changed.", "See D49.")))
+        self.assertTrue(design_errors(
+            text.replace("The rule changed.", "See D49.") + "### D49 — Reserved\n"
+        ))
 
 
 if __name__ == "__main__":

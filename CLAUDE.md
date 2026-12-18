@@ -5,6 +5,7 @@ Kilo) through each project's GitHub-issue backlog. It is quota-aware and hands w
 across platforms. **Read [DESIGN.md](DESIGN.md) before changing behaviour** — each
 decision there has its reasoning; D18 — *agents build, the conductor ships* — decides how
 you end a task. [ROADMAP.md](ROADMAP.md) says what's next.
+When changing an earlier decision, add its `**Status:**` line in the same PR, following the convention in DESIGN.md's preamble.
 
 The owner (Mike) is not a developer and doesn't review code. Work autonomously, and stop
 only for decisions that are genuinely his (DESIGN D13). How you finish depends on what

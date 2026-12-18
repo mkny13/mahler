@@ -5,6 +5,12 @@ Live installation and enablement are not established by this record. This is the
 decision record, so older sections sometimes describe a target that later decisions
 amend. [ARCHITECTURE.md](ARCHITECTURE.md) maps the system as shipped, shipped status lives
 in [ROADMAP.md](ROADMAP.md), and setup/operation lives in [README.md](README.md).
+When a decision changes, put status lines immediately below its heading, newest first:
+`**Status:** Amended by D<m> (YYYY-MM-DD): <one sentence>.` Use `Superseded by D<m>`
+for a whole replacement, `Retired (YYYY-MM-DD)` when nothing replaces it, or
+`Amended (YYYY-MM-DD, mahler#<issue>)` for a dated decision without a D number.
+The newer decision names the earlier one it changes; both edits belong in the same PR.
+Delete replaced text or place it in one `#### History` subsection at the end of its decision.
 Gustav Mahler was a conductor. This tool conducts: it decides who plays which part, and when.
 
 ---
@@ -185,6 +191,7 @@ handoff protocol, the console, the MCP server, the shipment-evidence contract, a
 All of it is glue between adopted parts.
 
 ### D4 — GitHub Issues are the backlog
+**Status:** Amended by D39 (2026-10-06): A read-only, redacted secret-candidate check is permitted.
 
 - **One issue = one work item**, in the repo it concerns. Goals are parent issues with
   sub-issues (GitHub sub-issues). Dependencies are written as a `Depends on: #12` line in the
@@ -217,7 +224,7 @@ All of it is glue between adopted parts.
   is allowed only while credentials, tokens and private personal data are absent from its tracked
   files and Git history; secret values live outside the repo (Keychain, untracked `.env`, or the
   hosting service's secret store). Intentionally public client configuration, such as a frontend
-  app key, is not a credential. Mahler adds no secret scanner for this and changes no repository's
+  app key, is not a credential. D39 permits a read-only candidate scan; Mahler changes no repository's
   visibility. Non-git folders
   (`Fantasy Sports`, `MTG`, …) get `git init` plus a repo when onboarded, not before.
   `olympic_hockey` now has a public GitHub repo but remains out of scope because it is not in the
@@ -228,23 +235,18 @@ All of it is glue between adopted parts.
   "Backlog moved to GitHub Issues" note into TASKS.md and CLAUDE.md.
 
 ### D5 — Mahler's own state
+**Status:** Amended (2026-11-27, mahler#1781): The shipped schema and state inventory are in ARCHITECTURE.md.
 
-**Current state (2026-11-27):** the table names below are the original schema
-proposal. The shipped schema in `mahler/ledger.py` and the inventory in
-[ARCHITECTURE.md](ARCHITECTURE.md#persistent-state) supersede it. The ledger now
-also holds discussion sessions, completion/review evidence, credit reservations
-and scheduling records; losing it loses more than leases and run history.
+The shipped schema is in `mahler/ledger.py` and
+[ARCHITECTURE.md](ARCHITECTURE.md#persistent-state).
 
 - SQLite in WAL mode at `~/.mahler/mahler.db`, on the Mac mini's **internal** disk. If the
   external SSD unmounts, Mahler notices, pauses those projects, and can still tell you why.
-- Tables: `projects`, `items` (cache of issue fields + ledger state), `leases`, `runs`,
-  `handoffs`, `usage_samples`, `builds`, `uat_results`, `events` (append-only audit log,
-  every state change with its cause).
 - **GitHub sync is polling, not webhooks**, so nothing is exposed publicly. Mahler polls every
   60s with conditional requests (ETags); unchanged responses don't count against the rate
   limit. Your comments, label changes and closes are picked up within a minute.
-- Losing `mahler.db` loses run history and live leases only. Items, handoffs and code are
-  all in GitHub. The DB is still backed up nightly (D12).
+- The ledger holds leases, run history, discussion sessions, evidence, credit reservations
+  and scheduling records. Items, handoffs and code are in GitHub; the DB is backed up nightly (D12).
 
 ### D6 — Ownership and locking (the core decision)
 
@@ -449,7 +451,7 @@ failure reports create linked fix work. Historical storage is retained.
 
 ### D7 — Staleness: activity clocks, not a calendar
 
-The 7-day signal is replaced by four clocks, all configurable per project:
+Staleness uses four clocks, all configurable per project:
 
 | Clock | Default | Answers |
 |---|---|---|
@@ -462,6 +464,8 @@ With explicit leases, "nobody's picked this up in an hour" stops being a judgeme
 `ready` item is simply available.
 
 ### D8 — Platforms, quota sensing and routing
+**Status:** Amended (2026-12-04, mahler#1927): Eligible API credits go before Claude subscriptions.
+**Status:** Amended by D33 (2026-09-23): Measured routing can change the fixed build order.
 
 | Platform | Headless runner | Usage signal (verified 2026-09-12) | Role |
 |---|---|---|---|
@@ -475,7 +479,7 @@ With explicit leases, "nobody's picked this up in an hour" stops being a judgeme
 | **Kilo** (`@kilocode/cli`, kilo.ai account, model `kilo/kilo-auto/free`) | `kilo run <prompt> --dir <worktree> --auto --format json -m kilo/kilo-auto/free` | None: usage is per-account credits with no cheap probe, so it's **unmetered** like Cline | Builder, size `s` only, last among the free tiers — `kilo-auto` draws from a grab-bag of smaller/niche `:free` models of unverified quality. Needs `kilo auth login` (a one-time browser flow only the account owner can do), **and** `"small_model": "kilo/kilo-auto/free"` set in `~/.config/kilo/kilo.jsonc` — Kilo's background tasks (session titling, context-window summarization) read `small_model`, not the `-m` flag, so without it they fall through to a paid default model and fail on a $0 balance. The default (non-`:free`) model 402s immediately ("Add credits to continue") — no "quota" in the text, so `QUOTA_WORDS` covers "credit" and `usage_limit_exceeded` too. Verified end-to-end 2026-09-13 (mahler#29) |
 | **Kiro** (`kiro-cli`, Kiro CLI, model `auto`) | `kiro-cli chat <prompt> --output-format stream-json --no-interactive --trust-tools read,write,glob,grep` (cwd = worktree) | Metered through a zero-cost `/usage` probe: `kiro-cli chat /usage --output-format stream-json` parses Kiro's credit-line text ("Credits (X of Y covered in plan), Z.Z%", "resets on YYYY-MM-DD"). KIRO FREE = 50 credits/month, single `monthly` window. No deny-list flag — the `--trust-tools` allow-list omits `shell`, so DENY_STEMS are unreachable (mahler#77). Auth-failure prints a plaintext `error:` line to stderr; model-rejection surfaces as a `runError` event whose message contains "is not available". Verified 2026-10-01 (mahler#622) | **Opt-in only** — disabled by default (`enabled: false`), absent from default routes. Size `s` only, tier 2, monthly window with 80/95% soft/hard lines. A project must explicitly enable it to spend Kiro credits. |
 | **Mistral Vibe** (`vibe`, `mistral-vibe` 2.25.8, model `codestral-latest`) | `vibe --prompt <p> --workdir <wt> --output streaming --trust --auto-approve --max-price 0 --max-turns N`; resume with `--resume <sessionId>`. Model has no flag: a per-run `VIBE_HOME/config.toml` pins it, and `MISTRAL_API_KEY` comes from the env or `~/.vibe/.env` | Unmetered: chat responses carry only per-minute `x-ratelimit-*` headers, so 429 triggers a 60-minute backoff (as Kilo/Cline). On the free plan only `codestral-latest` (125 req/min) and open models work; the default `mistral-medium-3.5` 429s with a 0 req/min limit. Streaming NDJSON carries `sessionId`. No bash deny-list under `--auto-approve`: accepted guardrail gap (mahler#77). Verified 2026-10-01 (mahler#623) | **Opt-in only** — disabled by default, absent from default routes. Builder, size `s` only. Never enable pay-as-you-go on the Mistral workspace. |
-| **Team API credits** (`claude-api` / `work-claude-api`; `api_credits.Gateway`, a standard-library proxy that reserves each request's worst-case cost before forwarding with the real key) | Harness is the Agent SDK runner (`kind = "agent-sdk"`, `sdk_runner/`, hand-installed); live end-to-end trial passed 2026-10-11 (D41). Cline was ruled out 2026-10-10 | Dollars, not percentages: the ledger's reservation exposure, Mahler's priced runs and the Admin Cost API's org/workspace spend, against the current grant (hand-entered, else synthesized; superseded 2026-12-04, see D41). A stale org reading means allowance only | **Work account only, opt-in**: eligible credits route before Claude subscriptions even when absent from the route list; pins and account and spending gates still apply. The grant-derived allowance replaces the fixed $20 (2026-12-04); fresh org spend and the safety margin limit available headroom (D41) |
+| **Team API credits** (`claude-api` / `work-claude-api`; `api_credits.Gateway`, a standard-library proxy that reserves each request's worst-case cost before forwarding with the real key) | Harness is the Agent SDK runner (`kind = "agent-sdk"`, `sdk_runner/`, hand-installed); live end-to-end trial passed 2026-10-11 (D41). Cline was ruled out 2026-10-10 | Dollars, not percentages: the ledger's reservation exposure, Mahler's priced runs and the Admin Cost API's org/workspace spend, against the current grant (hand-entered, else synthesized; D41). A stale org reading means allowance only | **Work account only, opt-in**: eligible credits route before Claude subscriptions even when absent from the route list; pins and account and spending gates still apply. The grant-derived allowance replaces the fixed $20 (2026-12-04); fresh org spend and the safety margin limit available headroom (D41) |
 | OpenCode | — | — | Later backend (Phase 8) |
 
 **MiMo Code investigation: free MiMo Auto retired (mahler#721, 2026-10-07).**
@@ -605,7 +609,7 @@ Claude may build, but keep headroom for me*):
    platform on the project's route and declared accounts; failures at that cap retry there.
    Quota, peak hours and busy slots do not lower this structural cap.
 
-Amended by D33: the build order becomes measured per project once `routing_mode = "measured"`.
+The build order becomes measured per project once `routing_mode = "measured"` (D33).
 
 **Thresholds.** Each platform has a *soft* line (stop starting runs) and a *hard* line (running
 work yields):
@@ -658,6 +662,7 @@ count as "unknown", and the router treats unknown as "over soft". The probe show
 doesn't rely on that and stops on its own thresholds regardless.
 
 ### D9 — Handoff protocol
+**Status:** Amended by D18 (2026-09-12): The conductor ships build snapshots and handles role-specific finalization.
 
 **Current state (2026-11-27):** D18 and `mahler/finalize.py` specialize this
 original universal handoff model: build/fix runs use code snapshots and issue
@@ -695,6 +700,7 @@ MCP tool named `mahler_handoff` (the local MCP tool is `handoff`).
   and they record `#N` in TASKS.md Now items.
 
 ### D10 — How you talk to Mahler
+**Status:** Amended (2026-10-06, mahler#741): Manual shipment UAT and verdict panels give way to automated evidence and failure reports.
 
 - **Console** (web, on the Mac mini, reached at `https://mac-mini.<tailnet>.ts.net` via
   `tailscale serve`). Designed phone-first. Screens:
@@ -732,8 +738,8 @@ MCP tool named `mahler_handoff` (the local MCP tool is `handoff`).
 
 #### Shipment evidence and optional failure reports (mahler#741, #749–#751)
 
-Owner decision, 2026-10-06: manual UAT as a shipment step is retired. The historical
-`uat` table held **277 changes awaiting a verdict**, shipped 2026-09-15 through
+This owner decision amends D14's UAT-author proposal and amends D27's manual verdicts.
+The historical `uat` table held **277 changes awaiting a verdict**, shipped 2026-09-15 through
 2026-10-06 (phish-in 103, mahler 81, groundwork 31, hockey 29, others 33), against
 **5 verdicts ever, all passes**, last recorded 2026-09-27. Mike is the sole user of
 these personal apps and discovers problems through ordinary use. Ship, verify
@@ -768,15 +774,11 @@ still create ordinary fix work. D33 also retains later fixes and failed reviews 
 adverse attempt evidence. Reporting “This is broken” is optional: it files one
 linked p1 bug with the note, attachment and shipment identity. No pass is needed.
 
-#### Historical in-app panel proposal — superseded
-
-The proposed `mahler-uat.js` web panel, Android/macOS verdict panels and console
-checklist gate are superseded by automated post-merge evidence plus ordinary
-failure capture. phish-in-app's `UAT.md` and `uat-server.py` were prototypes of that
-manual loop. Their history and the `uat` table are retained, not deleted or renamed.
 The separate console walkthrough remains a software test practice, not a shipment gate.
 
 ### D11 — The agents' feedback loop
+**Status:** Amended (2026-11-21, mahler#1604): Explicit production targets are accepted under the detector identity rules.
+**Status:** Amended by D40 (2026-10-06): GUI-driving work is permitted through the desktop gate.
 
 CI, classified review blockers and base-conflict fixes prefer the latest completed
 DONE build/fix session for the same issue and PR branch. The exact platform/account
@@ -1002,8 +1004,8 @@ are best-effort and never gate finalization or prompt construction.
   path must point to Mahler's primary checkout. This URL smoke does not accept
   the Mahler detector's `mahler:<sha>` artifact; its runtime smoke needs a separate
   command. Activation and live proof remain tracked in #1038.
-- **Exact built-in live detectors (mahler#746).** The #1287 policy, reaffirmed
-  by the owner in #1604, supersedes #746's blanket production-only rejection.
+- **Exact built-in live detectors (mahler#746).** The #1287 policy was reaffirmed
+  by the owner in #1604.
   The reconciled criterion is: Mahler and GitHub live detectors reject stale
   and ambiguous targets; GitHub accepts explicitly configured Production and
   rejects production-marked deployments for non-production targets.
@@ -1146,9 +1148,7 @@ are best-effort and never gate finalization or prompt construction.
   decision.
 - **Eyes for agents.** Playwright screenshots of preview URLs for web. An Android emulator
   plus `adb` screencaps (Maestro flows later).
-- **The Mac mini's screen is locked, and that's a given** (your call, 2026-09-12; GUI-driving
-  work is now allowed only through the idle gate, D40, which supersedes "never"). Agents
-  did not originally get click-through automation of macOS apps. macOS UI is verified by headless tests
+- **GUI-driving work uses the desktop gate** (D40). macOS UI is also verified by headless tests
   (package tests, plus offscreen SwiftUI snapshot rendering if a spike shows it works while
   the screen is locked) and optional reports from ordinary use. That's what phish-in-app already learned the hard way
   (D208).
@@ -1379,12 +1379,15 @@ observations. Console revert PRs are shipped; platform rollback remains planned.
   rebase/merge/cherry-pick in progress and only when the fetched base is a strict descendant.
 
 ### D14 — Stack and runtime
+**Status:** Amended by D47 (2026-10-20): Agent GitHub access uses scoped identity where required.
+**Status:** Amended by D10 (2026-10-06): Manual UAT authoring is no longer a shipment role.
+**Status:** Amended by D27 (2026-09-15): The console uses the standard library instead of FastAPI and HTMX.
+**Status:** Amended by D26 (2026-09-13): Project and GitHub identities can be selected separately.
+**Status:** Amended by D25 (2026-09-13): GitHub identities are bound to project accounts.
 
-**Current state (2026-11-27):** the control plane remains standard library.
+The control plane remains standard library.
 The optional `sdk_runner/` has separately installed dependencies (D41/D43).
-The existing-gh-auth description below is historical: D25/D26/D47 and
-`mahler/gh.py` select project-bound CLI, App or PAT identity; required scoped
-identities fail closed. Source checkout paths are examples, not requirements.
+Source checkout paths are examples, not requirements.
 
 - **Hub:** an always-on Mac. The canonical installation is the Mac mini; D24 adds remote lease
   coordination for an explicitly shared project without replicating the scheduler database.
@@ -1396,7 +1399,7 @@ identities fail closed. Source checkout paths are examples, not requirements.
     library, not the FastAPI + HTMX first planned here (D27)
   - database: SQLite, WAL
   - MCP: a minimal standard-library JSON-RPC server over stdio; an SDK/HTTP transport is future work
-  - GitHub: `gh` / REST, using your existing `gh` auth
+  - GitHub: `gh` / REST with project-bound CLI, App or PAT identity; required scoped identities fail closed
   - notifications: HTTP POST to ntfy
 - **Processes:** a launchd job invokes one exception-safe tick every 60 seconds. Sync,
   watchdog, finalization, shipping, maintenance, quota work, and scheduling are ordered passes
@@ -1417,7 +1420,7 @@ identities fail closed. Source checkout paths are examples, not requirements.
     `.mahler/project.toml` (verify, data, release), checked in so agents can read it
 - **Recipes** (after Gas City's formulas): the shipped agent roles are `sort`, `build`,
   `fix` and `review`, plus the manually triggered `console_walkthrough`. Releases are
-  conductor code (D31), not a recipe. The former UAT-author proposal is superseded by D10.
+  conductor code (D31), not a recipe.
 
 ### D16 — Environments: testing never touches your real data
 
@@ -1504,6 +1507,7 @@ is still hand-installed: re-run `launcher/install.sh` to activate these changes.
 
 ### D18 — Agents build; the conductor ships
 
+This amends D9's universal handoff model.
 Decided 2026-09-12, after weak free models kept finishing the code and then dropping the tail
 of the build recipe. Gemini skipped the PR and STATUS steps on groundwork#81 (run 17). Cline
 on mahler#8 (run 23) pushed working commits, then ended on "Now opening the PR:".
@@ -1662,6 +1666,7 @@ Throughput counts merged changes, not finished runs. So:
   it deletes everything that landed after it.
 
 ### D20 — Maintenance passes are triggered by time and shipped volume
+**Status:** Amended (2026-12-09, mahler#2038): Maintenance uses a configurable in-flight limit and most-overdue ordering.
 
 Each managed project may enable periodic reviews for security, code health, architecture drift,
 test health, shipped-artifact gate coverage, token/quota hygiene, agent guidance, issue backlog pruning, correctness bugs, escaped-bug analysis, and
@@ -1749,11 +1754,10 @@ What the first night taught (2026-09-13): all six passes were due at once, so ev
 filed six `size:l` audits in one tick. On `scope = "label"` projects they were filed without the
 scope label, so Mahler never saw them (groundwork #104–#109), yet their checkpoints were reset. A
 split pass stays a `parent` forever, so it never becomes due again. So: pass issues carry the
-project's scope label; a project has **at most one pass in flight** (a new one is filed only when
-no `pass:*` item of that project is open); and a goal closes once all its sub-issues are done
+project's scope label; in-flight limits govern new passes; and a goal closes once all its sub-issues are done
 (D21), which is what lets a pass recur.
 
-**Amendment (mahler#2038):** The D20 maintenance queue counts only open items bearing
+The D20 maintenance queue counts only open items bearing
 labels for built-in maintenance passes (`MAINTENANCE_TEXT`) or validated project custom
 passes, plus items matching their normalized titles. Other labels, including `pass:verify`,
 do not block maintenance. Due passes are tried most-overdue first: never-filed passes,
@@ -1836,6 +1840,7 @@ trustworthy list-price evidence. This is a documentation judgment only: no check
 tiers, size gates, model pins, prices, or routes change.
 
 ### D21 — Opus plans; the free tiers build what it planned
+**Status:** Amended by D33 (2026-09-23): Planning candidates are measured with Opus as incumbent.
 
 Decided 2026-09-13. The research agrees on the split and on its limits:
 
@@ -1862,7 +1867,7 @@ never run.
   and explicit pins still override size limits (mahler#604). Manually filed audits
   should carry `type:goal` or `pass:*` when Opus planning is intended: planning is
   selected by those labels (or `size:l`), never inferred from the title.
-  Amended by D33: planning candidates are measured too; Opus stays the incumbent until another
+  Planning candidates are measured too (D33); Opus stays the incumbent until another
   planner proves good enough at lower cost.
 - **The plan is the product.** A planning run writes into each sub-issue a `## Plan` (the files,
   the ordered steps, the test that proves it), a `## Done when`, and a size of `s` or `m`.
@@ -1897,8 +1902,9 @@ headroom rule, because it's when you're most likely using Claude yourself. Revis
 evidence settles.
 
 ### D23 — Use it or lose it: burst before a Claude window resets
+**Status:** Amended (2026-12-04, mahler#1927): Eligible API credits go before Claude subscriptions.
 
-**Amended 2026-12 (mahler#1927): credits first.** D23's burst order is otherwise unchanged. Eligible Team API credits (`api_credits` platforms on the pool's account, within the project's allowed accounts, pool state `ok`) now go immediately before the first Claude subscription (`kind == "claude"`, any account) for every role (build, fix, review, sort, plan) after measured ranking, D23 promotion and escalation filtering, whenever the pool is `ok`, not only near expiry. This is an authorized exception to route-list opt-in: an unpinned route containing a permitted Claude slot gains missing credits candidates just before it (also across a project's merged accounts). Routes with no Claude slot, pins, and omitted priority roles gain nothing; non-Claude candidates ahead of the first Claude stay ahead. Allowance, grant, credential, tier, hold and size gates remain authoritative; `claude-api` `max_size` is now `l`. Pool enablement and spending limits are unchanged.
+D23's burst order is otherwise unchanged. Eligible Team API credits (`api_credits` platforms on the pool's account, within the project's allowed accounts, pool state `ok`) now go immediately before the first Claude subscription (`kind == "claude"`, any account) for every role (build, fix, review, sort, plan) after measured ranking, D23 promotion and escalation filtering, whenever the pool is `ok`, not only near expiry. This is an authorized exception to route-list opt-in: an unpinned route containing a permitted Claude slot gains missing credits candidates just before it (also across a project's merged accounts). Routes with no Claude slot, pins, and omitted priority roles gain nothing; non-Claude candidates ahead of the first Claude stay ahead. Allowance, grant, credential, tier, hold and size gates remain authoritative; `claude-api` `max_size` is now `l`. Pool enablement and spending limits are unchanged.
 
 Decided 2026-09-13 (your call). The reserve (D8) keeps Claude quota back for you. In the last
 hours before a window resets, whatever is still in reserve expires unused. On 2026-09-13 the
@@ -1912,7 +1918,7 @@ weekly window stood at 81%, over the 70% soft line, so Claude sat idle until the
 - **The session burst.** In the last `session_lead_minutes` (60) before the 5-hour window
   resets, the 5-hour lines rise to the burst lines, and the weekly lines don't. So leftover
   session quota turns into work, and the weekly reserve stays yours.
-- **In a burst, Claude goes first.** Claude platforms move ahead of the free tiers in
+- **In a burst, Claude goes first among subscriptions and free tiers.** Claude platforms move ahead of the free tiers in
   `routing.build`, because their quota is the one expiring. Items waiting for Opus planning
   (D21) are served too, since the burst lines apply to `claude-opus` as well.
 - **Never while you're using Claude.** No burst starts runs while you're active: an
@@ -1984,7 +1990,10 @@ one project; all other execution state and every other project remain local to e
   asleep or unreachable, the laptop leaves `mahler` alone while continuing its local projects.
 
 ### D25 — Accounts: work logins on the same machine, never crossed
+**Status:** Amended (2026-09-27, mahler#544): Presence suppresses bursts only for the affected login or quota group.
+**Status:** Amended (2026-09-15, mahler#283): Bursts apply independently to each quota group.
 
+This amends D14's original GitHub authentication assumption.
 Decided 2026-09-13 (mahler#163). The Mini is the machine that is always on, so work repos run
 there too, on separate work logins for Claude Code, Copilot and Codex. The laptop is only a way
 to reach the Mini. D24 stays available, but nothing needs it while one machine runs everything.
@@ -2037,8 +2046,13 @@ a personal project must never spend a work login.
   second account usually wants the total raised by one.
 
 ### D26 — Accounts: a project may span more than one account
+**Status:** Amended (2026-12-04, mahler#1927): Eligible API credits go before Claude subscriptions.
+**Status:** Amended (2026-10-01, mahler#609): GitHub App identity is separate from compute accounts.
+**Status:** Amended (2026-09-18, mahler#383): Priority mode orders platforms across declared accounts.
+**Status:** Amended (2026-09-14, mahler#209): Equal mode interleaves account candidates.
 
-**Amended 2026-12 (mahler#1927): credits first.** Account order is kept except for this credits-before-Claude preference. Eligible Team API credits (`api_credits` platforms on the pool's account, within the project's allowed accounts, pool state `ok`) now go immediately before the first Claude subscription (`kind == "claude"`, any account) for every role (build, fix, review, sort, plan) after measured ranking, D23 promotion and escalation filtering, whenever the pool is `ok`, not only near expiry. This is an authorized exception to route-list opt-in: an unpinned route containing a permitted Claude slot gains missing credits candidates just before it (also across a project's merged accounts). Routes with no Claude slot, pins, and omitted priority roles gain nothing; non-Claude candidates ahead of the first Claude stay ahead. Allowance, grant, credential, tier, hold and size gates remain authoritative; `claude-api` `max_size` is now `l`. Pool enablement and spending limits are unchanged.
+This amends D14's original GitHub authentication assumption.
+Account order is kept except for this credits-before-Claude preference. Eligible Team API credits (`api_credits` platforms on the pool's account, within the project's allowed accounts, pool state `ok`) now go immediately before the first Claude subscription (`kind == "claude"`, any account) for every role (build, fix, review, sort, plan) after measured ranking, D23 promotion and escalation filtering, whenever the pool is `ok`, not only near expiry. This is an authorized exception to route-list opt-in: an unpinned route containing a permitted Claude slot gains missing credits candidates just before it (also across a project's merged accounts). Routes with no Claude slot, pins, and omitted priority roles gain nothing; non-Claude candidates ahead of the first Claude stay ahead. Allowance, grant, credential, tier, hold and size gates remain authoritative; `claude-api` `max_size` is now `l`. Pool enablement and spending limits are unchanged.
 
 Decided 2026-09-13. Mahler-the-project is worked by Mahler-the-daemon, and Mike wants it built
 with both his personal and his work Claude logins — work projects will depend on it too, so it
@@ -2113,6 +2127,8 @@ crossed" rule, declared per project in `~/.mahler/config.toml`, not a loophole o
   exact behaviour, unchanged.
 
 ### D27 — The operator console: server-rendered, standard library, writes through the tick
+**Status:** Amended by D43 (2026-10-10): Supervised discussion workers may write project-bound issues.
+**Status:** Amended by D10 (2026-10-06): The console no longer requests manual shipment verdicts.
 
 Decided 2026-09-15, when the Phase 2 design came back from Claude Design. The approved spec
 is [docs/console/design.md](docs/console/design.md): desktop `3a`, phone `2a`, copy final.
@@ -2224,6 +2240,7 @@ GitHub's PR state before announcing that the change shipped.
   `max_parallel = 1`.
 
 ### D29 — Console: hold-reason rows link to their items; a Dependencies graph for the big picture
+**Status:** Amended (2026-09-25, mahler#490): The Graph view uses lazy-loaded Mermaid with an SVG fallback.
 
 Decided 2026-09-15, from feedback on the shipped 0-runs and Backlog views (mahler#249, mahler#260):
 the console can now say *why* nothing is running, but the aggregated sentences ("27 build item(s)
@@ -2243,7 +2260,7 @@ that's the thing actually missing.
   line before the MCP phase means to. Instead: one **server-rendered SVG per project**, laid out in
   ranked columns — a plain longest-path rank computed in `state.py` (root items with no parent and no
   unmet dependency at rank 0, everything else one rank past its farthest predecessor), no client
-  layout code. Node color reuses the existing three-tone system (`_state_tone`: bad/acc/mut); edges
+  layout code in the offline fallback. Node color reuses the existing three-tone system (`_state_tone`: bad/acc/mut); edges
   are solid for parent→child and dashed for depends-on; every node links straight to its GitHub
   issue, same as a backlog row does today.
 - **Desktop only.** The phone console's whole premise is triage from a Pixel in under a minute
@@ -2254,7 +2271,7 @@ that's the thing actually missing.
   screens don't cover it. It's designed here, in the same voice and constraints as D27, rather than
   redone in Claude Design, since it's additive to an existing view rather than a new screen.
 
-- **Amended 2026-09-25 (mahler#490):** the Graph view renders with Mermaid,
+- The Graph view renders with Mermaid,
   lazy-loaded in the browser from a pinned, SRI-checked CDN URL only when Graph
   is opened; the server emits Mermaid text from the same `_graph` data and still
   ships the ranked SVG as the offline fallback. The standard-library rule (D27)
@@ -2271,6 +2288,7 @@ Decided 2026-09-16 (mahler#331). Work repos use a specific compute strategy (`si
 - **Off-peak policy**: `size:m` is kept only when a split would leave a broken or untested intermediate state, or when it touches security/credential boundaries. Those wait for a larger, off-peak builder.
 
 ### D31 — Release ledger and rolling synthesized draft
+**Status:** Amended (2026-09-17, mahler#377): Release numbering continues the project's existing sequence.
 
 Decided 2026-09-17 (mahler#356; D31 reserved in the issue). Mahler knows when individual issues ship, but needs a durable release model and a deterministic rolling draft for later CLI, console, and managed-app surfaces.
 
@@ -2362,12 +2380,15 @@ Decided 2026-09-17 (mahler#358). Managed apps consume release notes via an HTTP 
 
 
 ### D33 — The cheapest variant that does the job, measured on our own work
+**Status:** Amended (2026-12-13, mahler#2105): The scorecard measures additional Claude candidates and merged-item cost.
+**Status:** Amended (2026-12-07, mahler#1971): The scorecard excludes launch failures and repeated rejections and requires distinct items.
+**Status:** Amended (2026-12-04, mahler#1927): Eligible API credits go before Claude subscriptions.
 
 Recipe versions are recorded for reporting only; they do not change variant identity or routing.
 
-**Amended 2026-12 (mahler#1927): credits first.** Measured ranking is unchanged but credits are spent first. Eligible Team API credits (`api_credits` platforms on the pool's account, within the project's allowed accounts, pool state `ok`) now go immediately before the first Claude subscription (`kind == "claude"`, any account) for every role (build, fix, review, sort, plan) after measured ranking, D23 promotion and escalation filtering, whenever the pool is `ok`, not only near expiry. This is an authorized exception to route-list opt-in: an unpinned route containing a permitted Claude slot gains missing credits candidates just before it (also across a project's merged accounts). Routes with no Claude slot, pins, and omitted priority roles gain nothing; non-Claude candidates ahead of the first Claude stay ahead. Allowance, grant, credential, tier, hold and size gates remain authoritative; `claude-api` `max_size` is now `l`. Pool enablement and spending limits are unchanged.
+Measured ranking is unchanged but credits are spent first. Eligible Team API credits (`api_credits` platforms on the pool's account, within the project's allowed accounts, pool state `ok`) now go immediately before the first Claude subscription (`kind == "claude"`, any account) for every role (build, fix, review, sort, plan) after measured ranking, D23 promotion and escalation filtering, whenever the pool is `ok`, not only near expiry. This is an authorized exception to route-list opt-in: an unpinned route containing a permitted Claude slot gains missing credits candidates just before it (also across a project's merged accounts). Routes with no Claude slot, pins, and omitted priority roles gain nothing; non-Claude candidates ahead of the first Claude stay ahead. Allowance, grant, credential, tier, hold and size gates remain authoritative; `claude-api` `max_size` is now `l`. Pool enablement and spending limits are unchanged.
 
-Decided 2026-09-23 (your call). Amends D8's fixed build order, D21's "planning waits for Opus", and the Claude slots' use of model aliases.
+Decided 2026-09-23 (your call). Amends D8's fixed build order and amends D21's "planning waits for Opus", and changes the Claude slots' use of model aliases.
 
 - **The rule.** Every role (plan, sort, build, fix, review) goes to the cheapest variant that reliably gets that job done at that size. It applies to planning as much as to building.
 - **A variant is a model at a reasoning effort, on one platform slot.** GPT-6 Luna at low, medium and high are three variants. So are Opus 5 and Opus 5.5. Effort moves cost and quality as much as the model does, and every CLI Mahler drives exposes it (`claude --effort`, `codex -c model_reasoning_effort=`, `copilot --reasoning-effort`, `agy --effort`, `cline --thinking`, `kilo run --variant`).
@@ -2386,7 +2407,7 @@ Decided 2026-09-23 (your call). Amends D8's fixed build order, D21's "planning w
 - **Measured routing is opt-in per project** (`routing_mode = "measured"`). The default stays today's list order, but free-first precedence makes measured mode safe to enable for personal projects before every candidate has data.
 - **The scorecard** shows every variant by role and size: attempts, first-attempt success, tokens, cost per attempt, cost per success, minutes, and whether it's dominated (costlier and less successful than another proven variant). It lives in the console and the weekly digest.
 
-#### Amendment (mahler#1971, 2026-12)
+#### Scorecard refinements (mahler#1971, 2026-12)
 - **Never-started runs classified as `launch failed`:** A run with `pid` NULL, no `run_start` event, and outcome `''` or `'no status line'` is classified `excluded: launch failed` retroactively by `attempts()`, while started runs (`pid` set or `run_start` present) with `'no status line'` still classify as `failure: no status line`.
 - **Consecutive `inbox -> inbox` rejections counted as one attempt:** For `sort`/`plan` `READY` runs on the same item and variant, consecutive `inbox -> inbox` bounces (detected via state events between runs) count as one attempt: the first run in a streak is scored normally; subsequent bounces in the streak are classified `excluded: repeated rejection`. This prevents a single looping item from inflating failure or pending counts.
 - **`status` stays `unproven` until distinct items cover `min_attempts`:** Row `status` is `"unproven"` whenever `n < measure["min_attempts"]` or distinct `items < measure["min_attempts"]`; the `summary()` function displays distinct item coverage (e.g. `"8 runs on 1 item"`).
@@ -2394,7 +2415,7 @@ Decided 2026-09-23 (your call). Amends D8's fixed build order, D21's "planning w
 - **The platform audit (mahler#206) proposes; it never switches.** When a CLI offers a model that no slot has, the audit files an issue proposing it as a candidate. Pins change only through a merged change. The `agy models` catalog check (`platform_audit.model_list_cli`) is on by default since mahler#1706: the probe costs no quota and is bounded, and while it was off a retired pin and a new model family went unnoticed for weeks.
 - **The control plane stays deterministic (D15):** the ranking is arithmetic over the ledger.
 
-- **Amended 2026-12 (mahler#2105): 2026-11 Anthropic guidance.** Anthropic's 2026-11-09 guidance ("Which Claude model should you build with?" and the platform page "Optimizing for cost and intelligence") says to start agentic coding on Opus 5.5 at `medium` and to compare models on cost per completed task, not per token. That is already this rule, so policy is unchanged and no route is hard-switched to Opus. What changed is what D33 can measure:
+- **2026-11 Anthropic guidance (mahler#2105).** Anthropic's 2026-11-09 guidance ("Which Claude model should you build with?" and the platform page "Optimizing for cost and intelligence") says to start agentic coding on Opus 5.5 at `medium` and to compare models on cost per completed task, not per token. That is already this rule, so policy is unchanged and no route is hard-switched to Opus. What changed is what D33 can measure:
   - `claude-opus-5-5@medium` is a built-in candidate on the paid `claude` slot, beside the incumbent (incumbent stays first; no pin change).
   - Exploration reaches a paid Claude slot's unproven variants once routing has reached that slot (cost-class order still puts free variants first; the slot's duplicate of its own incumbent is skipped). Variant quota, holds and sign-in state are read from the slot, since nothing is recorded under a variant's name.
   - The scorecard shows **cost per merged item** next to cost per success: a build variant's own attempts plus the fix and review runs on the same item up to merge, over merged items. It is informational and not used by `ranked()`; wiring it into ranking needs a further amendment once the numbers have been reviewed.
@@ -2402,6 +2423,8 @@ Decided 2026-09-23 (your call). Amends D8's fixed build order, D21's "planning w
 
 
 ### D15 — Deliberately not doing
+**Status:** Amended by D43 (2026-10-10): Supervised discussion workers may use models outside the tick and HTTP server.
+**Status:** Amended by D40 (2026-10-06): The locked-screen assumption in risk 8 gives way to gated GUI automation.
 
 - Not multi-user, and no replicated/distributed scheduler. D24 can relay authoritative lease
   operations for an explicitly shared project.
@@ -2436,7 +2459,7 @@ Decided 2026-09-23 (your call). Amends D8's fixed build order, D21's "planning w
    gracefully to "fewer runs", never to "paid runs".
 7. **The Mac mini is a single point of failure.** If it's down, nothing runs, but nothing is
    lost either. Items live in GitHub, code is pushed, and data is backed up.
-8. **macOS UI automation is gated.** The locked-screen assumption is superseded by D40:
+8. **macOS UI automation is gated** (D40):
    agents drive the GUI only via `mahler desktop run` when the mini is idle; otherwise macOS UI
    regressions are caught by headless tests, CI and optional failure reports (D11).
 9. **A self-modifying conductor:** a bad merge to Mahler could stop the daemon that would fix
@@ -2768,9 +2791,8 @@ claims about Git history. No model calls enter the control plane.
 
 Decided 2026-10-06 (owner; mahler#779). Couch-tour fix run 10977 ran XCUITest on the live
 desktop while the owner was using the mini, and presence (D6/D23) only reads Claude
-transcripts, not a person at the keyboard. **This replaces the earlier assumption that the
-mini's screen is locked, so macOS UI is never automated** (D11, the screen-locked limitation
-in the risks list): agents may now drive the GUI, but only through the gate.
+transcripts, not a person at the keyboard. This amends D11's GUI prohibition and amends D15's
+locked-screen assumption in risk 8: agents may drive the GUI, but only through the gate.
 
 - **Policy.** GUI-driving work (XCUITest including mixed `xcodebuild` schemes with UI targets,
   `scripts/smoke/run-mac.sh`, `run-smoke.sh`, computer-use) starts only when HIDIdleTime is at
@@ -2812,10 +2834,12 @@ in the risks list): agents may now drive the GUI, but only through the gate.
 - Scheduling a weekly smoke inside the window (using `--scheduled`) stays in couch-tour#358.
 
 ### D41 — Team-plan API credits: credits first with grant-derived allowance (mahler#903)
+**Status:** Amended (2026-12-04, mahler#1928): Grants may be synthesized and the allowance derives from the grant.
+**Status:** Amended (2026-12-04, mahler#1927): Eligible credits go before Claude subscriptions for every role.
 
-**Superseded 2026-12-04 (mahler#1925–#1929): credits-first routing, synthesized monthly grants, no fixed $20 allowance.** Eligible Team API credits now route ahead of Claude subscriptions (#1927). With no hand-entered grant covering now, the gateway spends against a *synthesized* monthly grant on the anchor cycle (pool = the larger of `presumed_monthly_usd` and the latest already-started hand-entered amount); a hand-entered grant covering now still wins and keeps its stable ID and exact boundaries. Each snapshot records `grant_source` (`synthesized` or `hand-entered`); `grant_confirmed` stays true only for hand-entered grants (#1928). The allowance is derived from the grant unless `allowance_usd` is set explicitly, capped at the grant amount, so the fixed $20 allowance is retired. `mahler status`, the console Capacity row and `pick_reason` show "credits first" and the grant source, or "no active grant" without a source, and the console run detail shows each run's recorded `cost_usd` (known zero shown as $0.00, unrecorded as unknown) (#1929). This supersedes the older "confirmed grants only" and fixed $20 allowance rules. The credits-only funding answer, the per-request reservation ceiling, key and account restrictions, and the work-account scope are unchanged.
+With no hand-entered grant covering now, the gateway spends against a *synthesized* monthly grant on the anchor cycle (pool = the larger of `presumed_monthly_usd` and the latest already-started hand-entered amount); a hand-entered grant covering now still wins and keeps its stable ID and exact boundaries. Each snapshot records `grant_source` (`synthesized` or `hand-entered`); `grant_confirmed` stays true only for hand-entered grants (#1928). The allowance is derived from the grant unless `allowance_usd` is set explicitly, capped at the grant amount. `mahler status`, the console Capacity row and `pick_reason` show "credits first" and the grant source, or "no active grant" without a source, and the console run detail shows each run's recorded `cost_usd` (known zero shown as $0.00, unrecorded as unknown) (#1929). The credits-only funding answer, the per-request reservation ceiling, key and account restrictions, and the work-account scope are unchanged.
 
-**Amended 2026-12 (mahler#1927): credits first.** The credits-first rule replaces the build-only burst promotion in the router. Eligible Team API credits (`api_credits` platforms on the pool's account, within the project's allowed accounts, pool state `ok`) now go immediately before the first Claude subscription (`kind == "claude"`, any account) for every role (build, fix, review, sort, plan) after measured ranking, D23 promotion and escalation filtering, whenever the pool is `ok`, not only near expiry. This is an authorized exception to route-list opt-in: an unpinned route containing a permitted Claude slot gains missing credits candidates just before it (also across a project's merged accounts). Routes with no Claude slot, pins, and omitted priority roles gain nothing; non-Claude candidates ahead of the first Claude stay ahead. Allowance, grant, credential, tier, hold and size gates remain authoritative; `claude-api` `max_size` is now `l`. Pool enablement and spending limits are unchanged.
+Eligible Team API credits (`api_credits` platforms on the pool's account, within the project's allowed accounts, pool state `ok`) now go immediately before the first Claude subscription (`kind == "claude"`, any account) for every role (build, fix, review, sort, plan) after measured ranking, D23 promotion and escalation filtering, whenever the pool is `ok`, not only near expiry. This is an authorized exception to route-list opt-in: an unpinned route containing a permitted Claude slot gains missing credits candidates just before it (also across a project's merged accounts). Routes with no Claude slot, pins, and omitted priority roles gain nothing; non-Claude candidates ahead of the first Claude stay ahead. Allowance, grant, credential, tier, hold and size gates remain authoritative; `claude-api` `max_size` is now `l`. Pool enablement and spending limits are unchanged.
 
 Decided 2026-10-09 (owner policy in mahler#903); confirmed 2026-10-10 as D41 against the
 shared counter (`mahler next-id mahler D` → 42, i.e. 41 was already spent on this decision).
@@ -2835,13 +2859,13 @@ method, Console 2026-10-11). The workspace limit is kept as a belt-and-braces se
 runs on the org-level Cost API reading and does not need the limit raised.
 
 The work Team plan comes with a pooled Claude API credit balance granted each billing cycle.
-Historically, the observed pool was $260 and the allowance was $20. The credits expire at the
+The credits expire at the
 end of each grant and don't roll over.
 
 - **Current grant (step 3).** `[[api_credits.grants]]` records hand-entered grants with
   `granted_at`, a conservative `expires_at` cutoff, and `pool_usd`. An entry covering now
   takes precedence; otherwise `current_grant(pool, now)` synthesizes a monthly grant using
-  `cycle_anchor_day` and `cycle_anchor_time`, as described in the superseding decision above.
+  `cycle_anchor_day` and `cycle_anchor_time`, as described above.
   The first observed grant (`granted_at = "2026-10-09"`,
   `expires_at = "2026-10-15T00:00:00Z"`) used a conservative UTC-day cutoff.
   Each grant gets a stable id, and every reservation and settlement
@@ -3006,7 +3030,7 @@ Owner-approved scope 2026-10-10 in #921; decision ID allocated with
 `mahler next-id mahler D` for #922. The design and its issue-only discussion worker
 are shipped and approved; #925 delivered the production console panel.
 
-D15 and D27 permit a supervised discussion worker beside the console, independent
+This amends D15 and amends D27 to permit a supervised discussion worker beside the console, independent
 of the 60-second tick. Only an operator starts a turn. The HTTP server and tick make
 no model calls. Discussion workers may read bounded repository/backlog context and
 file, edit or answer issues using the project's GitHub identity; they cannot manipulate
@@ -3213,7 +3237,10 @@ current body remains admitted after later edits by another actor; reconstructing
 body-edit provenance is outside this decision.
 
 ### D47 — Repository-scoped GitHub App tokens for agent runs (mahler#1143, #1128)
+**Status:** Amended (2026-10-25, mahler#1265): Project-bound fine-grained PATs are supported for work projects.
+**Status:** Amended (2026-10-23, mahler#1211): Copilot receives project GitHub identity through its private hosts file.
 
+This amends D14's original GitHub authentication assumption for agent runs.
 Allocated with `mahler next-id mahler D`. Coding agent runs (sort, build, fix,
 review) require GitHub API access for issue triage, comments, labels, and
 context, but must operate under least privilege. An agent run must never receive
