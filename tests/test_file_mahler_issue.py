@@ -3,6 +3,7 @@ import io
 import json
 import os
 import stat
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -26,7 +27,7 @@ with open(d + "/calls.jsonl", "a") as f:
 if os.path.basename(sys.argv[0]) == "mahler":
     print("https://github.com/o/r/issues/77"); sys.exit(0)
 if args[:2] == ["repo", "view"]:
-    if cfg.get("no_access"):
+    if cfg.get("no_access") or (cfg.get("remote_only") and not os.environ["HOME"].endswith("/remote")):
         print("not found", file=sys.stderr); sys.exit(1)
     print(json.dumps({"nameWithOwner": args[2], "isPrivate": cfg.get("private", True),
                       "viewerPermission": "WRITE"}))
@@ -188,6 +189,69 @@ class FileIssueTest(unittest.TestCase):
         self.assertEqual(self.creates(), [])
         code, _, _ = self.file("workproj", "Fix the widget", "--acknowledge-public")
         self.assertEqual(code, 0)
+
+    def test_public_names_and_street_addresses_require_review(self):
+        self.set_stub(private=False)
+        for detail in ("Discussed this with Alice Smith.",
+                       "Send it to 123 Main Street, Springfield, IL 62704."):
+            with self.subTest(detail=detail):
+                (self.tmp / "body.md").write_text(BODY + detail)
+                code, _, _ = self.file()
+                self.assertEqual(code, 3)
+                self.assertEqual(self.creates(), [])
+
+    def remote_setup(self, *, no_access=False):
+        (self.bin / "python3").symlink_to(sys.executable)
+        remote = self.tmp / "remote"
+        (remote / ".mahler").mkdir(parents=True)
+        (remote / ".mahler/config.toml").write_text(
+            CONFIG.replace("/tmp/work-gh", "~/.config/gh-work"))
+        (self.tmp / "config.toml").unlink()
+        self.install("mahler")
+        # SSH executes in a different home, with only the remote work login.
+        ssh = self.bin / "ssh"
+        ssh.write_text("#!/usr/bin/env python3\n"
+                       "import os, subprocess, sys\n"
+                       "env = dict(os.environ)\n"
+                       "env['HOME'] = env['STUB_DIR'] + '/remote'\n"
+                       "sys.exit(subprocess.run(sys.argv[2], shell=True, env=env).returncode)\n")
+        ssh.chmod(0o755)
+        self.set_stub(remote_only=True, no_access=no_access)
+        return remote
+
+    def test_ssh_config_uses_remote_work_identity_for_checks_and_filing(self):
+        remote = self.remote_setup()
+        code, out, err = self.file("workproj", "Fix the widget", "--ssh-host", "test-host")
+        self.assertEqual(code, 0, err)
+        self.assertIn("issues/77", out)
+        self.assertEqual(len(self.creates("mahler")), 1)
+        self.assertEqual(self.creates(), [])
+        for call in self.calls():
+            self.assertEqual(call["env"]["GH_CONFIG_DIR"], str(remote / ".config/gh-work"))
+            self.assertIsNone(call["env"]["GH_TOKEN"])
+
+    def test_ssh_without_mahler_uses_remote_gh_and_retry_state(self):
+        self.remote_setup()
+        (self.bin / "mahler").unlink()
+        self.set_stub(remote_only=True, create_lands_but_fails=True)
+        code, _, _ = self.file("workproj", "Fix the widget", "--ssh-host", "test-host")
+        self.assertEqual(code, 1)
+        code, out, err = self.file("workproj", "Fix the widget", "--ssh-host", "test-host")
+        self.assertEqual(code, 0, err)
+        self.assertIn("issues/5", out)
+        self.assertEqual(len(self.creates()), 1)
+
+    def test_ssh_denied_identity_never_falls_back_to_local_account(self):
+        self.remote_setup(no_access=True)
+        code, _, err = self.file("workproj", "Fix the widget", "--ssh-host", "test-host")
+        self.assertEqual(code, 1)
+        self.assertIn("cannot access", err)
+        self.assertEqual(self.creates(), [])
+        self.assertEqual(self.creates("mahler"), [])
+        self.assertTrue(self.calls())
+        for call in self.calls():
+            self.assertEqual(call["env"]["GH_CONFIG_DIR"],
+                             str(self.tmp / "remote/.config/gh-work"))
 
     def test_public_repo_clean_text_files(self):
         self.set_stub(labels=["area:work"], private=False)

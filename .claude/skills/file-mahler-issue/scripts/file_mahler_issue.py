@@ -173,6 +173,11 @@ def check_body(body):
 
 
 PUBLIC_PATTERNS = [
+    # Conservative candidates, not a claim to recognize every person's name.
+    ("personal name", r"\b[A-Z][a-z]+(?:[’'−-][A-Z]?[a-z]+)*(?:[ \t]+[A-Z][a-z]+(?:[’'−-][A-Z]?[a-z]+)*)+\b"),
+    ("street address", r"(?i:\b\d{1,6}[ \t]+(?:[\w.-]+[ \t]+){1,6}"
+                       r"(?:street|st|avenue|ave|road|rd|lane|ln|drive|dr|court|ct|"
+                       r"boulevard|blvd|way|place|pl|terrace|ter|circle|cir)\b\.?)"),
     ("credential", r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[A-Za-z0-9_-]{20,}"
                    r"|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}"
                    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----"
@@ -296,6 +301,32 @@ def file_issue(args, cfg, pol):
     return 0
 
 
+def remote_file(args, host):
+    """Run the same helper beside its config and credentials, never copy them here.
+
+    Pass source and request on stdin so neither secrets from config nor issue
+    text become SSH command arguments. Retry state also belongs to that host.
+    """
+    request = vars(args).copy()
+    request["body"] = (Path(args.body_file).read_text()
+                       if args.body_file else args.body)
+    request.update(body_file=None, config=None, ssh_host=None, state_file=None)
+    source = Path(__file__).read_text().rsplit('if __name__ == "__main__":', 1)[0]
+    source += "\nargs = argparse.Namespace(**" + repr(request) + ")\n"
+    source += """
+try:
+    cfg = load_config(None, None)
+    sys.exit(file_issue(args, cfg, project_policy(cfg, args.project)))
+except Stop as e:
+    print(f"file-mahler-issue: {e}", file=sys.stderr)
+    sys.exit(e.code)
+"""
+    result = run(["ssh", host, "python3 -"], input=source)
+    print(result.stdout, end="")
+    print(result.stderr, end="", file=sys.stderr)
+    return result.returncode
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--project", required=True)
@@ -311,6 +342,11 @@ def main(argv=None):
     ap.add_argument("--acknowledge-public", action="store_true")
     args = ap.parse_args(argv)
     try:
+        config_path = Path(args.config or os.environ.get("MAHLER_CONFIG")
+                           or Path.home() / ".mahler/config.toml").expanduser()
+        host = args.ssh_host or os.environ.get("MAHLER_SSH_HOST")
+        if not config_path.is_file() and host:
+            return remote_file(args, host)
         cfg = load_config(args.config, args.ssh_host)
         pol = project_policy(cfg, args.project)
         return file_issue(args, cfg, pol)

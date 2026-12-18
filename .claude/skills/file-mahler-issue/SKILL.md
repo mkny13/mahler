@@ -12,7 +12,10 @@ Turn a request into exactly one issue, using `scripts/file_mahler_issue.py`
 
 1. Identify the project name (a `[projects.<name>]` key in Mahler's `config.toml`).
    The script reads the config from `$MAHLER_CONFIG`, `--config`, `~/.mahler/config.toml`,
-   or over SSH with `--ssh-host` / `$MAHLER_SSH_HOST`. Do not guess repos or accounts.
+   or over SSH with `--ssh-host` / `$MAHLER_SSH_HOST`. When config is remote,
+   the helper runs there using Python 3.14+, including access checks, filing and
+   retry state. Credentials and account paths stay on that host; local state-file
+   overrides do not apply. Do not guess repos or accounts.
 2. Write the body to a temp file with these sections:
 
    ```
@@ -29,7 +32,10 @@ Turn a request into exactly one issue, using `scripts/file_mahler_issue.py`
    searches open and recently closed issues. Show any likely duplicates (exit 2) to the
    user and ask before using `--allow-duplicate`.
 4. If the repo is public the script warns and blocks on credentials, private
-   addresses/hosts, local paths and personal contact details (exit 3). Remove them.
+   addresses/hosts, local paths, possible personal names, street addresses and
+   contact details (exit 3). Remove them. The scan is conservative and cannot
+   recognize every name or address: also review the entire text for identifying
+   information before filing, including names outside Latin capitalization patterns.
    Use `--acknowledge-public` only after the user has reviewed the flagged text.
 5. File: rerun without `--check-only`. It uses `mahler add` when the CLI is local (or
    reachable over SSH), else `gh issue create`, and prints the issue URL. Re-running
