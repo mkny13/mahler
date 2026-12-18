@@ -1197,6 +1197,27 @@ def _parent_evidence_recorded(e):
     return True
 
 
+MAX_NO_CHANGE_REFUSALS = 2
+
+
+def _refuse_repeat_no_change(e):
+    """A no-change claim was already rejected: refuse another, charging no attempt."""
+    record = no_change.read(e.led, e.project, e.number)
+    if record.get("phase") != "rejected":
+        return False
+    refusals = record.setdefault("refusals", [])
+    if e.run["id"] not in [r.get("run") for r in refusals]:
+        refusals.append({"run": e.run["id"], "platform": e.run["platform"]})
+    no_change.save(e.led, e.project, e.number, record)
+    if len(refusals) >= MAX_NO_CHANGE_REFUSALS:
+        e.set_state("parked", "repeated no-change DONE after a rejected claim: builds must "
+                              "change code or end BLOCKED/NEEDS-YOU")
+    else:
+        e.set_state("ready", "no-change DONE refused: the earlier claim was rejected; "
+                             "next build must change code")
+    return True
+
+
 def _ended_done(e):
     """D18: the run's own job is finished. The conductor (code, not another
     agent) ships it from here: push, PR, CI, merge. A DONE build is a success,
@@ -1229,6 +1250,8 @@ def _ended_done(e):
         if stale_closed_pr:
             e.led.upsert_item(e.project, e.number, pr=None, branch=None)
             e.led.set_kv(f"ship_snapshot:{e.project}#{e.number}", None)
+        if e.run["role"] == "build" and not e.item["pr"] and _refuse_repeat_no_change(e):
+            return True
         no_change.begin(e)
         return True
     if not (e.saved or e.item["branch"]):

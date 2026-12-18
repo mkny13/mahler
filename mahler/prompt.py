@@ -374,6 +374,17 @@ def build(ctx, project, item, role, platform, prep, context=None):
             handoff += ("\n\nA previous implementation was rejected by independent review; these "
                         "findings must be satisfied by design, not patched:\n" + prior + "\n")
 
+    if role == "build" and led is not None:
+        from . import no_change
+        rejected = no_change.read(led, project, item["number"])
+        if rejected.get("phase") == "rejected":
+            evidence = (rejected.get("review_evidence") or []) + (rejected.get("practices_evidence") or [])
+            handoff += ("\n\nA previous run claimed no change was needed, and independent review "
+                        "rejected it (the no-change claim was rejected). Reviewer evidence:\n"
+                        + "\n".join(f"- {line}" for line in evidence)
+                        + "\nDo NOT end DONE with no code changes again: that claim will be refused. "
+                        "Change the code and commit it, or end BLOCKED or NEEDS-YOU with a reason.\n")
+
     claim = {}
     if role == "review" and row_get(item, "claim_base_sha"):
         from . import no_change

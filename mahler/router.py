@@ -1066,6 +1066,16 @@ def last_failed_platform(led, project, item, role):
     if not number:
         return None
     roles = retry_roles_for(role)
+    if role in ("build", "fix"):
+        from . import no_change
+        claim = no_change.read(led, project, number)
+        if claim.get("phase") == "rejected":
+            refusals = claim.get("refusals") or []
+            if refusals and refusals[-1].get("platform"):
+                return refusals[-1]["platform"]
+            run = led.run(claim["claim_run"]) if claim.get("claim_run") else None
+            if run:
+                return run["platform"]
     from .finalize import NO_ATTEMPT
     runs = led.q("SELECT * FROM runs WHERE project=? AND number=? AND role IN (" +
                  ",".join("?" for _ in roles) + ") ORDER BY id DESC LIMIT 5",

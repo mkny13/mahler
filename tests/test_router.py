@@ -639,3 +639,23 @@ class PickReasonCreditsFirstTests(unittest.TestCase):
     def test_non_credit_platform_unchanged(self):
         self.assertEqual(router.pick_reason(self.cfg, [], 'build', 'm', 'claude'),
                          'claude: unproven (no matching measurements)')
+
+
+class RejectedNoChangeRouteTests(unittest.TestCase):
+    def test_next_build_avoids_platform_that_made_rejected_claim(self):
+        from mahler import no_change
+        led = Ledger(":memory:")
+        self.addCleanup(led.close)
+        led.upsert_item("p", 3, state="ready", title="t")
+        rid = led.create_run(project="p", number=3, role="build", platform="claude-api", epoch=0)
+        led.update_run(rid, status="ended", outcome="DONE no change needed")
+        item = led.item("p", 3)
+        self.assertIsNone(router.last_failed_platform(led, "p", item, "build"))
+        no_change.save(led, "p", 3, {"phase": "rejected", "claim_run": rid})
+        self.assertEqual(router.last_failed_platform(led, "p", item, "build"), "claude-api")
+        self.assertIsNone(router.last_failed_platform(led, "p", item, "review"))
+        no_change.save(led, "p", 3, {"phase": "waiting", "claim_run": rid})
+        self.assertIsNone(router.last_failed_platform(led, "p", item, "build"))
+        no_change.save(led, "p", 3, {"phase": "rejected", "claim_run": rid,
+                                     "refusals": [{"run": 99, "platform": "cline-free"}]})
+        self.assertEqual(router.last_failed_platform(led, "p", item, "build"), "cline-free")
