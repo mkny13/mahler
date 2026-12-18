@@ -3520,8 +3520,20 @@ Mahler itself remains at one change at a time (D17). A larger
 `allow_self_parallel_until`; it still cannot exceed the host cap. Missing,
 invalid or expired permission clamps it to one with a warning and is refused
 by writers. Datetimes without an offset are interpreted as UTC. This is an
-explicit, temporary exception, not a new self-hosting default. General
-burn-week overrides and host-load sensing are separate work.
+explicit, temporary exception, not a new self-hosting default.
+
+**Expiring burn-week overrides (mahler#2166).** `[burst_override]` has an
+ISO `until`, interpreted in local time when no offset is supplied, and optional
+`burst`, `claude_peak`, `concurrency`, `platforms.<name>` and `projects.<name>`
+tables. Platform overrides admit only `max_runs`; project overrides only
+`max_parallel`. Unknown or invalid keys are ignored with warnings. Before
+expiry these values overlay the base before the host envelope, so the host cap
+still applies; an active override also permits temporary Mahler self-parallelism.
+Missing or invalid expiry disables the override. Base `human_quiet_minutes = 0`
+and `claude_peak.enabled = false` are restored to safe defaults with warnings;
+these relaxations must be explicitly placed in the active override. On expiry
+the normal settings return without editing the file, and the tick logs an event
+and sends one owner notification per expiry. Host-load sensing is separate work.
 
 ### Decision 2132 — Depth cap for self-filed advisory work (#2127)
 
