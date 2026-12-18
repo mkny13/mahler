@@ -28,6 +28,24 @@ class Clock:
         self.t += timedelta(**kw)
 
 
+class RecipeVersionMigrationTests(unittest.TestCase):
+    def test_old_runs_upgrade_and_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "ledger.db")
+            old_schema = SCHEMA.replace("    recipe_sha  TEXT,\n", "")
+            with closing(sqlite3.connect(path)) as con:
+                con.executescript(old_schema)
+                con.execute("INSERT INTO runs (project, number, role, platform, epoch, status, started_at) "
+                            "VALUES ('p', 1, 'build', 'slot', 1, 'ended', '2026-01-01')")
+                con.commit()
+            with closing(Ledger(path)) as led:
+                self.assertIsNone(led.q1("SELECT recipe_sha FROM runs WHERE id=1")["recipe_sha"])
+                led.update_run(1, recipe_sha="123456abcdef")
+            with closing(Ledger(path)) as led:
+                self.assertEqual(led.q1("SELECT recipe_sha FROM runs WHERE id=1")["recipe_sha"],
+                                 "123456abcdef")
+
+
 class TickHealthLedgerTests(unittest.TestCase):
     def test_retention_and_state_survive_migration_and_reopen(self):
         clock = Clock()

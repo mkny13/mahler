@@ -92,6 +92,28 @@ class TrelloPollCliTests(unittest.TestCase):
 
 
 class ScorecardTests(unittest.TestCase):
+    def test_by_recipe_filters_and_default_output_stays_unchanged(self):
+        led = Ledger(':memory:', clock=lambda: datetime(2026, 1, 1, tzinfo=timezone.utc))
+        self.addCleanup(led.close)
+        led.upsert_item('p', 1)
+        rid = led.create_run(project='p', number=1, role='build', platform='slot',
+                             size='s', epoch=1, status='ended', outcome='DONE',
+                             pid=1, exit_code=0, cost_usd=2, actual_mins=3)
+        def invoke(*flags):
+            args = build_parser({}).parse_args(['scorecard', '--project', 'p', *flags])
+            out = io.StringIO()
+            with redirect_stdout(out):
+                args.fn(args, {}, led)
+            return out.getvalue()
+        before = [invoke(*flags) for flags in ((), ('--json',), ('--raw',))]
+        led.update_run(rid, recipe_sha='123456abcdef')
+        self.assertEqual(before, [invoke(*flags) for flags in ((), ('--json',), ('--raw',))])
+        rows = json.loads(invoke('--by-recipe', '--json', '--role', 'build', '--size', 's'))
+        self.assertEqual(rows[0]['recipe_sha'], '123456abcdef')
+        self.assertEqual(json.loads(invoke('--by-recipe', '--raw')), rows)
+        self.assertEqual(json.loads(invoke('--by-recipe', '--json', '--role', 'fix')), [])
+        self.assertIn('123456abcdef', invoke('--by-recipe'))
+
     def test_text_json_and_legacy_raw(self):
         led = Ledger(':memory:', clock=lambda: datetime(2026, 1, 1, tzinfo=timezone.utc))
         self.addCleanup(led.close)

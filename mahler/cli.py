@@ -1519,11 +1519,21 @@ def cmd_scorecard(a, cfg, led):
         else:
             print(scorecard.format_review_precision(rows))
         return 0
+    if getattr(a, "by_recipe", False):
+        rows = scorecard.by_recipe(led, cfg, project=a.project, since=since)
+        rows = [r for r in rows if (not a.role or r["role"] == a.role)
+                and (not a.size or r["size"] == a.size)]
+        if a.raw or getattr(a, "json", False):
+            print(json.dumps(rows, indent=2))
+        else:
+            print(scorecard.format_by_recipe(rows))
+        return 0
     rows = scorecard.table(led, cfg, project=a.project, since=since)
     rows = [r for r in rows if (not a.role or r["role"] == a.role)
             and (not a.size or r["size"] == a.size)]
     completion = scorecard.completion_rate(led, cfg, project=a.project, since=since)
-    raw_attempts = [attempt for row in rows for attempt in row["attempts"]]
+    raw_attempts = [{k: v for k, v in attempt.items() if k not in ("recipe_sha", "started_at")}
+                    for row in rows for attempt in row["attempts"]]
     if getattr(a, "json", False):
         print(json.dumps(dict(completion=completion, attempts=raw_attempts), indent=2))
     elif a.raw:
@@ -1675,6 +1685,7 @@ def build_parser(cfg=None):
     s.add_argument("--since", type=_scorecard_days, metavar="30d")
     s.add_argument("--raw", action="store_true")
     s.add_argument("--json", action="store_true", help="output JSON")
+    s.add_argument("--by-recipe", action="store_true", help="score attempts by recipe version")
     s.add_argument("--review-precision", action="store_true", help="reviewer precision over failed verdicts")
     s.set_defaults(fn=cmd_scorecard)
 

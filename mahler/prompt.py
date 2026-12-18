@@ -5,6 +5,7 @@ processes, the prompt owns the words. `build()` turns a prepared worktree
 (runner.prepare) into the single string the CLI is launched with.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -66,6 +67,30 @@ def needs_whats_new(item):
                if t)
 
 
+def template_text(recipe, claim_mode=False):
+    with open(os.path.join(RECIPES, f"{recipe}.md"), encoding="utf-8") as fh:
+        text = fh.read()
+    if recipe == "review":
+        claim, normal = text.split("<!-- normal-pr-review -->\n", 1)
+        text = claim if claim_mode else normal
+    return text
+
+
+def _template_sha(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+def recipe_sha(recipe, claim_mode=False):
+    return _template_sha(template_text(recipe, claim_mode))
+
+
+class RenderedPrompt(str):
+    def __new__(cls, text, recipe_sha):
+        result = super().__new__(cls, text)
+        result.recipe_sha = recipe_sha
+        return result
+
+
 def render(recipe, **vars):
     vars.setdefault("issue_context", "")
     vars["manual_steps_contract"] = (
@@ -76,12 +101,8 @@ def render(recipe, **vars):
         "shipped work (D10); verification belongs in tests/smoke evidence. "
         "Fixes replace prior steps."
     )
-    with open(os.path.join(RECIPES, f"{recipe}.md"), encoding="utf-8") as fh:
-        text = fh.read()
-        if recipe == "review":
-            claim, normal = text.split("<!-- normal-pr-review -->\n", 1)
-            text = claim if vars.get("claim_mode") else normal
-        return string.Template(text).safe_substitute(**vars)
+    text = template_text(recipe, vars.get("claim_mode", False))
+    return RenderedPrompt(string.Template(text).safe_substitute(**vars), _template_sha(text))
 
 
 def _utf8_prefix(text, max_bytes):

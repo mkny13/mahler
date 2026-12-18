@@ -33,7 +33,7 @@ the standard library only. It shells out to `git`, `gh` and the agent CLIs.
 | Trello intake | `mahler/trello_poll.py`, `mahler/board_events.py`, `mahler/trello.py` | Outbound one-shot poll every 15 s, ten-minute tick fallback, durable deduplication and token-free routing (D58). |
 | Scheduler | `mahler/scheduler.py` | The tick's entry: lock, `Ctx`, and the order of passes. |
 | Passes | `mahler/watchdog.py`, `mahler/sync.py`, `mahler/finalize.py`, `mahler/ship.py` (dependency and bot PRs in `mahler/dependency_prs.py`, CI-blocker detection in `mahler/ci_blocker_detect.py`, the dependency-vetting gate in `mahler/vet_gate.py`, red CI and reruns in `mahler/ci_failures.py`, the review gate, routing and stall waits in `mahler/review_gate.py`, review findings and review-triggered fixes in `mahler/review_fix.py`; split plan in `docs/plans/ship-split.md`), `mahler/tick.py`, `mahler/usage.py`, `mahler/warmup.py`, `mahler/resets.py`, `mahler/platform_audit.py` | One module per pass. |
-| Ledger | `mahler/ledger.py` | SQLite (WAL): execution state and leases. |
+| Ledger | `mahler/ledger.py` | SQLite (WAL): execution state and leases; `runs.recipe_sha` records the rendered recipe template version. |
 | Router | `mahler/router.py`, `mahler/platforms.py`, `mahler/config.py` | Quota-aware, deterministic platform and account choice. |
 | Runner | `mahler/runner.py`, `mahler/prompt.py`, `recipes/` | Worktrees, detached agent processes, snapshots, and the prompt each role is given. |
 | GitHub | `mahler/gh.py` | Project-bound GitHub operations through `gh`; account-scoped CLI, App or PAT identity. |
@@ -47,7 +47,7 @@ the standard library only. It shells out to `git`, `gh` and the agent CLIs.
 | GitHub identity | `mahler/github_app.py`, `mahler/github_pat.py` | Repository-scoped credentials; no ambient fallback for required scoped identities. |
 | Screenshots | `mahler/screenshots.py`, `mahler/screenshot_delivery.py`, `mahler/desktop.py` | Capture/delivery evidence and the exclusive desktop gate. |
 | Lessons and history | `mahler/lessons.py`, `mahler/history.py` | Scan-passed base lessons and redacted, project-scoped ended-run search. |
-| Scorecard and capacity | `mahler/scorecard.py`, `mahler/capacity.py`, `mahler/run_usage.py`, `mahler/model_availability.py`, `mahler/cline_free.py` | Measured routing evidence, bounded historical capacity, usage accounting and model availability. |
+| Scorecard and capacity | `mahler/scorecard.py`, `mahler/capacity.py`, `mahler/run_usage.py`, `mahler/model_availability.py`, `mahler/cline_free.py` | Measured routing evidence, `scorecard --by-recipe` reporting, bounded historical capacity, usage accounting and model availability. |
 | Atlas | `mahler/atlas.py` | Cached inventory from configured projects, scan roots and session metadata; not an autonomous dispatcher. |
 | Practices audits | `mahler/practices_audit.py` | Recurring evidence/proposal reports; no repository or policy remediation. |
 
