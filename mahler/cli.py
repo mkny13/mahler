@@ -245,8 +245,8 @@ def _status_summary(a, cfg, led):
     project = getattr(a, "project", None)
     now = led.now()
     items = [dict(i) for i in led.items() if not project or i["project"] == project]
-    active = [i for i in items if i["state"] != "done"]
-    shipped = sum(1 for i in items if i["state"] == "done")
+    active = [i for i in items if i["state"] not in ("shipped", "done")]
+    shipped = sum(1 for i in items if i["state"] in ("shipped", "done"))
     runs = [r for r in led.active_runs() if not project or r["project"] == project]
 
     def ref(i):

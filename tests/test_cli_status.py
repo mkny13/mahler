@@ -676,6 +676,20 @@ class StatusSummaryTests(StatusCliTests):
         self.assertIn("Shipped: 0", out)
         self.assertIn("no completed tick", out)
 
+    def test_shipped_count_includes_post_merge_and_done_states(self):
+        for project, number, state in (("proj", 101, "shipped"),
+                                       ("proj", 102, "done"),
+                                       ("other", 103, "shipped")):
+            self.led.upsert_item(project, number, title=f"Completed item {number}",
+                                 state=state)
+        for project, expected in ((None, 3), ("proj", 2), ("other", 1)):
+            with self.subTest(project=project):
+                out = self.summary(project)
+                self.assertEqual(int(out.splitlines()[-1].split(":")[1]), expected)
+                for number in (101, 102, 103):
+                    self.assertNotIn(f"#{number}", out)
+                    self.assertNotIn(f"Completed item {number}", out)
+
     def test_busy_orders_sections_and_counts_shipped_only(self):
         self.led.upsert_item("proj", 1, title="Queued thing", state="ready")
         self.led.upsert_item("proj", 2, title="Secret shipped title", state="done")
