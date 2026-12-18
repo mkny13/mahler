@@ -125,9 +125,9 @@ class DependencyVettingTests(unittest.TestCase):
                 })
             if request.full_url.startswith("https://pypi.org/"):
                 return Response({
-                    "info": {"version": "99.0", "author": "Publisher",
+                    "info": {"version": "2.31.0", "author": "Publisher",
                              "project_urls": {"Source": "https://example.test/source"}},
-                    "releases": {"2.31.0": [{"upload_time_iso_8601": pypi_date}]},
+                    "urls": [{"upload_time_iso_8601": pypi_date}],
                 })
             if request.full_url == "https://api.osv.dev/v1/query":
                 return Response({"vulns": list(vulns)})
@@ -311,6 +311,55 @@ class DependencyVettingTests(unittest.TestCase):
         self.assertIsNone(blocked)
         self.assertEqual(findings[0].dependency.version, "2.31.0")
 
+    def test_pypi_uses_pinned_version_metadata_and_publication_date(self):
+        files = {
+            "pyproject.toml": '[project]\ndependencies = ["pkg-alpha==2.23"]\n',
+            "uv.lock": 'version = 1\n\n[[package]]\nname = "pkg-alpha"\nversion = "2.23"\n',
+        }
+        calls = []
+
+        def opener(request, timeout):
+            url = request.full_url
+            calls.append(url)
+            if url == "https://pypi.org/pypi/pkg-alpha/json":
+                return Response({
+                    "info": {
+                        "version": "3.0",
+                        "author": "Latest Publisher",
+                        "project_urls": {"Source": "https://example.test/latest"},
+                    },
+                    "releases": {
+                        "2.23": [{"upload_time_iso_8601": "2000-01-01T00:00:00Z"}],
+                        "3.0": [{"upload_time_iso_8601": "2026-10-19T00:00:00Z"}],
+                    },
+                })
+            if url == "https://pypi.org/pypi/pkg-alpha/2.23/json":
+                return Response({
+                    "info": {
+                        "version": "2.23",
+                        "author_email": "Pinned Publisher <pinned@example.test>",
+                        "project_urls": {"Repository": "https://example.test/pinned"},
+                    },
+                    "urls": [{"upload_time_iso_8601": "2026-10-19T00:00:00Z"}],
+                })
+            if url == "https://api.osv.dev/v1/query":
+                return Response({"vulns": []})
+            raise AssertionError(url)
+
+        findings, blocked = vetting.vet({}, files, now=NOW, opener=opener)
+        self.assertEqual(calls, [
+            "https://pypi.org/pypi/pkg-alpha/2.23/json",
+            "https://api.osv.dev/v1/query",
+        ])
+        self.assertEqual(len(findings), 1)
+        finding = findings[0]
+        self.assertEqual(finding.publisher, "Pinned Publisher <pinned@example.test>")
+        self.assertEqual(finding.source, "https://example.test/pinned")
+        self.assertEqual(finding.first_published, "2026-10-19T00:00:00+00:00")
+        self.assertTrue(finding.recent)
+        self.assertTrue(finding.blocked)
+        self.assertIn("published less than 14 days ago: pkg-alpha", blocked)
+
     def test_pypi_build_system_addition_is_vetted(self):
         after = python_files()
         after["pyproject.toml"] = (
@@ -324,7 +373,7 @@ class DependencyVettingTests(unittest.TestCase):
         self.assertEqual(findings[0].dependency.name, "requests")
         self.assertEqual(findings[0].dependency.version, "2.31.0")
         self.assertEqual(calls, [
-            "https://pypi.org/pypi/requests/json",
+            "https://pypi.org/pypi/requests/2.31.0/json",
             "https://api.osv.dev/v1/query",
         ])
 
