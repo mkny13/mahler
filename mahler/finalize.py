@@ -303,6 +303,12 @@ def _fallback_verify_timeout(ctx, run, pol):
 def _retry(e):
     """No usable outcome: another attempt, or `failed` once they run out."""
     e.led.set_kv(_verify_wait_key(e.project, e.number), None)
+    if e.run["role"] == "fix" and e.verb == "BLOCKED" and row_get(e.item, "pr"):
+        from .ci_failures import unrelated_advisory_blocked
+        if (unrelated_advisory_blocked(e.outcome)
+                and e.led.get_kv(f"ci-fix:{e.run['id']}")):
+            e.set_state("verifying", "rechecking CI after unrelated advisory report")
+            return True
     if _repeated_build_blocker(e):
         key = f"blocker-replan:{e.project}#{e.number}"
         record = json.loads(e.led.get_kv(key) or "{}")

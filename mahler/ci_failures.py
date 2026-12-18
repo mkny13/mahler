@@ -32,6 +32,16 @@ RERUN_ATTEMPT_GRACE_MINUTES = 5
 # Each wake from that wait allows one more.
 CANCELLED_RERUN_LIMIT = 2
 _PERMANENT_RERUN_ERRORS = re.compile(r"\b(403|404|422)\b")
+_TIME_DEPENDENT_CI = re.compile(r"audit|advisor|advisory|vulnerab|trivy|snyk", re.I)
+_UNRELATED_CI = re.compile(r"unrelated|unchanged|not (?:caused|introduced|related)", re.I)
+
+
+def unrelated_advisory_blocked(outcome):
+    return bool(isinstance(outcome, str)
+                and re.match(r"^BLOCKED\b", outcome, re.I)
+                and (_TIME_DEPENDENT_CI.search(outcome)
+                     or re.search(r"lockfile|lock file", outcome, re.I))
+                and _UNRELATED_CI.search(outcome))
 
 
 def _notify_rerun_403(ctx, project):
@@ -757,6 +767,133 @@ def _ci_cancelled(ctx, project, item, pr, view, required=None):
     return True
 
 
+def _check_time(check):
+    for field in ("completedAt", "startedAt"):
+        value = check.get(field)
+        if isinstance(value, str) and value:
+            try:
+                return parse(value)
+            except ValueError:
+                continue
+    return None
+
+
+def _base_recheck(ctx, project, item, pr, view):
+    """Reconcile a reserved base rerun before spending a red-CI attempt."""
+    if ctx.dry_run or checks_state(view.get("statusCheckRollup")) != "red":
+        return False
+    led, gh = ctx.led, ctx.gh(project)
+    if not hasattr(gh, "base_checks"):
+        return False
+    base = view.get("baseRefName") or ctx.policy(project).get("base", "main")
+    sha = view.get("headRefOid") or ""
+    pointer = f"base-recheck-pr:{project}#{item['number']}:{pr}:{sha}"
+    run_id = led.get_kv(pointer)
+    record = {}
+    try:
+        if not run_id:
+            if _ship().repo_wide_red(ctx, project, view):
+                return False
+            required = _ship()._required_checks(ctx, project, base)
+            if not required:
+                return False
+            last = led.last_run(project, item["number"], roles=("build", "fix"))
+            outcome = (row_get(last, "outcome", "") or "") if last else ""
+            blocked = bool(last and last["role"] == "fix"
+                           and unrelated_advisory_blocked(outcome))
+            base_rollup = gh_module._effective_checks(gh.base_checks(base))
+            for check in gh_module._effective_checks(view.get("statusCheckRollup")):
+                name = check.get("name") or check.get("context")
+                if name not in required or checks_state([check]) != "red":
+                    continue
+                url = check.get("detailsUrl") or check.get("targetUrl") or ""
+                step = _ship()._failed_step(gh, url)
+                if not blocked and not (step and _TIME_DEPENDENT_CI.search(step)):
+                    continue
+                for other in base_rollup:
+                    if (other.get("name") != name
+                            or checks_state([other]) != "green"):
+                        continue
+                    base_time = _check_time(other)
+                    match = gh_module._RUN_URL.search(other.get("detailsUrl") or "")
+                    if not base_time or not match:
+                        continue
+                    pr_time = _check_time(check)
+                    if not pr_time:
+                        pr_match = gh_module._RUN_URL.search(url)
+                        if pr_match:
+                            pr_run = gh.actions_run(int(pr_match[1]))
+                            for field in ("updated_at", "run_started_at", "created_at"):
+                                pr_time = _check_time({"startedAt": pr_run.get(field)})
+                                if pr_time:
+                                    break
+                    if pr_time and base_time < pr_time:
+                        run_id = match[1]
+                        break
+                if run_id:
+                    break
+            if not run_id:
+                return False
+        key = f"base-recheck:{project}:{base}:{run_id}:{sha}"
+        record = _ship()._kv_json(led, key)
+        if record.get("done") or record.get("unavailable"):
+            return False
+        if not record:
+            observed = gh.actions_run(int(run_id))
+            attempt = observed.get("run_attempt")
+            if (type(attempt) is not int or attempt < 1
+                    or observed.get("head_sha") != gh.branch_sha(base)):
+                return False
+            fresh = gh.pr_view(pr)
+            if (fresh.get("state") != "OPEN" or fresh.get("headRefOid") != sha
+                    or fresh.get("baseRefName") != view.get("baseRefName")
+                    or not _ship()._ship_lease(ctx, project, item)):
+                return True
+            record = {"attempt": attempt, "since": iso(led.now())}
+            with led._tx():
+                led.set_kv(key, json.dumps(record))
+                led.set_kv(pointer, run_id)
+            gh.rerun_run(int(run_id))
+            _ship()._ci_pending(ctx, project, item, pr, view,
+                                reason="waiting for stale base CI recheck")
+            return True
+        led.set_kv(pointer, run_id)
+        observed = gh.actions_run(int(run_id))
+        elapsed = led.now() - parse(record["since"])
+        if observed.get("status") != "completed":
+            _ship()._ci_pending(ctx, project, item, pr, view,
+                                reason="waiting for stale base CI recheck")
+            return True
+        if observed.get("run_attempt", 0) <= record["attempt"]:
+            if elapsed < timedelta(minutes=RERUN_ATTEMPT_GRACE_MINUTES):
+                _ship()._ci_pending(ctx, project, item, pr, view,
+                                    reason="waiting for stale base CI recheck")
+                return True
+            record["unavailable"] = True
+        elif observed.get("conclusion") not in ("success", "neutral", "skipped"):
+            rollup = gh.base_checks(base)
+            if (checks_state(rollup, required=_ship()._required_checks(ctx, project, base))
+                    != "red" and not _ship().repo_wide_red(ctx, project, view)):
+                _ship()._ci_pending(ctx, project, item, pr, view,
+                                    reason="waiting for refreshed base CI results")
+                return True
+        record["done"] = True
+        led.set_kv(key, json.dumps(record))
+        return False
+    except (GHError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        if isinstance(exc, GHError) and _PERMANENT_RERUN_ERRORS.search(str(exc)):
+            if run_id:
+                record.update(done=True, unavailable=True)
+                led.set_kv(f"base-recheck:{project}:{base}:{run_id}:{sha}", json.dumps(record))
+            if re.search(r"\b403\b", str(exc)):
+                _ship()._notify_rerun_403(ctx, project)
+            ctx.say(f"{project}: base CI recheck unavailable — {exc}")
+            return False
+        _ship()._ci_pending(ctx, project, item, pr, view,
+                            reason=f"base CI recheck lookup/request uncertain: {exc}")
+        return True
+
+
 def _red_ci(ctx, project, item, pr, view, *, allow_exhausted=False):
     """Red CI on a verifying item: a fix run (D18's second run role) starts on
     the PR's head branch, its prompt carrying the failing-log tail (runner
@@ -776,6 +913,8 @@ def _red_ci(ctx, project, item, pr, view, *, allow_exhausted=False):
     counting a cycle already counted.
     """
     led, cfg, n = ctx.led, ctx.cfg, item["number"]
+    if _base_recheck(ctx, project, item, pr, view):
+        return
     pol = ctx.policy(project)
     head = view.get("headRefName") or item["branch"]
     last = led.last_run(project, n, roles=("build", "fix"))

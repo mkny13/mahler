@@ -368,6 +368,30 @@ class StaleBaseRecheckTests(unittest.TestCase):
         self.gh.rerun_run.assert_called_once_with(2)
         self.assertEqual(self.item()['esc_fails'], 1)
 
+    def test_lost_rerun_response_is_reconciled_without_reposting(self):
+        self.gh.rerun_run.side_effect = GHError('connection lost')
+        self.red_ci()
+        self.assert_uncharged()
+        self.run.update(run_attempt=2, status='in_progress')
+        self.red_ci()
+        self.gh.rerun_run.assert_called_once_with(2)
+        self.assert_uncharged()
+        self.run.update(status='completed', conclusion='failure')
+        self.base_red()
+        self.red_ci()
+        self.assertEqual(self.item()['state'], 'waiting')
+        self.assert_uncharged()
+
+    def test_missing_pr_check_timestamp_uses_actions_run(self):
+        self.gh.actions_run.side_effect = lambda run_id: (
+            {'updated_at': '2026-11-17T11:00:00Z'} if run_id == 1 else dict(self.run))
+        view = self.view()
+        del view['statusCheckRollup'][0]['completedAt']
+        with unittest.mock.patch.object(ship, 'start', return_value=False):
+            ship._red_ci(self.ctx, 'x', self.item(), 435, view)
+        self.gh.rerun_run.assert_called_once_with(2)
+        self.assert_uncharged()
+
 
 class BaseCheckTimestampTests(unittest.TestCase):
     def test_base_checks_preserve_check_run_timestamps(self):
