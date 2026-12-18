@@ -530,6 +530,20 @@ class ResumeLaunchTests(unittest.TestCase):
         path.write_text("{}\n")
         return path
 
+    def test_launch_records_exact_rendered_template_version(self):
+        from mahler import prompt
+        rendered = prompt.render("fix", number=7)
+        expected = rendered.recipe_sha
+        with mock.patch.object(runner, "spawn", return_value=123):
+            runner.launch(self.ctx, "p", self.item, "fix", "work", self.new, 3,
+                          rendered, self.prep)
+        self.assertEqual(self.led.q1("SELECT recipe_sha FROM runs WHERE id=?", (self.new,))["recipe_sha"],
+                         expected)
+        with mock.patch.object(runner, "spawn", return_value=123):
+            runner.launch(self.ctx, "p", self.item, "fix", "work", self.new, 3,
+                          "custom prompt without recipe", self.prep)
+        self.assertIsNone(self.led.q1("SELECT recipe_sha FROM runs WHERE id=?", (self.new,))["recipe_sha"])
+
     def launch(self):
         return runner.launch(self.ctx, "p", self.item, "fix", "work", self.new, 3,
                              "Full current fix prompt: CI logs and review findings", self.prep,

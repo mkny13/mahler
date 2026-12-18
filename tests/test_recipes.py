@@ -1,10 +1,40 @@
 """Keep agent safeguards and outcome contracts in the rendered recipes."""
 
 import sqlite3
+import hashlib
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from mahler import prompt, config
 from mahler.dependency_vetting import Dependency, Finding
+
+
+class RecipeVersionTests(unittest.TestCase):
+    def test_hash_tracks_selected_unsubstituted_template(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(prompt, "RECIPES", tmp):
+            path = Path(tmp) / "build.md"
+            path.write_text("Issue $number\n", encoding="utf-8")
+            expected = hashlib.sha256(b"Issue $number\n").hexdigest()[:12]
+            self.assertEqual(prompt.recipe_sha("build"), expected)
+            first = prompt.render("build", number=1)
+            second = prompt.render("build", number=2)
+            self.assertNotEqual(first, second)
+            self.assertEqual(first.recipe_sha, second.recipe_sha)
+            path.write_text("Changed $number\n", encoding="utf-8")
+            self.assertNotEqual(prompt.recipe_sha("build"), expected)
+            self.assertEqual(first.recipe_sha, expected)
+
+    def test_review_modes_hash_their_own_template(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(prompt, "RECIPES", tmp):
+            (Path(tmp) / "review.md").write_text(
+                "claim $number\n<!-- normal-pr-review -->\nnormal $number\n", encoding="utf-8")
+            for claim, text in ((True, "claim $number\n"), (False, "normal $number\n")):
+                sha = hashlib.sha256(text.encode()).hexdigest()[:12]
+                self.assertEqual(prompt.recipe_sha("review", claim), sha)
+                self.assertEqual(prompt.render("review", claim_mode=claim).recipe_sha, sha)
+            self.assertNotEqual(prompt.recipe_sha("review", True), prompt.recipe_sha("review"))
 
 
 class PlanCheckRecipeTests(unittest.TestCase):

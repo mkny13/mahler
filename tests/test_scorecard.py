@@ -42,6 +42,33 @@ class AttemptTests(unittest.TestCase):
         self.led.upsert_item(project, 100, issue_body=body, labels=labels,
                              created_at=iso(self.now))
 
+    def test_recipe_report_groups_resolved_attempts_without_changing_identity(self):
+        from mahler import scorecard
+        cfg = {'platforms': {'slot': {'quota_group': 'g'}},
+               'quota_groups': {'g': {'cost_weight': 2}}}
+        self.run_attempt(number=1, recipe_sha=None, cost_usd=1, actual_mins=2)
+        self.advance()
+        self.run_attempt(number=2, recipe_sha='bbbbbbbbbbbb', cost_usd=2, actual_mins=4)
+        self.advance()
+        self.run_attempt(number=3, recipe_sha='bbbbbbbbbbbb', outcome='FAILED',
+                         cost_usd=4, actual_mins=10)
+        self.advance()
+        self.run_attempt(number=4, recipe_sha='aaaaaaaaaaaa', cost_usd=None, actual_mins=None)
+        rows = scorecard.by_recipe(self.led, cfg, since=self.now - timedelta(days=10))
+        self.assertEqual([r['recipe_sha'] for r in rows],
+                         ['untracked', 'bbbbbbbbbbbb', 'aaaaaaaaaaaa'])
+        middle = rows[1]
+        self.assertEqual((middle['first_seen'], middle['n'], middle['items'],
+                          middle['successes'], middle['rate'], middle['median_mins']),
+                         ('2026-01-02', 2, 2, 1, .5, 7))
+        self.assertAlmostEqual(middle['lower'], scorecard.wilson(1, 2))
+        self.assertEqual((middle['avg_cost'], middle['cost_per_success']), (6, 12))
+        self.assertIsNone(rows[2]['avg_cost'])
+        self.assertEqual(scorecard.KEYS, ('role', 'size', 'platform', 'model', 'effort'))
+        attempt = self.assert_result(2, 'success')
+        self.assertEqual(scorecard.identity(attempt), ('build', 's', 'slot', 'model', 'medium'))
+        self.assertEqual(attempt['recipe_sha'], 'bbbbbbbbbbbb')
+
     def test_plan_check_pass_succeeds_when_item_builds_first_try(self):
         check = self.run_attempt(role='plan-check', outcome='PASS')
         self.assert_result(check, 'pending', 'awaiting first build')
