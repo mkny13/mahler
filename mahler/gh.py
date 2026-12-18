@@ -1577,7 +1577,8 @@ class GH:
         status = json.loads(self._gh("api", f"repos/{self.repo}/commits/{sha}/status"))
         rollup = [{"name": r.get("name"), "status": (r.get("status") or "").upper(),
                    "conclusion": (r.get("conclusion") or "").upper(),
-                   "detailsUrl": r.get("details_url") or r.get("html_url") or ""}
+                   "detailsUrl": r.get("details_url") or r.get("html_url") or "",
+                   "startedAt": r.get("started_at"), "completedAt": r.get("completed_at")}
                   for r in runs.get("check_runs", [])]
         rollup += [{"context": c.get("context"), "state": (c.get("state") or "").upper()}
                    for c in status.get("statuses", [])]

@@ -418,6 +418,16 @@ class RunTests(unittest.TestCase):
         self.finalize()
         self.assertEqual(self.led.item("x", 5)["attempts"], 0)
 
+    def test_unrelated_advisory_fix_returns_to_ci_before_exhaustion(self):
+        self.ci_retry_fixture()
+        self.led.upsert_item("x", 5, attempts=2, esc_fails=1)
+        Path(self.log).write_text(
+            "STATUS: BLOCKED unrelated critical advisory on unchanged lockfile\n")
+        self.finalize()
+        item = self.led.item("x", 5)
+        self.assertEqual((item["state"], item["attempts"], item["esc_fails"]),
+                         ("verifying", 2, 1))
+
     def test_ci_retry_real_selector_with_sibling_workflow_hands_off_to_rerun(self):
         key = self.ci_retry_fixture()
         client = gh_module.GH("x/y")

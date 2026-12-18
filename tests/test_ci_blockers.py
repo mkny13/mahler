@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 from mahler import ci_blockers, config, scheduler, ship, tick
 from mahler.console import state
-from mahler.gh import GHError
+from mahler.gh import GH, GHError
 from mahler.ledger import Ledger
 
 
@@ -289,6 +289,123 @@ class RepoWideStepTests(unittest.TestCase):
         self.gh.branch_sha.return_value = 'base2'
         ship.requeue_ci_failed(self.ctx, 'x')
         self.assertEqual(self.item()['state'], 'failed')
+
+
+class StaleBaseRecheckTests(unittest.TestCase):
+    PR_JOB = RepoWideStepTests.PR_JOB
+    BASE_JOB = RepoWideStepTests.BASE_JOB
+    base_green = RepoWideStepTests.base_green
+    base_red = RepoWideStepTests.base_red
+    red_ci = RepoWideStepTests.red_ci
+    item = RepoWideStepTests.item
+
+    def setUp(self):
+        RepoWideStepTests.setUp(self)
+        self.gh.base_checks.return_value = [{
+            'name': 'checks', 'status': 'COMPLETED', 'conclusion': 'SUCCESS',
+            'detailsUrl': self.BASE_JOB, 'completedAt': '2026-11-17T10:00:00Z'}]
+        self.run = {'id': 2, 'head_sha': 'base1', 'run_attempt': 1,
+                    'status': 'completed', 'conclusion': 'success'}
+        self.gh.actions_run.side_effect = lambda run_id: dict(self.run)
+        self.gh.pr_view.side_effect = lambda pr: self.view()
+        lease = unittest.mock.patch.object(ship, '_ship_lease', return_value=True)
+        lease.start()
+        self.addCleanup(lease.stop)
+
+    def view(self, sha='head1'):
+        view = RepoWideStepTests.view(self, sha)
+        view['statusCheckRollup'][0]['completedAt'] = '2026-11-17T11:00:00Z'
+        return view
+
+    def assert_uncharged(self):
+        item = self.item()
+        self.assertEqual((item['attempts'], item['esc_tier'], item['esc_fails']), (0, 0, 0))
+
+    def test_audit_reruns_stale_base_and_holds_when_red(self):
+        self.red_ci()
+        self.gh.rerun_run.assert_called_once_with(2)
+        self.assert_uncharged()
+        self.assertEqual(json.loads(self.led.get_kv('ci:x#434:435'))['state'], 'pending')
+        self.run.update(run_attempt=2, status='in_progress')
+        self.red_ci()
+        self.gh.rerun_run.assert_called_once_with(2)
+        self.assert_uncharged()
+        self.run.update(status='completed', conclusion='failure')
+        self.base_red()
+        self.red_ci()
+        self.assert_uncharged()
+        self.assertEqual(self.item()['state'], 'waiting')
+        self.assertEqual(json.loads(self.led.get_kv('wait:x#434'))['cause'], 'ci_repo_wide')
+        self.assertIsNotNone(ci_blockers.active(self.led, 'x'))
+
+    def test_blocked_unrelated_advisory_triggers_recheck(self):
+        self.steps[self.PR_JOB] = 'Run tests'
+        self.led.create_run(project='x', number=434, role='fix', platform='test',
+                            epoch=1, status='ended', started_at='2026-11-17T11:00:00Z',
+                            outcome='BLOCKED unrelated critical advisory on unchanged lockfile')
+        self.red_ci()
+        self.gh.rerun_run.assert_called_once_with(2)
+        self.assert_uncharged()
+
+    def test_fresh_green_base_does_not_rerun(self):
+        self.gh.base_checks.return_value[0]['completedAt'] = '2026-11-17T12:00:00Z'
+        self.red_ci()
+        self.gh.rerun_run.assert_not_called()
+        self.assertEqual(self.item()['esc_fails'], 1)
+
+    def test_green_rerun_does_not_loop(self):
+        self.red_ci()
+        self.run.update(run_attempt=2, status='completed', conclusion='success')
+        self.red_ci()
+        self.red_ci()
+        self.gh.rerun_run.assert_called_once_with(2)
+        self.assertEqual(self.item()['esc_fails'], 1)
+
+    def test_permanent_refusal_does_not_loop(self):
+        self.gh.rerun_run.side_effect = GHError('HTTP 403')
+        self.red_ci()
+        self.red_ci()
+        self.gh.rerun_run.assert_called_once_with(2)
+        self.assertEqual(self.item()['esc_fails'], 1)
+
+    def test_lost_rerun_response_is_reconciled_without_reposting(self):
+        self.gh.rerun_run.side_effect = GHError('connection lost')
+        self.red_ci()
+        self.assert_uncharged()
+        self.run.update(run_attempt=2, status='in_progress')
+        self.red_ci()
+        self.gh.rerun_run.assert_called_once_with(2)
+        self.assert_uncharged()
+        self.run.update(status='completed', conclusion='failure')
+        self.base_red()
+        self.red_ci()
+        self.assertEqual(self.item()['state'], 'waiting')
+        self.assert_uncharged()
+
+    def test_missing_pr_check_timestamp_uses_actions_run(self):
+        self.gh.actions_run.side_effect = lambda run_id: (
+            {'updated_at': '2026-11-17T11:00:00Z'} if run_id == 1 else dict(self.run))
+        view = self.view()
+        del view['statusCheckRollup'][0]['completedAt']
+        with unittest.mock.patch.object(ship, 'start', return_value=False):
+            ship._red_ci(self.ctx, 'x', self.item(), 435, view)
+        self.gh.rerun_run.assert_called_once_with(2)
+        self.assert_uncharged()
+
+
+class BaseCheckTimestampTests(unittest.TestCase):
+    def test_base_checks_preserve_check_run_timestamps(self):
+        gh = GH('x/y')
+        gh._gh = Mock(side_effect=[
+            json.dumps({'sha': 'base1'}),
+            json.dumps({'check_runs': [{'name': 'checks', 'status': 'completed',
+                                       'conclusion': 'success',
+                                       'started_at': '2026-11-17T09:00:00Z',
+                                       'completed_at': '2026-11-17T10:00:00Z'}]}),
+            json.dumps({'statuses': []})])
+        check = gh.base_checks('main')[0]
+        self.assertEqual(check['startedAt'], '2026-11-17T09:00:00Z')
+        self.assertEqual(check['completedAt'], '2026-11-17T10:00:00Z')
 
 
 if __name__ == '__main__':
