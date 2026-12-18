@@ -817,3 +817,9 @@ class TestDependencyGateReviewContext(unittest.TestCase):
         context = review.start_context(self.ctx, "x", item, 88, sha)
         self.assertIn(f"Dependency-vetting gate evidence (head {sha}):", context)
         self.assertIn("No dependency changes detected.", context)
+
+    def test_start_context_reports_missing_gate_evidence_distinctly(self):
+        sha = "39cff30be"
+        context = review.start_context(self.ctx, "x", {"number": 5}, 88, sha)
+        self.assertIn("Gate evidence missing for this head.", context)
+        self.assertNotIn("No dependency changes detected.", context)
