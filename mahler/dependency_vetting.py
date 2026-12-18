@@ -1276,7 +1276,8 @@ def _metadata(dep, opener):
     if dep.ecosystem == "npm":
         url = f"https://registry.npmjs.org/{quote(dep.name, safe='')}"
     else:
-        url = f"https://pypi.org/pypi/{quote(dep.name, safe='')}/json"
+        url = (f"https://pypi.org/pypi/{quote(dep.name, safe='')}/"
+               f"{quote(dep.version, safe='')}/json")
     try:
         result = _request_json(url, opener=opener)
     except VettingError as exc:
@@ -1315,12 +1316,16 @@ def _metadata(dep, opener):
         releases = result.get("releases", {})
         if not isinstance(info, dict) or not isinstance(releases, dict):
             raise VettingError(f"invalid registry response for PyPI {dep.name}")
-        version_data = ({"exists": True} if isinstance(releases.get(dep.version), list) and releases[dep.version]
-                        else None)
+        uploads = result.get("urls") if "urls" in result else releases.get(dep.version)
+        if not isinstance(uploads, list) or not uploads:
+            raise VettingError(
+                f"unresolved registry version: {dep.ecosystem} {dep.name}@{dep.version}")
+        version_data = {"exists": True}
         dates = [_date(upload.get("upload_time_iso_8601") or upload.get("upload_time"))
-                 for uploads in releases.values() if isinstance(uploads, list)
                  for upload in uploads if isinstance(upload, dict)]
-        publisher = info.get("author") or info.get("maintainer") or "unavailable"
+        publisher = (info.get("author") or info.get("maintainer")
+                     or info.get("author_email") or info.get("maintainer_email")
+                     or "unavailable")
         urls = info.get("project_urls") or {}
         if not isinstance(urls, dict):
             raise VettingError(f"invalid source metadata for PyPI {dep.name}")

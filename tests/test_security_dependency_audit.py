@@ -129,7 +129,7 @@ class SecurityDependencyAuditTests(unittest.TestCase):
         with self.assertRaises(dependency_vetting.VettingError) as cm:
             dependency_vetting.vet(before, after, now=NOW, opener=opener)
         self.assertIn("lookup failed", str(cm.exception))
-        self.assertEqual(calls, ["https://pypi.org/pypi/pkg-beta/json"])
+        self.assertEqual(calls, ["https://pypi.org/pypi/pkg-beta/2.0.0/json"])
 
         self.led.upsert_item("x", 5, pr=88)
         with mock.patch.object(self.gh, "dependency_files", return_value=(before, after)), \
@@ -216,6 +216,7 @@ class SecurityDependencyAuditTests(unittest.TestCase):
             if "pypi.org" in request.full_url:
                 return Response({
                     "info": {"version": "1.2.0", "author": "Test Author"},
+                    "urls": [{"upload_time_iso_8601": "2020-01-01T00:00:00Z"}],
                     "releases": {"1.2.0": [{"upload_time_iso_8601": "2020-01-01T00:00:00Z"}]},
                 })
             if request.full_url == "https://api.osv.dev/v1/query":
