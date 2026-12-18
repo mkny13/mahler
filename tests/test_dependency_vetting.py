@@ -1538,6 +1538,27 @@ class CompletionEvidenceTests(unittest.TestCase):
                 self.assertIsNone(reason)  # legitimacy remains a review judgment
                 self.assertIn("publisher unavailable; source unavailable", findings[0].report())
 
+    def test_pypi_pep621_metadata_resolves_publisher_and_source(self):
+        cases = ({"Code": "https://example.test/code"}, {"GitHub": "https://example.test/gh"},
+                 {"GitLab": "https://example.test/gl"}, {"Bitbucket": "https://example.test/bb"},
+                 {"Homepage": "https://example.test/home"})
+        for urls in cases:
+            with self.subTest(urls=urls):
+                files, clean = completion_fixture("pypi")
+                def opener(request, timeout, urls=urls):
+                    data = json.loads(clean(request, timeout).body)
+                    if "info" in data:
+                        data["info"] = {"author": None, "maintainer": None, "home_page": None,
+                                        "author_email": "Maintainer <m@example.com>",
+                                        "project_urls": urls}
+                    return Response(data)
+                findings, reason = vetting.vet({}, files, now=NOW, opener=opener)
+                self.assertIsNone(reason)
+                report = findings[0].report()
+                self.assertIn("publisher Maintainer <m@example.com>", report)
+                self.assertIn(next(iter(urls.values())), report)
+                self.assertNotIn("unavailable", report)
+
     def test_publication_age_and_eligible_time(self):
         # 6 days ago: recent, age-only block, eligible ~8 days from NOW
         six_days_ago = (NOW - timedelta(days=6)).isoformat()

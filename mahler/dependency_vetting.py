@@ -1329,9 +1329,11 @@ def _metadata(dep, opener):
         urls = info.get("project_urls") or {}
         if not isinstance(urls, dict):
             raise VettingError(f"invalid source metadata for PyPI {dep.name}")
-        source = next((value for key, value in urls.items()
-                       if "source" in key.lower() or "repository" in key.lower()),
-                      info.get("home_page") or "unavailable")
+        def project_url(*needles):
+            return next((value for key, value in urls.items()
+                         if value and any(n in str(key).lower() for n in needles)), None)
+        source = (project_url("source", "repository", "code", "github", "gitlab", "bitbucket")
+                  or project_url("home") or info.get("home_page") or "unavailable")
     if not isinstance(version_data, dict):
         raise VettingError(f"unresolved registry version: {dep.ecosystem} {dep.name}@{dep.version}")
     first = min((d for d in dates if d), default=None)

@@ -262,6 +262,8 @@ def dependency_vetting_context(ctx, project, item, pr, sha):
                           f"source {f.get('source', '')}; advisories {advisories}")
             lines.append(f"- {report}\n")
         return "".join(lines)
+    if raw is None:
+        return header + "Gate evidence missing for this head.\n"
     return header + "No dependency changes detected.\n"
 
 
