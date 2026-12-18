@@ -5,6 +5,7 @@ against a temporary bare remote and an in-memory ledger — never prod state."""
 import copy
 import json
 import os
+import shlex
 import shutil
 import sys
 import subprocess
@@ -116,6 +117,30 @@ class Base(unittest.TestCase):
 
 
 class PrimaryCheckoutTests(Base):
+    def test_up_to_date_primary_repairs_hooks_and_dry_run_only_reports(self):
+        self.assertEqual(sh(self.repo, "git", "rev-parse", "HEAD"),
+                         sh(self.repo, "git", "rev-parse", "origin/main"))
+        claude = os.path.join(self.repo, ".claude")
+        os.makedirs(claude)
+        local = os.path.join(claude, "settings.local.json")
+        original = {"hooks": {"UserPromptSubmit": [{"hooks": [
+            {"type": "command", "command": "python3 .claude/hooks/heartbeat.py"}]}]}}
+        write(local, json.dumps(original))
+        self.ctx.dry_run = True
+        self.assertTrue(janitor.sweep(self.ctx, self.ctx.policy("t")))
+        with open(local) as f:
+            self.assertEqual(json.load(f), original)
+        self.assertTrue(any("hooks migration" in line for line in self.ctx.lines))
+        self.ctx.dry_run = False
+        self.ctx.lines.clear()
+        self.assertTrue(janitor.sweep(self.ctx, self.ctx.policy("t")))
+        with open(local) as f:
+            command = json.load(f)["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
+        self.assertEqual(shlex.split(command),
+                         ["python3", os.path.join(claude, "hooks", "heartbeat.py")])
+        self.assertTrue(any("hooks migration" in line for line in self.ctx.lines))
+        self.assertFalse(janitor.sweep(self.ctx, self.ctx.policy("t")))
+
     def test_clean_and_behind_fast_forwards_and_records_event(self):
         old, new = self.advance_remote()
         self.assertTrue(janitor.sweep(self.ctx, self.ctx.policy("t")))
