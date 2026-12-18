@@ -206,6 +206,17 @@ unreachable.
 
 Like `copilot` and `kilo`, it takes size `s` items only.
 
+## Filing issues from a machine without the CLI
+
+The `file-mahler-issue` Claude Code skill files one correctly formed issue: it reads the
+repo, scope label and GitHub identity from Mahler's `config.toml` (local, or over SSH with
+`MAHLER_SSH_HOST`), checks duplicates, labels and public-repo hygiene, and uses
+`mahler add` when available, else `gh issue create`. Install it on another machine with:
+
+```bash
+mkdir -p ~/.claude/skills && curl -fsSL https://codeload.github.com/mkny13/mahler/tar.gz/main | tar -xz -C ~/.claude/skills --strip-components=3 mahler-main/.claude/skills/file-mahler-issue
+```
+
 ## Operate Mahler
 
 Useful local CLI commands:
