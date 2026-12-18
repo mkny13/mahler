@@ -18,6 +18,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -218,10 +219,20 @@ def save_state(p, state):
     p.write_text(json.dumps(state))
 
 
-def mahler_runner(project_ssh):
+def mahler_runner(project_ssh, config_path=None):
     """Return a callable that runs `mahler ...`, or None when unavailable."""
     if shutil.which("mahler"):
-        return lambda args, env: run(["mahler", *args], env=env)
+        def local(args, env):
+            # The CLI has no --config option: it reads MAHLER_HOME/config.toml.
+            # Isolate its state too, without changing HOME (account paths use it).
+            source = Path(config_path or os.environ.get("MAHLER_CONFIG")
+                          or Path.home() / ".mahler/config.toml").expanduser()
+            with tempfile.TemporaryDirectory(prefix="file-mahler-issue-") as home:
+                target = Path(home) / "config.toml"
+                target.touch(mode=0o600)
+                target.write_bytes(source.read_bytes())
+                return run(["mahler", *args], env={**env, "MAHLER_HOME": home})
+        return local
     host = project_ssh or os.environ.get("MAHLER_SSH_HOST")
     if host and run(["ssh", host, "command -v mahler"]).returncode == 0:
         return lambda args, env: run(["ssh", host, shlex.join(["mahler", *args])])
@@ -279,7 +290,7 @@ def file_issue(args, cfg, pol):
 
     state[key] = {"pending": True}
     save_state(sp, state)
-    mahler = mahler_runner(args.ssh_host)
+    mahler = mahler_runner(args.ssh_host, args.config)
     if mahler:
         cmd = ["add", args.project, args.title, "--body", body]
         for lab in args.label or []:

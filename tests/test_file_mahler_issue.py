@@ -274,6 +274,58 @@ class FileIssueTest(unittest.TestCase):
         self.assertEqual(add[:3], ["add", "workproj", "Fix"])
         self.assertEqual(self.creates("gh"), [])
 
+    def install_config_reading_mahler(self):
+        self.install("mahler")
+        script = self.bin / "mahler"
+        script.write_text("""#!""" + sys.executable + """
+import json, os, sys, tomllib
+from pathlib import Path
+home = Path(os.environ.get("MAHLER_HOME", Path.home() / ".mahler"))
+with (home / "config.toml").open("rb") as stream:
+    cfg = tomllib.load(stream)
+pol = cfg["projects"][sys.argv[2]]
+account = pol.get("account", "personal")
+record = {"repo": pol["repo"], "account": account,
+          "scope_label": pol.get("scope_label"),
+          "identity": cfg.get("accounts", {}).get(account, {}).get("env", {})}
+Path(os.environ["STUB_DIR"], "filed.json").write_text(json.dumps(record))
+print("https://github.com/" + pol["repo"] + "/issues/77")
+""")
+
+    def test_local_mahler_uses_selected_config_not_default_identity(self):
+        self.install_config_reading_mahler()
+        default = self.tmp / ".mahler"
+        default.mkdir()
+        conflicting = CONFIG.replace('org/work', 'me/other').replace(
+            'account = "work"', 'account = "personal"').replace(
+            'area:work', 'area:other')
+        (default / "config.toml").write_text(conflicting)
+        # The selected filename need not be config.toml.
+        selected = self.tmp / "selected.toml"
+        selected.write_text(CONFIG)
+        code, out, err = self.file("workproj", "Fix", "--config", str(selected))
+        self.assertEqual(code, 0, err)
+        filed = json.loads((self.tmp / "filed.json").read_text())
+        self.assertEqual(filed["repo"], "org/work")
+        self.assertEqual(filed["account"], "work")
+        self.assertEqual(filed["scope_label"], "area:work")
+        self.assertEqual(filed["identity"], {"GH_CONFIG_DIR": "/tmp/work-gh"})
+        self.assertIn("https://github.com/org/work/issues/77", out)
+        self.assertEqual((default / "config.toml").read_text(), conflicting)
+
+    def test_selected_identity_denied_does_not_use_accessible_default(self):
+        self.install_config_reading_mahler()
+        default = self.tmp / ".mahler"
+        default.mkdir()
+        (default / "config.toml").write_text(CONFIG.replace(
+            'account = "work"', 'account = "personal"'))
+        self.set_stub(no_access=True)
+        code, _, _ = self.file()
+        self.assertEqual(code, 1)
+        self.assertFalse((self.tmp / "filed.json").exists())
+        self.assertEqual(self.creates(), [])
+        self.assertEqual(self.calls()[0]["env"]["GH_CONFIG_DIR"], "/tmp/work-gh")
+
     def test_retry_after_partial_failure_creates_no_second_issue(self):
         self.set_stub(labels=["area:work"], create_lands_but_fails=True)
         code, _, err = self.file()
