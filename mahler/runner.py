@@ -1081,6 +1081,7 @@ def launch(ctx, project, item, role, platform, run_id, epoch, prompt, prep,
     if hasattr(ctx, "led"):
         lines = router.platform_burst(platform, pconf, getattr(ctx, "burst_lines", None))
         ctx.led.update_run(run_id, effort=platforms.effort_value(pconf, platform_role) or "default",
+                           recipe_sha=getattr(prompt, "recipe_sha", None),
                            burst_lines=json.dumps(lines) if lines else None)
 
     log_path = os.path.join(run_dir, "agent.log")

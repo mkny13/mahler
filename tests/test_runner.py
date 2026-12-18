@@ -532,13 +532,16 @@ class ResumeLaunchTests(unittest.TestCase):
 
     def test_launch_records_exact_rendered_template_version(self):
         from mahler import prompt
-        rendered = prompt.render("fix", number=7)
-        expected = rendered.recipe_sha
-        with mock.patch.object(runner, "spawn", return_value=123):
-            runner.launch(self.ctx, "p", self.item, "fix", "work", self.new, 3,
-                          rendered, self.prep)
-        self.assertEqual(self.led.q1("SELECT recipe_sha FROM runs WHERE id=?", (self.new,))["recipe_sha"],
-                         expected)
+        for role in ("sort", "build", "fix", "review", "design", "plan-check"):
+            for claim in ((False, True) if role == "review" else (False,)):
+                with self.subTest(role=role, claim=claim):
+                    rendered = prompt.render(role, number=7, claim_mode=claim)
+                    with mock.patch.object(runner, "spawn", return_value=123):
+                        runner.launch(self.ctx, "p", self.item, role, "work", self.new, 3,
+                                      rendered, self.prep)
+                    self.assertEqual(
+                        self.led.q1("SELECT recipe_sha FROM runs WHERE id=?", (self.new,))["recipe_sha"],
+                        prompt.recipe_sha(role, claim))
         with mock.patch.object(runner, "spawn", return_value=123):
             runner.launch(self.ctx, "p", self.item, "fix", "work", self.new, 3,
                           "custom prompt without recipe", self.prep)

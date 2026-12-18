@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import math
 import json
 import re
+import statistics
 
 
 def _time(value):
@@ -313,6 +314,8 @@ def attempts(led, since, until=None):
             result=outcome, why=why))
         result[-1]["role"] = run["routing_role"] or run["role"]
         result[-1]["run_role"] = run["role"]
+        result[-1]["recipe_sha"] = run["recipe_sha"]
+        result[-1]["started_at"] = run["started_at"]
         result[-1]["ended_at"] = run["ended_at"] or run["started_at"]
         merges = [e["at"] for e in events.get((run["project"], run["number"]), [])
                   if e["kind"] == "shipped" and isinstance(e["detail"], dict)
@@ -395,6 +398,50 @@ def _cost_per_merged(raw, role, downstream, cfg):
         downstream.get(a["run"], 0.0) for a in builds)
     merged = len({(a["project"], a["number"]) for a in builds if a["merged_at"]})
     return total / merged if merged else math.inf
+
+
+def by_recipe(led, cfg, project=None, since=None, until=None):
+    """Report the same resolved attempts as the scorecard, grouped by template."""
+    since = since if since is not None else led.now() - timedelta(days=policy(cfg)["window_days"])
+    groups = defaultdict(list)
+    for attempt in attempts(led, since, until):
+        if project is None or attempt["project"] == project:
+            groups[(attempt["role"], attempt["size"], attempt["recipe_sha"] or "untracked")].append(attempt)
+    rows = []
+    for (role, size, sha), raw in groups.items():
+        sample = [a for a in raw if a["result"] in {"success", "failure"}]
+        n = len(sample)
+        successes = sum(a["result"] == "success" for a in sample)
+        rate = successes / n if n else 0.0
+        costs = [_weighted_cost(a, cfg) for a in sample]
+        costs = [cost for cost in costs if cost is not None]
+        avg_cost = sum(costs) / len(costs) if costs else None
+        mins = [a["actual_mins"] for a in sample if a["actual_mins"] is not None]
+        rows.append(dict(role=role, size=size, recipe_sha=sha,
+                         first_seen=min(_time(a["started_at"]) for a in raw).date().isoformat(),
+                         n=n, items=len({(a["project"], a["number"]) for a in sample}),
+                         successes=successes, rate=rate, lower=wilson(successes, n),
+                         avg_cost=avg_cost,
+                         cost_per_success=(avg_cost / rate if rate else math.inf)
+                         if avg_cost is not None else None,
+                         median_mins=statistics.median(mins) if mins else None))
+    return sorted(rows, key=lambda r: (r["role"], r["size"] or "", r["first_seen"], r["recipe_sha"]))
+
+
+def format_by_recipe(rows):
+    lines = ["Recipe scorecard · API-equivalent dollars (weighted)",
+             "Role | Size | Recipe | First seen | Attempts | Items | Success | 80% lower | Avg cost | Cost/success | Median min"]
+    for row in rows:
+        def money(value):
+            return "unknown" if value is None else "no successes" if math.isinf(value) else f"${value:.2f}"
+        mins = "unknown" if row["median_mins"] is None else f'{row["median_mins"]:.1f}'
+        lines.append(f'{row["role"]} | {row["size"] or "unknown"} | {row["recipe_sha"]} | '
+                     f'{row["first_seen"]} | {row["n"]} | {row["items"]} | '
+                     f'{row["successes"]}/{row["n"]} ({row["rate"]:.1%}) | {row["lower"]:.1%} | '
+                     f'{money(row["avg_cost"])} | {money(row["cost_per_success"])} | {mins}')
+    if not rows:
+        lines.append("No attempts in this window.")
+    return "\n".join(lines)
 
 
 def table(led, cfg, project=None, since=None):

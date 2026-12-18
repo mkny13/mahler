@@ -2363,6 +2363,8 @@ Decided 2026-09-17 (mahler#358). Managed apps consume release notes via an HTTP 
 
 ### D33 — The cheapest variant that does the job, measured on our own work
 
+Recipe versions are recorded for reporting only; they do not change variant identity or routing.
+
 **Amended 2026-12 (mahler#1927): credits first.** Measured ranking is unchanged but credits are spent first. Eligible Team API credits (`api_credits` platforms on the pool's account, within the project's allowed accounts, pool state `ok`) now go immediately before the first Claude subscription (`kind == "claude"`, any account) for every role (build, fix, review, sort, plan) after measured ranking, D23 promotion and escalation filtering, whenever the pool is `ok`, not only near expiry. This is an authorized exception to route-list opt-in: an unpinned route containing a permitted Claude slot gains missing credits candidates just before it (also across a project's merged accounts). Routes with no Claude slot, pins, and omitted priority roles gain nothing; non-Claude candidates ahead of the first Claude stay ahead. Allowance, grant, credential, tier, hold and size gates remain authoritative; `claude-api` `max_size` is now `l`. Pool enablement and spending limits are unchanged.
 
 Decided 2026-09-23 (your call). Amends D8's fixed build order, D21's "planning waits for Opus", and the Claude slots' use of model aliases.

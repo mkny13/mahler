@@ -156,6 +156,7 @@ CREATE TABLE IF NOT EXISTS runs (
     nudged      INTEGER NOT NULL DEFAULT 0,
     model       TEXT,                    -- the modelID a stateless route actually used (mahler#141)
     effort      TEXT,
+    recipe_sha  TEXT,
     explore     INTEGER NOT NULL DEFAULT 0,
     configured_model TEXT,              -- routing identity; empty means CLI default
     session_id  TEXT,
@@ -581,6 +582,8 @@ class Ledger:
                 self.con.execute("ALTER TABLE runs ADD COLUMN model TEXT")
             if "effort" not in run_cols:
                 self.con.execute("ALTER TABLE runs ADD COLUMN effort TEXT")
+            if "recipe_sha" not in run_cols:
+                self.con.execute("ALTER TABLE runs ADD COLUMN recipe_sha TEXT")
             if "est_mins" not in run_cols:
                 self.con.execute("ALTER TABLE runs ADD COLUMN est_mins REAL")
             if "actual_mins" not in run_cols:
