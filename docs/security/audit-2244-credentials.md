@@ -137,4 +137,11 @@ prior scrub and removing the read-only role selection made the corresponding
 new tests fail; the actual current implementation passes. Defects are
 reproduced separately, not blessed as passing behavior.
 
-Verification results and randomized seed are recorded in the handoff.
+Verification so far:
+
+- `python3 -m unittest tests.test_security_credentials_audit_2244`: passed, 3 tests.
+- `python3 -m mahler.repo_guard`: passed.
+- `python3 -m unittest discover -s tests`: passed, 5,111 tests, 2 skipped.
+- `python3 -m unittest discover -s "$PWD/tests"`: passed, 5,111 tests, 2 skipped.
+
+Remaining verification results and randomized seed are recorded in the handoff.
