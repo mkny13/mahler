@@ -43,11 +43,12 @@ Turn a request into exactly one issue, using `scripts/file_mahler_issue.py`
 
 ## Labels
 
-- The project's scope label is added when its config says `scope = "label"`.
+- The project's scope label is added automatically when its config says
+  `scope = "label"`: the script reads `scope` and `scope_label` from Mahler's
+  config, so never add a project's scope label by hand.
 - Every label is checked to exist on the repo first. `mahler:*` labels are refused.
 - Leave size and type off, except `--label type:goal` (audits, multi-part or
   cross-platform work) and `--label size:m` (more than a one-file change).
-- groundwork and phish-in only see issues labelled `mahler`; add `--label mahler` there.
 
 ## Failure
 
