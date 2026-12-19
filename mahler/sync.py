@@ -40,6 +40,15 @@ _PLAN_LATER_OR_OUT_OF_SCOPE = re.compile(
     re.I,
 )
 
+_DEPENDENCY_PR = re.compile(r"<!--\s*mahler:dependency-pr:(\d+)\s*-->")
+_DOWNSTREAM = re.compile(
+    r"\bafter\s+(?:this\s+)?(?:merge|merging|shipping),?\s*"
+    r"(?:then\s+)?(?:[\w.-]+(?:/[\w.-]+)?)?#\d+\s+"
+    r"(?:can|will|may)\s+(?:be\s+retried|proceed|continue)\b"
+    r"|\bunblocks?\s+(?:[\w.-]+(?:/[\w.-]+)?)?#\d+"
+    r"|\bthen\s+(?:[\w.-]+(?:/[\w.-]+)?)?#\d+\s+"
+    r"(?:can|will|may)\s+(?:be\s+retried|proceed|continue)\b", re.I)
+
 
 def _is_out_of_scope_or_later(line_text):
     """Return True when a plan/done-when line describes out-of-scope, UAT, or later/future work."""
@@ -69,6 +78,7 @@ def plan_blockers(body, project=None, number=None, projects=None):
     dependencies, policy = [], []
     declared = depends_of(body)
     parent = body_parent(body)
+    bot_pr = _DEPENDENCY_PR.search(body or "")
     parent_verify = bool(VERIFY_PARENT_RE.search(body or ""))
     section = None
     in_verify_blockers = False
@@ -88,16 +98,24 @@ def plan_blockers(body, project=None, number=None, projects=None):
         # Quoted criterion text in a parent-verify item is not a prerequisite (#2213).
         dep_line = (re.sub(r'"[^"\n]*"|\u201c[^\u201d\n]*\u201d|`[^`\n]*`', " ", line)
                     if parent_verify else line)
-        if (not _PLAN_NEGATED.search(dep_line) and _PLAN_DEPENDENCY.search(dep_line)
-                and not _is_out_of_scope_or_later(dep_line)):
-            for match in _PLAN_REF.finditer(dep_line):
-                if re.search(r"\b(?:pr|pull request)\s*$", dep_line[:match.start()], re.I):
+        downstream = _DOWNSTREAM.search(dep_line)
+        dep_line = _DOWNSTREAM.sub(" ", dep_line)
+        clauses = (re.split(r";|\bbut\b|\binstead\b", dep_line, flags=re.I)
+                   if downstream else [dep_line])
+        for clause in clauses:
+            if (_PLAN_NEGATED.search(clause) or not _PLAN_DEPENDENCY.search(clause)
+                    or _is_out_of_scope_or_later(clause)):
+                continue
+            for match in _PLAN_REF.finditer(clause):
+                if re.search(r"\b(?:pr|pull request)\s*$", clause[:match.start()], re.I):
                     continue
                 ref = match.group()
                 parsed = depends_of("Depends on: " + ref)[0]
                 if _is_self_ref(parsed, project, number, projects):
                     continue
                 if parent is not None and _is_self_ref(parsed, project, parent, projects):
+                    continue
+                if bot_pr and _is_self_ref(parsed, project, int(bot_pr[1]), projects):
                     continue
                 if parsed not in declared and ref not in dependencies:
                     dependencies.append(ref)
@@ -157,6 +175,115 @@ def _reaches_in_depends_graph(led, projects, start, goal):
     return False
 
 
+def inspect_dependency_cycles(ctx, projects):
+    """Report unresolved ledger cycles without changing dependencies or leases."""
+    enabled = {p["name"] for p in projects}
+    items = {(item["project"], item["number"]): item for item in ctx.led.items()
+             if item["project"] in enabled and item["state"] not in ("shipped", "done")}
+    graph = {node: set() for node in items}
+    reverse = {node: set() for node in items}
+    superseded = []
+    for node, item in items.items():
+        project, number = node
+        parent = body_parent(item["issue_body"]) or item["parent"]
+        if parent is not None and (project, parent) in items:
+            graph[(project, parent)].add(node)
+        try:
+            deps = json.loads(item["depends"] or "[]")
+        except (ValueError, TypeError):
+            continue
+        marker = _DEPENDENCY_PR.search(item["issue_body"] or "")
+        for dep in deps:
+            target = dependency_target(dep, project, projects)
+            if target in items:
+                graph[node].add(target)
+            if (marker and item["state"] == "ready" and target == (project, int(marker[1]))
+                    and (target in items or ctx.led.item(*target) is None)):
+                superseded.append((node, target))
+    for node, edges in graph.items():
+        for target in edges:
+            reverse[target].add(node)
+
+    visited, order = set(), []
+    for root in graph:
+        if root in visited:
+            continue
+        visited.add(root)
+        stack = [(root, iter(graph[root]))]
+        while stack:
+            node, edges = stack[-1]
+            target = next(edges, None)
+            if target is None:
+                order.append(node)
+                stack.pop()
+            elif target not in visited:
+                visited.add(target)
+                stack.append((target, iter(graph[target])))
+
+    components, visited = [], set()
+    for root in reversed(order):
+        if root in visited:
+            continue
+        component, stack = set(), [root]
+        visited.add(root)
+        while stack:
+            node = stack.pop()
+            component.add(node)
+            for target in reverse[node]:
+                if target not in visited:
+                    visited.add(target)
+                    stack.append(target)
+        if len(component) > 1 or root in graph[root]:
+            components.append(component)
+
+    key = "dependency-cycle-alerts"
+    previous = set(json.loads(ctx.led.get_kv(key) or "[]"))
+    current = set()
+    def report(fingerprint, title, message):
+        if fingerprint in previous:
+            current.add(fingerprint)
+        elif not ctx.dry_run:
+            try:
+                sent = ctx.ping(title, message, tags="warning")
+            except Exception as exc:  # noqa: BLE001 — notification failure must be retried
+                ctx.say(f"dependency diagnostic notification failed: {exc}")
+                return
+            if sent:
+                current.add(fingerprint)
+            else:
+                ctx.say(f"dependency diagnostic notification failed: {title}")
+
+    def label(node):
+        return f"{node[0]}#{node[1]}"
+
+    for component in components:
+        # A commutative digest makes the fingerprint independent of ledger ordering.
+        total = 0
+        for node in component:
+            records = [("node", node)] + [("edge", node, target) for target in graph[node]
+                                           if target in component]
+            for record in records:
+                total += int.from_bytes(hashlib.sha256(
+                    json.dumps(record, separators=(",", ":")).encode()).digest(), "big")
+        fingerprint = f"cycle:{total % (1 << 256):064x}"
+        path, positions = [], {}
+        node = next(iter(component))
+        while node not in positions:
+            positions[node] = len(path)
+            path.append(node)
+            node = next(target for target in graph[node] if target in component)
+        path = path[positions[node]:] + [node]
+        members = ", ".join(sorted(map(label, component)))
+        report(fingerprint, "Dependency cycle detected",
+               f"Members: {members}. Cycle: " + " -> ".join(map(label, path)))
+    for node, target in superseded:
+        report(f"superseded:{label(node)}:{label(target)}",
+               "Superseded dependency PR blocks its fix",
+               f"{label(node)} depends on superseded PR {label(target)}.")
+    if not ctx.dry_run:
+        ctx.led.set_kv(key, json.dumps(sorted(current)))
+
+
 VERIFY_PARENT_RE = re.compile(r"<!-- mahler:parent-verify(?:-followup)?:(\d+):")
 
 
@@ -198,6 +325,23 @@ def prepare_plan(ctx, project, number, body, open_nums=None):
     """Repair known local open prerequisites; return body, dependencies and replan note."""
     gh = ctx.gh(project)
     projects = config.enabled_projects(ctx.cfg)
+    marker = _DEPENDENCY_PR.search(body or "")
+    if marker:
+        target = (project, int(marker[1]))
+        def remove_superseded(match):
+            refs = _PLAN_REF.findall(match[2])
+            keep = [ref for ref in refs if dependency_target(
+                depends_of("Depends on: " + ref)[0], project, projects) != target]
+            if len(refs) == len(keep):
+                return match[0]
+            return match[1] + ", ".join(keep) + match[3] if keep else ""
+        repaired = re.sub(r"^([ \t]*(?:>[ \t]*)?Depends on:[ \t]*)([^\r\n]*)(\r?\n|$)",
+                          remove_superseded, body, flags=re.I | re.M)
+        if repaired != body:
+            if ctx.dry_run:
+                return body, depends_of(body), "Rewrite the plan: superseded PR dependency requires a GitHub write."
+            gh.edit_issue_body(number, repaired)
+            body = repaired
     findings = plan_blockers(body, project, number, projects)
     parents = {item["number"]: item["parent"] for item in ctx.led.items(project)}
     known = ctx.led.item(project, number)
@@ -503,6 +647,11 @@ def sync(ctx, project):
         for blocker in gh.blocked_by_of(n):
             if blocker not in deps:
                 deps.append(blocker)
+        bot_pr = _DEPENDENCY_PR.search(iss.get("body") or "")
+        if bot_pr:
+            target = (project, int(bot_pr[1]))
+            deps = [dep for dep in deps
+                    if dependency_target(dep, project, config.enabled_projects(ctx.cfg)) != target]
         deps = _satisfiable_depends(ctx, project, n, parent, deps, parents)
         fields = dict(title=iss["title"], issue_body=iss.get("body") or "",
                       labels=json.dumps(labels), priority=priority_of(labels),

@@ -15,7 +15,8 @@ tests.install_runner_guard()
 class DependencyCycleTickTests(unittest.TestCase):
     def test_unchanged_poll_still_reports_and_deduplicates_cycles(self):
         cfg = copy.deepcopy(config.DEFAULTS)
-        cfg["projects"] = {"x": {"repo": "x/y", "path": "/unused", "scope": "all"}}
+        cfg["projects"] = {"x": {"repo": "x/y", "path": "/unused", "scope": "all",
+                                 "enabled": True}}
         with closing(Ledger(":memory:")) as led:
             ctx = scheduler.Ctx(cfg, led)
             ctx.ping = mock.Mock(return_value=True)
@@ -40,8 +41,13 @@ class DependencyCycleTickTests(unittest.TestCase):
                  mock.patch.object(ctx.capacity, "flush"):
                 scheduler.tick(ctx)
                 scheduler.tick(ctx)
+                self.assertEqual(ctx.ping.call_count, 1)
+                led.upsert_item("x", 609, depends="[]")
+                scheduler.tick(ctx)
+                led.upsert_item("x", 609, depends="[607]")
+                scheduler.tick(ctx)
             self.assertTrue(any("GitHub unchanged" in line for line in ctx.lines))
-            ctx.ping.assert_called_once()
+            self.assertEqual(ctx.ping.call_count, 2)
             self.assertIn("x#607", str(ctx.ping.call_args))
             self.assertIn("x#609", str(ctx.ping.call_args))
             gh.open_issues.assert_not_called()

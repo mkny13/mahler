@@ -62,7 +62,7 @@ class SortRecipeTests(unittest.TestCase):
 
     def test_dependency_correction_instructions_are_rendered(self):
         self.assertIn("quoted `Depends on:` lines remain active", self.text)
-        self.assertIn("downstream outcomes are not prerequisites", self.text)
+        self.assertIn("Downstream outcomes are not prerequisites", self.text)
         self.assertIn("remove or correct invalid dependencies", self.text)
         self.assertIn("dependency-pr", self.text)
 
