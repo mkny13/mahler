@@ -1100,13 +1100,46 @@ class RunTests(unittest.TestCase):
                 self.assertIn("PR", guidance["question"])
                 ping.assert_not_called()
 
+    def test_pr_body_options_retry_with_guidance(self):
+        saved = {"ref": "mahler/snapshot/5-run7", "sha": "abc123", "ahead": 1, "stat": None}
+        for suffix in ("[OPTIONS: Accept as-is | Update body]",
+                       "OPTIONS: Accept as-is | Update body",
+                       "[options: Accept as-is | Update body]",
+                       "options: Accept as-is | Update body"):
+            for role, snapshot, branch in (("build", saved, None),
+                                           ("build", None, "saved"),
+                                           ("fix", saved, None),
+                                           ("fix", None, None)):
+                with self.subTest(suffix=suffix, role=role, saved=bool(snapshot), branch=branch):
+                    self.setUp()
+                    self.run["role"] = role
+                    self.led.update_run(self.run_id, role=role)
+                    self.led.upsert_item("x", 5, branch=branch, pr=88 if role == "fix" else None)
+                    Path(self.log).write_text(
+                        "STATUS: NEEDS-YOU [product] Accept PR #228 as-is or update its body? "
+                        + suffix + "\n")
+                    with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                            mock.patch.object(runner, "snapshot", return_value=snapshot), \
+                            mock.patch.object(runner, "remove_worktree"), \
+                            mock.patch.object(self.ctx, "ping") as ping:
+                        finalize.finalize(self.ctx, self.run)
+                    self.assertEqual(self.led.item("x", 5)["state"], "verifying")
+                    guidance = json.loads(self.led.get_kv("decide-yourself:x#5"))
+                    self.assertIn("MAHLER_PR_BODY_FILE", guidance["question"])
+                    self.assertIn("evidence", guidance["question"])
+                    ping.assert_not_called()
+
     def test_pr_body_question_with_real_owner_decision_still_parks(self):
-        question = "[product] Accept PR #228 as-is or update its body and delete production data?"
-        Path(self.log).write_text("STATUS: NEEDS-YOU " + question + "\n")
-        with mock.patch.object(self.ctx, "ping") as ping:
-            self.finalize()
-        self.assertEqual(self.led.item("x", 5)["state"], "needs_you")
-        ping.assert_called_once()
+        for suffix in ("", " [OPTIONS: Accept as-is | Update body]"):
+            with self.subTest(suffix=suffix):
+                self.setUp()
+                question = ("[product] Accept PR #228 as-is or update its body "
+                            "and delete production data?" + suffix)
+                Path(self.log).write_text("STATUS: NEEDS-YOU " + question + "\n")
+                with mock.patch.object(self.ctx, "ping") as ping:
+                    self.finalize()
+                self.assertEqual(self.led.item("x", 5)["state"], "needs_you")
+                ping.assert_called_once()
 
     def test_mixed_github_access_owner_decision_is_not_absorbed(self):
         for question in (

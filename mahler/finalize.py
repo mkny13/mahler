@@ -404,14 +404,20 @@ _PR_BODY_WRITE_ASK = re.compile(
     r"|the repo owner must add (?:it|the PR body section) via GitHub"
     r"|(?:please )?accept PR #\d+ as[- ]is or update its body"
     r")[.?!]?", re.IGNORECASE)
+_PR_BODY_OPTIONS_SUFFIX = re.compile(
+    r"\s+(?:\[options:[^\[\]\r\n]*\]|options:[^\r\n]*)\s*$", re.IGNORECASE)
+
+
+def _is_pr_body_write_ask(rest):
+    question = _PR_BODY_OPTIONS_SUFFIX.sub("", (rest or "").strip())
+    return bool(_PR_BODY_WRITE_ASK.fullmatch(question))
 
 
 def _asks_github_write_access(e):
     if e.verb != "NEEDS-YOU" or e.run["role"] not in ("build", "fix"):
         return False
     category, rest = parse_needs_you_category(e.rest)
-    if category in (None, "credentials", "product") and _PR_BODY_WRITE_ASK.fullmatch(
-            (rest or "").strip()):
+    if category in (None, "credentials", "product") and _is_pr_body_write_ask(rest):
         return True
     if category not in (None, "credentials"):
         return False
@@ -482,7 +488,7 @@ def ensure_needs_you_comments(ctx, projects):
 def _ended_write_access_ask(e):
     """Saved work already went through the conductor's push path in _save_work."""
     category, rest = parse_needs_you_category(e.rest)
-    pr_body_ask = bool(_PR_BODY_WRITE_ASK.fullmatch((rest or "").strip()))
+    pr_body_ask = _is_pr_body_write_ask(rest)
     if pr_body_ask:
         cycle = e.led.get_kv(f"attempt_cycle:{e.project}#{e.number}") or ""
         question = ("PR body update needed: write the required sections to "
