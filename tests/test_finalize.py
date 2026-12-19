@@ -6,6 +6,7 @@ gh, snapshot and worktree removal mocked: no GitHub, no subprocesses.
 """
 
 import copy
+import io
 import json
 import os
 import tempfile
@@ -3286,8 +3287,8 @@ class ResumeNudgeTests(unittest.TestCase):
         self.patch_runs.start()
         self.addCleanup(self.patch_runs.stop)
 
-    def _make_run(self, platform="cline-free", nudged=0):
-        run_id = self.led.create_run(project="x", number=5, role="build",
+    def _make_run(self, platform="cline-free", nudged=0, role="build"):
+        run_id = self.led.create_run(project="x", number=5, role=role,
                                      platform=platform, epoch=3, status="running")
         self.led.update_run(run_id, nudged=nudged)
         self.led.claim("x", 5, f"run:{run_id}", "auto",
@@ -3299,7 +3300,7 @@ class ResumeNudgeTests(unittest.TestCase):
         os.makedirs(run_dir, exist_ok=True)
         log_path = os.path.join(run_dir, "agent.log")
         status_path = os.path.join(run_dir, "exit")
-        run = {"id": run_id, "project": "x", "number": 5, "role": "build",
+        run = {"id": run_id, "project": "x", "number": 5, "role": role,
                "platform": platform, "epoch": epoch, "pid": None,
                "worktree": os.path.join(self.tmp, "wt"), "branch": "mahler/5-x",
                "log_path": log_path, "status_path": status_path,
@@ -3336,15 +3337,37 @@ class ResumeNudgeTests(unittest.TestCase):
         self.assertEqual((updated["nudged"], updated["status"], updated["pid"]),
                          (1, "running", 777))
 
-    def test_cline_nudge_passes_role_to_run_env(self):
-        run, run_id, log_path, status_path = self._make_run()
-        Path(status_path).write_text("0\n")
-        with mock.patch.object(finalize.platforms, "resume_argv_for", return_value=["c"]), \
-                mock.patch.object(runner, "run_env", return_value={}) as run_env, \
-                mock.patch.object(runner, "spawn", return_value=777):
-            finalize._try_cline_nudge(self.ctx, run, "cline", {"ok": True, "session_id": "s"},
-                                      self.ctx.policy("x"))
-        self.assertEqual(run_env.call_args.kwargs.get("role"), "build")
+    def test_cline_nudge_mints_role_scoped_permissions(self):
+        from mahler import github_app
+        for role, issues in (("build", "read"), ("fix", "read"),
+                             ("review", "read"), ("sort", "write")):
+            with self.subTest(role=role):
+                run, run_id, log_path, status_path = self._make_run(role=role)
+                Path(status_path).write_text("0\n")
+                app = github_app.Installation(
+                    123, 456, "/unused", Path(self.tmp) / "cache" / role)
+                response = io.BytesIO(json.dumps({
+                    "token": "scoped-test-token", "expires_at": "2099-01-01T00:00:00Z",
+                }).encode())
+                with mock.patch.object(config, "project_github_app", return_value=app), \
+                        mock.patch.object(app, "_jwt", return_value="test-jwt"), \
+                        mock.patch.object(app, "token", wraps=app.token) as token, \
+                        mock.patch.object(github_app.urllib.request, "urlopen", return_value=response) as http, \
+                        mock.patch.object(runner, "fence_hooks", return_value="/hooks"), \
+                        mock.patch.object(finalize.platforms, "resume_argv_for", return_value=["cline"]), \
+                        mock.patch.object(runner, "spawn", return_value=777) as spawn:
+                    self.assertTrue(finalize._try_cline_nudge(
+                        self.ctx, run, "cline", {"ok": True, "session_id": "s"},
+                        self.ctx.policy("x")))
+                expected = {**github_app.AGENT_PERMISSIONS, "issues": issues}
+                token.assert_called_once_with(
+                    repository="y", permissions=None if role == "sort" else expected)
+                http.assert_called_once()
+                payload = json.loads(http.call_args.args[0].data)
+                self.assertEqual(payload, {"repositories": ["y"], "permissions": expected})
+                if role != "sort":
+                    self.assertNotIn("write", payload["permissions"].values())
+                self.assertEqual(spawn.call_args.kwargs["env"]["GH_TOKEN"], "scoped-test-token")
 
     def test_resume_env_includes_fence_epoch_and_gh_overlay(self):
         run, run_id, log_path, status_path = self._make_run("cline-free", nudged=0)
