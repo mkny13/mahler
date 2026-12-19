@@ -618,6 +618,22 @@ class RunTests(unittest.TestCase):
         usage = self.led.q1("SELECT used_pct FROM usage WHERE platform='claude' AND window='5h'")
         self.assertEqual(usage["used_pct"], 45.0)
 
+    def test_rejected_build_resume_is_uncharged_and_returns_to_ready(self):
+        self.run.update(role="build", platform="claude")
+        self.led.update_run(self.run_id, role="build", platform="claude")
+        self.led.upsert_item("x", 5, attempts=2, esc_fails=1)
+        self.led.set_kv(f"resume-run:{self.run_id}", json.dumps(
+            {"source": 99, "cycle": "quota-resume:x#5:99"}))
+        Path(self.log).write_text(json.dumps(
+            {"type": "error", "message": "Session saved-123 not found"}))
+        Path(self.run["status_path"]).write_text("1")
+        with mock.patch.object(self.ctx, "ping"):
+            snap, _ = self.finalize()
+            snap.assert_not_called()
+        item = self.led.item("x", 5)
+        self.assertEqual((item["state"], item["attempts"], item["esc_fails"]), ("ready", 2, 1))
+        self.assertEqual(self.led.run(self.run_id)["stop_reason"], "resume_rejected")
+
     def test_generic_resumed_agent_failure_retains_normal_attempt_charge(self):
         self.run.update(role="fix", platform="claude")
         self.led.update_run(self.run_id, role="fix", platform="claude")

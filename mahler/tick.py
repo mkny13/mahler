@@ -1072,6 +1072,7 @@ def _schedule_background(ctx, background, st, visit=None):
         if ctx.dry_run:
             ctx.say(f"{name}#{n}: would {role} on {platform}")
         elif not start(ctx, name, it, role, platform, size=effective_size,
+                       **_quota_resume_kwargs(ctx, name, it, role, platform),
                        **({"explore": True} if explore else {})):
             capacity.of(ctx).add_blocker(name, n, role, "start_failed",
                                          unknown_platform=platform)
@@ -1139,6 +1140,7 @@ def schedule(ctx, projects, *, visit=None, prepared=None):
             if ctx.dry_run:
                 ctx.say(f"{name}#{n}: would {role} on {platform}")
             elif not start(ctx, name, it, role, platform, size=effective_size,
+                           **_quota_resume_kwargs(ctx, name, it, role, platform),
                            **({"explore": True} if explore else {})):
                 capacity.of(ctx).add_blocker(name, n, role, "start_failed",
                                              unknown_platform=platform)
@@ -1208,6 +1210,39 @@ def _item_launch_backoff(ctx, project, n, item, error):
     led.set_kv(waits.key(project, n), json.dumps(wait))
 
 
+def quota_resume_source(ctx, project, item, role, platform):
+    """The quota-stopped run whose saved session `platform` may resume, as
+    (source_run, cycle_key), or None to start fresh (mahler#2228).
+
+    Called only after routing chose `platform`: it never makes the router wait
+    for the old platform. One quota-resume per run chain; `start` reserves the
+    cycle before launch and checks the branch head once the worktree exists."""
+    led, n = ctx.led, item["number"]
+    src = led.last_run(project, n, roles=("build", "fix"))
+    if (not src or src["status"] != "ended" or src["stop_reason"] != "quota"
+            or src["role"] != role or src["platform"] != platform
+            or not (row_get(src, "session_id") or "").strip()
+            or not led.get_kv(f"quota-head:{src['id']}")
+            or not platforms.supports_resume(ctx.cfg["platforms"].get(platform, {}))):
+        return None
+    sort = led.last_run(project, n, roles=("sort",))
+    if sort and sort["id"] > src["id"]:
+        return None
+    sorted_at, ended_at = row_get(item, "sorted_at"), row_get(src, "ended_at")
+    if sorted_at and ended_at and parse(sorted_at) > parse(ended_at):
+        return None
+    cycle = f"quota-resume:{project}#{n}:{src['id']}"
+    prior = json.loads(led.get_kv(f"resume-run:{src['id']}") or "{}")
+    if led.get_kv(f"{cycle}:resume") or str(prior.get("cycle", "")).startswith("quota-resume:"):
+        return None
+    return src, cycle
+
+
+def _quota_resume_kwargs(ctx, project, item, role, platform):
+    found = quota_resume_source(ctx, project, item, role, platform) if role in ("build", "fix") else None
+    return {"resume_from": found[0]["id"], "resume_cycle": found[1]} if found else {}
+
+
 def start(ctx, project, item, role, platform, handoff_from=None, size=None, context=None,
           fix_reason="ci", explore=False, resume_from=None, resume_cycle=None):
     from .scheduler import PassBudgetExceeded   # BaseException — lazy import (scheduler imports tick)
@@ -1262,6 +1297,15 @@ def start(ctx, project, item, role, platform, handoff_from=None, size=None, cont
     prep = None
     try:
         prep = runner.prepare(ctx, project, item, role, platform, run_id)
+        quota_resume = False
+        if resume_from is not None and str(resume_cycle).startswith("quota-resume:"):
+            if prep.get("head_sha") and prep["head_sha"] == led.get_kv(f"quota-head:{resume_from}"):
+                quota_resume = True
+            else:
+                # The branch moved (push, catch-up rebase or reset): start fresh.
+                led.set_kv(f"{resume_cycle}:resume", None)
+                led.set_kv(f"resume-run:{run_id}", None)
+                resume_from = None
         if prep.get("head_sha"):
             led.set_kv(f"launch_head:{run_id}", prep["head_sha"])   # finalize: did the run add work?
         led.record_lesson_exposure(project, config.account_of(pconf), run_id,
@@ -1269,7 +1313,9 @@ def start(ctx, project, item, role, platform, handoff_from=None, size=None, cont
         if role == "design":
             led.set_kv(prompt.design_input_key(project, n, row_get(item, "pr"), run_id),
                        json.dumps({"head": prep["head_sha"], "evidence": context}))
-        text = prompt.build(ctx, project, item, role, platform, prep, context=context)
+        text = prompt.build(ctx, project, item, role, platform, prep, context=context,
+                            **({"quota_resume": item["branch"] or prep["branch"] or ""}
+                               if quota_resume else {}))
         meta = runner.launch(ctx, project, item, role, platform, run_id, lease["epoch"],
                              text, prep, **({"resume_from": resume_from}
                                            if resume_from is not None else {}))

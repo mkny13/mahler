@@ -1821,14 +1821,17 @@ def finalize(ctx, run):
     ending = Ending(ctx, run, item, pol, log, kind, verb, rest, reason, outcome)
     _mark_stale(ending)
     resume = json.loads(led.get_kv(f"resume-run:{run['id']}") or "{}")
-    if (run["role"] == "fix" and resume and not reason and not verb
+    if (run["role"] in ("build", "fix") and resume and not reason and not verb
             and code != 0 and log.get("ok") is not True
             and platforms.resume_rejected(log)):
         ending.reason = "resume_rejected"
         with led._tx():
             _mark_stale(ending)
             if not ending.stale:
-                ending.set_state("verifying", "saved session unavailable — fresh fix next")
+                if run["role"] == "fix":
+                    ending.set_state("verifying", "saved session unavailable — fresh fix next")
+                else:
+                    ending.set_state("ready", "saved session unavailable — fresh build next")
         _close_the_books(ending, code)
         return
     if setup_failed:
@@ -1904,6 +1907,10 @@ def finalize(ctx, run):
                 led.set_kv(_no_work_key(ending), None)
                 led.set_kv(no_change.key(project, n), None)
                 led.upsert_item(project, n, branch=ending.saved["ref"])
+                if (ending.reason == "quota" and run["role"] in ("build", "fix")
+                        and ending.saved.get("head_sha")):
+                    # tick.quota_resume_source resumes only while the branch is still this head.
+                    led.set_kv(f"quota-head:{run['id']}", ending.saved["head_sha"])
             if ending.closed:
                 ending.set_state("done", outcome)
                 if verb == "MERGED":
