@@ -415,6 +415,15 @@ class NeedsTests(unittest.TestCase):
 
 
 class BacklogTests(unittest.TestCase):
+    def test_scoped_backlog_shows_open_count_on_both_layouts(self):
+        cfg, led = make_cfg(), make_led()
+        led.upsert_item("mahler", 1, title="Open", state="ready")
+        led.upsert_item("mahler", 2, title="Closed", state="done")
+        s = state.build(cfg, led, section="backlog", project_scope="mahler")
+        for render in (page._d_backlog, page._p_backlog):
+            with self.subTest(render=render.__name__):
+                self.assertIn("1 open", render(s))
+
     def test_groups_counts_and_order(self):
         cfg, led = make_cfg(), make_led()
         led.upsert_item("mahler", 1, title="a", state="ready", priority=2)
