@@ -60,6 +60,12 @@ class SortRecipeTests(unittest.TestCase):
         self.assertIn("if the body already has this shape, edit its sections in place",
                       self.text)
 
+    def test_dependency_correction_instructions_are_rendered(self):
+        self.assertIn("quoted `Depends on:` lines remain active", self.text)
+        self.assertIn("downstream outcomes are not prerequisites", self.text)
+        self.assertIn("remove or correct invalid dependencies", self.text)
+        self.assertIn("dependency-pr", self.text)
+
     def test_preserves_parent_verification_metadata(self):
         self.assertIn("keep any `<!-- mahler:parent-verify:... -->` comments and the "
                       "`<!-- mahler:verify-blockers:start -->`…"

@@ -12,6 +12,41 @@ from mahler.ledger import Ledger
 tests.install_runner_guard()
 
 
+class DependencyCycleTickTests(unittest.TestCase):
+    def test_unchanged_poll_still_reports_and_deduplicates_cycles(self):
+        cfg = copy.deepcopy(config.DEFAULTS)
+        cfg["projects"] = {"x": {"repo": "x/y", "path": "/unused", "scope": "all"}}
+        with closing(Ledger(":memory:")) as led:
+            ctx = scheduler.Ctx(cfg, led)
+            ctx.ping = mock.Mock(return_value=True)
+            gh = mock.Mock()
+            ctx._gh["x/y"] = gh
+            gh.issues_changed.return_value = (False, "etag")
+            for key, value in (("release_baseline_checked:x", "1"), ("depends_format:x", "4"),
+                               ("unmerged_reconciled:x", "1"), ("intake_trust_format:x", "1"),
+                               ("plan_admission_format:x", "1")):
+                led.set_kv(key, value)
+            led.upsert_item("x", 607, state="verifying", depends="[609]")
+            led.upsert_item("x", 609, state="ready", depends="[607]")
+
+            def selected_pass(ctx, name, action, **kwargs):
+                if name in ("sync:x", "dependency_cycles"):
+                    return action()
+
+            with mock.patch.object(scheduler, "_project_ok", return_value=True), \
+                 mock.patch.object(scheduler, "run_pass", side_effect=selected_pass), \
+                 mock.patch.object(scheduler, "_sync_access_result"), \
+                 mock.patch.object(scheduler, "record_holds"), \
+                 mock.patch.object(ctx.capacity, "flush"):
+                scheduler.tick(ctx)
+                scheduler.tick(ctx)
+            self.assertTrue(any("GitHub unchanged" in line for line in ctx.lines))
+            ctx.ping.assert_called_once()
+            self.assertIn("x#607", str(ctx.ping.call_args))
+            self.assertIn("x#609", str(ctx.ping.call_args))
+            gh.open_issues.assert_not_called()
+
+
 class CIHoldTests(unittest.TestCase):
     def test_only_blocker_builds_until_shipped(self):
         cfg = copy.deepcopy(config.DEFAULTS)
