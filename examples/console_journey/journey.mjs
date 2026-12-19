@@ -281,6 +281,106 @@ async function runJourney(p) {
   return allOk;
 }
 
+async function runSixViews(p) {
+  const L = p.layout;
+  const nav = ['running', 'needs', 'capacity', 'bottlenecks', 'backlog', 'built', 'more'];
+  let allOk = true;
+  async function step(name, fn) {
+    try { await fn(); console.log(`STEP PASS ${L}: six-view-${name}`); }
+    catch (err) { allOk = false; console.log(`STEP FAIL ${L}: six-view-${name}: ${err.message}`); }
+  }
+  await step('running-details', async () => {
+    await p.goto(baseUrl);
+    await p.section('running');
+    const actual = await p.ev(`Array.from(document.querySelectorAll(${JSON.stringify(L === 'phone' ? '.tabbar [data-tab-go]' : '.rail .rail-i[data-go]')})).map(e => e.dataset.${L === 'phone' ? 'tabGo' : 'go'})`);
+    assert(JSON.stringify(actual) === JSON.stringify(nav), `navigation ${JSON.stringify(actual)}`);
+    has(await p.text(), 'Retry batch');
+    assert(await p.ev(`document.querySelector('.running-rows details')?.open === false`), 'Running details not initially closed');
+    await p.click('.running-rows details summary');
+    assert(await p.ev(`document.querySelector('.running-rows details')?.open === true`), 'Running details did not open');
+  });
+  await step('needs-answer-undo', async () => {
+    await p.section('needs');
+    const card = `[data-need="${PROJECT}#2"]`;
+    has(await p.ev(`document.querySelector(${JSON.stringify(card)}).innerText`), 'Drive scope');
+    await p.ev(`(() => { const i = document.querySelector(${JSON.stringify(card + ' input')}); i.value = 'Use drive.file'; i.dispatchEvent(new Event('input', {bubbles:true})); })()`);
+    await p.click(`${card} [aria-label="Send answer"]`);
+    await p.waitFor(`document.querySelector(${JSON.stringify(card)})?.innerText.includes('You said: Use drive.file')`, 'answer shown');
+    await p.click(`${card} [data-act="answer_undo"]`);
+    await p.waitFor(`document.querySelector(${JSON.stringify(card)})?.innerText.includes('Drive scope: drive.readonly or drive.file?')`, 'original question after Undo');
+  });
+  await step('capacity', async () => {
+    await p.section('capacity');
+    assert((await p.ev(`document.querySelector('.cap-headline')?.innerText.length`)) > 0, 'capacity headline missing');
+    assert(await p.ev(`document.querySelector('[data-need-details="cap-all"]')?.open === false`), 'capacity details not closed');
+    await p.click('[data-need-details="cap-all"] summary');
+    assert(await p.ev(`document.querySelector('[data-need-details="cap-all"]')?.open === true`), 'capacity details did not open');
+  });
+  await step('bottlenecks', async () => {
+    await p.section('bottlenecks');
+    assert(await p.count('[data-bottleneck]') > 0, 'fixture has no bottleneck');
+    await p.click('[data-bottleneck] details summary');
+    assert(await p.ev(`document.querySelector('[data-bottleneck] details')?.open === true`), 'bottleneck details did not open');
+  });
+  await step('backlog-reorder-and-attachment', async () => {
+    await p.section('backlog');
+    const order = () => p.ev(`Array.from(document.querySelectorAll('.backlog-row [data-act="queue_move"][data-direction="up"]')).map(e => e.dataset.project + '#' + e.dataset.number)`);
+    const before = await order();
+    const movable = await p.ev(`(() => { const b = [...document.querySelectorAll('.backlog-row [data-act="queue_move"][data-direction="up"]')].find(e => e.dataset.project === ${JSON.stringify(PROJECT)} && !e.disabled); return b && b.dataset.number; })()`);
+    assert(movable, `no movable fixture item: ${JSON.stringify(before)}`);
+    await p.click(`[data-act="queue_move"][data-project="${PROJECT}"][data-number="${movable}"][data-direction="up"]`);
+    await p.waitFor(`JSON.stringify(Array.from(document.querySelectorAll('.backlog-row [data-act="queue_move"][data-direction="up"]')).map(e => e.dataset.project + '#' + e.dataset.number)) !== ${JSON.stringify(JSON.stringify(before))}`, 'backlog order change');
+    await p.click(`[data-act="queue_move"][data-project="${PROJECT}"][data-number="${movable}"][data-direction="down"]`);
+    await p.waitFor(`JSON.stringify(Array.from(document.querySelectorAll('.backlog-row [data-act="queue_move"][data-direction="up"]')).map(e => e.dataset.project + '#' + e.dataset.number)) === ${JSON.stringify(JSON.stringify(before))}`, 'backlog order restored');
+    const title = `Journey attachment ${L}`;
+    await p.ev(`(() => {
+      const cap = document.querySelector('[data-backlog-add]');
+      const ta = cap.querySelector('textarea'); ta.value = ${JSON.stringify(title)}; ta.dispatchEvent(new Event('input', {bubbles:true}));
+      const sel = cap.querySelector('[data-capture-select]'); sel.value = ${JSON.stringify(PROJECT)}; sel.dispatchEvent(new Event('change', {bubbles:true}));
+      const input = cap.querySelector('.attach-in'), files = new DataTransfer();
+      files.items.add(new File([Uint8Array.from([137,80,78,71,13,10,26,10])], 'journey.png', {type:'image/png'}));
+      input.files = files.files; input.dispatchEvent(new Event('change', {bubbles:true}));
+    })()`);
+    await p.waitFor(`!!document.querySelector('[data-backlog-add] .attach-id')?.value`, 'attachment uploaded');
+    const attachment = await p.ev(`document.querySelector('[data-backlog-add] .attach-id').value`);
+    assert(existsSync(join(home, 'attachments', attachment)), 'uploaded file missing');
+    await p.click('[data-backlog-add] [data-act="capture"]');
+    await p.waitFor(`document.querySelector('.backlog-list')?.innerText.includes(${JSON.stringify(title)})`, 'captured backlog item');
+    const captures = dbRows("SELECT payload FROM console_actions WHERE kind='capture' AND project=?", PROJECT).map(r => JSON.parse(r.payload));
+    assert(captures.filter(r => r.text === title && r.attachment === attachment).length === 1, 'capture did not retain attachment exactly once');
+  });
+  await step('built-disclosure-and-report', async () => {
+    await p.section('built');
+    const names = ['Review follow-up: journey example', 'Verify remaining completion criteria for #70'];
+    const list = '[data-small-list]';
+    const history = await p.ev(`Array.from(document.querySelectorAll('.built-row:not([data-small-list] .built-row) .t')).map(e => e.innerText)`);
+    assert(history.indexOf('Journey report desktop') >= 0 &&
+      history.indexOf('Journey report desktop') < history.indexOf('Journey report phone'), `history not newest first: ${JSON.stringify(history)}`);
+    assert(await p.count('.day') >= 2, 'Built history not grouped by day');
+    assert(await p.ev(`document.querySelector(${JSON.stringify(list)})?.hidden === true`), 'small fixes not hidden by default');
+    for (const name of names) lacks(await p.text(), name);
+    await p.click('[data-small-toggle]');
+    assert(await p.ev(`document.querySelector(${JSON.stringify(list)})?.hidden === false`), 'small fixes did not open');
+    const rows = await p.ev(`Array.from(document.querySelectorAll('[data-small-list] .built-row .t')).map(e => e.innerText)`);
+    assert(JSON.stringify(rows.sort()) === JSON.stringify(names.sort()), `unexpected small fixes ${JSON.stringify(rows)}`);
+    const num = L === 'desktop' ? 70 : 71;
+    const ref = `${OTHER}#${num}`;
+    await p.click(`[data-wrong="${ref}"]`);
+    await p.ev(`(() => { const i = document.querySelector(${JSON.stringify(`[data-wrong-field="${ref}"] input`)}); i.value = 'Journey report'; i.dispatchEvent(new Event('input', {bubbles:true})); })()`);
+    await p.click(`[data-wrong-field="${ref}"] [data-act="uat_fail"]`);
+    await p.waitFor(`document.querySelector(${JSON.stringify(`[data-uat="${ref}"]`)})?.innerText.includes('Failure report queued')`, 'failure report queued');
+    assert(dbRows("SELECT id FROM console_actions WHERE kind='uat_fail' AND project=? AND number=?", OTHER, num).length === 1, 'failure report was not queued once');
+    assert(await p.count('.view-built [data-act="uat_pass"], .tabv-built [data-act="uat_pass"]') === 0, 'Built has a Pass control');
+    assert(await p.ev(`![...document.querySelectorAll('.view-built button, .tabv-built button')].some(e => /^(Pass|Fail)$/.test(e.innerText.trim()))`), 'Built has a verdict control');
+  });
+  await step('more', async () => {
+    await p.section('more');
+    has(await p.text(), 'Projects', 'Settings');
+  });
+  console.log(allOk ? `SIX-VIEW PASS ${L}` : `SIX-VIEW FAIL ${L}`);
+  return allOk;
+}
+
 const LAYOUTS = [
   ['desktop', { width: 1280, height: 900, mobile: false }],
   ['phone', { width: 390, height: 844, mobile: true }],
@@ -300,6 +400,17 @@ try {
     if (vp.mobile) await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true }, sessionId);
     const page = new Page(cdp, sessionId, layout);
     ok = (await runJourney(page)) && ok;
+    await cdp.send('Target.closeTarget', { targetId });
+  }
+  for (const [layout, vp] of LAYOUTS) {
+    const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+    await cdp.send('Page.enable', {}, sessionId);
+    await cdp.send('Runtime.enable', {}, sessionId);
+    await cdp.send('Emulation.setDeviceMetricsOverride',
+      { width: vp.width, height: vp.height, deviceScaleFactor: 1, mobile: vp.mobile }, sessionId);
+    if (vp.mobile) await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true }, sessionId);
+    ok = (await runSixViews(new Page(cdp, sessionId, layout))) && ok;
     await cdp.send('Target.closeTarget', { targetId });
   }
 } catch (err) {

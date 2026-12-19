@@ -116,6 +116,14 @@ def seed(home):
     led.upsert_item(OTHER, 998, title="Mahler question should not leak", state="needs_you",
                     question="Other project question?")
     led.set_state(OTHER, 998, "needs_you", "Other project question?")
+    for number, title in (
+        (70, "Journey report desktop"),
+        (71, "Journey report phone"),
+        (72, "Review follow-up: journey example"),
+        (73, "Verify remaining completion criteria for #70"),
+    ):
+        led.add_uat(OTHER, number, number + 100, f"sha{number}", title, "",
+                    shipped_at=_iso(now - timedelta(days=number - 69)))
     led.event("shipped", OTHER, 999, detail={"pr": 7}, at=_iso(now - timedelta(hours=2)))
     return cfg, RoutedLedger(led, cfg)
 
