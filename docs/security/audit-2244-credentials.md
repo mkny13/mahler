@@ -145,5 +145,7 @@ Verification so far:
 - `python3 -m unittest discover -s "$PWD/tests"`: passed, 5,111 tests, 2 skipped.
 - `python3 tests/run_random.py`: passed, 5,111 tests, 2 skipped;
   seed `1476592904`.
+- `python3 -X dev tests/run_strict.py`: passed, 5,111 tests, 2 skipped,
+  plus 5 runner-gate tests.
 
 Remaining verification results and randomized seed are recorded in the handoff.
