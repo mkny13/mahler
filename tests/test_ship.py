@@ -9067,6 +9067,24 @@ class TestShip(unittest.TestCase):
         self.assertEqual(self.item()["pr"], 88)
 
 class ManualStepsShippingTests(unittest.TestCase):
+    def test_ci_failure_pr_body_redacts_token_and_registered_secret(self):
+        from mahler import redact
+        registered = "registered-secret-value-789"
+        redact.register(registered)
+        self.addCleanup(redact._REGISTERED.discard, registered)
+        ghp = "ghp_" + "c" * 36
+        led = Ledger(":memory:")
+        self.addCleanup(led.close)
+        led.upsert_item("x", 5, manual_steps=f"1. use {registered}")
+        led.set_kv("pr-body:x#5", f"## Evidence\n{ghp}")
+        gh = mock.Mock()
+        updated = ship._apply_run_pr_body(led, "x", led.item("x", 5), 12, gh, {"body": "Fixes #5"})
+        written = gh.pr_edit_body.call_args.args[1]
+        for text in (written, updated["body"]):
+            self.assertNotIn(ghp, text)
+            self.assertNotIn(registered, text)
+            self.assertEqual(text.count(redact.MARK), 2)
+
     def test_pr_body_forbidden_falls_back_to_comment_and_preserves_view(self):
         led = Ledger(":memory:")
         self.addCleanup(led.close)
