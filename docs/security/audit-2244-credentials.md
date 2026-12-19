@@ -137,7 +137,7 @@ prior scrub and removing the read-only role selection made the corresponding
 new tests fail; the actual current implementation passes. Defects are
 reproduced separately, not blessed as passing behavior.
 
-Verification so far:
+Verification:
 
 - `python3 -m unittest tests.test_security_credentials_audit_2244`: passed, 3 tests.
 - `python3 -m mahler.repo_guard`: passed.
@@ -147,5 +147,4 @@ Verification so far:
   seed `1476592904`.
 - `python3 -X dev tests/run_strict.py`: passed, 5,111 tests, 2 skipped,
   plus 5 runner-gate tests.
-
-Remaining verification results and randomized seed are recorded in the handoff.
+- `/bin/sh scripts/verify_sdk_runner.sh`: passed.
