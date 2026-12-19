@@ -46,7 +46,7 @@ class DependencyCycleTests(unittest.TestCase):
         messages = [str(c) for c in self.ctx.ping.call_args_list]
         for members in (("x#1", "x#2", "x#3"), ("x#4", "y#5"), ("x#9", "x#10")):
             self.assertTrue(any(all(member in msg for member in members) and "->" in msg
-                                for msg in messages), messages)
+                                for msg in messages))
         self.assertEqual(json.loads(self.led.item("x", 1)["depends"]), [2])
         self.assertEqual(self.led.item("x", 2)["state"], "verifying")
         self.inspect()
