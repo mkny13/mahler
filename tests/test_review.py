@@ -93,6 +93,26 @@ class TestMetadataFollowups(unittest.TestCase):
                 self.assertIn("Nonblocking finding", body)
                 self.assertEqual("https://github.com/x/y/issues/99" in body, not capped)
 
+    def test_followup_source_blocking_finding_unchanged(self):
+        led = Ledger(":memory:")
+        self.addCleanup(led.close)
+        gh = mock.Mock()
+        ctx = SimpleNamespace(led=led, dry_run=False, gh=lambda _: gh,
+                              policy=lambda _: {"repo": "x/y", "review_green_rounds": 2})
+        finding = dict(location="parser.py:19", scenario="Parser drops fields",
+                       consequence="Data is missing", severity="blocking",
+                       category="behavior", marker="<!-- finding:1 -->")
+        led.set_kv("reviewresults:x#5", json.dumps({"1": {
+            "pr": 854, "run_id": 1, "sha": "head", "findings": [finding]}}))
+        item = {"number": 5, "pr": 854, "title": "Review follow-up: original"}
+        info = dict(run_id=1, sha="head", verdict="fail", classified=[finding])
+        result = review.apply_dispositions(ctx, "x", item, info)
+        self.assertEqual(result["verdict"], "fail")
+        self.assertEqual(result["classified"][0]["severity"], "blocking")
+        review.file_followups(ctx, "x", item)
+        gh.create_issue.assert_not_called()
+        gh.comment.assert_not_called()
+
     def test_capped_comment_failure_retries_without_linking(self):
         led = Ledger(":memory:")
         self.addCleanup(led.close)
