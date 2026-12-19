@@ -49,6 +49,17 @@ class ExecutionAudit2244Tests(unittest.TestCase):
                                                   session_id=session)
                     popen.assert_not_called()
 
+    def test_verify_executes_configured_shell_with_inherited_environment(self):
+        command = "trusted-check --fixed"
+        with tempfile.TemporaryDirectory() as worktree, \
+                patch.object(runner.subprocess, "run") as run:
+            run.return_value = SimpleNamespace(returncode=0, stdout="", stderr="")
+            self.assertTrue(runner.verify_in_worktree(worktree, command))
+            self.assertEqual(run.call_args.args, (command,))
+            self.assertEqual(run.call_args.kwargs["cwd"], worktree)
+            self.assertIs(run.call_args.kwargs["shell"], True)
+            self.assertNotIn("env", run.call_args.kwargs)
+
     def test_console_rejects_missing_marker_before_read_or_dispatch(self):
         handler = object.__new__(serve._Handler)
         handler.client_address = ("127.0.0.1", 1234)
