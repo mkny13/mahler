@@ -127,5 +127,14 @@ automation. None of those upgrades or production gate changes is made here.
 
 ## Verification
 
-Verification was run against this worktree with Python 3.15.3; see final handoff
-for any outcomes not yet recorded here.
+Verification was run against this worktree with Python 3.15.3:
+
+| Command | Outcome |
+|---|---|
+| `python3 -m unittest tests.test_security_dependency_audit_2244` | Pass, 5 tests. |
+| `python3 -m mahler.repo_guard` | Pass. |
+| `python3 -m unittest discover -s tests` | Pass, 5108 tests, 2 skipped. |
+| `python3 -m unittest discover -s "$PWD/tests"` | Pass, 5108 tests, 2 skipped. |
+| `python3 tests/run_random.py` | Pass, 5108 tests, 2 skipped; seed `538227923`. |
+| `python3 -X dev tests/run_strict.py` | Pass, 5108 tests, 2 skipped; strict-runner checks also passed. |
+| `/bin/sh scripts/verify_sdk_runner.sh` | Pass. |
