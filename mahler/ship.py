@@ -958,6 +958,7 @@ def _open_pr(ctx, project, item, gh, pol, unconfirmed=False):
         if manual is not None:
             body_section = gh_module.merge_pr_body(
                 body_section, "## Manual steps for the owner\n" + manual)
+        body_section = redact.redact(body_section)
         created = False
         if pr is None:
             needs = needs_human_of(gh.issue_body(n))

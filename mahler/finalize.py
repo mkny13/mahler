@@ -14,6 +14,7 @@ import tomllib
 from datetime import datetime, timedelta, timezone
 
 from . import ci_blockers, cline_free, config, desktop, failures, handoff, no_change, plan_check, platforms, prompt, review, router, runner, waits
+from .redact import redact
 from .gh import GHError, checks_state
 from .ledger import CONDUCTOR, iso, parse, row_get
 from .usage import quota_peers, record_claude_usage
@@ -62,7 +63,7 @@ def _read_pr_body_content(ctx, run):
         ctx.say(f"{run['project']}#{run['number']}: run PR-body content exceeds "
                 f"{MAX_PR_BODY_CONTENT} bytes; ignoring it")
         return None
-    return content or None
+    return redact(content) or None
 
 
 MANUAL_STEPS_HEADING = "## Manual steps for the owner"
@@ -2295,6 +2296,7 @@ def _try_cline_nudge(ctx, run, kind, log, pol):
 
     argv = platforms.resume_argv_for(pconf, nudge_prompt, wt, run["role"], timeout_mins, session_id=session_id)
     env = runner.run_env(ctx, run["project"], run["number"], run["platform"], run["id"], run["epoch"],
+                         role=run["role"],
                          **({"reuse_cli_state": True} if kind == "kilo" else {}))
 
     pid = runner.spawn(argv, wt, run["log_path"], run["status_path"], env=env,

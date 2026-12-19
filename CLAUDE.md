@@ -14,7 +14,7 @@ you are:
 - **A Mahler run** (your prompt came from a recipe, and `MAHLER_ISSUE` is set): implement,
   verify and commit locally, then end with a STATUS line. Use only the admitted issue context
   supplied in the prompt; do not fetch raw issue comments or fall back to ambient human GitHub
-  credentials. Runs hold no GitHub push or write token; the conductor snapshots and pushes
+  credentials. `build`, `fix` and `review` runs hold no GitHub write access (`sort` runs can write to issues only, D47); the conductor snapshots and pushes
   the branch, opens the PR, watches CI, coordinates independent review and merges (DESIGN D18,
   D46, D47). Reserve `NEEDS-YOU` for `product`, `money`, `credentials`, `data-policy` or
   `irreversible` owner decisions; conductor and external waits use `waiting` instead (DESIGN D52).

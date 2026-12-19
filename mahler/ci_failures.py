@@ -67,6 +67,7 @@ def _apply_run_pr_body(led, project, item, pr, gh, view):
     manual = row_get(item, "manual_steps")
     if manual is not None:
         addition = gh_module.merge_pr_body(addition, "## Manual steps for the owner\n" + manual)
+    addition = redact.redact(addition)
     if not addition:
         return view
     body = view.get("body") or ""

@@ -523,3 +523,14 @@ class ClientTests(unittest.TestCase):
             self.assertNotIn("arbitrary-token-value", str(caught.exception))
             with self.assertRaises(GHError):
                 GH("o/r", app=app)._git("/repo", "push", "origin", "main")
+
+
+class RolePermissionTests(unittest.TestCase):
+    def test_issue_write_only_for_non_build_roles(self):
+        for role in ("build", "fix", "review"):
+            perms = github_app.permissions_for_role(role)
+            self.assertEqual(perms["issues"], "read")
+            for key, value in perms.items():
+                self.assertIn(value, github_app.ALLOWED_PERMISSIONS[key])
+        for role in ("sort", "discuss", None):
+            self.assertIsNone(github_app.permissions_for_role(role))

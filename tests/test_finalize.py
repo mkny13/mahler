@@ -3336,6 +3336,16 @@ class ResumeNudgeTests(unittest.TestCase):
         self.assertEqual((updated["nudged"], updated["status"], updated["pid"]),
                          (1, "running", 777))
 
+    def test_cline_nudge_passes_role_to_run_env(self):
+        run, run_id, log_path, status_path = self._make_run()
+        Path(status_path).write_text("0\n")
+        with mock.patch.object(finalize.platforms, "resume_argv_for", return_value=["c"]), \
+                mock.patch.object(runner, "run_env", return_value={}) as run_env, \
+                mock.patch.object(runner, "spawn", return_value=777):
+            finalize._try_cline_nudge(self.ctx, run, "cline", {"ok": True, "session_id": "s"},
+                                      self.ctx.policy("x"))
+        self.assertEqual(run_env.call_args.kwargs.get("role"), "build")
+
     def test_resume_env_includes_fence_epoch_and_gh_overlay(self):
         run, run_id, log_path, status_path = self._make_run("cline-free", nudged=0)
         with open(log_path, "w") as fh:
@@ -3570,6 +3580,23 @@ class FinalizeConductorPushTests(unittest.TestCase):
             finalize.finalize(self.ctx, self.run)
 
         self.assertEqual(self.led.get_kv("pr-body:x#5"), body_section)
+
+    def test_pr_body_content_is_redacted(self):
+        from mahler import redact
+        registered = "registered-secret-value-123"
+        redact.register(registered)
+        self.addCleanup(redact._REGISTERED.discard, registered)
+        ghp = "ghp_" + "a" * 36
+        Path(self.log_path).write_text("## Manual steps for the owner\nNone\nSTATUS: DONE all done\n")
+        Path(self.tmp, "pr-body.md").write_text(f"## Evidence\n{ghp} and {registered}")
+        saved = {"ref": "mahler/snapshot/5-run1", "sha": "abc123456", "ahead": 2, "stat": "2 files"}
+        with mock.patch.object(runner, "snapshot", return_value=saved), \
+                mock.patch.object(runner, "remove_worktree"):
+            finalize.finalize(self.ctx, self.run)
+        stored = self.led.get_kv("pr-body:x#5")
+        self.assertNotIn(ghp, stored)
+        self.assertNotIn(registered, stored)
+        self.assertIn(redact.MARK, stored)
 
     def test_locally_committed_yielded_run_snapshotted_for_conductor_push(self):
         Path(self.log_path).write_text("STATUS: YIELDED checkpoint\n")

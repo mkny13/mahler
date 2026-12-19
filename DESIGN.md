@@ -3293,6 +3293,12 @@ project.
   token reaches the run only as its `GH_TOKEN` (or Copilot's `hosts.yml`) and is
   registered with `redact.py`. Projects with neither an App nor a PAT remain on the
   transitional identity unless `require_scoped_identity` is set.
+- **Per-role issue access** (mahler#2219, decided 2026-12-17). App tokens minted for
+  `build`, `fix` and `review` runs carry `issues: read`; `sort` (and `discuss`) keep
+  `issues: write`. PATs cannot be narrowed per role, so a `github_pats` project's runs
+  keep the PAT's fixed permissions and still start. Every piece of agent-authored text
+  reaches GitHub only through the conductor, passed through `redact.redact`: the
+  `NEEDS-YOU` question, and the `pr-body.md` and `manual_steps` text merged into PR bodies.
 - **Copilot keeps its own login** (amended mahler#1211). Copilot CLI signs in with
   `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN` before its stored login, and it
   refuses an App installation token ("Access denied by policy settings"). So for a

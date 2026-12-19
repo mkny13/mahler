@@ -2571,6 +2571,29 @@ class ShipTests(unittest.TestCase):
                     else:
                         self.assertIn(addition, shipped.call_args.args[5]["body"])
 
+    def test_pr_body_and_manual_steps_are_redacted_on_create_and_edit(self):
+        from mahler import redact
+        registered = "registered-secret-value-456"
+        redact.register(registered)
+        self.addCleanup(redact._REGISTERED.discard, registered)
+        ghp = "ghp_" + "b" * 36
+        for mode in ("create", "edit"):
+            with self.subTest(mode=mode):
+                self.gh = FakeGH()
+                self.led.upsert_item("x", 5, state="verifying",
+                                     manual_steps=f"1. use {registered}",
+                                     branch="mahler/snapshot/5-run7")
+                self.led.set_kv("pr-body:x#5", f"## Evidence\n{ghp}")
+                if mode == "edit":
+                    self.led.upsert_item("x", 5, pr=88)
+                    self.gh.pr_for_head = lambda branch: 88
+                self.ship()
+                written = (self.gh.created[0][3] if mode == "create"
+                           else self.gh.edited_bodies[-1][1])
+                self.assertNotIn(ghp, written)
+                self.assertNotIn(registered, written)
+                self.assertIn(redact.MARK, written)
+
     def test_open_existing_pr_forbidden_edit_posts_pending_section(self):
         self.led.upsert_item("x", 5, pr=88)
         self.led.set_kv("pr-body:x#5", "## Evidence\nDetails")
