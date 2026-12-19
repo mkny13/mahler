@@ -1001,13 +1001,17 @@ def resume_session(ctx, project, item, role, platform, resume_from, env):
         raise ResumeUnsupported("Kilo run state is disposable; start a fresh run with handoff")
     old_conf = ctx.cfg["platforms"].get(row_get(source, "platform"), {})
     session_id = row_get(source, "session_id")
-    if (role != "fix" or not source or source["status"] != "ended"
+    # A fix may resume any earlier code run; a build only its own quota-stopped build.
+    if (role not in ("build", "fix") or not source
+            or (role == "build" and source["role"] != "build")
+            or (role == "fix" and source["role"] not in ("build", "fix"))
+            or source["status"] != "ended"
             or source["project"] != project or source["number"] != item["number"]
             or not platforms.supports_resume(pconf)
             or old_conf.get("kind") != pconf["kind"]
             or config.account_of(old_conf) != config.account_of(pconf)
             or not isinstance(session_id, str) or not session_id.strip()):
-        raise ResumeUnsupported("source run is not resumable for this fix")
+        raise ResumeUnsupported(f"source run is not resumable for this {role}")
     session_id = session_id.strip()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", session_id):
         raise ResumeUnsupported("source session ID is not an explicit identifier")
@@ -1792,7 +1796,7 @@ def snapshot(repo, wt, run_id, number, base, env=None, budget=None):
         g("push", "--quiet", "--no-verify", "--force", "origin", f"{sha}:refs/heads/{ref}",
             env=env)
         stat = g("diff", "--shortstat", f"origin/{base}...{sha}", check=False)
-        return {"ref": ref, "sha": sha[:9], "ahead": ahead, "stat": stat}
+        return {"ref": ref, "sha": sha[:9], "head_sha": sha, "ahead": ahead, "stat": stat}
     finally:
         try:
             os.remove(idx)

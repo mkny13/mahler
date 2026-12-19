@@ -248,7 +248,7 @@ def handoff_text(base, replayed, kept):
             f"latest `mahler:agent handoff` comment, then redo what still fits")
 
 
-def build(ctx, project, item, role, platform, prep, context=None):
+def build(ctx, project, item, role, platform, prep, context=None, quota_resume=None):
     """The full prompt for a prepared run (runner.prepare's return value).
 
     `context` overrides the default handoff text when the caller already
@@ -312,6 +312,14 @@ def build(ctx, project, item, role, platform, prep, context=None):
             handoff += (
                 "\nFor this parent-verify item: " + EVIDENCE_CONTRACT +
                 "\nDo not attempt GitHub writes, comment on issues, or edit issues.\n")
+
+    if quota_resume is not None and role in ("build", "fix"):
+        handoff += (
+            "\nThis run resumes your earlier session, which was paused by a usage limit "
+            "(quota). Pick up where it stopped. Your session may be behind the branch: the "
+            f"saved work was pushed to the snapshot ref `{quota_resume}`, and the latest "
+            "`mahler:agent handoff` comment on the issue describes it. Check both before "
+            "redoing anything.\n")
 
     sizing = ""
     if role == "sort" and config.size_target_of(pol) == "s":

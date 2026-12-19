@@ -20,6 +20,12 @@ from .tick import busy_platforms
 from .ci_blocker_detect import detect_ci_blocker
 
 
+def _quota_kwargs(*args):
+    """tick's quota-resume lookup, imported at call time (no import cycle)."""
+    from .tick import _quota_resume_kwargs
+    return _quota_resume_kwargs(*args)
+
+
 def _ship():
     """ship.py, looked up at call time: no import cycle, and patch.object(ship, ...)
     in tests still reaches the helpers this module borrows from it (start above all)."""
@@ -1041,6 +1047,9 @@ def _red_ci(ctx, project, item, pr, view, *, allow_exhausted=False):
                   required_tier=effective_min_tier, capacity=capacity)
         _ship()._stall_ping(ctx, project, item, "fix", reasons)
         return
+    resume_kw = ({"resume_from": source["id"], "resume_cycle": key} if source
+                 else _quota_kwargs(
+                     ctx, project, {**item, "branch": head}, "fix", platform))
     led.upsert_item(project, n, branch=head)
     conductor = led.lease(project, n)
     handoff_from = ((CONDUCTOR, conductor["epoch"])
@@ -1049,7 +1058,7 @@ def _red_ci(ctx, project, item, pr, view, *, allow_exhausted=False):
     if _ship().start(ctx, project, {**item, "branch": head}, "fix", platform,
              handoff_from=handoff_from, size=size, fix_reason="ci",
              **({"explore": True} if explore else {}),
-             **({"resume_from": source["id"], "resume_cycle": key} if source else {})):
+             **resume_kw):
         led.set_kv(f"reviewfix-status:{project}#{n}", None)
         led.upsert_item(project, n, attempts=attempts)
         led.set_kv(f"{key}:charged", "1")
