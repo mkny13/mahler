@@ -25,6 +25,19 @@ AGENT_PERMISSIONS = {
     "pull_requests": "read",
 }
 
+READ_ONLY_ISSUE_ROLES = frozenset({"build", "fix", "review"})
+
+
+def permissions_for_role(role):
+    """Per-role App permissions (D47): only sort/discuss may write issues.
+
+    Returns None for roles that keep the default AGENT_PERMISSIONS.
+    """
+    if role in READ_ONLY_ISSUE_ROLES:
+        return {**AGENT_PERMISSIONS, "issues": "read"}
+    return None
+
+
 ALLOWED_PERMISSIONS = {
     "actions": {"read"},
     "checks": {"read"},

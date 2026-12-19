@@ -19,7 +19,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import cline_free, config, github_pat, lessons as lessons_mod, platforms, redact, router
+from . import cline_free, config, github_app, github_pat, lessons as lessons_mod, platforms, redact, router
 from .ledger import row_get
 
 HOOK_NAMES = ("applypatch-msg", "commit-msg", "post-checkout", "post-commit", "post-merge",
@@ -913,7 +913,12 @@ def run_env(ctx, project, number, platform, run_id, epoch, *, reuse_cli_state=Fa
             if k.startswith("GITHUB_APP_") or k.startswith("MAHLER_GITHUB_APP_"):
                 env.pop(k, None)
         repo_name = pol.get("repo", "").rsplit("/", 1)[-1]
-        token = pat_token if pat_token is not None else app.agent_token(repo_name)
+        if pat_token is not None:
+            token = pat_token       # PATs cannot be narrowed per role (D47)
+        else:
+            role_perms = github_app.permissions_for_role(role)
+            token = (app.agent_token(repo_name, permissions=role_perms)
+                     if role_perms is not None else app.agent_token(repo_name))
         gh_config_dir = os.path.join(run_dir, "gh")
         config.ensure_private_dir(gh_config_dir)
         env["GH_TOKEN"] = token
@@ -1068,7 +1073,7 @@ def launch(ctx, project, item, role, platform, run_id, epoch, prompt, prep,
     argv = platforms.argv_for(pconf, prompt, wt, argv_role, pol["run_timeout_minutes"],
                           **({"run_dir": run_dir} if pconf["kind"] == "agent-sdk" else {}))
     env = run_env(ctx, project, item["number"], platform, run_id, epoch,
-                  **({"role": role} if role == "plan-check" else {}))
+                  role=role)
     if resume_from is not None:
         check_account(ctx, project, platform)
         session_id = resume_session(ctx, project, item, role, platform, resume_from, env)

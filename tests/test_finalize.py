@@ -6,6 +6,7 @@ gh, snapshot and worktree removal mocked: no GitHub, no subprocesses.
 """
 
 import copy
+import io
 import json
 import os
 import tempfile
@@ -3286,8 +3287,8 @@ class ResumeNudgeTests(unittest.TestCase):
         self.patch_runs.start()
         self.addCleanup(self.patch_runs.stop)
 
-    def _make_run(self, platform="cline-free", nudged=0):
-        run_id = self.led.create_run(project="x", number=5, role="build",
+    def _make_run(self, platform="cline-free", nudged=0, role="build"):
+        run_id = self.led.create_run(project="x", number=5, role=role,
                                      platform=platform, epoch=3, status="running")
         self.led.update_run(run_id, nudged=nudged)
         self.led.claim("x", 5, f"run:{run_id}", "auto",
@@ -3299,7 +3300,7 @@ class ResumeNudgeTests(unittest.TestCase):
         os.makedirs(run_dir, exist_ok=True)
         log_path = os.path.join(run_dir, "agent.log")
         status_path = os.path.join(run_dir, "exit")
-        run = {"id": run_id, "project": "x", "number": 5, "role": "build",
+        run = {"id": run_id, "project": "x", "number": 5, "role": role,
                "platform": platform, "epoch": epoch, "pid": None,
                "worktree": os.path.join(self.tmp, "wt"), "branch": "mahler/5-x",
                "log_path": log_path, "status_path": status_path,
@@ -3335,6 +3336,38 @@ class ResumeNudgeTests(unittest.TestCase):
         updated = self.led.run(run_id)
         self.assertEqual((updated["nudged"], updated["status"], updated["pid"]),
                          (1, "running", 777))
+
+    def test_cline_nudge_mints_role_scoped_permissions(self):
+        from mahler import github_app
+        for role, issues in (("build", "read"), ("fix", "read"),
+                             ("review", "read"), ("sort", "write")):
+            with self.subTest(role=role):
+                run, run_id, log_path, status_path = self._make_run(role=role)
+                Path(status_path).write_text("0\n")
+                app = github_app.Installation(
+                    123, 456, "/unused", Path(self.tmp) / "cache" / role)
+                response = io.BytesIO(json.dumps({
+                    "token": "scoped-test-token", "expires_at": "2099-01-01T00:00:00Z",
+                }).encode())
+                with mock.patch.object(config, "project_github_app", return_value=app), \
+                        mock.patch.object(app, "_jwt", return_value="test-jwt"), \
+                        mock.patch.object(app, "token", wraps=app.token) as token, \
+                        mock.patch.object(github_app.urllib.request, "urlopen", return_value=response) as http, \
+                        mock.patch.object(runner, "fence_hooks", return_value="/hooks"), \
+                        mock.patch.object(finalize.platforms, "resume_argv_for", return_value=["cline"]), \
+                        mock.patch.object(runner, "spawn", return_value=777) as spawn:
+                    self.assertTrue(finalize._try_cline_nudge(
+                        self.ctx, run, "cline", {"ok": True, "session_id": "s"},
+                        self.ctx.policy("x")))
+                expected = {**github_app.AGENT_PERMISSIONS, "issues": issues}
+                token.assert_called_once_with(
+                    repository="y", permissions=None if role == "sort" else expected)
+                http.assert_called_once()
+                payload = json.loads(http.call_args.args[0].data)
+                self.assertEqual(payload, {"repositories": ["y"], "permissions": expected})
+                if role != "sort":
+                    self.assertNotIn("write", payload["permissions"].values())
+                self.assertEqual(spawn.call_args.kwargs["env"]["GH_TOKEN"], "scoped-test-token")
 
     def test_resume_env_includes_fence_epoch_and_gh_overlay(self):
         run, run_id, log_path, status_path = self._make_run("cline-free", nudged=0)
@@ -3570,6 +3603,23 @@ class FinalizeConductorPushTests(unittest.TestCase):
             finalize.finalize(self.ctx, self.run)
 
         self.assertEqual(self.led.get_kv("pr-body:x#5"), body_section)
+
+    def test_pr_body_content_is_redacted(self):
+        from mahler import redact
+        registered = "registered-secret-value-123"
+        redact.register(registered)
+        self.addCleanup(redact._REGISTERED.discard, registered)
+        ghp = "ghp_" + "a" * 36
+        Path(self.log_path).write_text("## Manual steps for the owner\nNone\nSTATUS: DONE all done\n")
+        Path(self.tmp, "pr-body.md").write_text(f"## Evidence\n{ghp} and {registered}")
+        saved = {"ref": "mahler/snapshot/5-run1", "sha": "abc123456", "ahead": 2, "stat": "2 files"}
+        with mock.patch.object(runner, "snapshot", return_value=saved), \
+                mock.patch.object(runner, "remove_worktree"):
+            finalize.finalize(self.ctx, self.run)
+        stored = self.led.get_kv("pr-body:x#5")
+        self.assertNotIn(ghp, stored)
+        self.assertNotIn(registered, stored)
+        self.assertIn(redact.MARK, stored)
 
     def test_locally_committed_yielded_run_snapshotted_for_conductor_push(self):
         Path(self.log_path).write_text("STATUS: YIELDED checkpoint\n")

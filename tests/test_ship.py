@@ -2571,6 +2571,29 @@ class ShipTests(unittest.TestCase):
                     else:
                         self.assertIn(addition, shipped.call_args.args[5]["body"])
 
+    def test_pr_body_and_manual_steps_are_redacted_on_create_and_edit(self):
+        from mahler import redact
+        registered = "registered-secret-value-456"
+        redact.register(registered)
+        self.addCleanup(redact._REGISTERED.discard, registered)
+        ghp = "ghp_" + "b" * 36
+        for mode in ("create", "edit"):
+            with self.subTest(mode=mode):
+                self.gh = FakeGH()
+                self.led.upsert_item("x", 5, state="verifying",
+                                     manual_steps=f"1. use {registered}",
+                                     branch="mahler/snapshot/5-run7")
+                self.led.set_kv("pr-body:x#5", f"## Evidence\n{ghp}")
+                if mode == "edit":
+                    self.led.upsert_item("x", 5, pr=88)
+                    self.gh.pr_for_head = lambda branch: 88
+                self.ship()
+                written = (self.gh.created[0][3] if mode == "create"
+                           else self.gh.edited_bodies[-1][1])
+                self.assertNotIn(ghp, written)
+                self.assertNotIn(registered, written)
+                self.assertIn(redact.MARK, written)
+
     def test_open_existing_pr_forbidden_edit_posts_pending_section(self):
         self.led.upsert_item("x", 5, pr=88)
         self.led.set_kv("pr-body:x#5", "## Evidence\nDetails")
@@ -9044,6 +9067,24 @@ class TestShip(unittest.TestCase):
         self.assertEqual(self.item()["pr"], 88)
 
 class ManualStepsShippingTests(unittest.TestCase):
+    def test_ci_failure_pr_body_redacts_token_and_registered_secret(self):
+        from mahler import redact
+        registered = "registered-secret-value-789"
+        redact.register(registered)
+        self.addCleanup(redact._REGISTERED.discard, registered)
+        ghp = "ghp_" + "c" * 36
+        led = Ledger(":memory:")
+        self.addCleanup(led.close)
+        led.upsert_item("x", 5, manual_steps=f"1. use {registered}")
+        led.set_kv("pr-body:x#5", f"## Evidence\n{ghp}")
+        gh = mock.Mock()
+        updated = ship._apply_run_pr_body(led, "x", led.item("x", 5), 12, gh, {"body": "Fixes #5"})
+        written = gh.pr_edit_body.call_args.args[1]
+        for text in (written, updated["body"]):
+            self.assertNotIn(ghp, text)
+            self.assertNotIn(registered, text)
+            self.assertEqual(text.count(redact.MARK), 2)
+
     def test_pr_body_forbidden_falls_back_to_comment_and_preserves_view(self):
         led = Ledger(":memory:")
         self.addCleanup(led.close)

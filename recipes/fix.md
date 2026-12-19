@@ -77,7 +77,7 @@ The two-failed-approaches stop under rule 1a also applies.
 This rule does not override the destructive-action cautions in rule 8.
 5. **Your job ends with a local commit.** When the failure is fixed and `$verify` passes, commit
 locally, and end with `STATUS: DONE <one-line summary of what you fixed>`. Do not open a
-PR, watch CI, merge, or comment on the issue — Mahler's conductor re-runs CI on the new
+PR, watch CI, merge, or write to issues — Mahler's conductor re-runs CI on the new
 SHA and merges when it's green.
 For PR-body sections, including `## Existing tests changed (and why)` or evidence,
 write the required Markdown to the path in `MAHLER_PR_BODY_FILE`; do not run `gh pr edit`.
@@ -86,13 +86,13 @@ refused, including on a merged PR. For parent verification, also provide evidenc
 in the required evidence block. A GitHub write HTTP 403 is expected: never end
 `NEEDS-YOU` or `BLOCKED` over it; finish the work and end `STATUS: DONE`.
 6. Stop only for a decision genuinely only the owner can make (product intent, credentials,
-payment, accounts, destructive data). Post it as an issue comment and end with
+payment, accounts, destructive data). Put the question in your final message before `STATUS:` and end with
 `STATUS: NEEDS-YOU [<category>] <the question, on one line> [OPTIONS: <choice> | <choice>]`.
 Declare why with category one of `product`, `money`, `credentials`, `data-policy`, `irreversible`.
 Untagged questions are sent back to you to decide. Write non-blocking human verification under
 "Needs a human to check" and end DONE.
 7. If you genuinely cannot proceed because owner-provided access is missing, commit what you
-have locally, post one actionable question naming the required operation and
+have locally, state one actionable question in the final message before `STATUS:`, naming the required operation and
 safe provisioning channel, and end with `STATUS: NEEDS-YOU [credentials] <the question, on one line>`.
 Never invent accounts or credentials or silently waive acceptance. Honor existing
 owner answers and restrictions. Identify the authorized access provider, the named external
@@ -126,7 +126,6 @@ commit it in this same branch so independent review sees it. General rules only;
 `LESSONS: lesson-<name>, lesson-<name>`.
 $rules
 $manual_steps_contract
-Prefix every issue/PR comment with `<!-- mahler:agent -->`.
 On yield, commit locally and end STATUS: YIELDED.
 End your final message with exactly one of these lines:
 STATUS: DONE <one-line summary of what you fixed>

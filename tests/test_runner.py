@@ -1,5 +1,7 @@
 """Snapshots must save everything a run left without touching its worktree (DESIGN D6/D9)."""
 
+import io
+import json
 import os
 import shlex
 import signal
@@ -1383,6 +1385,81 @@ class RunEnvTests(unittest.TestCase):
                     self.assertIn(project_name, str(caught.exception))
                     self.assertNotIn("/secret", str(caught.exception))
                     self.assertNotIn("ambient_broad", str(caught.exception))
+
+    def _role_ctx(self, d, extra_policy=None, cfg_extra=None):
+        repo_dir = os.path.join(d, "repo")
+        os.makedirs(repo_dir, exist_ok=True)
+        policy = {"path": repo_dir, "repo": "mkny13/mahler", "base": "main",
+                  "link": [], "rules": "", "run_timeout_minutes": 60, **(extra_policy or {})}
+        cfg = {"platforms": {"codex": {"kind": "codex"}}, "accounts": {}, **(cfg_extra or {})}
+        return SimpleNamespace(cfg=cfg, policy=lambda p: policy)
+
+    def test_app_issue_permission_is_per_role(self):
+        from mahler import github_app
+        for role, issues in (("build", "read"), ("fix", "read"), ("review", "read"),
+                             ("sort", "write")):
+            with self.subTest(role=role), tempfile.TemporaryDirectory() as d:
+                ctx = self._role_ctx(d)
+                inst = github_app.Installation.__new__(github_app.Installation)
+                inst.token = mock.Mock(return_value="ghs_x")
+                with mock.patch.object(config, "RUNS_DIR", os.path.join(d, "runs")), \
+                        mock.patch.object(runner, "fence_hooks", return_value="/h"), \
+                        mock.patch.object(config, "project_github_app", return_value=inst):
+                    runner.run_env(ctx, "mahler", 1, "codex", 42, 7, role=role)
+                perms = inst.token.call_args.kwargs["permissions"]
+                if role == "sort":
+                    self.assertIsNone(perms)    # default AGENT_PERMISSIONS (issues: write)
+                    self.assertEqual(github_app.AGENT_PERMISSIONS["issues"], "write")
+                else:
+                    self.assertEqual(perms["issues"], issues)
+                    self.assertEqual({k: v for k, v in perms.items() if k != "issues"},
+                                     {k: v for k, v in github_app.AGENT_PERMISSIONS.items()
+                                      if k != "issues"})
+
+    def test_launch_mints_role_scoped_permissions(self):
+        from mahler import github_app
+        for role, issues in (("build", "read"), ("fix", "read"),
+                             ("review", "read"), ("sort", "write")):
+            with self.subTest(role=role), tempfile.TemporaryDirectory() as d:
+                ctx = self._role_ctx(d)
+                run_dir = Path(d) / "runs" / "42"
+                run_dir.mkdir(parents=True)
+                prep = {"worktree": ctx.policy("mahler")["path"],
+                        "run_dir": str(run_dir), "branch": "mahler/1-test",
+                        "base_ref": "main"}
+                app = github_app.Installation(123, 456, "/unused", Path(d) / "cache")
+                response = io.BytesIO(json.dumps({
+                    "token": "scoped-test-token", "expires_at": "2099-01-01T00:00:00Z",
+                }).encode())
+                with mock.patch.object(config, "RUNS_DIR", str(run_dir.parent)), \
+                        mock.patch.object(config, "project_github_app", return_value=app), \
+                        mock.patch.object(app, "_jwt", return_value="test-jwt"), \
+                        mock.patch.object(app, "token", wraps=app.token) as token, \
+                        mock.patch.object(github_app.urllib.request, "urlopen", return_value=response) as http, \
+                        mock.patch.object(runner, "fence_hooks", return_value="/hooks"), \
+                        mock.patch.object(runner.platforms, "argv_for", return_value=["codex"]), \
+                        mock.patch.object(runner, "spawn", return_value=777) as spawn:
+                    runner.launch(ctx, "mahler", {"number": 1}, role, "codex",
+                                  42, 7, "test prompt", prep)
+                expected = {**github_app.AGENT_PERMISSIONS, "issues": issues}
+                token.assert_called_once_with(
+                    repository="mahler", permissions=None if role == "sort" else expected)
+                http.assert_called_once()
+                payload = json.loads(http.call_args.args[0].data)
+                self.assertEqual(payload, {"repositories": ["mahler"], "permissions": expected})
+                if role != "sort":
+                    self.assertNotIn("write", payload["permissions"].values())
+                self.assertEqual(spawn.call_args.kwargs["env"]["GH_TOKEN"], "scoped-test-token")
+
+    def test_pat_bound_run_still_starts_for_every_role(self):
+        for role in ("build", "fix", "review", "sort"):
+            with self.subTest(role=role), tempfile.TemporaryDirectory() as d:
+                ctx = self._role_ctx(d)
+                with mock.patch.object(config, "RUNS_DIR", os.path.join(d, "runs")), \
+                        mock.patch.object(runner, "fence_hooks", return_value="/h"), \
+                        mock.patch.object(runner.github_pat, "agent_token", return_value="github_pat_x"):
+                    env = runner.run_env(ctx, "mahler", 1, "codex", 42, 7, role=role)
+                self.assertEqual(env["GH_TOKEN"], "github_pat_x")
 
     def test_work_project_with_approved_work_provider_launches_scoped(self):
         with tempfile.TemporaryDirectory() as d:

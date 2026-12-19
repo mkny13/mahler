@@ -148,6 +148,16 @@ class SortRecipeTests(unittest.TestCase):
 
 
 class AccessRecipeTests(unittest.TestCase):
+    def test_build_and_fix_do_not_instruct_issue_comments(self):
+        for role in ("build", "fix"):
+            with self.subTest(role=role):
+                text = (Path(config.__file__).resolve().parent.parent / "recipes" / f"{role}.md").read_text()
+                self.assertNotIn("mahler:agent", text)
+                self.assertNotIn("as an issue comment", text)
+                self.assertNotIn("in the issue comment", text)
+                self.assertNotIn("post one actionable", text)
+                self.assertIn("final message before", text)
+
     def test_build_and_fix_expose_pr_body_handoff(self):
         for role in ("build", "fix"):
             with self.subTest(role=role):
@@ -455,7 +465,7 @@ class BuildRecipeTests(unittest.TestCase):
             "cannot be met without violating another requirement or explicit constraint",
             "stop the conflicting work",
             "Do not implement one side and silently ignore the other",
-            "State the conflicting requirements and why they cannot both hold in the issue comment",
+            "State the conflicting requirements and why they cannot both hold in your final message before the `STATUS:` line",
             "`STATUS: NEEDS-YOU` question and two or three concise `OPTIONS:`",
             "First check authoritative owner comments for an existing resolution",
             "routine technical choices remain yours to make",
@@ -695,7 +705,7 @@ class FixRecipeTests(unittest.TestCase):
         self.assertIn("Stop only for a decision genuinely only the owner can make "
                       "(product intent, credentials, payment, accounts, destructive data)",
                       owner_rule)
-        self.assertIn("Post it as an issue comment", owner_rule)
+        self.assertIn("Put the question in your final message before `STATUS:`", owner_rule)
         self.assertIn("STATUS: NEEDS-YOU [<category>] <the question, on one line>", owner_rule)
 
     def test_real_fixes_still_require_verification_and_push(self):

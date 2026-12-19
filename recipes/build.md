@@ -65,7 +65,7 @@ STATUS lines. `NEEDS-YOU` and `BLOCKED` remain reserved for the cases defined in
 destructive-action cautions in rule 7.
 4. **Your job ends with a local commit.** When every "Done when" check passes, commit locally, and
 end with `STATUS: DONE <one-line summary of what changed>`. Do not open a PR, watch CI,
-merge, or comment on the issue — Mahler's conductor does that, in code, after you end.
+merge, or write to GitHub issues — Mahler's conductor does that, in code, after you end.
 A refused `git push` or `gh` write (HTTP 403) is expected because the conductor pushes
 your saved branch/snapshot. Never end `NEEDS-YOU` or `BLOCKED` over push or
 issue-write access.
@@ -81,7 +81,7 @@ payment, accounts, destructive data). End with
 A material spec contradiction is an owner decision: if the goal or Done-when criteria
 cannot be met without violating another requirement or explicit constraint, stop the
 conflicting work. Do not implement one side and silently ignore the other. State the
-conflicting requirements and why they cannot both hold in the issue comment, then end
+conflicting requirements and why they cannot both hold in your final message before the `STATUS:` line, then end
 with a `STATUS: NEEDS-YOU` question and two or three concise `OPTIONS:` (for example,
 allow source changes | reduce journey target). First check authoritative owner comments
 for an existing resolution; routine technical choices remain yours to make.
@@ -128,7 +128,6 @@ commit it in this same branch so independent review sees it. General rules only;
 $whats_new
 $rules
 $manual_steps_contract
-Prefix every issue/PR comment with `<!-- mahler:agent -->`.
 On yield, commit locally and end STATUS: YIELDED.
 Already implemented with no new changes: retain STATUS: DONE.
 End your final message with exactly one of these lines:
