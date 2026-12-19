@@ -72,6 +72,10 @@ Exception: If the finding names a concrete user-visible failure or concrete safe
    Keep existing `Part of #N` and `Depends on: #N` lines, each on its own unquoted line,
    never inside the original-request quote: Mahler parses them line by line. Quote only the
    owner's free-form words; if the body already has this shape, edit its sections in place.
+   In particular, quoted `Depends on:` lines remain active: remove or correct invalid dependencies
+   rather than relocating them into a quote. Downstream outcomes are not prerequisites:
+   an item unblocked after this ships must not become its dependency. A `dependency-pr` item's
+   superseded bot PR is not its prerequisite; remove any dependency on that target.
    Likewise keep any `<!-- mahler:parent-verify:... -->` comments and the
    `<!-- mahler:verify-blockers:start -->`…`<!-- mahler:verify-blockers:end -->` section
    unquoted and unchanged: Mahler maintains that section itself.
