@@ -11,7 +11,135 @@ from mahler.gh import GHError, depends_of, parse_command
 from mahler.ledger import Ledger, iso
 
 
+class DependencyCycleTests(unittest.TestCase):
+    def setUp(self):
+        self.led = Ledger(":memory:")
+        self.addCleanup(self.led.close)
+        cfg = copy.deepcopy(config.DEFAULTS)
+        cfg["projects"] = {
+            "x": {"repo": "owner/x", "path": ".", "enabled": True},
+            "y": {"repo": "owner/y", "path": ".", "enabled": True},
+        }
+        self.ctx = scheduler.Ctx(cfg, self.led)
+        self.ctx.ping = mock.Mock(return_value=True)
+        self.projects = config.enabled_projects(cfg)
+
+    def item(self, project, number, deps=(), state="ready", **fields):
+        self.led.upsert_item(project, number, state=state, depends=json.dumps(deps), **fields)
+
+    def inspect(self):
+        sync.inspect_dependency_cycles(self.ctx, self.projects)
+
+    def test_components_and_satisfied_or_unresolved_targets(self):
+        self.item("x", 1, [2])
+        self.item("x", 2, [3], state="verifying")
+        self.item("x", 3, [1])
+        self.item("x", 4, [{"repo": "owner/y", "number": 5}])
+        self.item("y", 5, [{"repo": "owner/x", "number": 4}])
+        self.item("x", 6, [7])
+        self.item("x", 7, [6], state="shipped")
+        self.item("x", 8, [999, {"repo": "unknown", "number": 8}])
+        self.item("x", 9, [10], state="parent")
+        self.item("x", 10, [9], parent=9)
+        self.inspect()
+        self.assertEqual(self.ctx.ping.call_count, 3)
+        messages = [str(c) for c in self.ctx.ping.call_args_list]
+        for members in (("x#1", "x#2", "x#3"), ("x#4", "y#5"), ("x#9", "x#10")):
+            self.assertTrue(any(all(member in msg for member in members) and "->" in msg
+                                for msg in messages))
+        self.assertEqual(json.loads(self.led.item("x", 1)["depends"]), [2])
+        self.assertEqual(self.led.item("x", 2)["state"], "verifying")
+        self.inspect()
+        self.assertEqual(self.ctx.ping.call_count, 3)
+        self.item("x", 3)
+        self.inspect()
+        self.item("x", 3, [1])
+        self.inspect()
+        self.assertEqual(self.ctx.ping.call_count, 4)
+
+    def test_dry_run_and_failed_notification_retry(self):
+        self.item("x", 1, [2])
+        self.item("x", 2, [1])
+        self.ctx.dry_run = True
+        self.inspect()
+        self.ctx.ping.assert_not_called()
+        self.assertIsNone(self.led.get_kv("dependency-cycle-alerts"))
+        self.ctx.dry_run = False
+        self.ctx.ping.side_effect = [False, RuntimeError("notification unavailable"), True]
+        self.inspect()
+        self.inspect()
+        self.inspect()
+        self.inspect()
+        self.assertEqual(self.ctx.ping.call_count, 3)
+
+    def test_superseded_pr_dependency_is_reported(self):
+        self.item("x", 198, [197], issue_body="<!-- mahler:dependency-pr:197 -->")
+        self.inspect()
+        self.assertEqual(self.ctx.ping.call_count, 1)
+        self.assertIn("x#198", str(self.ctx.ping.call_args))
+        self.assertIn("x#197", str(self.ctx.ping.call_args))
+
+    def test_large_cycle_is_iterative(self):
+        for n in range(1, 1201):
+            self.item("x", n, [n + 1 if n < 1200 else 1])
+        self.inspect()
+        self.ctx.ping.assert_called_once()
+
+
 class PlanBlockerTests(unittest.TestCase):
+    def test_downstream_outcomes_do_not_create_prerequisites(self):
+        ctx, led, gh = self._verify_ctx()
+        led.upsert_item("x", 609, state="ready")
+        for section in ("Plan", "Done when"):
+            for line in ("After merge, #607 can be retried with /mahler go.",
+                         "This unblocks #607 after merge.",
+                         "Then #607 can proceed.",
+                         "After merge, then #607 can proceed."):
+                with self.subTest(section=section, line=line):
+                    body = f"## {section}\n- [ ] {line}\n"
+                    self.assertEqual(sync.plan_blockers(body, "x", 609)["dependencies"], [])
+                    self.assertEqual(sync.prepare_plan(ctx, "x", 609, body, {607, 609}),
+                                     (body, [], ""))
+        gh.edit_issue_body.assert_not_called()
+        for section in ("Plan", "Done when"):
+            body = f"## {section}\n- Wait until #606 is merged; after merge, #607 can be retried.\n"
+            self.assertEqual(sync.plan_blockers(body, "x", 609)["dependencies"], ["#606"])
+            out, deps, note = sync.prepare_plan(ctx, "x", 609, body, {606, 607, 609})
+            self.assertEqual((deps, note), ([606], ""))
+            self.assertEqual(depends_of(out), [606])
+
+    def test_dependency_pr_target_is_never_an_inferred_or_declared_prerequisite(self):
+        ctx, led, gh = self._verify_ctx()
+        led.upsert_item("x", 198, state="ready")
+        body = ("<!-- mahler:dependency-pr:197 -->\nDepends on: #197, #200\n"
+                "## Plan\n- Close #197 after this ships.\n")
+        out, deps, note = sync.prepare_plan(ctx, "x", 198, body, {197, 198, 200})
+        self.assertEqual(deps, [200])
+        self.assertEqual(note, "")
+        self.assertEqual(depends_of(out), [200])
+        gh.edit_issue_body.assert_called_once_with(198, out)
+
+    def test_dependency_pr_body_repair_on_sync_keeps_other_dependencies(self):
+        ctx, led, gh = self._verify_ctx()
+        body = ("<!-- mahler:dependency-pr:197 -->\n> Depends on: #197, #200\n"
+                "## Plan\n- Close #197 after this ships.\n")
+        issue = {"number": 198, "title": "Fix bot update", "body": body,
+                 "createdAt": iso(led.now()), "labels": ["mahler:ready"],
+                 "authorAssociation": "OWNER", "comments": []}
+        led.upsert_item("x", 198, state="ready", issue_body=body, depends="[197, 200]")
+        led.set_kv("release_baseline_checked:x", "1")
+        gh.issues_changed.return_value = (True, "etag")
+        gh.open_issues.return_value = [issue]
+        gh.blocked_by_of.return_value = [197]
+        sync.sync(ctx, "x")
+        item = led.item("x", 198)
+        self.assertEqual(json.loads(item["depends"]), [200])
+        self.assertEqual(depends_of(item["issue_body"]), [200])
+        gh.edit_issue_body.assert_called_once_with(198, item["issue_body"])
+
+    def test_quoted_original_request_dependency_remains_active(self):
+        self.assertEqual(depends_of("> **Original request:**\n> Depends on: #607\n"), [607])
+
     def test_mocked_credential_clauses_allowed(self):
         for line in ("Keep external API/keychain calls mocked and use temporary ledgers.",
                      "Use a stub keychain.", "Use a fake token in tests.",

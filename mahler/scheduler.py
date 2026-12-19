@@ -28,7 +28,7 @@ from .ledger import iso, parse
 from datetime import timedelta
 from .finalize import ensure_needs_you_comments, recheck_blocked
 from .ship import ship
-from .sync import close_finished_parents, mirror_labels, sync
+from .sync import close_finished_parents, inspect_dependency_cycles, mirror_labels, sync
 from .tick import expire, notice_burst_override_expiry, queue_maintenance, reconcile_priority_boost, schedule
 from .usage import compute_burst, refresh_usage
 from .watchdog import watchdog
@@ -182,7 +182,7 @@ def start_stall_guard(cfg, **kw):
 SKIPPED = object()
 # Passes still admitted once the whole-tick budget is spent (record_holds and
 # capacity flush are not passes; health finalization runs in main_tick).
-ESSENTIAL_PASSES = frozenset({"watchdog", "ship", "handoff.reconcile"})
+ESSENTIAL_PASSES = frozenset({"watchdog", "ship", "handoff.reconcile", "dependency_cycles"})
 
 
 def _skip_over_budget(ctx, name):
@@ -325,6 +325,8 @@ def _tick(ctx):
     run_pass(ctx, "expire", lambda: expire(ctx))
     run_pass(ctx, "recheck_blocked", lambda: recheck_blocked(ctx, projects))
     run_pass(ctx, "close_finished_parents", lambda: close_finished_parents(ctx, projects))
+    run_pass(ctx, "dependency_cycles",
+             lambda: inspect_dependency_cycles(ctx, config.enabled_projects(ctx.cfg)))
     if ctx.led.paused():
         ctx.say("paused — not starting anything (mahler resume)")
         ctx.hold("paused")
