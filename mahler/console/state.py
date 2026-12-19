@@ -307,6 +307,9 @@ def _build(cfg, led, stats_range, section, project_scope, project_overlay):
         s["built"] = _built(s["uat"])
         s["backlog"] = [group for group in backlog if group["project"] == project_scope]
         s["backlog_total"] = sum(len(group["items"]) for group in s["backlog"])
+        if s["backlog_queue"] is not None:
+            s["backlog_queue"] = [row for row in s["backlog_queue"]
+                                  if row["project"] == project_scope]
         s["dep_graph"] = {name: graph for name, graph in dep_graph.items()
                           if name == project_scope}
         s["releases"] = [row for row in releases_data if row["project"] == project_scope]
@@ -1442,7 +1445,7 @@ def _backlog(cfg, led, projects):
     out = []
     for p in projects:
         name = p["name"]
-        items = [i for i in led.items(name) if i["state"] != "done"]
+        items = [i for i in led.items(name) if i["state"] not in ("done", "shipped")]
         items.sort(key=lambda i: (rank.get(i["state"], len(rank)), i["priority"], i["number"]))
         ready = sum(1 for i in items if i["state"] in ("ready", "inbox"))
         live = sum(1 for i in items if i["state"] in ("working", "verifying", "waiting"))

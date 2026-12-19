@@ -419,10 +419,13 @@ class BacklogTests(unittest.TestCase):
         cfg, led = make_cfg(), make_led()
         led.upsert_item("mahler", 1, title="Open", state="ready")
         led.upsert_item("mahler", 2, title="Closed", state="done")
+        led.upsert_item("mahler", 3, title="Shipped", state="shipped")
+        led.upsert_item("groundwork", 4, title="Other project", state="ready")
         s = state.build(cfg, led, section="backlog", project_scope="mahler")
         for render in (page._d_backlog, page._p_backlog):
             with self.subTest(render=render.__name__):
                 self.assertIn("1 open", render(s))
+                self.assertNotIn("Other project", render(s))
 
     def test_groups_counts_and_order(self):
         cfg, led = make_cfg(), make_led()

@@ -116,13 +116,12 @@ class Page {
   count(sel) { return this.ev(`[...document.querySelectorAll(${JSON.stringify(sel)})].filter(e => e.getClientRects().length).length`); }
   async section(key) { // desktop rail or phone tab
     await this.click(this.layout === 'phone' ? `[data-tab-go="${key}"]` : `.rail-i[data-go="${key}"]`);
-    await sleep(500);
+    await this.waitFor(`document.querySelector('#app [data-console-revision]')?.dataset.renderedSection === ${JSON.stringify(key)}`, `section ${key}`);
   }
   async scope(name) {
     await this.ev(`(() => { const s = [...document.querySelectorAll('[data-project-scope-switcher]')].find(e => e.getClientRects().length);
       s.value = ${JSON.stringify(name)}; s.dispatchEvent(new Event('change', {bubbles: true})); })()`);
-    await this.waitFor(`document.querySelector('[data-console-revision]').getAttribute('data-project-scope') === ${JSON.stringify(name)}`, `scope ${name}`);
-    await sleep(500);
+    await this.waitFor(`document.querySelector('#app [data-console-revision]')?.getAttribute('data-project-scope') === ${JSON.stringify(name)}`, `scope ${name}`);
   }
   async shot(step) {
     const { data } = await this.cdp.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false }, this.sid);
@@ -234,14 +233,14 @@ async function runJourney(p) {
     const before = maxParallel(PROJECT), otherBefore = maxParallel(OTHER);
     assert(before === 2 && otherBefore === 1, `fixture max_parallel ${before}/${otherBefore}`);
     await p.click('[aria-label="More parallel jobs"]');
-    await p.waitFor(`document.querySelector('[aria-label="Fewer parallel jobs"]')?.dataset.value === '2'`, 'stepper re-render at 3');
+    await p.waitFor(`[...document.querySelectorAll('[aria-label="Fewer parallel jobs"]')].some(e => e.getClientRects().length && e.dataset.value === '2' && !e.disabled)`, 'stepper re-render at 3');
     assert(maxParallel(PROJECT) === 3, `max_parallel after + is ${maxParallel(PROJECT)}`);
     await p.shot('parallel-plus');
     await p.click('[aria-label="Fewer parallel jobs"]');
-    await p.waitFor(`document.querySelector('[aria-label="More parallel jobs"]')?.dataset.value === '3'`, 'stepper re-render at 2');
+    await p.waitFor(`[...document.querySelectorAll('[aria-label="More parallel jobs"]')].some(e => e.getClientRects().length && e.dataset.value === '3')`, 'stepper re-render at 2');
     assert(maxParallel(PROJECT) === 2, `max_parallel after − is ${maxParallel(PROJECT)}`);
     assert(maxParallel(OTHER) === otherBefore, 'other project max_parallel changed');
-    has(await p.text(), 'Mahler-wide: 1 of 8 in use');
+    has(await p.text(), 'Mahler-wide: 1 of 6 in use');
     await p.shot('parallel-minus');
   });
 

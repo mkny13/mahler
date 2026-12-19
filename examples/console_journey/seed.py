@@ -28,7 +28,10 @@ OTHER = "mahler"
 
 CONFIG = """\
 [concurrency]
-total = 8
+total = 6
+
+[host]
+max_concurrent_runs = 6
 
 [projects.groundwork]
 enabled = true
@@ -95,7 +98,7 @@ def seed(home):
         {"verdict": "pending", "platform": "agy-gemini", "pr": 44}))
     led.add_uat(p, 27, 42, "sha27", "Tasks reopen", "- verify",
                 shipped_at=_iso(now - timedelta(days=1)))
-    led.upsert_item(p, 30, title="Gmail search", state="done")
+    led.upsert_item(p, 30, title="Gmail search", state="shipped")
     led.add_uat(p, 30, 41, "sha30", "Gmail search", "- verify",
                 shipped_at=_iso(now - timedelta(hours=3)))
     led.accept_evidence(p, 30, {"source": "https://example.com/check/30", "author": "ci",
