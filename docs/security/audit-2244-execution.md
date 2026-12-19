@@ -122,4 +122,15 @@ mocked Git wrapper without validation: it failed; restored production behavior
 passed. No shell, Git, CLI or destructive command was executed by these probes.
 The earlier `tests/test_security_execution_audit.py` remains unchanged.
 
-Verification command outcomes and random seed are recorded in the run handoff.
+Verification on 2026-12-19, at report/test commit
+`5492e8d0621872c3ae4b86dcc7c49c10c6480fc1` (Python 3.15.3):
+
+| Command | Outcome |
+| --- | --- |
+| `python3 -m unittest tests.test_security_execution_audit_2244` | Pass: 5 tests |
+| `python3 -m mahler.repo_guard` | Pass |
+| `python3 -m unittest discover -s tests` | Pass: 5116 tests, 2 skipped |
+| `python3 -m unittest discover -s "$PWD/tests"` | Pass: 5116 tests, 2 skipped |
+| `python3 tests/run_random.py` | Pass: 5116 tests, 2 skipped; random order seed: 1040272420 |
+| `python3 -X dev tests/run_strict.py` | Pass: 5116 tests, 2 skipped; 5 additional tests passed |
+| `/bin/sh scripts/verify_sdk_runner.sh` | Pass: SDK runner packaging verified |
