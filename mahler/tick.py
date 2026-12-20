@@ -794,7 +794,7 @@ def _check_eligible(ctx, p, role, it, st):
         return False, None, []
     busy_areas, busy_files = st["busy_areas"][name], st["busy_files"][name]
     if exempt:
-        kept = [c for c in st["claims"][name] if c[0] not in exempt]
+        kept = [c for c in st.get("claims", {}).get(name, []) if c[0] not in exempt]
         busy_areas = {a for _, a, _f in kept if a}
         busy_files = {f for _, _a, fs in kept for f in fs}
         ctx.say(f"{name}#{n}: in-flight slot waived — "
@@ -963,7 +963,7 @@ def _account_start(cfg, platform, name, area, item_files, st):
     if area:
         st["busy_areas"][name].add(area)
     st["busy_files"][name].update(item_files)
-    st["claims"][name].append((None, area, list(item_files)))
+    st.setdefault("claims", defaultdict(list))[name].append((None, area, list(item_files)))
     group = cfg["platforms"][platform].get("quota_group", platform)
     st["per_group"][group] = st["per_group"].get(group, 0) + 1
     if st["per_group"][group] >= cfg["platforms"][platform].get("max_runs", 1):

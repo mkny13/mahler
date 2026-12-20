@@ -1612,7 +1612,6 @@ interruption rolls back to the pending marker and tracked PR and the next tick r
 
 
 ### D19 — A change is in flight until it merges
-
 **Status:** Amended (2026-12-20, mahler#2253): A verifying item waiting on its CI-blocker dependency no longer holds the in-flight gate against that dependency.
 
 Decided 2026-09-12 (mahler#27). With `max_parallel = 1`, mahler#16, #20 and #8 still built
