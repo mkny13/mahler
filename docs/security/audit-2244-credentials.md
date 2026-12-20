@@ -149,7 +149,11 @@ Verification:
   plus 5 runner-gate tests.
 - `/bin/sh scripts/verify_sdk_runner.sh`: passed.
 
-Retrospective check on 2026-12-20 using the current gate implementation:
+## Supplementary verification for #2272
 
-- `python3 -m mahler.consolidation_gate --base 9ff52887^ --head 9ff52887`:
+On 2026-12-20, using Python 3.15.3 and the current gate implementation:
+
+- `python3 -m mahler.consolidation_gate --base 9ff52887~1 --head 9ff52887`:
   passed (exit 0); checks the #2257 merge against its first parent.
+- `python3 -m unittest tests.test_security_credentials_audit_2244`: passed
+  as part of a combined run of the three focused suites (13 tests).

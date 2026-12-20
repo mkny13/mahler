@@ -135,8 +135,11 @@ Verification on 2026-12-19, at report/test commit
 | `python3 -X dev tests/run_strict.py` | Pass: 5116 tests, 2 skipped; 5 additional tests passed |
 | `/bin/sh scripts/verify_sdk_runner.sh` | Pass: SDK runner packaging verified |
 
-Retrospective check on 2026-12-20 using the current gate implementation:
+## Supplementary verification for #2272
+
+On 2026-12-20, using Python 3.15.3 and the current gate implementation:
 
 | Command | Outcome |
 | --- | --- |
-| `python3 -m mahler.consolidation_gate --base 1f892300^ --head 1f892300` | Pass (exit 0); checks the #2258 merge against its first parent. |
+| `python3 -m mahler.consolidation_gate --base 1f892300~1 --head 1f892300` | Pass (exit 0); checks the #2258 merge against its first parent. |
+| `python3 -m unittest tests.test_security_execution_audit_2244` | Pass, in a combined run of the three focused suites (13 tests). |
