@@ -157,3 +157,14 @@ On 2026-12-20, using Python 3.15.3 and the current gate implementation:
   passed (exit 0); checks the #2257 merge against its first parent.
 - `python3 -m unittest tests.test_security_credentials_audit_2244`: passed
   as part of a combined run of the three focused suites (13 tests).
+
+Additional current-branch checks on 2026-12-20 (baseline `6099a842`,
+with only this supplementary documentation edited during the runs):
+
+- `python3 -m mahler.consolidation_gate --base origin/main --head HEAD`:
+  passed at `88f4d2f`.
+- `python3 -m mahler.repo_guard`: passed.
+- `python3 -m unittest discover -s tests`: passed, 5,145 tests, 2 skipped.
+- `python3 -m unittest discover -s "$PWD/tests"`: passed, 5,145 tests, 2 skipped.
+- `python3 tests/run_random.py`: passed, 5,145 tests, 2 skipped;
+  seed `20666104`.
