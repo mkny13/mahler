@@ -42,6 +42,73 @@ class Response:
         return self.body
 
 
+class TransitiveAgePinTests(unittest.TestCase):
+    def files(self, lock, *, child=True, direct=False):
+        manifest = {"parent": "1.0.0"}
+        if direct:
+            manifest["child"] = "1.2.5"
+        files = {"package.json": json.dumps({"dependencies": manifest})}
+        if lock == "pnpm-lock.yaml":
+            files[lock] = (
+                "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n"
+                "      parent:\n        specifier: 1.0.0\n        version: 1.0.0\n"
+                + ("      child:\n        specifier: 1.2.5\n        version: 1.2.5\n" if direct else "")
+                + "packages:\n  parent@1.0.0:\n    resolution: {integrity: sha512-test}\n"
+                + ("  child@1.2.5:\n    resolution: {integrity: sha512-test}\n" if child else "")
+                + "snapshots:\n  parent@1.0.0:\n"
+                + ("    dependencies:\n      child: 1.2.5\n" if child else "    optional: true\n")
+                + ("  child@1.2.5: {}\n" if child else ""))
+        else:
+            packages = {"": {"dependencies": manifest},
+                        "node_modules/parent": {"version": "1.0.0"}}
+            if child:
+                packages["node_modules/parent"]["dependencies"] = {"child": "^1.2.0"}
+                packages["node_modules/child"] = {"version": "1.2.5"}
+            files[lock] = json.dumps({"lockfileVersion": 3, "packages": packages})
+        return files
+
+    def opener(self, *, candidate_age=30, candidate_version="1.2.4", severity=None):
+        def request(req, timeout):
+            if "api.osv.dev" in req.full_url:
+                version = json.loads(req.data)["version"]
+                vulns = ([{"id": "GHSA-old", "database_specific": {"severity": severity}}]
+                         if version == candidate_version and severity else [])
+                return Response({"vulns": vulns})
+            if req.full_url.endswith("/parent"):
+                return Response({"versions": {"1.0.0": {"dependencies": {"child": "^1.2.0"}}},
+                                 "time": {"1.0.0": (NOW - timedelta(days=100)).isoformat()}})
+            return Response({"versions": {"1.2.5": {}, candidate_version: {}},
+                             "time": {"1.2.5": (NOW - timedelta(days=2)).isoformat(),
+                                      candidate_version: (NOW - timedelta(days=candidate_age)).isoformat()}})
+        return request
+
+    def test_new_transitive_age_block_recommends_eligible_pin_for_npm_locks(self):
+        for lock in ("package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml"):
+            with self.subTest(lock=lock):
+                result = vetting.vet(self.files(lock, child=False), self.files(lock),
+                                     now=NOW, opener=self.opener())
+                self.assertEqual(result.fix_pins, {"child": "1.2.4"})
+                self.assertIsNotNone(result.eligible_at)
+                self.assertEqual(len(result), 2)
+
+    def test_unavailable_incompatible_or_advisory_candidate_keeps_wait(self):
+        for kwargs in ({"candidate_age": 2}, {"candidate_version": "1.1.9"},
+                       {"severity": "HIGH"}, {"severity": "UNKNOWN"}):
+            with self.subTest(kwargs=kwargs):
+                result = vetting.vet(self.files("package-lock.json", child=False),
+                                     self.files("package-lock.json"), now=NOW,
+                                     opener=self.opener(**kwargs))
+                self.assertFalse(result.fix_pins)
+                self.assertIsNotNone(result.eligible_at)
+
+    def test_direct_new_dependency_does_not_get_pin(self):
+        result = vetting.vet(self.files("package-lock.json", child=False),
+                             self.files("package-lock.json", direct=True),
+                             now=NOW, opener=self.opener())
+        self.assertFalse(result.fix_pins)
+        self.assertIsNotNone(result.eligible_at)
+
+
 class AdvisoryFixWindowTests(unittest.TestCase):
     def fixture(self, *, age=4, severity="CRITICAL", publisher="Publisher",
                 source="https://example.test/source", failure=None, new_severity=None):
