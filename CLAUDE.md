@@ -52,6 +52,7 @@ Mahler's own issues are worked by Mahler (ROADMAP Phase B). So:
 
 ```bash
 python3 -m mahler.repo_guard
+python3 -m mahler.consolidation_gate --base <base> --head <head>
 python3 -m unittest discover -s tests
 python3 -m unittest discover -s "$PWD/tests"
 python3 tests/run_random.py
@@ -63,7 +64,9 @@ Python 3.14+, standard library only. The lease rules (`tests/test_ledger.py`) ar
 part that must stay right. Extend those tests whenever you touch `ledger.py`.
 
 The absolute-path discovery command matches the launcher's self-update test gate,
-run from the app checkout. CI runs all six commands. The SDK packaging gate builds
+run from the app checkout. CI runs all seven commands. The consolidation gate
+compares committed trees; replace `<base>` and `<head>` with the relevant refs.
+The SDK packaging gate builds
 and installs a wheel in a disposable environment and checks the installed CLI without inference or credentials;
 it may download the declared build requirements. The repository guard rejects tracked browser-profile state;
 the randomized runner detects order dependencies, and the strict runner turns resource
