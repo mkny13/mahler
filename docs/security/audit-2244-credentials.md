@@ -148,3 +148,8 @@ Verification:
 - `python3 -X dev tests/run_strict.py`: passed, 5,111 tests, 2 skipped,
   plus 5 runner-gate tests.
 - `/bin/sh scripts/verify_sdk_runner.sh`: passed.
+
+Retrospective check on 2026-12-20 using the current gate implementation:
+
+- `python3 -m mahler.consolidation_gate --base 9ff52887^ --head 9ff52887`:
+  passed (exit 0); checks the #2257 merge against its first parent.
