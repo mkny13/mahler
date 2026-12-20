@@ -260,6 +260,38 @@ class InfraRerunTests(unittest.TestCase):
         self.assertEqual(len(self.events()), 2)
         self.assert_free_pending(start)
 
+    def test_repeated_429_ignores_superseded_red_execution(self):
+        start = self.arm({10: MAVEN_429})
+        self.gh.required_checks = {"test"}
+        self.ship()
+        self.now += timedelta(minutes=10)
+        self.ship()
+        self.run_states[10].update(run_attempt=2, status="completed", conclusion="failure")
+
+        def check(run_id, attempt, created):
+            return {
+                "name": "test", "conclusion": "FAILURE",
+                "detailsUrl": f"https://github.com/o/r/actions/runs/{run_id}/job/{run_id}0",
+                "_mahler_execution": {
+                    "provider": "github.com", "repository": "o/r",
+                    "workflow_id": 1, "head_sha": "abc123", "run_id": run_id,
+                    "run_attempt": attempt, "created_at": created,
+                },
+            }
+
+        self.gh.rollup = [
+            check(9, 1, "2026-09-12T10:00:00Z"),
+            check(10, 2, "2026-09-12T11:00:00Z"),
+        ]
+        self.ship()
+        self.assert_free_pending(start)
+        self.now += timedelta(minutes=10)
+        self.ship()
+        self.assertEqual(self.gh.rerun_failed_jobs.call_args_list,
+                         [mock.call(10), mock.call(10)])
+        self.assertEqual([json.loads(event[0])["count"] for event in self.events()], [1, 2])
+        self.assert_free_pending(start)
+
     def test_terminal_real_failure_after_infra_rerun_is_charged(self):
         start = self.arm({10: MAVEN_429})
         self.ship()

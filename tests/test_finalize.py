@@ -543,6 +543,58 @@ class RunTests(unittest.TestCase):
                          ("verifying", 0, 0, 0))
         self.assertIsNotNone(self.led.get_kv(key))
 
+    def test_ci_retry_accepts_pr_only_required_check_missing_on_base(self):
+        key = self.ci_retry_fixture()
+        self.gh.required_status_checks = mock.Mock(return_value={"test"})
+        self.gh.base_checks = mock.Mock(return_value=[
+            {"name": name, "conclusion": "SUCCESS"}
+            for name in ("check-and-repair", "guard", "deploy")
+        ])
+        self.gh.rerun_failed_jobs = mock.Mock()
+        view = {"state": "OPEN", "headRefOid": self.gh.head, "baseRefName": "main",
+                "statusCheckRollup": [{"name": "test", "conclusion": "FAILURE"}]}
+        self.gh.pr_view = mock.Mock(return_value=view)
+        with mock.patch.object(runner, "git", side_effect=_clean_git(self.gh.head)):
+            self.finalize()
+        self.assertEqual(self.led.item("x", 5)["attempts"], 0)
+        self.assertIsNotNone(self.led.get_kv(key))
+        self.assertIsNone(self.led.con.execute(
+            "SELECT 1 FROM events WHERE kind='ci_retry_rejected'").fetchone())
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                mock.patch.object(ship, "_ship_lease", return_value=True), \
+                mock.patch.object(ship, "_ci_pending"):
+            self.assertTrue(ship._ci_rerun(
+                self.ctx, "x", self.led.item("x", 5), 88, view, {"test"}))
+        self.gh.rerun_failed_jobs.assert_called_once_with(10)
+
+    def test_ci_retry_base_reported_failures_still_rejected(self):
+        for check in ({"name": "guard", "conclusion": "FAILURE"},
+                      {"context": "test", "state": "FAILURE"},
+                      {"name": "guard", "status": "IN_PROGRESS"}):
+            with self.subTest(check=check):
+                self.ci_retry_fixture()
+                self.gh.required_status_checks = mock.Mock(return_value={"test"})
+                self.gh.base_checks = mock.Mock(return_value=[check])
+                e = finalize.Ending(self.ctx, self.run, self.led.item("x", 5),
+                    self.ctx.policy("x"), {}, "cline", "BLOCKED", "CI-RETRY 429",
+                    None, "BLOCKED")
+                with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                        mock.patch.object(runner, "git", side_effect=_clean_git(self.gh.head)):
+                    self.assertIsNone(finalize._prepare_ci_retry(e))
+                row = self.led.con.execute(
+                    "SELECT detail FROM events WHERE kind='ci_retry_rejected' ORDER BY id DESC LIMIT 1"
+                ).fetchone()
+                self.assertEqual(json.loads(row[0])["guard"], "base_not_green")
+
+    def test_ci_retry_accepts_empty_base_rollup(self):
+        self.ci_retry_fixture()
+        self.gh.required_status_checks = mock.Mock(return_value={"test"})
+        self.gh.base_checks = mock.Mock(return_value=[])
+        with mock.patch.object(runner, "git", side_effect=_clean_git(self.gh.head)):
+            self.finalize()
+        self.assertEqual((self.led.item("x", 5)["state"],
+                          self.led.item("x", 5)["attempts"]), ("verifying", 0))
+
     def test_ci_retry_accepts_and_refunds_when_prefix_ci_rerun_record_completed(self):
         key = self.ci_retry_fixture()
         self.led.set_kv(key, json.dumps({
