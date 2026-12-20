@@ -8,8 +8,10 @@ raw INSERTs to the ledger schema).
 """
 
 import re
+import json
 import unittest
 import urllib.request
+from html.parser import HTMLParser
 from unittest import mock
 
 from mahler import console_walkthrough
@@ -26,7 +28,31 @@ class WalkthroughTests(unittest.TestCase):
             prompt = argv_for.call_args.args[1]
             url = re.search(r"http://127\.0\.0\.1:\d+", prompt).group()
             with urllib.request.urlopen(url + "/fragment?layout=desktop&view=backlog") as response:
-                self.assertIn("Walkthrough item", response.read().decode())
+                html = response.read().decode()
+            self.assertIn("Walkthrough item", html)
+
+            class Elements(HTMLParser):
+                def __init__(self):
+                    super().__init__()
+                    self.lanes = []
+                    self.buttons = []
+
+                def handle_starttag(self, tag, attrs):
+                    attrs = dict(attrs)
+                    if "data-backlog-lane" in attrs:
+                        self.lanes.append(json.loads(attrs["data-order"]))
+                    if tag == "button" and attrs.get("data-act") == "queue_move":
+                        self.buttons.append(attrs)
+
+            elements = Elements()
+            elements.feed(html)
+            lane = next(lane for lane in elements.lanes if ["mahler", 301] in lane)
+            self.assertGreaterEqual(len(lane), 2)
+            enabled = {(b["data-number"], b["data-direction"]) for b in elements.buttons
+                       if b["data-project"] == "mahler" and "disabled" not in b}
+            self.assertIn((str(lane[0][1]), "down"), enabled)
+            self.assertIn((str(lane[1][1]), "up"), enabled)
+            self.assertIn((str(lane[1][1]), "top"), enabled)
 
         with mock.patch("mahler.console_walkthrough.platforms.argv_for",
                         return_value=["fake-agent"]) as argv_for, \
