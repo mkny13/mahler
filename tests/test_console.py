@@ -298,7 +298,7 @@ class UrgencyEdgeTests(unittest.TestCase):
         desk = page._d_needs(s) + page._d_backlog(s) + page._d_side(s)
         self.assertIn('class="need edge-warn" data-need="mahler#9"', desk)
         self.assertIn('class="need edge-bad" data-need="mahler#10"', desk)
-        self.assertIn('class="bl edge-bad"', desk)
+        self.assertIn('class="bl-held edge-bad"', desk)
         self.assertIn('class="needcard edge-', desk)
         phone = page._p_needs(s) + (page._p_capacity(s) + page._p_projects_tab(s) + page._p_backlog(s))
         self.assertIn('pneed edge-warn" data-need="mahler#9"', phone)
