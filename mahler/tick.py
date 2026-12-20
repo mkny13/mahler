@@ -667,9 +667,25 @@ def _init_schedule_state(ctx, projects):
 
     # a finished build keeps its project's build slot until it merges (D19)
     in_flight = {}
+    dep_waits = {}        # project -> {verifying number: {pending CI-blocker deps}}
+    claims = defaultdict(list)  # project -> [(verifying number | None, area, files)]
+    for r in active:
+        r_item = led.item(r["project"], r["number"])
+        if r_item:
+            claims[r["project"]].append((
+                None, area_of(row_get(r_item, "labels", "[]")),
+                files_of(row_get(r_item, "files", "[]"))))
     for p in projects:
         verifying = review_stall.verifying_items(led, p["name"])
         in_flight[p["name"]] = len(verifying)
+        dep_waits[p["name"]] = {}
+        for it in verifying:
+            claims[p["name"]].append((
+                it["number"], area_of(row_get(it, "labels", "[]")),
+                files_of(row_get(it, "files", "[]"))))
+            waits_on = set(ci_blockers.pending(led, p["name"], it["number"]))
+            if waits_on:
+                dep_waits[p["name"]][it["number"]] = waits_on
         # ...and from verifying items too: a merged-but-unverified change
         # still holds its area against a race with a moving base (D19).
         for it in verifying:
@@ -691,7 +707,7 @@ def _init_schedule_state(ctx, projects):
     return {"total": len(active), "in_project": in_project, "per_group": per_group,
             "busy": busy, "tiers": tiers, "busy_areas": busy_areas,
             "busy_files": busy_files, "in_flight": in_flight, "hot": hot,
-            "burst_lines": burst_lines, "probe_led": led}
+            "dep_waits": dep_waits, "claims": claims, "burst_lines": burst_lines, "probe_led": led}
 
 
 def _order_candidates(ctx, work, st, projects):
@@ -751,7 +767,12 @@ def _check_eligible(ctx, p, role, it, st):
                      holders=holders)
         _observe(ctx, p, role, it, "project_slots")
         return False, None, []
-    if role == "build" and st["in_project"].get(name, 0) + st["in_flight"][name] >= p["max_parallel"]:
+    # A verifying item held on a recorded CI-blocker dependency doesn't hold
+    # the in-flight gate, or its area/file claims, against that dependency's
+    # own build (mahler#2253): otherwise the two wait on each other forever.
+    exempt = ({a for a, deps in st["dep_waits"].get(name, {}).items() if n in deps}
+              if role == "build" else set())
+    if role == "build" and st["in_project"].get(name, 0) + st["in_flight"][name] - len(exempt) >= p["max_parallel"]:
         if name not in st["said"]:
             st["said"].add(name)
             ctx.say(f"{name}: builds wait — {st['in_flight'][name]} finished change(s) "
@@ -771,14 +792,21 @@ def _check_eligible(ctx, p, role, it, st):
         ctx.hold("hot_hold", project=name, number=n)
         _observe(ctx, p, role, it, "hot_hold")
         return False, None, []
+    busy_areas, busy_files = st["busy_areas"][name], st["busy_files"][name]
+    if exempt:
+        kept = [c for c in st["claims"][name] if c[0] not in exempt]
+        busy_areas = {a for _, a, _f in kept if a}
+        busy_files = {f for _, _a, fs in kept for f in fs}
+        ctx.say(f"{name}#{n}: in-flight slot waived — "
+                f"{', '.join('#%d' % a for a in sorted(exempt))} waiting on it")
     area = area_of(row_get(it, "labels", "[]")) if role in ("build", "fix") else None
-    if area and area in st["busy_areas"][name]:
+    if area and area in busy_areas:
         ctx.say(f"{name}#{n}: waiting — area:{area} already in progress")
         ctx.hold("area", project=name, number=n, area=area)
         _observe(ctx, p, role, it, "area")
         return False, None, []
     item_files = files_of(row_get(it, "files", "[]")) if role in ("build", "fix") else []
-    file_overlap = st["busy_files"][name].intersection(item_files)
+    file_overlap = set(busy_files).intersection(item_files)
     if file_overlap:
         ctx.say(f"{name}#{n}: waiting — files already in progress: "
                 f"{', '.join(sorted(file_overlap))}")
@@ -935,6 +963,7 @@ def _account_start(cfg, platform, name, area, item_files, st):
     if area:
         st["busy_areas"][name].add(area)
     st["busy_files"][name].update(item_files)
+    st["claims"][name].append((None, area, list(item_files)))
     group = cfg["platforms"][platform].get("quota_group", platform)
     st["per_group"][group] = st["per_group"].get(group, 0) + 1
     if st["per_group"][group] >= cfg["platforms"][platform].get("max_runs", 1):

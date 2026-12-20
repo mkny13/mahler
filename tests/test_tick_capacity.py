@@ -203,6 +203,49 @@ class LaunchCapacityTests(unittest.TestCase):
             self.assertEqual(led.item("a", 1)["attempts"], 2)
 
 
+class DependencyWaitSlotTests(unittest.TestCase):
+    """A verifying item held on its CI-blocker dependency must not starve it (mahler#2253)."""
+
+    def setUp(self):
+        self.led = Ledger(":memory:", clock=lambda: NOW)
+        self.addCleanup(self.led.close)
+        self.ctx = scheduler.Ctx(mk_cfg({"a": proj(max_parallel=1)}, total=3), self.led)
+        self.ctx.ping = mock.Mock()
+        item(self.led, "a", 1, state="verifying")
+        self.led.upsert_item("a", 1, pr=8, files='["pkg.json"]')
+        self.led.set_kv("blocked-deps:a#1", "[2]")
+        item(self.led, "a", 2)
+        self.led.upsert_item("a", 2, files='["pkg.json"]')
+        item(self.led, "a", 3)
+        seed(self.led, **{"agy-claude": (10, 10)})
+
+    def numbers(self, calls):
+        return [c.args[2]["number"] for c in calls]
+
+    def run_tick(self):
+        projects = list(config.enabled_projects(self.ctx.cfg))
+        with mock.patch.object(platforms, "available", return_value=True), \
+                mock.patch("mahler.tick.start", return_value=True) as start:
+            tick.schedule(self.ctx, projects)
+        return self.numbers(start.call_args_list)
+
+    def test_dependency_builds_despite_overlapping_files_and_full_slot(self):
+        self.assertEqual(self.run_tick(), [2])
+
+    def test_unrelated_item_still_waits_for_the_slot(self):
+        self.led.set_state("a", 2, "done")
+        self.assertEqual(self.run_tick(), [])
+        self.assertTrue(any(h["kind"] == "slot" for h in self.ctx.holds))
+
+    def test_shipped_dependency_grants_no_exemption(self):
+        self.led.set_state("a", 2, "shipped")
+        self.assertEqual(self.run_tick(), [])
+
+    def test_unrelated_item_waits_even_when_dependency_starts(self):
+        self.assertEqual(self.run_tick(), [2])
+        self.assertNotIn(3, self.run_tick())
+
+
 class CapacityObservationTests(unittest.TestCase):
     """The scheduler observes waiting work every tick (mahler#734)."""
 
