@@ -1612,6 +1612,7 @@ interruption rolls back to the pending marker and tracked PR and the next tick r
 
 
 ### D19 — A change is in flight until it merges
+**Status:** Amended (2026-12-20, mahler#2253): A verifying item waiting on its CI-blocker dependency no longer holds the in-flight gate against that dependency.
 
 Decided 2026-09-12 (mahler#27). With `max_parallel = 1`, mahler#16, #20 and #8 still built
 back to back with none of them merged, so each started on a `main` that was missing the
@@ -1631,6 +1632,10 @@ Throughput counts merged changes, not finished runs. So:
   red CI waited for a fix platform; all idle conductor waits now release capacity.
   Its fix-wait timeout still moves the item to `needs_you` and pings after
   `verify_timeout_minutes` without a fix starting.
+- **A dependency wait doesn't starve its dependency** (mahler#2253). A `verifying` item held
+  on a recorded CI-blocker dependency (`blocked-deps`, still unmerged) does not hold the
+  in-flight gate, or its area/file claims, against that dependency's build. Unrelated builds
+  still wait. Once the dependency ships, the ship watch resumes the item by itself.
 - **Every build starts on current base.** Resumed work is rebased onto `origin/<base>` at
   launch, and the run's branch is force-pushed to match. If the rebase doesn't apply cleanly,
   the old tip is kept on `mahler/snapshot/<n>-stale-run<id>`, the branch starts fresh from base,

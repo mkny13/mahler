@@ -1069,6 +1069,16 @@ class ShipTests(unittest.TestCase):
             self.ship()
             red.assert_called_once()
 
+    def test_shipped_dependency_releases_hold_without_go(self):
+        self.led.upsert_item("x", 5, pr=88, depends="[289]")
+        self.led.upsert_item("x", 289, state="shipped")
+        self.led.set_kv("blocked-deps:x#5", "[289]")
+        self.gh.rollup = [{"state": "FAILURE"}]
+        with mock.patch.object(ship, "_red_ci") as red:
+            self.ship()
+            red.assert_called_once()
+        self.assertEqual(self.item()["state"], "verifying")
+
     def test_blocker_itself_can_run_ci_fix(self):
         self.led.upsert_item("x", 5, pr=88)
         self.led.set_kv("ci_blocker:x", '{"number": 5}')
