@@ -134,13 +134,3 @@ Verification on 2026-12-19, at report/test commit
 | `python3 tests/run_random.py` | Pass: 5116 tests, 2 skipped; random order seed: 1040272420 |
 | `python3 -X dev tests/run_strict.py` | Pass: 5116 tests, 2 skipped; 5 additional tests passed |
 | `/bin/sh scripts/verify_sdk_runner.sh` | Pass: SDK runner packaging verified |
-
-## Supplementary seventh-gate evidence (added by #2259)
-
-The child run above recorded the focused check plus six repository commands. CI
-declares a seventh gate, the lesson consolidation gate, which the child run did
-not record. It was run afterwards and is supplementary, not historical child
-evidence: `python3 -m mahler.consolidation_gate --base 9ff5288~1 --head 9ff5288`
-passed (exit 0) for the audit commit, and the same gate with
-`--base 416070a --head 4c23c88` passed (exit 0) on 2026-12-20. Randomized seeds
-remain those recorded above.
