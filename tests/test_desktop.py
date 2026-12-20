@@ -740,6 +740,32 @@ class ProcessTests(unittest.TestCase):
         self.assertEqual(lock.read_text(), "unchanged\n")
         self.assertEqual(len(list(Path(self.state).glob("desktop.lock.alert.*"))), 2)
 
+    def test_stray_escalation_does_not_create_missing_lock(self):
+        marker = Path(self.state, "desktop.lock.alert.test")
+        marker.write_text("4242 python\n")
+        with patch.object(config, "STATE", self.state):
+            self.assertIsNone(desktop.stray_lock_escalation())
+        self.assertFalse(Path(self.state, desktop.LOCK_NAME).exists())
+        self.assertTrue(marker.exists())
+
+    def test_linux_lock_inspection_uses_flock_entries_for_the_same_file(self):
+        lock = Path(self.state, desktop.LOCK_NAME)
+        lock.write_text("unchanged\n")
+        st = lock.stat()
+        device = f"{os.major(st.st_dev):x}:{os.minor(st.st_dev):x}:{st.st_ino}"
+        proc_locks = Path(self.state, "locks")
+        with patch.object(config, "STATE", self.state), \
+                patch.object(desktop.sys, "platform", "linux"), \
+                patch.object(desktop, "open", side_effect=lambda *a, **k: proc_locks.open(),
+                             create=True):
+            proc_locks.write_text(f"1: POSIX ADVISORY WRITE 4242 {device} 0 EOF\n")
+            self.assertFalse(desktop._lock_is_held())
+            proc_locks.write_text(f"1: FLOCK ADVISORY WRITE 4242 {device} 0 EOF\n")
+            self.assertTrue(desktop._lock_is_held())
+            proc_locks.write_text("1: FLOCK ADVISORY WRITE 4242 00:01:2 0 EOF\n")
+            self.assertFalse(desktop._lock_is_held())
+        self.assertEqual(lock.read_text(), "unchanged\n")
+
     def test_stray_escalation_ignores_marker_for_wrapper_holder(self):
         pid = 4242
         Path(self.state, desktop.LOCK_NAME).write_text(f"{pid}\n")
