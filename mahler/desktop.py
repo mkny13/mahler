@@ -436,8 +436,9 @@ def _lock_is_held():
             layout = "@qqihh"  # macOS struct flock
             query = struct.pack(layout, 0, 0, 0, fcntl.F_WRLCK, os.SEEK_SET)
             result = fcntl.fcntl(fd, fcntl.F_GETLK, query)
-            _, _, pid, kind, _ = struct.unpack(layout, result)
-            return kind != fcntl.F_UNLCK and pid == -1
+            _, _, _pid, kind, _ = struct.unpack(layout, result)
+            # On macOS, F_GETLK reports both flock() (l_pid == -1) and fcntl() locks.
+            return kind != fcntl.F_UNLCK
         finally:
             os.close(fd)
     if sys.platform.startswith("linux"):

@@ -748,6 +748,30 @@ class ProcessTests(unittest.TestCase):
         self.assertFalse(Path(self.state, desktop.LOCK_NAME).exists())
         self.assertTrue(marker.exists())
 
+    def test_darwin_lock_inspection_uses_f_getlk(self):
+        import struct
+        lock = Path(self.state, desktop.LOCK_NAME)
+        lock.write_text("unchanged\n")
+        layout = "@qqihh"
+
+        def fake_fcntl(fd, op, arg):
+            self.assertEqual(op, desktop.fcntl.F_GETLK)
+            return responses.pop(0)
+
+        responses = [
+            struct.pack(layout, 0, 0, -1, desktop.fcntl.F_WRLCK, os.SEEK_SET),
+            struct.pack(layout, 0, 0, 4242, desktop.fcntl.F_WRLCK, os.SEEK_SET),
+            struct.pack(layout, 0, 0, 0, desktop.fcntl.F_UNLCK, os.SEEK_SET),
+        ]
+        with patch.object(config, "STATE", self.state), \
+                patch.object(desktop.sys, "platform", "darwin"), \
+                patch.object(desktop.fcntl, "flock", side_effect=AssertionError("must not lock")), \
+                patch.object(desktop.fcntl, "fcntl", side_effect=fake_fcntl):
+            self.assertTrue(desktop._lock_is_held())
+            self.assertTrue(desktop._lock_is_held())
+            self.assertFalse(desktop._lock_is_held())
+        self.assertEqual(lock.read_text(), "unchanged\n")
+
     def test_linux_lock_inspection_uses_flock_entries_for_the_same_file(self):
         lock = Path(self.state, desktop.LOCK_NAME)
         lock.write_text("unchanged\n")
