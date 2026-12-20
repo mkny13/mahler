@@ -684,7 +684,8 @@ class ProcessTests(unittest.TestCase):
         os.utime(marker, (old, old))
         later = datetime.now().astimezone()
         with patch.object(config, "STATE", self.state):
-            self.assertEqual(desktop.stray_lock_escalation(later)["pid"], holder.pid)
+            with patch.object(desktop.fcntl, "flock", side_effect=AssertionError("must not lock")):
+                self.assertEqual(desktop.stray_lock_escalation(later)["pid"], holder.pid)
             holder.stdin.write("release\n")
             holder.stdin.flush()
             self.assertEqual(holder.stdout.readline().strip(), "released")
@@ -692,11 +693,13 @@ class ProcessTests(unittest.TestCase):
             with lock.open("r") as probe:
                 fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 fcntl.flock(probe, fcntl.LOCK_UN)
-            self.assertIsNone(desktop.stray_lock_escalation(later))
+            with patch.object(desktop.fcntl, "flock", side_effect=AssertionError("must not lock")):
+                self.assertIsNone(desktop.stray_lock_escalation(later))
             self.assertTrue(marker.exists())
 
-    def test_stray_escalation_checks_all_holders_and_falls_back_when_unavailable(self):
+    def test_stray_escalation_requires_identified_holder(self):
         pid = 4242
+        Path(self.state, desktop.LOCK_NAME).write_text("")
         marker = Path(self.state, "desktop.lock.alert.test")
         marker.write_text(f"{pid} python\n")
         old = time.time() - 5 * 3600
@@ -704,9 +707,9 @@ class ProcessTests(unittest.TestCase):
         cases = (
             ("different holder", [(1234, "other")], None, False),
             ("no holders", [], None, False),
-            ("second holder", [(1234, "other"), (pid, "python")], None, True),
+            ("identified holder", [(pid, "python"), (1234, "other")], None, True),
             ("proc fallback", None, [(pid, "python")], True),
-            ("lookup unavailable", None, None, True),
+            ("lookup unavailable", None, None, False),
         )
         with patch.object(config, "STATE", self.state), \
                 patch.object(desktop, "_lock_is_held", return_value=True), \
@@ -719,6 +722,23 @@ class ProcessTests(unittest.TestCase):
                     self.assertEqual(esc is not None, expected)
                     if expected:
                         self.assertEqual(esc["pid"], pid)
+
+    def test_stray_escalation_identifies_holder_once_without_changing_files(self):
+        lock = Path(self.state, desktop.LOCK_NAME)
+        lock.write_text("unchanged\n")
+        for pid in (4241, 4242):
+            marker = Path(self.state, f"desktop.lock.alert.{pid}")
+            marker.write_text(f"{pid} python\n")
+            old = time.time() - 5 * 3600
+            os.utime(marker, (old, old))
+        with patch.object(config, "STATE", self.state), \
+                patch.object(desktop, "_lock_is_held", return_value=True), \
+                patch.object(desktop, "_who_holds_lock", return_value=(4242, "python")) as who, \
+                patch.object(desktop, "_pid_alive", return_value=True):
+            self.assertEqual(desktop.stray_lock_escalation()["pid"], 4242)
+            who.assert_called_once_with()
+        self.assertEqual(lock.read_text(), "unchanged\n")
+        self.assertEqual(len(list(Path(self.state).glob("desktop.lock.alert.*"))), 2)
 
     def test_stray_escalation_ignores_marker_for_wrapper_holder(self):
         pid = 4242
