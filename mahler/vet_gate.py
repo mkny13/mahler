@@ -42,11 +42,14 @@ def _vet_pr_dependencies(ctx, project, item, pr, gh, view):
         # Start a fix run under the normal attempt budget instead of waiting.
         waits.clear(ctx.led, project, item["number"])
         ctx.say(f"{project}#{item['number']}: PR #{pr} — {detail}; starting a fix run")
+        hint = getattr(detail, "fix_hint", None)
+        action = (f"{hint} Update the lockfile and verify the resulting dependency graph."
+                  if hint else
+                  "Bump the affected dependency to a patched version (or replace it) and update the lockfile; "
+                  "resolve any merge conflicts with the base branch.")
         _ship()._review_triggered_fix(
             ctx, project, item, pr, view,
-            f"Dependency vetting blocked this PR: {detail}. Bump the affected dependency "
-            "to a patched version (or replace it) and update the lockfile; resolve any "
-            "merge conflicts with the base branch.")
+            f"Dependency vetting blocked this PR: {detail}. {action}")
         return False
     _hold_dependency_vetting(ctx, project, item, pr, gh, view, detail, eligible_at=eligible_at)
     return False
@@ -56,7 +59,8 @@ def is_fixable_block(detail, eligible_at=None):
     """A gate block only a code change clears: a high/critical advisory with no age
     clock. Age waits, unsupported lockfiles and transient lookup errors are excluded."""
     text = str(detail or "")
-    return (bool(text) and not eligible_at and "high/critical advisory" in text.lower()
+    return (bool(text) and ((eligible_at and getattr(detail, "fix_hint", None))
+                            or (not eligible_at and "high/critical advisory" in text.lower()))
             and not _UNSUPPORTED_LOCKFILE.search(text)
             and not dependency_vetting.is_transient_error(detail))
 
@@ -82,6 +86,7 @@ def _vet_gate(ctx, project, item, pr, gh, view):
         vet_result = dependency_vetting.vet(before, after)
         findings, blocked = vet_result[0], vet_result[1]
         eligible_at = getattr(vet_result, "eligible_at", None)
+        fix_pins = getattr(vet_result, "fix_pins", {})
     except (GHError, runner.ClonePreflightError, dependency_vetting.VettingError, KeyError, ValueError) as exc:
         ctx.say(f"{project}#{n}: PR #{pr} — dependency vetting failed; merge held: {exc}")
         return dependency_vetting.VettingDetail(
@@ -90,7 +95,9 @@ def _vet_gate(ctx, project, item, pr, gh, view):
         ctx.say(f"{project}#{n}: PR #{pr} — {finding.report()}")
     if blocked:
         ctx.say(f"{project}#{n}: PR #{pr} — dependency vetting blocked merge: {blocked}")
-        return str(blocked), eligible_at
+        hint = ("Pin " + ", ".join(f"{name}@{version}" for name, version in sorted(fix_pins.items()))
+                + " using pnpm/npm overrides." if fix_pins else None)
+        return dependency_vetting.VettingDetail(str(blocked), fix_hint=hint), eligible_at
 
     serialized_findings = [
         {
@@ -176,6 +183,8 @@ def _hold_dependency_vetting(ctx, project, item, pr, gh, view, detail, *, kind="
     wake = {"pr": pr, "kind": kind, "sha": sha}
     if eligible_at:
         wake["eligible_at"] = eligible_at
+        if kind == "gate" and not dependency_vetting.is_transient_error(detail):
+            wake["fixable_checked_sha"] = sha
     if kind == "evidence":
         wake["evidence"] = waits.vetting_evidence(led, project, n, pr, sha)
     waits.hold(led, project, n, "dependency_vetting", reason, resume="verifying",

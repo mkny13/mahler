@@ -189,6 +189,20 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(record["next_at"], iso(T0 + timedelta(days=5, minutes=10)))
         self.assertEqual(self.led.item("p", 1)["state"], "waiting")
 
+    def test_existing_age_wait_lookup_failure_uses_backoff(self):
+        self.led.upsert_item("p", 1, pr=88)
+        remote = mock.Mock()
+        remote.pr_view.side_effect = RuntimeError("unavailable")
+        self.ctx.gh = lambda project: remote
+        eligible = iso(T0 + timedelta(days=5))
+        self.hold("dependency_vetting", wake={"pr": 88, "kind": "gate",
+                                             "sha": "abc", "eligible_at": eligible})
+        waits.recheck(self.ctx, "p")
+        waits.recheck(self.ctx, "p")
+        remote.pr_view.assert_called_once()
+        self.assertTrue(self.record()["transient"])
+        self.assertGreater(parse(self.record()["next_at"]), T0)
+
     def test_dependency_vetting_evidence_kind_failed_wake_keeps_concrete_cause(self):
         self.led.upsert_item("p", 1, pr=88)
         gh = SiteGH()

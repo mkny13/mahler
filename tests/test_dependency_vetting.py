@@ -91,6 +91,19 @@ class TransitiveAgePinTests(unittest.TestCase):
                 self.assertIsNotNone(result.eligible_at)
                 self.assertEqual(len(result), 2)
 
+    def test_pnpm_v6_transitive_edge_uses_parent_declared_range(self):
+        def files(child):
+            text = ("lockfileVersion: '6.0'\ndependencies:\n"
+                    "  parent:\n    specifier: 1.0.0\n    version: 1.0.0\n"
+                    "packages:\n  /parent@1.0.0:\n    resolution: {integrity: sha512-test}\n")
+            if child:
+                text += ("    dependencies:\n      child: 1.2.5\n"
+                         "  /child@1.2.5:\n    resolution: {integrity: sha512-test}\n")
+            return {"package.json": '{"dependencies":{"parent":"1.0.0"}}',
+                    "pnpm-lock.yaml": text}
+        result = vetting.vet(files(False), files(True), now=NOW, opener=self.opener())
+        self.assertEqual(result.fix_pins, {"child": "1.2.4"})
+
     def test_unavailable_incompatible_or_advisory_candidate_keeps_wait(self):
         for kwargs in ({"candidate_age": 2}, {"candidate_version": "1.1.9"},
                        {"severity": "HIGH"}, {"severity": "UNKNOWN"}):
@@ -107,6 +120,48 @@ class TransitiveAgePinTests(unittest.TestCase):
                              now=NOW, opener=self.opener())
         self.assertFalse(result.fix_pins)
         self.assertIsNotNone(result.eligible_at)
+
+    def test_direct_version_bump_does_not_get_pin(self):
+        before = npm_files("1.2.4", "1.2.4")
+        after = npm_files("1.2.5", "1.2.5")
+        before = {path: text.replace("safe-package", "child") for path, text in before.items()}
+        after = {path: text.replace("safe-package", "child") for path, text in after.items()}
+        result = vetting.vet(before, after, now=NOW, opener=self.opener())
+        self.assertFalse(result.fix_pins)
+        self.assertIsNotNone(result.eligible_at)
+
+    def test_newest_safe_version_satisfies_all_parent_ranges(self):
+        before = self.files("package-lock.json", child=False)
+        after = self.files("package-lock.json")
+        lock = json.loads(after["package-lock.json"])
+        lock["packages"]["node_modules/other"] = {
+            "version": "1.0.0", "dependencies": {"child": "<1.2.4"}}
+        before_lock = json.loads(before["package-lock.json"])
+        before_lock["packages"]["node_modules/other"] = {"version": "1.0.0"}
+        after["package-lock.json"] = json.dumps(lock)
+        before["package-lock.json"] = json.dumps(before_lock)
+        def opener(request, timeout):
+            if request.full_url.endswith("/child"):
+                return Response({"versions": {"1.2.5": {}, "1.2.4": {}, "1.2.3": {}, "1.2.2": {}},
+                                 "time": {"1.2.5": (NOW - timedelta(days=2)).isoformat(),
+                                          "1.2.4": (NOW - timedelta(days=30)).isoformat(),
+                                          "1.2.3": (NOW - timedelta(days=14)).isoformat(),
+                                          "1.2.2": (NOW - timedelta(days=30)).isoformat()}})
+            return self.opener()(request, timeout)
+        result = vetting.vet(before, after, now=NOW, opener=opener)
+        self.assertEqual(result.fix_pins, {"child": "1.2.3"})
+
+    def test_v1_npm_lock_requires_edges(self):
+        def files(child):
+            dependencies = {"parent": {"version": "1.0.0"}}
+            if child:
+                dependencies["parent"]["requires"] = {"child": "^1.2.0"}
+                dependencies["child"] = {"version": "1.2.5"}
+            return {"package.json": '{"dependencies":{"parent":"1.0.0"}}',
+                    "package-lock.json": json.dumps({"lockfileVersion": 1,
+                                                     "dependencies": dependencies})}
+        result = vetting.vet(files(False), files(True), now=NOW, opener=self.opener())
+        self.assertEqual(result.fix_pins, {"child": "1.2.4"})
 
 
 class AdvisoryFixWindowTests(unittest.TestCase):
