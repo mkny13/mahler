@@ -415,7 +415,7 @@ def _ci_rerun(ctx, project, item, pr, view, required=None):
 def _infra_red_run_ids(view, required):
     """Required red Actions run IDs plus whether any red check is unmapped."""
     run_ids, unmapped = set(), False
-    for check in view.get("statusCheckRollup") or []:
+    for check in gh_module._effective_checks(view.get("statusCheckRollup")):
         if required and not (check.get("name") in required
                              or check.get("context") in required):
             continue

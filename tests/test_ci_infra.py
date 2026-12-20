@@ -261,7 +261,9 @@ class InfraRerunTests(unittest.TestCase):
         self.assert_free_pending(start)
 
     def test_repeated_429_ignores_superseded_red_execution(self):
-        start = self.arm({10: MAVEN_429})
+        log = ("Could not GET 'https://repo.maven.apache.org/maven2/a/b.pom'.\n"
+               "Received status code 429 from server: Too Many Requests\n")
+        start = self.arm({10: log})
         self.gh.required_checks = {"test"}
         self.ship()
         self.now += timedelta(minutes=10)
@@ -289,8 +291,25 @@ class InfraRerunTests(unittest.TestCase):
         self.ship()
         self.assertEqual(self.gh.rerun_failed_jobs.call_args_list,
                          [mock.call(10), mock.call(10)])
-        self.assertEqual([json.loads(event[0])["count"] for event in self.events()], [1, 2])
+        details = [json.loads(event[0]) for event in self.events()]
+        self.assertEqual([event["count"] for event in details], [1, 2])
+        self.assertEqual([event["pattern"] for event in details],
+                         ["gradle-could-not-get", "gradle-could-not-get"])
         self.assert_free_pending(start)
+
+    def test_new_unmapped_red_after_infra_rerun_is_charged(self):
+        start = self.arm({10: MAVEN_429})
+        self.gh.required_checks = {"test", "lint"}
+        self.gh.rollup.append({"name": "lint", "conclusion": "SUCCESS"})
+        self.ship()
+        self.now += timedelta(minutes=10)
+        self.ship()
+        self.run_states[10].update(run_attempt=2, status="completed", conclusion="failure")
+        self.gh.rollup[1]["conclusion"] = "FAILURE"
+        self.ship()
+        self.gh.rerun_failed_jobs.assert_called_once_with(10)
+        start.assert_called_once()
+        self.assertEqual(self.item()["attempts"], 1)
 
     def test_terminal_real_failure_after_infra_rerun_is_charged(self):
         start = self.arm({10: MAVEN_429})
