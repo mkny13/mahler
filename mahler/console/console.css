@@ -306,6 +306,7 @@ a { color: var(--acc); text-decoration: none; }
 .bl { display: grid; grid-template-columns: 34px 120px minmax(0, 1fr) 84px; gap: 10px; align-items: baseline;
       padding: 7px 0; border-bottom: 1px solid var(--line); }
 .bl .p, .bl .st, .bl .ref { font-size: 11px; }
+.bl .ref { min-width: 0; overflow-wrap: anywhere; }
 .bl .title { font-size: 13px; color: var(--ink); }
 .bl .title, .pbl .title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .backlog-reason { font-size: 11px; color: var(--mut); overflow-wrap: anywhere; }
@@ -316,7 +317,10 @@ a { color: var(--acc); text-decoration: none; }
 .backlog-list { list-style: none; padding: 0; margin: 12px 0; }
 .backlog-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 0; }
 .backlog-row > span:nth-child(3) { flex: 1 1 12em; overflow-wrap: anywhere; }
-.backlog-row > .bl, .backlog-row > .pbl { width: 100%; }
+.backlog-row > .bl-held, .backlog-row > .pbl { width: 100%; }
+.bl-held { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+.bl-held > a, .bl-held > span { min-width: 0; overflow-wrap: anywhere; }
+.bl-held > span { flex: 1 1 12em; }
 [data-backlog-project][hidden] { display: none; }
 
 .viewtog { display: flex; gap: 4px; }
@@ -757,7 +761,7 @@ a { color: var(--acc); text-decoration: none; }
 .weekly-list .mono { white-space: nowrap; }
 
 /* Urgency edges: state.py decides which rows are urgent; others stay neutral. */
-.need, .bl, .pbl, .uat, .recent-problems .ev, .uat-session .puat {
+.need, .bl, .bl-held, .pbl, .uat, .recent-problems .ev, .uat-session .puat {
   border-left: 3px solid transparent; padding-left: 9px; }
 .edge-warn { border-left: 3px solid var(--warn) !important; }
 .edge-bad { border-left: 3px solid var(--bad) !important; }

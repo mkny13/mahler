@@ -426,7 +426,7 @@ class BacklogTests(unittest.TestCase):
         self.assertNotRegex(row, r'<div class="bl(?: [^"]*)?">')
         held_css = re.search(r'\.bl-held\s*\{([^}]+)\}', page.CSS).group(1)
         self.assertIn("display: flex", held_css)
-        ref_css = re.search(r'\.bl \.ref\s*\{([^}]+)\}', page.CSS).group(1)
+        ref_css = re.search(r'^\.bl \.ref\s*\{([^}]+)\}', page.CSS, re.M).group(1)
         self.assertIn("min-width: 0", ref_css)
         self.assertIn("overflow-wrap: anywhere", ref_css)
 

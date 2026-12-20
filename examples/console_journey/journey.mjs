@@ -324,6 +324,29 @@ async function runSixViews(p) {
   });
   await step('backlog-reorder-and-attachment', async () => {
     await p.section('backlog');
+    if (L === 'desktop') {
+      const overlap = await p.ev(`(() => {
+        const rows = [...document.querySelectorAll('.backlog-row[data-backlog-held]')];
+        const visible = rows.filter(row => row.getClientRects().length && row.querySelector('div > a'));
+        if (!visible.length) return 'no visible held row with a link';
+        for (const row of visible) {
+          const link = row.querySelector('div > a');
+          const title = link.nextElementSibling;
+          if (!title) return 'held row missing title';
+          const rects = el => {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            return [...range.getClientRects()].filter(r => r.width && r.height);
+          };
+          for (const a of rects(link)) for (const b of rects(title)) {
+            if (a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom)
+              return 'held ref overlaps title: ' + link.textContent;
+          }
+        }
+        return '';
+      })()`);
+      assert(!overlap, overlap);
+    }
     const order = () => p.ev(`Array.from(document.querySelectorAll('.backlog-row [data-act="queue_move"][data-direction="up"]')).map(e => e.dataset.project + '#' + e.dataset.number)`);
     const before = await order();
     const movable = await p.ev(`(() => { const b = [...document.querySelectorAll('.backlog-row [data-act="queue_move"][data-direction="up"]')].find(e => e.dataset.project === ${JSON.stringify(PROJECT)} && !e.disabled); return b && b.dataset.number; })()`);
