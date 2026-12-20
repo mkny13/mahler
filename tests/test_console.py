@@ -298,7 +298,7 @@ class UrgencyEdgeTests(unittest.TestCase):
         desk = page._d_needs(s) + page._d_backlog(s) + page._d_side(s)
         self.assertIn('class="need edge-warn" data-need="mahler#9"', desk)
         self.assertIn('class="need edge-bad" data-need="mahler#10"', desk)
-        self.assertIn('class="bl edge-bad"', desk)
+        self.assertIn('class="bl-held edge-bad"', desk)
         self.assertIn('class="needcard edge-', desk)
         phone = page._p_needs(s) + (page._p_capacity(s) + page._p_projects_tab(s) + page._p_backlog(s))
         self.assertIn('pneed edge-warn" data-need="mahler#9"', phone)
@@ -415,6 +415,21 @@ class NeedsTests(unittest.TestCase):
 
 
 class BacklogTests(unittest.TestCase):
+    def test_desktop_held_row_uses_its_own_layout_and_refs_wrap(self):
+        cfg, led = make_cfg(), make_led()
+        self.addCleanup(led.close)
+        led.upsert_item("mahler", 9, title="Held item", state="parked")
+        html = page._d_backlog(state.build(cfg, led, section="backlog"))
+        row = re.search(r'<li class="backlog-row"[^>]*data-backlog-held="mahler#9"'
+                        r'[^>]*>(.*?)</li>', html).group(1)
+        self.assertRegex(row, r'<div class="bl-held(?: [^"]*)?">')
+        self.assertNotRegex(row, r'<div class="bl(?: [^"]*)?">')
+        held_css = re.search(r'\.bl-held\s*\{([^}]+)\}', page.CSS).group(1)
+        self.assertIn("display: flex", held_css)
+        ref_css = re.search(r'^\.bl \.ref\s*\{([^}]+)\}', page.CSS, re.M).group(1)
+        self.assertIn("min-width: 0", ref_css)
+        self.assertIn("overflow-wrap: anywhere", ref_css)
+
     def test_scoped_backlog_shows_open_count_on_both_layouts(self):
         cfg, led = make_cfg(), make_led()
         led.upsert_item("mahler", 1, title="Open", state="ready")

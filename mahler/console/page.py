@@ -1734,7 +1734,7 @@ def _backlog_list(s, phone):
             detail = row.get("reason") or row.get("hold_details") or row["state"]
             rows.append(f'<li class="backlog-row" data-backlog-project="{e(project)}" '
                        f'data-backlog-held="{e(ref or "")}">'
-                       f'<div class="{"pbl" if phone else "bl"}{_edge(row)}">{link} '
+                       f'<div class="{"pbl" if phone else "bl-held"}{_edge(row)}">{link} '
                        f'<span>{e(row["title"] or ref or "")}</span>{action}'
                        f'<details><summary>Details</summary>{e(detail)}</details></div></li>')
     return (f'<p class="meta">{s["backlog_total"]} open</p>'
