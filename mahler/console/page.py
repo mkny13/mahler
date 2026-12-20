@@ -1737,7 +1737,8 @@ def _backlog_list(s, phone):
                        f'<div class="{"pbl" if phone else "bl"}{_edge(row)}">{link} '
                        f'<span>{e(row["title"] or ref or "")}</span>{action}'
                        f'<details><summary>Details</summary>{e(detail)}</details></div></li>')
-    return (f'<div class="backlog-filters">{chips}</div>{"".join(controls)}{lane_data}'
+    return (f'<p class="meta">{s["backlog_total"]} open</p>'
+            f'<div class="backlog-filters">{chips}</div>{"".join(controls)}{lane_data}'
             f'<ol class="backlog-list">{"".join(rows)}</ol>')
 
 

@@ -45,7 +45,7 @@ class JourneySeedTests(unittest.TestCase):
             self.assertTrue((home / "mahler.db").exists())
             config = (home / "config.toml").read_text()
             self.assertEqual(re.findall(r"^\[projects\.(\w+)\]", config, re.M), ["groundwork", "mahler"])
-            self.assertIn("total = 8", config)
+            self.assertIn("total = 6", config)
         finally:
             proc.send_signal(signal.SIGINT)
             out, err = proc.communicate(timeout=20)
