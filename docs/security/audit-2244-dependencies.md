@@ -153,8 +153,10 @@ with only this supplementary documentation edited during the runs):
 
 | Command | Outcome |
 |---|---|
-| `python3 -m mahler.consolidation_gate --base origin/main --head HEAD` | Pass at `88f4d2f`. |
+| `python3 -m mahler.consolidation_gate --base origin/main --head HEAD` | Pass at `88f4d2f`, repeated against the final committed report. |
 | `python3 -m mahler.repo_guard` | Pass. |
 | `python3 -m unittest discover -s tests` | Pass, 5,145 tests, 2 skipped. |
 | `python3 -m unittest discover -s "$PWD/tests"` | Pass, 5,145 tests, 2 skipped. |
 | `python3 tests/run_random.py` | Pass, 5,145 tests, 2 skipped; seed `20666104`. |
+| `python3 -X dev tests/run_strict.py` | Pass, 5,145 tests, 2 skipped, plus 5 runner-gate tests. |
+| `/bin/sh scripts/verify_sdk_runner.sh` | Pass. |

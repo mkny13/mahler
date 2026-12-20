@@ -162,9 +162,12 @@ Additional current-branch checks on 2026-12-20 (baseline `6099a842`,
 with only this supplementary documentation edited during the runs):
 
 - `python3 -m mahler.consolidation_gate --base origin/main --head HEAD`:
-  passed at `88f4d2f`.
+  passed at `88f4d2f` and repeated against the final committed report.
 - `python3 -m mahler.repo_guard`: passed.
 - `python3 -m unittest discover -s tests`: passed, 5,145 tests, 2 skipped.
 - `python3 -m unittest discover -s "$PWD/tests"`: passed, 5,145 tests, 2 skipped.
 - `python3 tests/run_random.py`: passed, 5,145 tests, 2 skipped;
   seed `20666104`.
+- `python3 -X dev tests/run_strict.py`: passed, 5,145 tests, 2 skipped,
+  plus 5 runner-gate tests.
+- `/bin/sh scripts/verify_sdk_runner.sh`: passed.
