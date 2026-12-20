@@ -23,6 +23,7 @@ import plistlib
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -427,19 +428,32 @@ def _pid_alive(pid):
 
 
 def _lock_is_held():
-    """Probe the existing lock without creating it or changing its contents."""
+    """Inspect the existing lock without acquiring it or changing its contents."""
     path = lock_path()
-    if not os.path.exists(path):
-        return False
-    fd = os.open(path, os.O_RDONLY)
-    try:
+    if sys.platform == "darwin":
+        fd = os.open(path, os.O_RDONLY)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
-        return False
-    finally:
-        os.close(fd)
+            layout = "@qqihh"  # macOS struct flock
+            query = struct.pack(layout, 0, 0, 0, fcntl.F_WRLCK, os.SEEK_SET)
+            result = fcntl.fcntl(fd, fcntl.F_GETLK, query)
+            _, _, _pid, kind, _ = struct.unpack(layout, result)
+            # On macOS, F_GETLK reports both flock() (l_pid == -1) and fcntl() locks.
+            return kind != fcntl.F_UNLCK
+        finally:
+            os.close(fd)
+    if sys.platform.startswith("linux"):
+        st = os.stat(path)
+        target = (os.major(st.st_dev), os.minor(st.st_dev), st.st_ino)
+        with open("/proc/locks") as locks:
+            for line in locks:
+                fields = line.split()
+                if len(fields) < 6 or fields[1] != "FLOCK":
+                    continue
+                device = fields[5].split(":")
+                if len(device) == 3 and (int(device[0], 16), int(device[1], 16),
+                                         int(device[2])) == target:
+                    return True
+    return False
 
 
 def stray_lock_escalation(now=None, min_hours=STRAY_LOCK_ESCALATE_HOURS):
@@ -449,24 +463,15 @@ def stray_lock_escalation(now=None, min_hours=STRAY_LOCK_ESCALATE_HOURS):
     try:
         ts = now.timestamp() if now is not None else time.time()
         markers = glob.glob(os.path.join(config.STATE, "desktop.lock.alert.*"))
-        if not markers or not _lock_is_held():
+        if not markers or not os.path.exists(lock_path()) or not _lock_is_held():
             return None
-        holders = _lock_holders(lock_path())
-        holder_pids = None
-        if holders is not None:
-            try:
-                with open(lock_path()) as lf:
-                    wrapper_pid = int(lf.read().strip())
-            except (OSError, ValueError):
-                wrapper_pid = None
-            holder_pids = {pid for pid, _ in holders
-                           if pid != wrapper_pid and pid != os.getpid()}
+        holder_pid, _ = _who_holds_lock()
+        if holder_pid is None:
+            return None
         best = None
         for path in markers:
             rec = _read_marker(path)
-            if not rec or not _pid_alive(rec["pid"]):
-                continue
-            if holder_pids is not None and rec["pid"] not in holder_pids:
+            if not rec or rec["pid"] != holder_pid or not _pid_alive(rec["pid"]):
                 continue
             hours = (ts - float(rec["first_seen"])) / 3600
             if hours < min_hours or (best and best["hours"] >= hours):
