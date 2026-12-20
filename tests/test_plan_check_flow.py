@@ -14,7 +14,7 @@ class FakeGH:
         self.comments = []
 
     def issue_body(self, number):
-        return "## Plan\nMake the change.\n## Done when\n- [ ] Done\n"
+        return "## Plan\nissue-specific-plan-5\n## Done when\n- [ ] Done\n"
 
     def issue_comments(self, number):
         return [{"body": body} for body in self.comments]
@@ -29,6 +29,7 @@ class PlanCheckFlowTests(unittest.TestCase):
         self.led = Ledger(":memory:")
         self.addCleanup(self.led.close)
         self.cfg = copy.deepcopy(config.DEFAULTS)
+        self.cfg["defaults"]["settle_minutes"] = 0
         self.cfg["projects"]["x"] = {"path": self.tmp, "repo": "x/y"}
         self.ctx = scheduler.Ctx(self.cfg, self.led)
         self.gh = FakeGH()
@@ -64,6 +65,7 @@ class PlanCheckFlowTests(unittest.TestCase):
         self.end_run("sort", "STATUS: READY\n")
         self.assertEqual(self.state(), "ready")
         self.assertNotIn(("plan-check", 5), self.candidates())
+        self.assertIn(("build", 5), self.candidates())
 
     def test_medium_pass_and_restart(self):
         self.end_run("sort", "STATUS: READY\n")
@@ -75,6 +77,7 @@ class PlanCheckFlowTests(unittest.TestCase):
         self.end_run("plan-check", "STATUS: PASS\n")
         self.assertEqual(self.state(), "ready")
         self.assertNotIn(("plan-check", 5), self.candidates())
+        self.assertIn(("build", 5), self.candidates())
         self.snapshot.assert_not_called()
         self.end_run("sort", "STATUS: READY\n")
         self.assertEqual(self.state(), "ready")
@@ -99,6 +102,7 @@ class PlanCheckFlowTests(unittest.TestCase):
         self.end_run("sort", "STATUS: READY\n")
         self.assertEqual(self.state(), "ready")
         self.assertNotIn(("plan-check", 5), self.candidates())
+        self.assertIn(("build", 5), self.candidates())
         self.end_run("plan-check", "1. Still missing\nSTATUS: REVISE\n")
         self.assertEqual(self.state(), "ready")
         self.assertIn("Still missing", self.gh.comments[-1])
@@ -114,7 +118,7 @@ class PlanCheckFlowTests(unittest.TestCase):
         prep = {"worktree": self.tmp, "branch": None, "replayed": False, "kept": None}
         text = prompt.build(self.ctx, "x", self.led.item("x", 5), "plan-check",
                             "cline-free", prep)
-        self.assertIn("Make the change.", text)
+        self.assertIn("issue-specific-plan-5", text)
 
     def test_plan_check_never_receives_write_credentials(self):
         with mock.patch.object(runner, "fence_hooks", return_value="/hooks"), \
