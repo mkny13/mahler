@@ -1682,7 +1682,12 @@ def _ci_retry_check(e):
         base = view.get("baseRefName") or e.pol.get("base", "main")
         if hasattr(gh, "base_checks"):
             required = set(gh.required_status_checks(base) or ()) if hasattr(gh, "required_status_checks") else None
-            if checks_state(gh.base_checks(base), required=required or None) != "green":
+            rollup = gh.base_checks(base)
+            reported = {value for check in rollup or ()
+                        for value in (check.get("name"), check.get("context")) if value}
+            # PR-only required checks may never report on the base (mahler#2252).
+            base_required = required & reported if required else None
+            if checks_state(rollup, required=base_required or None) in {"red", "pending"}:
                 return None, "base_not_green"
         runs = gh.ci_retry_runs(sha, base, reported=True)
         if not runs:

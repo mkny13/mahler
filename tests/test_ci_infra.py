@@ -260,6 +260,57 @@ class InfraRerunTests(unittest.TestCase):
         self.assertEqual(len(self.events()), 2)
         self.assert_free_pending(start)
 
+    def test_repeated_429_ignores_superseded_red_execution(self):
+        log = ("Could not GET 'https://repo.maven.apache.org/maven2/a/b.pom'.\n"
+               "Received status code 429 from server: Too Many Requests\n")
+        start = self.arm({10: log})
+        self.gh.required_checks = {"test"}
+        self.ship()
+        self.now += timedelta(minutes=10)
+        self.ship()
+        self.run_states[10].update(run_attempt=2, status="completed", conclusion="failure")
+
+        def check(run_id, attempt, created):
+            return {
+                "name": "test", "conclusion": "FAILURE",
+                "detailsUrl": f"https://github.com/o/r/actions/runs/{run_id}/job/{run_id}0",
+                "_mahler_execution": {
+                    "provider": "github.com", "repository": "o/r",
+                    "workflow_id": 1, "head_sha": "abc123", "run_id": run_id,
+                    "run_attempt": attempt, "created_at": created,
+                },
+            }
+
+        self.gh.rollup = [
+            check(9, 1, "2026-09-12T10:00:00Z"),
+            check(10, 2, "2026-09-12T11:00:00Z"),
+        ]
+        self.ship()
+        self.assert_free_pending(start)
+        self.now += timedelta(minutes=10)
+        self.ship()
+        self.assertEqual(self.gh.rerun_failed_jobs.call_args_list,
+                         [mock.call(10), mock.call(10)])
+        details = [json.loads(event[0]) for event in self.events()]
+        self.assertEqual([event["count"] for event in details], [1, 2])
+        self.assertEqual([event["pattern"] for event in details],
+                         ["gradle-could-not-get", "gradle-could-not-get"])
+        self.assert_free_pending(start)
+
+    def test_new_unmapped_red_after_infra_rerun_is_charged(self):
+        start = self.arm({10: MAVEN_429})
+        self.gh.required_checks = {"test", "lint"}
+        self.gh.rollup.append({"name": "lint", "conclusion": "SUCCESS"})
+        self.ship()
+        self.now += timedelta(minutes=10)
+        self.ship()
+        self.run_states[10].update(run_attempt=2, status="completed", conclusion="failure")
+        self.gh.rollup[1]["conclusion"] = "FAILURE"
+        self.ship()
+        self.gh.rerun_failed_jobs.assert_called_once_with(10)
+        start.assert_called_once()
+        self.assertEqual(self.item()["attempts"], 1)
+
     def test_terminal_real_failure_after_infra_rerun_is_charged(self):
         start = self.arm({10: MAVEN_429})
         self.ship()
