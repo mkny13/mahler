@@ -4876,6 +4876,52 @@ class ShipTests(unittest.TestCase):
         self.assertFalse(self.led.get_kv("wait:x#5"))
         self.assertNotEqual(self.item()["state"], "waiting")
 
+    def test_dependency_vetting_age_pin_starts_fix_with_exact_version(self):
+        self.led.upsert_item("x", 5, pr=88, labels=json.dumps(["size:m"]))
+        eligible = (self.led.now() + timedelta(days=8)).isoformat()
+        vet_res = ship.dependency_vetting.VetResult(
+            (), "published less than 14 days ago: child", eligible_at=eligible,
+            fix_pins={"child": "1.2.4"})
+        with mock.patch.object(self.gh, "dependency_files", return_value=(
+                {"package.json": '{"dependencies": {}}'},
+                {"package.json": '{"dependencies": {"child": "1.2.5"}}'})), \
+                mock.patch.object(ship.dependency_vetting, "vet", return_value=vet_res), \
+                mock.patch.object(ship, "_review_triggered_fix") as fix:
+            allowed = ship._vet_pr_dependencies(self.ctx, "x", self.item(), 88,
+                                                self.gh, self.gh.pr_view(88))
+        self.assertFalse(allowed)
+        fix.assert_called_once()
+        self.assertIn("child", fix.call_args.args[5])
+        self.assertIn("1.2.4", fix.call_args.args[5])
+        self.assertFalse(self.led.get_kv("wait:x#5"))
+
+    def test_dependency_vetting_real_transitive_pin_reaches_fix_prompt(self):
+        self.led.upsert_item("x", 5, pr=88, labels=json.dumps(["size:m"]))
+        def lock(child):
+            packages = {"": {"dependencies": {"parent": "1.0.0"}},
+                        "node_modules/parent": {"version": "1.0.0"}}
+            if child:
+                packages["node_modules/parent"]["dependencies"] = {"child": "^1.2.0"}
+                packages["node_modules/child"] = {"version": "1.2.5"}
+            return {"package.json": '{"dependencies":{"parent":"1.0.0"}}',
+                    "package-lock.json": json.dumps({"lockfileVersion": 3, "packages": packages})}
+        now = datetime.now(timezone.utc)
+        def request(url, *, data=None, opener=None):
+            if "api.osv.dev" in url:
+                return {"vulns": []}
+            return {"versions": {"1.2.5": {}, "1.2.4": {}},
+                    "time": {"1.2.5": (now - timedelta(days=2)).isoformat(),
+                             "1.2.4": (now - timedelta(days=30)).isoformat()}}
+        with mock.patch.object(self.gh, "dependency_files", return_value=(lock(False), lock(True))), \
+                mock.patch.object(ship.dependency_vetting, "_request_json", side_effect=request), \
+                mock.patch.object(ship, "_review_triggered_fix") as fix:
+            allowed = ship._vet_pr_dependencies(self.ctx, "x", self.item(), 88,
+                                                self.gh, self.gh.pr_view(88))
+        self.assertFalse(allowed)
+        fix.assert_called_once()
+        self.assertIn("child@1.2.4", fix.call_args.args[5])
+        self.assertNotEqual(self.item()["state"], "waiting")
+
     def test_dependency_vetting_age_block_still_waits_not_fix(self):
         self.led.upsert_item("x", 5, pr=88, labels=json.dumps(["size:m"]))
         from mahler.ledger import iso

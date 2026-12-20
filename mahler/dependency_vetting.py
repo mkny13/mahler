@@ -7,6 +7,7 @@ import tomllib
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from functools import cmp_to_key
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
@@ -28,9 +29,10 @@ class VettingError(RuntimeError):
 class VettingDetail(str):
     """String-compatible gate detail that retains lookup failure classification."""
 
-    def __new__(cls, message, *, transient=False):
+    def __new__(cls, message, *, transient=False, fix_hint=None):
         detail = super().__new__(cls, message)
         detail.transient = transient
+        detail.fix_hint = fix_hint
         return detail
 
 
@@ -102,13 +104,14 @@ class Finding:
 class VetResult(tuple):
     """2-tuple (findings, reason) with additional eligible_at metadata."""
 
-    def __new__(cls, findings, reason, eligible_at=None):
+    def __new__(cls, findings, reason, eligible_at=None, fix_pins=None):
         return super().__new__(cls, (findings, reason))
 
-    def __init__(self, findings, reason, eligible_at=None):
+    def __init__(self, findings, reason, eligible_at=None, fix_pins=None):
         self.findings = findings
         self.reason = reason
         self.eligible_at = eligible_at
+        self.fix_pins = fix_pins or {}
 
 
 # Single inventory extracted from the relevant-path regex. Pattern keys use
@@ -1270,7 +1273,14 @@ def _gradle_wrapper_metadata(dep, opener):
     return published, "Gradle Inc.", zip_url, "; ".join(notes)
 
 
-def _metadata(dep, opener):
+def _npm_registry(name, opener, cache):
+    if name not in cache:
+        cache[name] = _request_json(
+            f"https://registry.npmjs.org/{quote(name, safe='')}", opener=opener)
+    return cache[name]
+
+
+def _metadata(dep, opener, npm_cache=None):
     if dep.ecosystem in {"swift", "gradle"}:
         return _resolved_metadata(dep, opener)
     if dep.ecosystem == "npm":
@@ -1279,7 +1289,9 @@ def _metadata(dep, opener):
         url = (f"https://pypi.org/pypi/{quote(dep.name, safe='')}/"
                f"{quote(dep.version, safe='')}/json")
     try:
-        result = _request_json(url, opener=opener)
+        result = (_npm_registry(dep.name, opener, npm_cache)
+                  if dep.ecosystem == "npm" and npm_cache is not None
+                  else _request_json(url, opener=opener))
     except VettingError as exc:
         msg = f"{dep.ecosystem} {dep.name}@{dep.version}: {exc}"
         if getattr(exc, "transient", False):
@@ -1694,6 +1706,120 @@ def _advisories(dep, opener):
     return tuple(details), blocked
 
 
+def _transitive_ranges(before, after, dep, opener, cache):
+    """Return all known parent ranges, or no evidence when the graph is ambiguous."""
+    ranges = []
+    direct = _direct_dependencies(after)
+    if ("npm", dep.name.lower()) in direct:
+        return []
+    locks = [p for p in after if p.rsplit("/", 1)[-1] in
+             ("pnpm-lock.yaml", "package-lock.json", "npm-shrinkwrap.json")]
+    if not locks:
+        return []
+    for path in locks:
+        old = _lock_packages(path, before[path]) if path in before else {}
+        if any(name.lower() == dep.name.lower() for _, name, _ in old.values()):
+            return []
+        text = after[path]
+        if path.endswith("pnpm-lock.yaml"):
+            if dep.name in _pnpm_packages(text, path, direct_only=True):
+                return []
+            data = _pnpm_mapping(text, path)
+            schema = _pnpm_scalar(data.get("lockfileVersion", ""), path)
+            section = _pnpm_mapping(data.get("snapshots" if schema == "9.0" else "packages", ""), path)
+            for key, raw in section.items():
+                entry = _pnpm_mapping(raw, path)
+                for group in ("dependencies", "optionalDependencies"):
+                    edges = _pnpm_mapping(entry.get(group, ""), path)
+                    if dep.name not in edges:
+                        continue
+                    resolved = _pnpm_scalar(edges[dep.name], path).split("(", 1)[0]
+                    if resolved != dep.version:
+                        return []
+                    match = re.fullmatch(
+                        (r"/" if schema == "6.0" else "")
+                        + r"((?:@[A-Za-z0-9_.-]+/)?[A-Za-z0-9_.-]+)@("
+                        + _SEMVER + r")(?:\([^\s]+\))*", key)
+                    if not match:
+                        return []
+                    parent = _npm_registry(match[1], opener, cache)
+                    version_data = parent["versions"][match[2]]
+                    spec = version_data.get(group, {}).get(dep.name)
+                    if not isinstance(spec, str):
+                        return []
+                    ranges.append(spec)
+        else:
+            data = _json(text, path)
+            packages = data.get("packages")
+            if not isinstance(packages, dict):
+                def old_ranges(entries):
+                    for package in entries.values():
+                        if not isinstance(package, dict):
+                            raise VettingError(f"ambiguous npm graph in {path}")
+                        spec = package.get("requires", {}).get(dep.name)
+                        if spec is not None:
+                            if not isinstance(spec, str):
+                                raise VettingError(f"ambiguous npm range in {path}")
+                            ranges.append(spec)
+                        old_ranges(package.get("dependencies", {}))
+                old_ranges(data.get("dependencies", {}))
+                continue
+            root = packages.get("", {})
+            for group in ("dependencies", "devDependencies", "optionalDependencies"):
+                if dep.name in root.get(group, {}):
+                    return []
+            for location, package in packages.items():
+                if not location or not isinstance(package, dict):
+                    continue
+                for group in ("dependencies", "optionalDependencies", "peerDependencies"):
+                    spec = package.get(group, {}).get(dep.name)
+                    if spec is not None:
+                        if not isinstance(spec, str):
+                            return []
+                        ranges.append(spec)
+    return ranges
+
+
+def _age_fix_pins(before, after, findings, now, opener, cache):
+    pins = {}
+    for finding in findings:
+        dep = finding.dependency
+        if dep.ecosystem != "npm":
+            return {}
+        try:
+            ranges = _transitive_ranges(before, after, dep, opener, cache)
+            if not ranges:
+                return {}
+            metadata = _npm_registry(dep.name, opener, cache)
+            versions, times = metadata["versions"], metadata["time"]
+            selected = _npm_version(dep.version)
+            candidates = []
+            for version, data in versions.items():
+                parsed = _npm_version(version) if re.fullmatch(_SEMVER, version) else None
+                date = _date(times.get(version))
+                if (not isinstance(data, dict) or parsed is None or date is None
+                        or _compare_npm(parsed, selected) >= 0 or date > now - MIN_AGE):
+                    continue
+                if all(_npm_range_matches(spec, version) for spec in ranges):
+                    candidates.append(version)
+            candidates.sort(key=cmp_to_key(
+                lambda a, b: _compare_npm(_npm_version(a), _npm_version(b))), reverse=True)
+            pin = None
+            for version in candidates:
+                _, blocked = _advisories(replace(dep, version=version), opener)
+                if not blocked:
+                    pin = version
+                    break
+            if pin is None or (dep.name in pins and pins[dep.name] != pin):
+                return {}
+            pins[dep.name] = pin
+        except TransientVettingError:
+            raise
+        except (VettingError, TypeError, AttributeError, KeyError, ValueError):
+            return {}
+    return pins
+
+
 def vet(before, after, *, now=None, opener=None):
     """Vet changed direct dependencies; return (findings, blocking reason)."""
     dependencies = changed_dependencies(before, after)
@@ -1701,6 +1827,7 @@ def vet(before, after, *, now=None, opener=None):
         return VetResult((), None, None)
     now = now or datetime.now(timezone.utc)
     findings = []
+    npm_cache = {}
     for dependency in dependencies:
         if (not isinstance(dependency.version, str)
                 or not re.fullmatch(r"[0-9][A-Za-z0-9.+_-]*", dependency.version)):
@@ -1718,7 +1845,7 @@ def vet(before, after, *, now=None, opener=None):
             if dependency.ecosystem == "gradle-wrapper":
                 published, publisher, source, note = _gradle_wrapper_metadata(dependency, opener)
             else:
-                published, publisher, source = _metadata(dependency, opener)
+                published, publisher, source = _metadata(dependency, opener, npm_cache)
             advisories, advisory_block = _advisories(dependency, opener)
         except VettingError:
             raise
@@ -1732,7 +1859,7 @@ def vet(before, after, *, now=None, opener=None):
                 and dependency.ecosystem != "gradle-wrapper"):
             current_ids = {a.rsplit(" (", 1)[0] for a in advisories}
             try:
-                _, base_publisher, base_source = _metadata(base, opener)
+                _, base_publisher, base_source = _metadata(base, opener, npm_cache)
                 base_advisories, _ = _advisories(base, opener)
                 fixed = sorted({a.rsplit(" (", 1)[0] for a in base_advisories
                                 if a.endswith((" (high)", " (critical)"))
@@ -1767,4 +1894,6 @@ def vet(before, after, *, now=None, opener=None):
         recent_clean = [f.eligible_at for f in findings if f.recent and f.eligible_at]
         if recent_clean:
             eligible_at = max(recent_clean)
-    return VetResult(tuple(findings), blocking_reason, eligible_at)
+    fix_pins = (_age_fix_pins(before, after, [f for f in findings if f.blocked],
+                              now, opener, npm_cache) if eligible_at else {})
+    return VetResult(tuple(findings), blocking_reason, eligible_at, fix_pins)

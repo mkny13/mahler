@@ -355,6 +355,7 @@ def _wake_dependency_vetting(ctx, project, item, record):
     try:
         view = gh.pr_view(pr)
     except Exception as exc:  # noqa: BLE001 — a lookup failure is not a pass
+        record["transient"] = True
         return False, f"PR lookup failed: {exc}"
     if view.get("state") not in (None, "OPEN"):
         return True, "PR is no longer open"
@@ -370,7 +371,7 @@ def _wake_dependency_vetting(ctx, project, item, record):
             str(exc), transient=dependency_vetting.is_transient_error(exc)), None)
     detail, eligible_at = ship._unpack_vet_gate(res)
     if detail is not None and ship.is_fixable_block(detail, eligible_at):
-        return True, f"advisory needs a fix run: {detail}"
+        return True, f"dependency needs a fix run: {detail}"
     if detail is not None:
         transient = dependency_vetting.is_transient_error(detail)
         if transient:
@@ -382,6 +383,8 @@ def _wake_dependency_vetting(ctx, project, item, record):
         was_transient = record.pop("transient", None)
         if eligible_at:
             wake["eligible_at"] = eligible_at
+            wake["sha"] = sha
+            wake["fixable_checked_sha"] = sha
             record["wake"] = wake
         else:
             had_age_marker = "eligible_at" in wake
@@ -486,7 +489,10 @@ def _recheck_item(ctx, project, item):
     next_at = parse(record["next_at"])
     overdue_evidence = (evidence_wait and not transient and (eligible_dt or since) and
                         now - (eligible_dt or since) >= timedelta(hours=limit))
-    if next_at and now < next_at and not overdue_evidence:
+    unchecked_age = (cause == "dependency_vetting" and eligible_dt and not transient
+                     and not evidence_wait and ("fixable_checked_sha" not in wake
+                                                or wake.get("fixable_checked_sha") != wake.get("sha")))
+    if next_at and now < next_at and not overdue_evidence and not unchecked_age:
         return
     met, detail = WAKES.get(cause, _wake_time)(ctx, project, item, record)
     if led.item(project, n)["state"] != "waiting":
