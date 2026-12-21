@@ -950,3 +950,252 @@ class LinkPatternTests(unittest.TestCase):
         self.assertIsNone(pattern.search("issue #123 and a/#12 and ##12"))
         self.assertIsNone(pattern.search("no references"))
         self.assertIsNone(link_pattern({None}))
+
+
+class AttemptsCharacterizationTests(unittest.TestCase):
+    """Pins the exact output of attempts() across a mixed ledger (mahler#2283)."""
+    setUp = AttemptTests.setUp
+    advance = AttemptTests.advance
+    run_attempt = AttemptTests.run_attempt
+    ship = AttemptTests.ship
+    bug = AttemptTests.bug
+
+    def build_fixture(self):
+        # item 1: bounced sort pair, then a build shipped and later bug-linked
+        for _ in range(2):
+            self.advance()
+            self.run_attempt(role='sort', outcome='READY', started_at=iso(self.now))
+            self.led.event('state', 'p', 1, 'inbox -> inbox (plan check failed)')
+            self.now += timedelta(hours=1)
+        self.advance()
+        self.run_attempt(role='build', outcome='DONE', started_at=iso(self.now), cost_usd=1.5)
+        self.ship()
+        self.bug()
+        # item 2: parent split into children 3 and 4
+        self.advance()
+        self.run_attempt(number=2, role='plan', outcome='SPLIT', started_at=iso(self.now))
+        self.led.upsert_item('p', 3, parent=2)
+        self.led.upsert_item('p', 4, parent=2)
+        self.advance()
+        self.run_attempt(number=3, outcome='DONE', started_at=iso(self.now))
+        self.advance()
+        self.run_attempt(number=4, outcome='FAILED', exit_code=1, started_at=iso(self.now))
+        # item 5: legacy ended run with no end time, excluded build
+        self.advance()
+        legacy = self.run_attempt(number=5, role='build', outcome='DONE',
+                                  started_at=iso(self.now))
+        self.led.con.execute('UPDATE runs SET ended_at=NULL WHERE id=?', (legacy,))
+        self.advance()
+        self.run_attempt(number=6, role='build', outcome='BLOCKED need key',
+                         started_at=iso(self.now))
+        self.advance()
+        self.run_attempt(number=7, role='review', outcome='REVIEW-PASS',
+                         started_at=iso(self.now))
+
+    def test_exact_attempts_output(self):
+        self.build_fixture()
+        since = datetime(2026, 1, 3, tzinfo=timezone.utc)
+        until = datetime(2026, 1, 8, tzinfo=timezone.utc)
+        self.assertEqual(attempts(self.led, None), EXPECTED_FULL)
+        self.assertEqual(attempts(self.led, since, until),
+                         [r for r in EXPECTED_FULL if r['run'] in (2, 3, 4)])
+
+
+EXPECTED_FULL = [{'run': 1,
+  'project': 'p',
+  'number': 1,
+  'role': 'sort',
+  'size': 's',
+  'platform': 'slot',
+  'model': 'model',
+  'configured_model': None,
+  'effort': 'medium',
+  'cost_usd': None,
+  'tokens_in': None,
+  'tokens_cached': None,
+  'tokens_out': None,
+  'tokens_reasoning': None,
+  'actual_mins': None,
+  'result': 'failure',
+  'why': 'bug within 14 days',
+  'run_role': 'sort',
+  'recipe_sha': None,
+  'started_at': '2026-01-02T00:00:00+00:00',
+  'ended_at': '2026-01-02T00:00:00+00:00',
+  'merged_at': '2026-01-05T02:00:00+00:00'},
+ {'run': 2,
+  'project': 'p',
+  'number': 1,
+  'role': 'sort',
+  'size': 's',
+  'platform': 'slot',
+  'model': 'model',
+  'configured_model': None,
+  'effort': 'medium',
+  'cost_usd': None,
+  'tokens_in': None,
+  'tokens_cached': None,
+  'tokens_out': None,
+  'tokens_reasoning': None,
+  'actual_mins': None,
+  'result': 'excluded',
+  'why': 'repeated rejection',
+  'run_role': 'sort',
+  'recipe_sha': None,
+  'started_at': '2026-01-03T01:00:00+00:00',
+  'ended_at': '2026-01-03T01:00:00+00:00',
+  'merged_at': '2026-01-05T02:00:00+00:00'},
+ {'run': 3,
+  'project': 'p',
+  'number': 1,
+  'role': 'build',
+  'size': 's',
+  'platform': 'slot',
+  'model': 'model',
+  'configured_model': None,
+  'effort': 'medium',
+  'cost_usd': 1.5,
+  'tokens_in': None,
+  'tokens_cached': None,
+  'tokens_out': None,
+  'tokens_reasoning': None,
+  'actual_mins': None,
+  'result': 'failure',
+  'why': 'bug within 14 days',
+  'run_role': 'build',
+  'recipe_sha': None,
+  'started_at': '2026-01-04T02:00:00+00:00',
+  'ended_at': '2026-01-04T02:00:00+00:00',
+  'merged_at': '2026-01-05T02:00:00+00:00'},
+ {'run': 4,
+  'project': 'p',
+  'number': 2,
+  'role': 'plan',
+  'size': 's',
+  'platform': 'slot',
+  'model': 'model',
+  'configured_model': None,
+  'effort': 'medium',
+  'cost_usd': None,
+  'tokens_in': None,
+  'tokens_cached': None,
+  'tokens_out': None,
+  'tokens_reasoning': None,
+  'actual_mins': None,
+  'result': 'failure',
+  'why': 'child first-build success below 75%',
+  'run_role': 'plan',
+  'recipe_sha': None,
+  'started_at': '2026-01-07T02:00:00+00:00',
+  'ended_at': '2026-01-07T02:00:00+00:00',
+  'merged_at': None},
+ {'run': 5,
+  'project': 'p',
+  'number': 3,
+  'role': 'build',
+  'size': 's',
+  'platform': 'slot',
+  'model': 'model',
+  'configured_model': None,
+  'effort': 'medium',
+  'cost_usd': None,
+  'tokens_in': None,
+  'tokens_cached': None,
+  'tokens_out': None,
+  'tokens_reasoning': None,
+  'actual_mins': None,
+  'result': 'success',
+  'why': 'DONE with no adverse evidence',
+  'run_role': 'build',
+  'recipe_sha': None,
+  'started_at': '2026-01-08T02:00:00+00:00',
+  'ended_at': '2026-01-08T02:00:00+00:00',
+  'merged_at': None},
+ {'run': 6,
+  'project': 'p',
+  'number': 4,
+  'role': 'build',
+  'size': 's',
+  'platform': 'slot',
+  'model': 'model',
+  'configured_model': None,
+  'effort': 'medium',
+  'cost_usd': None,
+  'tokens_in': None,
+  'tokens_cached': None,
+  'tokens_out': None,
+  'tokens_reasoning': None,
+  'actual_mins': None,
+  'result': 'failure',
+  'why': 'nonzero exit',
+  'run_role': 'build',
+  'recipe_sha': None,
+  'started_at': '2026-01-09T02:00:00+00:00',
+  'ended_at': '2026-01-09T02:00:00+00:00',
+  'merged_at': None},
+ {'run': 7,
+  'project': 'p',
+  'number': 5,
+  'role': 'build',
+  'size': 's',
+  'platform': 'slot',
+  'model': 'model',
+  'configured_model': None,
+  'effort': 'medium',
+  'cost_usd': None,
+  'tokens_in': None,
+  'tokens_cached': None,
+  'tokens_out': None,
+  'tokens_reasoning': None,
+  'actual_mins': None,
+  'result': 'success',
+  'why': 'DONE with no adverse evidence',
+  'run_role': 'build',
+  'recipe_sha': None,
+  'started_at': '2026-01-10T02:00:00+00:00',
+  'ended_at': '2026-01-10T02:00:00+00:00',
+  'merged_at': None},
+ {'run': 8,
+  'project': 'p',
+  'number': 6,
+  'role': 'build',
+  'size': 's',
+  'platform': 'slot',
+  'model': 'model',
+  'configured_model': None,
+  'effort': 'medium',
+  'cost_usd': None,
+  'tokens_in': None,
+  'tokens_cached': None,
+  'tokens_out': None,
+  'tokens_reasoning': None,
+  'actual_mins': None,
+  'result': 'excluded',
+  'why': 'BLOCKED',
+  'run_role': 'build',
+  'recipe_sha': None,
+  'started_at': '2026-01-11T02:00:00+00:00',
+  'ended_at': '2026-01-11T02:00:00+00:00',
+  'merged_at': None},
+ {'run': 9,
+  'project': 'p',
+  'number': 7,
+  'role': 'review',
+  'size': 's',
+  'platform': 'slot',
+  'model': 'model',
+  'configured_model': None,
+  'effort': 'medium',
+  'cost_usd': None,
+  'tokens_in': None,
+  'tokens_cached': None,
+  'tokens_out': None,
+  'tokens_reasoning': None,
+  'actual_mins': None,
+  'result': 'success',
+  'why': 'review with no missed defect',
+  'run_role': 'review',
+  'recipe_sha': None,
+  'started_at': '2026-01-12T02:00:00+00:00',
+  'ended_at': '2026-01-12T02:00:00+00:00',
+  'merged_at': None}]

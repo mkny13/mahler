@@ -94,16 +94,8 @@ def linked_bug(bugs, filed_bug, filed_number, refs, merged):
     return None
 
 
-def attempts(led, since, until=None):
-    """Return ended runs in [since, until), selected by end time.
-
-    Bounds accept ISO timestamps or datetimes (None means unbounded). Evidence
-    always uses the full current ledger, including outside the reporting window.
-    Legacy ended rows without an end time use their start time. Excluded builds
-    do not consume the first model attempt; until one exists planning is pending.
-    DONE is provisionally successful immediately, without a 14-day waiting period.
-    """
-    since, until = _time(since), _time(until)
+def _attempt_indexes(led):
+    """Read runs, items and events into the lookup tables attempts() classifies with."""
     runs = [dict(r) for r in led.q('SELECT * FROM runs ORDER BY started_at, id')]
     items = {(r['project'], r['number']): dict(r) for r in led.q('SELECT * FROM items')}
     by_item, events, children = defaultdict(list), defaultdict(list), defaultdict(list)
@@ -123,8 +115,12 @@ def attempts(led, since, until=None):
         events[event['project'], event['number']].append(event)
         if event['kind'] == 'run_start' and isinstance(event['detail'], dict):
             run_start_ids.add(event['detail'].get('run'))
-    # Consecutive inbox -> inbox bounces of one item+variant count as one attempt:
-    # a run following a bounced run (same identity) is a repeat.
+    return runs, items, by_item, children, bugs, events, run_start_ids
+
+
+def _bounced_run_ids(by_item, events):
+    """Consecutive inbox -> inbox bounces of one item+variant count as one attempt:
+    a run following a bounced run (same identity) is a repeat."""
     bounced_run_ids = set()
     for key, item_runs in by_item.items():
         bounces = [_time(e['at']) for e in events.get(key, [])
@@ -146,17 +142,11 @@ def attempts(led, since, until=None):
             r['_bounced'] = bool(ended) and any(
                 ended <= t and (nxt is None or t < nxt) for t in bounces)
             last_ready[ident] = r
-    # Older console reverts predate revert_requested; completed outbox rows
-    # retain their item and completion time. Merely queued/cancelled actions do
-    # not establish a defect.
-    for row in led.q("SELECT * FROM console_actions WHERE kind='revert' AND status='done'"):
-        events[row['project'], row['number']].append({
-            'kind': 'revert_requested', 'at': row['done_at'] or row['created_at'],
-            'detail': {}})
-    uat = {(r['project'], r['number']): dict(r) for r in led.q('SELECT * FROM uat')}
-    releases = {(r['project'], r['number']): dict(r)
-                for r in led.q('SELECT * FROM release_items')}
+    return bounced_run_ids
 
+
+def _review_links(events):
+    """Latest adjudication per review run, and the review runs behind each fix run."""
     latest_adjudications = {}
     fix_triggers = defaultdict(set)
     for key, ev_list in events.items():
@@ -174,54 +164,70 @@ def attempts(led, since, until=None):
                 r_id = e['detail'].get('review_run')
                 if f_id is not None and r_id is not None:
                     fix_triggers[key, f_id].add(r_id)
+    return latest_adjudications, fix_triggers
 
+
+class _Classifier:
+    """Classifies one ended run against the full current ledger evidence."""
+
+    def __init__(self, led):
+        (self.runs, self.items, self.by_item, self.children, self.bugs,
+         self.events, self.run_start_ids) = _attempt_indexes(led)
+        self.bounced_run_ids = _bounced_run_ids(self.by_item, self.events)
+        # Older console reverts predate revert_requested; completed outbox rows
+        # retain their item and completion time. Merely queued/cancelled actions do
+        # not establish a defect.
+        for row in led.q("SELECT * FROM console_actions WHERE kind='revert' AND status='done'"):
+            self.events[row['project'], row['number']].append({
+                'kind': 'revert_requested', 'at': row['done_at'] or row['created_at'],
+                'detail': {}})
+        self.uat = {(r['project'], r['number']): dict(r) for r in led.q('SELECT * FROM uat')}
+        self.releases = {(r['project'], r['number']): dict(r)
+                         for r in led.q('SELECT * FROM release_items')}
+        self.latest_adjudications, self.fix_triggers = _review_links(self.events)
+
+    @staticmethod
     def later(run, other):
         return (_time(other['started_at']), other['id']) > (
             _time(run['ended_at'] or run['started_at']), run['id'])
 
-    def defect(run, review=False):
-        key = run['project'], run['number']
-        end = _time(run['ended_at'] or run['started_at'])
-        history = [e for e in events[key] if _time(e['at']) >= end]
-        if not review:
-            # Needing a fix is adverse evidence even if that fix's own attempt
-            # is excluded (for example, it later stops for quota).
-            # Disregard a later fix only when its exact durable trigger links
-            # solely to a false review verdict.
-            later_fixes = [r for r in by_item[key] if r['role'] == 'fix' and later(run, r)]
-            for f in later_fixes:
-                triggers = fix_triggers.get((key, f['id']))
-                if not triggers:
-                    return 'later fix run'
-                if not all(latest_adjudications.get((key, r_id)) == 'false' for r_id in triggers):
-                    return 'later fix run'
+    def _adverse_review_or_fix(self, run, key, history):
+        # Needing a fix is adverse evidence even if that fix's own attempt
+        # is excluded (for example, it later stops for quota).
+        # Disregard a later fix only when its exact durable trigger links
+        # solely to a false review verdict.
+        later_fixes = [r for r in self.by_item[key] if r['role'] == 'fix' and self.later(run, r)]
+        for f in later_fixes:
+            triggers = self.fix_triggers.get((key, f['id']))
+            if not triggers:
+                return 'later fix run'
+            if not all(self.latest_adjudications.get((key, r_id)) == 'false' for r_id in triggers):
+                return 'later fix run'
 
-            # Disregard a failed review verdict only when its latest valid
-            # adjudication is false, in both the event path and legacy fallback.
-            fail_verdict_events = [
-                e for e in history
-                if e['kind'] == 'review_verdict' and e['detail'].get('verdict') == 'fail'
-            ]
-            for e in fail_verdict_events:
-                r_id = e['detail'].get('review_run')
-                if r_id is None or latest_adjudications.get((key, r_id)) != 'false':
-                    return 'failed review'
+        # Disregard a failed review verdict only when its latest valid
+        # adjudication is false, in both the event path and legacy fallback.
+        fail_verdict_events = [
+            e for e in history
+            if e['kind'] == 'review_verdict' and e['detail'].get('verdict') == 'fail'
+        ]
+        for e in fail_verdict_events:
+            r_id = e['detail'].get('review_run')
+            if r_id is None or self.latest_adjudications.get((key, r_id)) != 'false':
+                return 'failed review'
 
-            legacy_fail_reviews = [
-                r for r in by_item[key]
-                if r['role'] == 'review' and r['outcome'] == 'REVIEW-FAIL' and later(run, r)
-            ]
-            for r in legacy_fail_reviews:
-                if latest_adjudications.get((key, r['id'])) != 'false':
-                    return 'failed review'
-        if any(e['kind'] == 'revert_requested' for e in history):
-            return 'revert'
-        check = uat.get(key, {})
-        if (not review and check.get('verdict') == 'fail'
-                and _time(check.get('verdict_at')) and _time(check['verdict_at']) >= end):
-            return 'reported failure'
+        legacy_fail_reviews = [
+            r for r in self.by_item[key]
+            if r['role'] == 'review' and r['outcome'] == 'REVIEW-FAIL' and self.later(run, r)
+        ]
+        for r in legacy_fail_reviews:
+            if self.latest_adjudications.get((key, r['id'])) != 'false':
+                return 'failed review'
+        return None
+
+    def _linked_bug_after_merge(self, run, key, history, end, check):
         # Shipping events cover items without historical shipment rows; release snapshots cover sync's
         # externally merged path. Do not infer a merge from mutable item state.
+        releases, items = self.releases, self.items
         merges = [_time(e['at']) for e in history
                   if e['kind'] == 'shipped' and e['detail'].get('merged') is not False]
         for source in (check, releases.get(key, {})):
@@ -234,29 +240,79 @@ def attempts(led, since, until=None):
         refs = {run['number'], items.get(key, {}).get('pr'), check.get('pr'),
                 releases.get(key, {}).get('pr')}
         refs.update(e['detail'].get('pr') for e in history if e['kind'] == 'shipped')
-        if linked_bug(bugs[run['project']], items.get((run['project'], check.get('bug'))),
+        if linked_bug(self.bugs[run['project']], items.get((run['project'], check.get('bug'))),
                       check.get('bug'), refs, merged):
             return 'bug within 14 days'
         return None
 
-    def first_build(key):
-        for r in by_item[key]:
+    def defect(self, run, review=False):
+        key = run['project'], run['number']
+        end = _time(run['ended_at'] or run['started_at'])
+        history = [e for e in self.events[key] if _time(e['at']) >= end]
+        if not review:
+            why = self._adverse_review_or_fix(run, key, history)
+            if why:
+                return why
+        if any(e['kind'] == 'revert_requested' for e in history):
+            return 'revert'
+        check = self.uat.get(key, {})
+        if (not review and check.get('verdict') == 'fail'
+                and _time(check.get('verdict_at')) and _time(check['verdict_at']) >= end):
+            return 'reported failure'
+        return self._linked_bug_after_merge(run, key, history, end, check)
+
+    def first_build(self, key):
+        for r in self.by_item[key]:
             if r['role'] == 'build' and not _exclusion(r):
-                return classify(r)
+                return self.classify(r)
         return 'pending', 'awaiting first build'
 
-    def split_again(key, run=None):
-        return bool(children[key]) or any(
-            r['outcome'] == 'SPLIT' and (run is None or later(run, r))
-            for r in by_item[key])
+    def split_again(self, key, run=None):
+        return bool(self.children[key]) or any(
+            r['outcome'] == 'SPLIT' and (run is None or self.later(run, r))
+            for r in self.by_item[key])
 
-    def classify(run):
+    def _plan_check(self, run, key, outcome):
+        # PASS: success once the item built first try. REVISE: success when
+        # its findings were acted on, i.e. the revision round changed the plan.
+        if outcome == 'PASS':
+            return self.first_build(key)
+        if outcome == 'REVISE':
+            revised = any(
+                e['kind'] == 'plan_revised' and e['detail'].get('changed', True)
+                and _time(e['at']) >= _time(run['ended_at'] or run['started_at'])
+                for e in self.events[key] if isinstance(e['detail'], dict))
+            return ('success', 'revision changed the plan') if revised else (
+                'failure', 'findings not acted on')
+        return None
+
+    def _sort_or_plan(self, run, key, outcome):
+        if outcome == 'READY':
+            if self.split_again(key, run):
+                return 'failure', 'item split again'
+            if self.items.get(key, {}).get('esc_tier', 0) > 0:
+                return 'failure', 'item escalated'
+            return self.first_build(key)
+        if outcome == 'SPLIT':
+            subs = self.children[key]
+            if any(self.split_again(sub) for sub in subs):
+                return 'failure', 'child split again'
+            results = [self.first_build(sub)[0] for sub in subs]
+            if not results or 'pending' in results:
+                return 'pending', 'awaiting child builds'
+            ok = results.count('success') * 4 >= len(results) * 3
+            if ok:
+                return 'success', 'child first-build success at least 75%'
+            return 'failure', 'child first-build success below 75%'
+        return None
+
+    def classify(self, run):
         excluded = _exclusion(run)
         if excluded:
             return 'excluded', excluded
-        if _never_started(run, run_start_ids):
+        if _never_started(run, self.run_start_ids):
             return 'excluded', 'launch failed'
-        if run['role'] in {'sort', 'plan'} and run['id'] in bounced_run_ids:
+        if run['role'] in {'sort', 'plan'} and run['id'] in self.bounced_run_ids:
             return 'excluded', 'repeated rejection'
         if run['status'] != 'ended':
             return 'pending', 'build running'
@@ -265,66 +321,61 @@ def attempts(led, since, until=None):
         outcome = run['outcome'] or ''
         key = run['project'], run['number']
         if run['role'] in {'build', 'fix'} and outcome == 'DONE':
-            why = defect(run)
+            why = self.defect(run)
             return ('failure', why) if why else ('success', 'DONE with no adverse evidence')
         if run['role'] == 'review' and outcome in {'REVIEW-PASS', 'REVIEW-FAIL'}:
-            why = defect(run, review=True)
+            why = self.defect(run, review=True)
             return ('failure', why) if why else ('success', 'review with no missed defect')
+        verdict = None
         if run['role'] == 'plan-check':
-            # PASS: success once the item built first try. REVISE: success when
-            # its findings were acted on, i.e. the revision round changed the plan.
-            if outcome == 'PASS':
-                return first_build(key)
-            if outcome == 'REVISE':
-                revised = any(
-                    e['kind'] == 'plan_revised' and e['detail'].get('changed', True)
-                    and _time(e['at']) >= _time(run['ended_at'] or run['started_at'])
-                    for e in events[key] if isinstance(e['detail'], dict))
-                return ('success', 'revision changed the plan') if revised else (
-                    'failure', 'findings not acted on')
-        if run['role'] in {'sort', 'plan'}:
-            if outcome == 'READY':
-                if split_again(key, run):
-                    return 'failure', 'item split again'
-                if items.get(key, {}).get('esc_tier', 0) > 0:
-                    return 'failure', 'item escalated'
-                return first_build(key)
-            if outcome == 'SPLIT':
-                subs = children[key]
-                if any(split_again(sub) for sub in subs):
-                    return 'failure', 'child split again'
-                results = [first_build(sub)[0] for sub in subs]
-                if not results or 'pending' in results:
-                    return 'pending', 'awaiting child builds'
-                ok = results.count('success') * 4 >= len(results) * 3
-                if ok:
-                    return 'success', 'child first-build success at least 75%'
-                return 'failure', 'child first-build success below 75%'
-        return 'failure', outcome or 'no status line'
+            verdict = self._plan_check(run, key, outcome)
+        elif run['role'] in {'sort', 'plan'}:
+            verdict = self._sort_or_plan(run, key, outcome)
+        return verdict or ('failure', outcome or 'no status line')
 
+    def merged_at(self, run):
+        key = run["project"], run["number"]
+        merges = [e["at"] for e in self.events.get(key, [])
+                  if e["kind"] == "shipped" and isinstance(e["detail"], dict)
+                  and e["detail"].get("merged") is not False]
+        for source in (self.uat.get(key, {}), self.releases.get(key, {})):
+            if source.get("shipped_at"):
+                merges.append(source["shipped_at"])
+        return min(merges, key=_time) if merges else None
+
+
+def _attempt_row(run, outcome, why, merged_at):
+    row = dict(run=run['id'], **{k: run[k] for k in (
+        'project', 'number', 'role', 'size', 'platform', 'model', 'configured_model', 'effort', 'cost_usd', 'tokens_in',
+        'tokens_cached', 'tokens_out', 'tokens_reasoning', 'actual_mins')},
+        result=outcome, why=why)
+    row["role"] = run["routing_role"] or run["role"]
+    row["run_role"] = run["role"]
+    row["recipe_sha"] = run["recipe_sha"]
+    row["started_at"] = run["started_at"]
+    row["ended_at"] = run["ended_at"] or run["started_at"]
+    row["merged_at"] = merged_at
+    return row
+
+
+def attempts(led, since, until=None):
+    """Return ended runs in [since, until), selected by end time.
+
+    Bounds accept ISO timestamps or datetimes (None means unbounded). Evidence
+    always uses the full current ledger, including outside the reporting window.
+    Legacy ended rows without an end time use their start time. Excluded builds
+    do not consume the first model attempt; until one exists planning is pending.
+    DONE is provisionally successful immediately, without a 14-day waiting period.
+    """
+    since, until = _time(since), _time(until)
+    ctx = _Classifier(led)
     result = []
-    for run in runs:
+    for run in ctx.runs:
         end = _time(run['ended_at'] or run['started_at'])
         if run['status'] != 'ended' or (since and end < since) or (until and end >= until):
             continue
-        outcome, why = classify(run)
-        result.append(dict(run=run['id'], **{k: run[k] for k in (
-            'project', 'number', 'role', 'size', 'platform', 'model', 'configured_model', 'effort', 'cost_usd', 'tokens_in',
-            'tokens_cached', 'tokens_out', 'tokens_reasoning', 'actual_mins')},
-            result=outcome, why=why))
-        result[-1]["role"] = run["routing_role"] or run["role"]
-        result[-1]["run_role"] = run["role"]
-        result[-1]["recipe_sha"] = run["recipe_sha"]
-        result[-1]["started_at"] = run["started_at"]
-        result[-1]["ended_at"] = run["ended_at"] or run["started_at"]
-        merges = [e["at"] for e in events.get((run["project"], run["number"]), [])
-                  if e["kind"] == "shipped" and isinstance(e["detail"], dict)
-                  and e["detail"].get("merged") is not False]
-        key = run["project"], run["number"]
-        for source in (uat.get(key, {}), releases.get(key, {})):
-            if source.get("shipped_at"):
-                merges.append(source["shipped_at"])
-        result[-1]["merged_at"] = min(merges, key=_time) if merges else None
+        outcome, why = ctx.classify(run)
+        result.append(_attempt_row(run, outcome, why, ctx.merged_at(run)))
     return result
 
 
