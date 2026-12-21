@@ -357,10 +357,10 @@ class RouterTests(unittest.TestCase):
                           "claude-opus")
 
     def test_claude_opus_model_flag(self):
-        # Issue #421 (D33): claude-opus pins `claude-opus-5-5` exactly, with
-        # the 5.5 effort levels as variant candidates. The flag names the pin.
+        # Issue #421 (D33): claude-opus pins `claude-opus-5-6` exactly, with
+        # the 5.6 effort levels as variant candidates. The flag names the pin.
         argv = platforms.claude_argv(self.cfg["platforms"]["claude-opus"], "hi", "wt", "build")
-        self.assertIn("claude-opus-5-5", argv)
+        self.assertIn("claude-opus-5-6", argv)
 
     def test_kilo_is_unmetered_last_resort_builder(self):
         led = led_with(**{"agy-claude": (95, 95), "agy-gemini": (95, 95), "claude": (5, 5)})

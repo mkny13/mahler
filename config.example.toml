@@ -281,7 +281,7 @@ screenshot_path = []              # inherited operator absolute executable direc
 
 # [routing]
 # plan = ["claude-opus"]         # goals, audits, size:l (D21's Opus-only rule is superseded by D33:
-#                                #   Opus 5.5 medium also competes as a build/fix variant on `claude`)
+#                                #   Opus 5.6 medium also competes as a build/fix variant on `claude`)
 # sort = ["claude", "agy-gemini", "agy-claude"]
 # build = ["@personal-build"]
 # plan-check = ["agy-gemini", "claude"]  # read-only plan second look (D33: cheapest
@@ -389,8 +389,8 @@ screenshot_path = []              # inherited operator absolute executable direc
 # Built-in personal slots already provide incumbent-first candidates:
 # codex-low: gpt-5.6-luna, then GPT-6 Luna low/medium/high
 # codex: gpt-5.6-terra, then GPT-6 Luna high and GPT-6 Sol low
-# claude: claude-sonnet-5-5, then Sonnet 5.5 low/high and Opus 5.5 low
-# claude-opus: Opus 5.5 default/medium/high
+# claude: claude-sonnet-5-6, then Sonnet 5.6 low/high and Opus 5.6 low/medium
+# claude-opus: Opus 5.6 default/medium/high
 # agy-claude: Opus 5.5 medium, then Sonnet 5.5 medium
 # agy-gemini: Gemini 4 Hydrogen medium/high, then Neon medium/high,
 #   Orchestrator (Neon), Carbon medium/high and Orchestrator (tier 3)
@@ -541,7 +541,7 @@ screenshot_path = []              # inherited operator absolute executable direc
 # hard = 97                      # burst hard line (still below 100%)
 # human_quiet_minutes = 20       # suppress burst after detected human use
 
-# The built-in `claude` slot variants are Sonnet 5.5 (incumbent first, low, high) and Opus 5.5
+# The built-in `claude` slot variants are Sonnet 5.6 (incumbent first, low, high) and Opus 5.6
 # low and medium (DESIGN D33, mahler#2105); D33 exploration can reach them once routing is at `claude`.
 # Opt-in weekly pacing: release 1/7 of the weekly targets per elapsed cycle day.
 # Set on each platform that should be paced (or its inherited base).
@@ -605,6 +605,18 @@ out = 15.00
 [prices."claude-sonnet-5-5"]
 in = 2.00
 cached_in = 0.20
+out = 10.00
+
+# Claude CLI slot pins since mahler#2303 (platform docs, 2026-12-21). The 5.5
+# rows above still price earlier runs and the API-credits lane.
+[prices."claude-opus-5-6"]
+in = 4.00
+cached_in = 0.20
+out = 20.00
+
+[prices."claude-sonnet-5-6"]
+in = 2.00
+cached_in = 0.10
 out = 10.00
 
 

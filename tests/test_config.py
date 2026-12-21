@@ -694,11 +694,11 @@ class PlatformVariantTests(unittest.TestCase):
         # Issue #422 (D33): built-in slots declare incumbent-first candidates;
         # every declared entry is expanded into one synthetic platform.
         self.assertEqual(after - before, {
-            "claude/claude-sonnet-5-5/default", "claude/claude-sonnet-5-5/low", "claude/claude-opus-5-5/medium",
-            "claude/claude-sonnet-5-5/high", "claude/claude-opus-5-5/low",
-            "claude-opus/claude-opus-5-5/default",
-            "claude-opus/claude-opus-5-5/medium",
-            "claude-opus/claude-opus-5-5/high",
+            "claude/claude-sonnet-5-6/default", "claude/claude-sonnet-5-6/low", "claude/claude-opus-5-6/medium",
+            "claude/claude-sonnet-5-6/high", "claude/claude-opus-5-6/low",
+            "claude-opus/claude-opus-5-6/default",
+            "claude-opus/claude-opus-5-6/medium",
+            "claude-opus/claude-opus-5-6/high",
             "agy-claude/claude-opus-5-5-medium/default",
             "agy-claude/claude-sonnet-5-5-medium/default",
             "agy-gemini/gemini-4-hydrogen-medium/default",
@@ -747,41 +747,70 @@ if __name__ == '__main__':
 class PinnedModelVersionsTests(unittest.TestCase):
     """Issue #421 (D33): the built-in Claude slots pin exact model IDs instead
     of the `haiku`/`sonnet`/`opus` aliases, which silently follow the newest
-    release. `claude-opus` keeps the 5.5 effort levels as variant candidates."""
+    release. `claude-opus` keeps the 5.6 effort levels as variant candidates."""
 
     def test_claude_low_pins_haiku_4_5(self):
         low = config.DEFAULTS["platforms"]["claude-low"]
         self.assertEqual(low["sort_model"], "claude-haiku-4-5-20251001")
         self.assertEqual(low["build_model"], "claude-haiku-4-5-20251001")
 
-    def test_claude_pins_sonnet_5_5(self):
+    def test_claude_pins_sonnet_5_6(self):
         med = config.DEFAULTS["platforms"]["claude"]
-        self.assertEqual(med["sort_model"], "claude-sonnet-5-5")
-        self.assertEqual(med["build_model"], "claude-sonnet-5-5")
+        self.assertEqual(med["sort_model"], "claude-sonnet-5-6")
+        self.assertEqual(med["build_model"], "claude-sonnet-5-6")
 
-    def test_claude_opus_pins_opus_5_5(self):
+    def test_claude_opus_pins_opus_5_6(self):
         opus = config.DEFAULTS["platforms"]["claude-opus"]
-        self.assertEqual(opus["sort_model"], "claude-opus-5-5")
-        self.assertEqual(opus["build_model"], "claude-opus-5-5")
+        self.assertEqual(opus["sort_model"], "claude-opus-5-6")
+        self.assertEqual(opus["build_model"], "claude-opus-5-6")
         self.assertEqual(opus["variants"], [
-            "claude-opus-5-5", "claude-opus-5-5@medium",
-            "claude-opus-5-5@high"])
+            "claude-opus-5-6", "claude-opus-5-6@medium",
+            "claude-opus-5-6@high"])
         resolved = config.resolve_platforms(copy.deepcopy(config.DEFAULTS))
         self.assertNotIn("claude-opus/claude-opus-5/default", resolved["platforms"])
         for variant in ("default", "medium", "high"):
-            v = resolved["platforms"][f"claude-opus/claude-opus-5-5/{variant}"]
-            self.assertEqual(v["sort_model"], "claude-opus-5-5")
-            self.assertEqual(v["build_model"], "claude-opus-5-5")
+            v = resolved["platforms"][f"claude-opus/claude-opus-5-6/{variant}"]
+            self.assertEqual(v["sort_model"], "claude-opus-5-6")
+            self.assertEqual(v["build_model"], "claude-opus-5-6")
             self.assertEqual(v["slot"], "claude-opus")
             self.assertEqual(v["quota_group"], "claude")
             self.assertEqual(v["tier"], 4)          # inherits the slot's tier
 
     def test_pinned_models_have_price_rows(self):
         prices = config.DEFAULTS["prices"]
-        for name in ("claude-haiku-4-5-20251001", "claude-sonnet-5-5", "claude-opus-5-5"):
+        for name in ("claude-haiku-4-5-20251001", "claude-sonnet-5-6", "claude-opus-5-6",
+                     # Earlier runs must keep pricing (mahler#2303).
+                     "claude-sonnet-5-5", "claude-opus-5-5",
+                     "claude-sonnet-5-5-medium", "claude-opus-5-5-medium"):
             self.assertIn(name, prices, f"{name} has no [prices] entry")
             for key in ("in", "out"):
                 self.assertIsInstance(prices[name][key], (int, float))
+
+    def test_5_6_prices(self):
+        prices = config.DEFAULTS["prices"]
+        self.assertEqual(prices["claude-opus-5-6"], {"in": 4.0, "cached_in": 0.2, "out": 20.0})
+        self.assertEqual(prices["claude-sonnet-5-6"], {"in": 2.0, "cached_in": 0.1, "out": 10.0})
+
+    def test_every_role_runs_5_6_on_personal_and_work_logins(self):
+        """mahler#2303: no 5.5 variant stays beside 5.6, or measured routing
+        would keep picking the proven 5.5."""
+        cfg = copy.deepcopy(config.DEFAULTS)
+        cfg["accounts"] = {"work": {"env": {}}}
+        cfg["platforms"]["work-claude-medium"] = {"from": "claude", "account": "work"}
+        cfg["platforms"]["work-claude-high"] = {"from": "claude-opus", "account": "work"}
+        resolved = config.resolve_platforms(cfg)["platforms"]
+        for slot, model in (("claude", "claude-sonnet-5-6"), ("claude-opus", "claude-opus-5-6"),
+                            ("work-claude-medium", "claude-sonnet-5-6"),
+                            ("work-claude-high", "claude-opus-5-6")):
+            for role in ("sort", "plan", "build", "fix", "review"):
+                with self.subTest(slot=slot, role=role):
+                    argv = platforms.claude_argv(resolved[slot], "hi", "wt", role)
+                    self.assertEqual(argv[argv.index("--model") + 1], model)
+            variants = [v for v in resolved.values() if v.get("slot") == slot]
+            self.assertTrue(variants)
+            for variant in variants:
+                self.assertRegex(variant["build_model"], r"-5-6$")
+                self.assertRegex(variant["sort_model"], r"-5-6$")
 
     def test_aliases_are_not_used_for_routing(self):
         for slot in ("claude-low", "claude", "claude-opus"):
@@ -801,12 +830,12 @@ class BuiltInVariantCandidatesTests(unittest.TestCase):
         self.assertEqual(platforms["codex"]["variants"], [
             "gpt-5.6-terra", "gpt-6-luna@high", "gpt-6-sol@low"])
         self.assertEqual(platforms["claude"]["variants"], [
-            "claude-sonnet-5-5", "claude-sonnet-5-5@low",
-            "claude-sonnet-5-5@high", "claude-opus-5-5@low",
-            "claude-opus-5-5@medium"])
+            "claude-sonnet-5-6", "claude-sonnet-5-6@low",
+            "claude-sonnet-5-6@high", "claude-opus-5-6@low",
+            "claude-opus-5-6@medium"])
         self.assertEqual(platforms["claude-opus"]["variants"], [
-            "claude-opus-5-5", "claude-opus-5-5@medium",
-            "claude-opus-5-5@high"])
+            "claude-opus-5-6", "claude-opus-5-6@medium",
+            "claude-opus-5-6@high"])
         self.assertEqual(platforms["agy-gemini"]["variants"], [
             "gemini-4-hydrogen-medium",
             "gemini-4-hydrogen-high", "gemini-4-neon-medium",
