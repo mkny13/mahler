@@ -952,8 +952,13 @@ class LinkPatternTests(unittest.TestCase):
         self.assertIsNone(link_pattern({None}))
 
 
-class AttemptsCharacterizationTests(AttemptTests):
+class AttemptsCharacterizationTests(unittest.TestCase):
     """Pins the exact output of attempts() across a mixed ledger (mahler#2283)."""
+    setUp = AttemptTests.setUp
+    advance = AttemptTests.advance
+    run_attempt = AttemptTests.run_attempt
+    ship = AttemptTests.ship
+    bug = AttemptTests.bug
 
     def build_fixture(self):
         # item 1: bounced sort pair, then a build shipped and later bug-linked
