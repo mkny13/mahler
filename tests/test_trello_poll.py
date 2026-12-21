@@ -1,6 +1,8 @@
 """Synthetic-only tests for outbound Trello intake."""
 import copy
 import json
+import os
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 from datetime import datetime, timezone
@@ -35,6 +37,22 @@ class PollTests(unittest.TestCase):
         from mahler import trello_poll
         with patch("mahler.trello.Client", return_value=self.client):
             trello_poll.poll(self.ctx)
+
+    def test_tick_fallback_does_not_poll_concurrently_with_standalone_poll(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(config, "TRELLO_POLL_LOCK_PATH", os.path.join(directory, "poll.lock")):
+            self.client.board_actions.return_value = [action(0)]
+            lock = scheduler.take_trello_poll_lock()
+            self.assertIsNotNone(lock)
+            try:
+                with patch("mahler.trello.Client", return_value=self.client):
+                    scheduler.trello_poll_fallback(self.ctx)
+                self.client.board_actions.assert_not_called()
+                self.assertIsNone(self.led.get_kv("trello_poll_cursor:board1"))
+            finally:
+                lock.close()
+            self.poll()
+            self.assertIsNotNone(self.led.get_kv("trello_poll_cursor:board1"))
 
     def test_baseline_then_chronological_routing_and_deduplication(self):
         self.client.board_actions.return_value = [action(0)]

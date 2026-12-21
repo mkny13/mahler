@@ -57,22 +57,16 @@ def cmd_tick(a, cfg, led):
 
 def cmd_trello_poll(a, cfg, led):
     from . import trello, trello_poll
-    lock = scheduler.take_trello_poll_lock()
-    if lock is None:
-        print("mahler: another trello poll is running; exiting")
-        return 0
+    ctx = scheduler.Ctx(cfg, led)
     try:
-        ctx = scheduler.Ctx(cfg, led)
-        try:
-            trello_poll.poll(ctx)
-        except trello.TrelloError as exc:
-            print(f"mahler: {exc}", file=sys.stderr)
-            return 1
-        finally:
-            for line in ctx.lines:
-                print(line)
+        if trello_poll.poll(ctx) is False:
+            return 0
+    except trello.TrelloError as exc:
+        print(f"mahler: {exc}", file=sys.stderr)
+        return 1
     finally:
-        lock.close()
+        for line in ctx.lines:
+            print(line)
 
 
 def _event_cell(value, width):
