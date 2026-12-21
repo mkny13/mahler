@@ -20,6 +20,23 @@ from test_serve import make_cfg
 
 
 class WalkthroughTests(unittest.TestCase):
+    def test_fixture_needs_you_renders_answer_controls(self):
+        cfg = make_cfg()
+        cfg.setdefault("platforms", {})["claude"] = {"kind": "claude"}
+
+        def visit(_argv, **_kwargs):
+            prompt = argv_for.call_args.args[1]
+            url = re.search(r"http://127\.0\.0\.1:\d+", prompt).group()
+            with urllib.request.urlopen(url + "/fragment?layout=desktop&view=needs") as response:
+                html = response.read().decode()
+            self.assertIn("Needs you item", html)
+            self.assertRegex(html, r'data-act="answer"[^>]*data-number="302"')
+
+        with mock.patch("mahler.console_walkthrough.platforms.argv_for",
+                        return_value=["fake-agent"]) as argv_for, \
+             mock.patch("mahler.console_walkthrough.subprocess.run", side_effect=visit):
+            self.assertEqual(console_walkthrough.run(cfg, "claude"), 0)
+
     def test_fixture_backlog_renders(self):
         cfg = make_cfg()
         cfg.setdefault("platforms", {})["claude"] = {"kind": "claude"}

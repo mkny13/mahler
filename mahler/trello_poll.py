@@ -14,13 +14,22 @@ class _CatchupLimit(Exception):
 def poll(ctx):
     if ctx.dry_run:
         return
+    from . import scheduler
+    lock = scheduler.take_trello_poll_lock()
+    if lock is None:
+        ctx.say("mahler: another trello poll is running; exiting")
+        return False
     try:
-        _poll(ctx)
-    except _CatchupLimit:
-        raise trello.TrelloError("Trello catch-up exceeds 10 pages; cursor retained") from None
-    except Exception:
-        # Neither server responses nor unexpected exceptions are safe to log.
-        raise trello.TrelloError("Trello poll failed; cursor retained where possible") from None
+        try:
+            _poll(ctx)
+        except _CatchupLimit:
+            raise trello.TrelloError("Trello catch-up exceeds 10 pages; cursor retained") from None
+        except Exception:
+            # Neither server responses nor unexpected exceptions are safe to log.
+            raise trello.TrelloError("Trello poll failed; cursor retained where possible") from None
+    finally:
+        lock.close()
+    return True
 
 
 def _poll(ctx):

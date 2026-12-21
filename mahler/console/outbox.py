@@ -285,8 +285,8 @@ def drain(ctx, *, kind=None):
     """Isolate every failure, including bookkeeping failures.
 
     Recheck pending inside a write transaction: a cancelled snapshot must never
-    send, and Undo cannot report success during a send. The tick lock serializes
-    drainers; the transaction also fences the separate HTTP server connection.
+    send, and Undo cannot report success during a send. The transaction fences
+    the tick, separate poller and HTTP server connections.
     """
     if ctx.dry_run:
         return
