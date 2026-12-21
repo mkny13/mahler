@@ -1712,8 +1712,13 @@ def _write_private(path, encoded):
     ensure_private_dir(parent)
     fd, tmp = tempfile.mkstemp(prefix=".config.", suffix=".toml", dir=parent)
     try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        try:
+            os.fchmod(fd, 0o600)
+            fh = os.fdopen(fd, "w", encoding="utf-8")
+        except BaseException:
+            os.close(fd)
+            raise
+        with fh:
             fh.write(encoded)
             fh.flush()
             os.fsync(fh.fileno())

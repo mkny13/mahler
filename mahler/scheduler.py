@@ -120,6 +120,9 @@ def take_lock(path=None):
     except BlockingIOError:
         fh.close()
         return None
+    except BaseException:
+        fh.close()
+        raise
     return fh
 
 

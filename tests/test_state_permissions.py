@@ -3,6 +3,7 @@ lock — the pattern backup.py already uses for dumps. Every creation site is
 exercised under a deliberately permissive umask (0o022) to prove the modes are
 explicit, not inherited."""
 
+import builtins
 import os
 import shutil
 import stat
@@ -128,6 +129,61 @@ if __name__ == "__main__":
 
 
 class TickResourceTests(unittest.TestCase):
+    def test_lock_failures_close_handle_and_release_lock(self):
+        for operation, error in (('chmod', PermissionError('chmod')),
+                                 ('flock', OSError('flock'))):
+            with self.subTest(operation=operation), tempfile.TemporaryDirectory() as tmp, \
+                 mock.patch.object(config, 'STATE', tmp):
+                path = os.path.join(tmp, 'tick.lock')
+                handles = []
+
+                def tracked_open(*args, **kwargs):
+                    handle = builtins.open(*args, **kwargs)
+                    handles.append(handle)
+                    return handle
+
+                def chmod(target, mode):
+                    if operation == 'chmod' and target == path:
+                        raise error
+                    return real_chmod(target, mode)
+
+                real_chmod = os.chmod
+                flock_error = error if operation == 'flock' else None
+                try:
+                    with mock.patch.object(scheduler, 'open', side_effect=tracked_open,
+                                           create=True), \
+                         mock.patch.object(scheduler.os, 'chmod', side_effect=chmod), \
+                         mock.patch.object(scheduler.fcntl, 'flock',
+                                           side_effect=flock_error,
+                                           wraps=scheduler.fcntl.flock):
+                        with self.assertRaises(type(error)) as caught:
+                            scheduler.take_lock(path)
+                    self.assertIs(caught.exception, error)
+                    self.assertEqual(len(handles), 1)
+                    self.assertTrue(handles[0].closed)
+                    next_lock = scheduler.take_lock(path)
+                    self.assertIsNotNone(next_lock)
+                    next_lock.close()
+                finally:
+                    for handle in handles:
+                        handle.close()
+
+    def test_contended_lock_returns_none_and_closes_handle(self):
+        handles = []
+
+        def tracked_open(*args, **kwargs):
+            handle = builtins.open(*args, **kwargs)
+            handles.append(handle)
+            return handle
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(config, 'STATE', tmp), \
+             mock.patch.object(scheduler.fcntl, 'flock', side_effect=BlockingIOError), \
+             mock.patch.object(scheduler, 'open', side_effect=tracked_open, create=True):
+            self.assertIsNone(scheduler.take_lock(os.path.join(tmp, 'tick.lock')))
+            self.assertEqual(len(handles), 1)
+            self.assertTrue(handles[0].closed)
+
     def test_lock_and_ledger_close_on_every_owned_exit(self):
         for failure in (None, 'context', 'tick', 'exit_code', 'ledger_close', 'output'):
             with self.subTest(failure=failure):
