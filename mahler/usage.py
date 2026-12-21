@@ -510,8 +510,9 @@ def compute_burst(ctx, projects):
     lines = router.all_bursts(ctx.cfg, ctx.led)
     suppressed = []
     if lines and ctx.hot_hold:
-        quiet = timedelta(minutes=ctx.cfg["burst"].get("human_quiet_minutes", 20))
         for group in list(lines):
+            quiet = timedelta(minutes=router.burst_config_for(ctx.cfg, group).get(
+                "human_quiet_minutes", 20))
             flag = router._ts(ctx.led.get_kv(f"human:{group}"))
             if flag and ctx.led.now() - flag < quiet:
                 suppressed.append(f"{group}: 5h usage rose with no live Claude run")

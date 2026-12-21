@@ -413,6 +413,7 @@ DEFAULTS = {
     # ever spends paid overage. `enabled = false` turns the burst off entirely.
     "burst": {
         "enabled": True,
+        "groups": [],                 # empty targets all Claude quota groups
         "weekly_lead_hours": 5,       # before the weekly reset
         "session_lead_minutes": 60,   # before the 5-hour reset
         "soft": 90,
@@ -909,6 +910,15 @@ def apply_storage(cfg):
     return RUNS_DIR
 
 
+def _valid_burst_groups(value):
+    return isinstance(value, list) and all(isinstance(v, str) and bool(v.strip()) for v in value)
+
+
+def _validate_burst_groups(cfg):
+    if not _valid_burst_groups((cfg.get("burst") or {}).get("groups", [])):
+        raise ValueError("burst.groups must be a list of non-empty strings")
+
+
 def apply_burst_override(cfg, user, now=None):
     """Apply the permitted temporary settings, retaining diagnostics for load."""
     warnings = []
@@ -949,6 +959,8 @@ def apply_burst_override(cfg, user, now=None):
 
     def valid(section, key, value):
         if section == "burst":
+            if key == "groups":
+                return _valid_burst_groups(value)
             default = DEFAULTS["burst"][key]
             if isinstance(default, bool):
                 return isinstance(value, bool)
@@ -1136,6 +1148,7 @@ def load(path=None, now=None):
         with open(path, "rb") as fh:
             user = tomllib.load(fh)
     cfg = _merge(DEFAULTS, user)
+    _validate_burst_groups(cfg)
     warnings = apply_burst_override(cfg, user, now=now)
     cfg = resolve_platforms(cfg)
     validate_host_pressure(cfg)
@@ -1993,6 +2006,7 @@ def validate_accounts(cfg, *, check_max_runs=True):
                                          f"{account_of(pconf)!r}")
 
     burst = cfg.get("burst") or {}
+    _validate_burst_groups(cfg)
     burst_soft, burst_hard = burst.get("soft", 90), burst.get("hard", 97)
     if (not finite_number(burst_soft) or not finite_number(burst_hard)
             or not 0 <= burst_soft <= burst_hard < 100):

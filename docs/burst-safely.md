@@ -33,6 +33,7 @@ week. For example, choose a future expiry and add:
 until = "2026-12-20T09:00:00-05:00"
 
 [burst_override.burst]
+groups = ["claude"]
 hard = 99
 weekly_lead_hours = 168
 human_quiet_minutes = 0
@@ -49,6 +50,10 @@ max_runs = 4
 [burst_override.projects.mahler]
 max_parallel = 2
 ```
+
+`groups` names the Claude quota groups shown by `mahler config check`. An empty
+or omitted list targets all groups. Unlisted groups keep the base `[burst]`
+lead times, lines, and human quiet period, so their normal bursts still work.
 
 Only `max_runs` is supported under platforms, and only `max_parallel` under
 projects. Other unknown keys are ignored with a warning. The host cap still
