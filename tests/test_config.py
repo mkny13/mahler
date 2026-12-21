@@ -2,7 +2,9 @@
 import copy
 import json
 import io
+import os
 from pathlib import Path
+import stat
 import tempfile
 import tomllib
 import unittest
@@ -25,6 +27,49 @@ claude-sonnet-5-5-low	Claude Sonnet 5.5 (Low)
 claude-sonnet-5-5-medium	Claude Sonnet 5.5 (Medium)
 claude-sonnet-5-5-high	Claude Sonnet 5.5 (High)
 """
+
+
+class PrivateWriteTests(unittest.TestCase):
+    def test_pre_stream_failure_closes_fd_and_removes_temp_file(self):
+        for operation in ("fchmod", "fdopen"):
+            with self.subTest(operation=operation), tempfile.TemporaryDirectory() as tmp, \
+                 patch.object(config, "STATE", tmp):
+                path = Path(tmp) / "config.toml"
+                fds = []
+                mkstemp = tempfile.mkstemp
+                error = PermissionError(operation)
+
+                def tracked_mkstemp(*args, **kwargs):
+                    fd, name = mkstemp(*args, **kwargs)
+                    fds.append(fd)
+                    return fd, name
+
+                try:
+                    with patch.object(config.tempfile, "mkstemp", side_effect=tracked_mkstemp), \
+                         patch.object(config.os, operation, side_effect=error):
+                        with self.assertRaises(PermissionError) as caught:
+                            config._write_private(path, "value = 1\n")
+                    self.assertIs(caught.exception, error)
+                    self.assertEqual(len(fds), 1)
+                    with self.assertRaises(OSError):
+                        os.fstat(fds[0])
+                    self.assertEqual(list(Path(tmp).glob(".config.*.toml")), [])
+                    self.assertFalse(path.exists())
+                finally:
+                    for fd in fds:
+                        try:
+                            os.fstat(fd)
+                        except OSError:
+                            continue
+                        os.close(fd)
+
+    def test_write_private_preserves_content_and_mode(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(config, "STATE", tmp):
+            path = Path(tmp) / "config.toml"
+            config._write_private(path, "value = 1\n")
+            self.assertEqual(path.read_text(), "value = 1\n")
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertEqual(list(Path(tmp).glob(".config.*.toml")), [])
 
 
 class AgyClaudeDefaultTests(unittest.TestCase):
