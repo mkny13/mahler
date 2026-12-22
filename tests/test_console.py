@@ -1786,12 +1786,22 @@ class UatPageTests(unittest.TestCase):
                     {'project': 'mahler', 'number': 9, 'note': 'nope'})
         self.assertIn("Failure report queued.", console_snapshot.app(state.build(self.cfg, self.led2)))
 
-    def test_phone_has_a_ready_to_test_section(self):
-        frag = self.frag()
-        self.assertIn("What changed", frag)
-        self.assertIn('class="puat edge-warn"', frag)
+    def test_phone_needs_you_tab_has_no_shipment_history(self):
+        self.led.add_uat('mahler', 10, 89, 'bbbbbbb', 'Review follow-up: mahler/x.py:1', '')
+        self.led.add_uat('mahler', 11, 90, 'ccccccc',
+                         'Verify remaining completion criteria for #303', '')
+        s = state.build(self.cfg, self.led)
+        for html in (page._p_needs(s), page.app(s, layout="phone", tab="needs")):
+            for forbidden in ("What changed", ">Fail</button>", "data-uat=",
+                              "Review follow-up", "Verify remaining"):
+                self.assertNotIn(forbidden, html)
 
-    def test_phone_ready_to_test_card_glues_ref_to_meta(self):
+    def test_phone_tab_labels_stay_on_one_line(self):
+        rule = page.CSS.split(".tabbar .tab {", 1)[1].split("}", 1)[0]
+        self.assertIn("white-space: nowrap", rule)
+        self.assertIn("flex: 1 0 auto", rule)
+
+    def test_phone_needs_you_ignores_shipment_rows(self):
         s = {"needs": [], "needs_count": 0,
              "uat": [{"ref": "mahler#239", "url": "https://github.com/mkny13/mahler/issues/239",
                        "meta": "merged 20:01 · sha f259e84", "title": "t", "check": "c",
@@ -1800,8 +1810,8 @@ class UatPageTests(unittest.TestCase):
              "uat_count": 1, "banners": [],
              "capture": {"recent": [], "projects": []}}
         html = page._p_needs(s)
-        self.assertIn('mahler#239</a> · merged 20:01', html)
-        self.assertNotIn('mahler#239merged', html)
+        self.assertNotIn('mahler#239', html)
+        self.assertNotIn('What changed', html)
 
     def test_desktop_ready_to_test_meta_line_join(self):
         """Desktop _d_test via _uat_left joins ref and meta with ' · '."""
@@ -1820,7 +1830,7 @@ class UatPageTests(unittest.TestCase):
         self.led.set_uat_verdict('mahler', 9, 'pass')
         frag = self.frag()
         self.assertNotIn("Ready to test ·", frag)
-        self.assertIn('class="puat"', frag)
+        self.assertIn('data-uat="mahler#9"', frag)
 
     def test_adjacent_inline_content_spans_have_separators(self):
         """Guard against glued adjacent content spans (.t/.meta/.check/.lnk/.q/.pchip).

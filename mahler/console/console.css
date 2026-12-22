@@ -601,17 +601,13 @@ a { color: var(--acc); text-decoration: none; }
 .uat { border-top: 1px solid var(--line); padding: 13px 0; display: flex; gap: 16px; align-items: flex-start; }
 .uat .body { flex: 1; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .uat .t { font-size: 14.5px; line-height: 1.45; }
-.uat .check, .puat .check { color: var(--mut); font-size: 13px; overflow-wrap: anywhere; }
-.uat .lnk, .puat .lnk { font-size: 13px; }
-.uat .lnk a, .puat .lnk a { color: var(--acc); }
+.uat .check { color: var(--mut); font-size: 13px; overflow-wrap: anywhere; }
+.uat .lnk { font-size: 13px; }
+.uat .lnk a { color: var(--acc); }
 .uatbtns { display: flex; gap: 8px; flex: none; }
 .uatbtns .btn { min-height: 36px; }
 .uat-fail { border-color: var(--bad); color: var(--bad); }
 .uat-done { font-size: 13px; align-self: center; }
-.puat { border: 1px solid var(--line); border-radius: 4px; padding: 12px;
-        display: flex; flex-direction: column; gap: 9px; }
-.puat .t { font-size: 14px; line-height: 1.4; }
-.puat .uatbtns .btn { min-height: 44px; flex: 1; }
 
 /* Local screenshot previews retain the full frame and wrap on narrow cards. */
 .screenshot-gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 240px)); gap: 10px; }
@@ -737,8 +733,6 @@ a { color: var(--acc); text-decoration: none; }
 .uat-session h3 { flex-basis: 100%; margin: 0; font-size: 15px; overflow-wrap: anywhere; }
 .uat-session header .lnk a { color: var(--acc); }
 .uat-session header .btn { margin-left: auto; min-height: 44px; white-space: normal; }
-.uat-session .puat { border: 0; border-top: 1px solid var(--line); border-radius: 0; }
-.puat .body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 
 /* Only the rendered section exists; navigation highlights may already point
    at the next request while this section remains on screen. */
@@ -761,7 +755,7 @@ a { color: var(--acc); text-decoration: none; }
 .weekly-list .mono { white-space: nowrap; }
 
 /* Urgency edges: state.py decides which rows are urgent; others stay neutral. */
-.need, .bl, .bl-held, .pbl, .uat, .recent-problems .ev, .uat-session .puat {
+.need, .bl, .bl-held, .pbl, .uat, .recent-problems .ev {
   border-left: 3px solid transparent; padding-left: 9px; }
 .edge-warn { border-left: 3px solid var(--warn) !important; }
 .edge-bad { border-left: 3px solid var(--bad) !important; }
@@ -998,10 +992,10 @@ details.explain li { margin-bottom: 5px; }
 .more-list { display: flex; flex-direction: column; }
 .more-i { text-align: left; min-height: 48px; padding: 12px 4px; font-size: 15px;
           border-bottom: 1px solid var(--line); color: var(--ink); }
-.tabbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; gap: 0; background: var(--surf);
+.tabbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; gap: 0; overflow-x: auto; background: var(--surf);
           border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
-.tabbar .tab { flex: 1 1 0; min-width: 0; min-height: 52px; flex-direction: column; gap: 1px; padding: 4px 1px;
-               font-size: 10.5px; border-bottom: 0; border-top: 2px solid transparent; }
+.tabbar .tab { flex: 1 0 auto; min-height: 52px; flex-direction: column; gap: 1px; padding: 4px 4px;
+               white-space: nowrap; font-size: 10.5px; border-bottom: 0; border-top: 2px solid transparent; }
 .tabbar .tab .mono { min-height: 12px; }
 :root[data-tab="running"] .tabbar .tab[data-tab-go="running"], :root[data-tab="needs"] .tabbar .tab[data-tab-go="needs"],
 :root[data-tab="capacity"] .tabbar .tab[data-tab-go="capacity"], :root[data-tab="bottlenecks"] .tabbar .tab[data-tab-go="bottlenecks"],
