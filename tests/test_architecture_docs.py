@@ -14,9 +14,21 @@ DOCUMENTS = ('ARCHITECTURE.md', 'ROADMAP.md', 'README.md', 'DESIGN.md')
 
 
 def decision_claim_matches(architecture, design):
-    numbers = re.findall(r'^### D(\d+)\b', design, re.MULTILINE)
+    numbers = decision_numbers(design)
     claim = re.search(r'decision record \(D1[–-]D(\d+)\)', architecture)
-    return bool(numbers and claim and int(claim[1]) == max(map(int, numbers)))
+    return bool(numbers and claim and int(claim[1]) == max(numbers))
+
+
+def decision_numbers(design):
+    return list(map(int, re.findall(r'^### (?:D|Decision )(\d+)\b',
+                                    design, re.MULTILINE)))
+
+
+def missing_module_paths(architecture, module_dir):
+    documented = set(re.findall(r'(?<![\w/])mahler/[a-zA-Z0-9_]+\.py\b', architecture))
+    modules = {f'mahler/{path.name}' for path in module_dir.glob('*.py')
+               if path.name != '__init__.py'}
+    return modules - documented
 
 
 def local_links(markdown):
@@ -60,10 +72,28 @@ class ArchitectureDocsTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue((ROOT / path).exists(), f'Missing component: {path}')
 
+    def test_all_top_level_modules_are_documented(self):
+        architecture = (ROOT / 'ARCHITECTURE.md').read_text()
+        self.assertEqual(missing_module_paths(architecture, ROOT / 'mahler'), set())
+
+    def test_module_guard_detects_undocumented_module(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as directory:
+            modules = Path(directory)
+            for name in ('__init__.py', 'documented.py', 'missing.py'):
+                (modules / name).touch()
+            self.assertEqual(missing_module_paths('`mahler/documented.py`', modules),
+                             {'mahler/missing.py'})
+
     def test_stale_claim_is_rejected_even_with_later_decision_out_of_order(self):
         design = '### D52 — latest\n### D15 — historical\n'
         self.assertFalse(decision_claim_matches('decision record (D1–D36)', design))
         self.assertTrue(decision_claim_matches('decision record (D1–D52)', design))
+
+    def test_long_form_decision_rejects_stale_inventory(self):
+        design = '### D61 — prior\n### Decision 2132 — later\n'
+        self.assertFalse(decision_claim_matches('decision record (D1–D61)', design))
+        self.assertTrue(decision_claim_matches('decision record (D1–D2132)', design))
 
     def test_link_guard_retains_broken_targets_and_ignores_external_links(self):
         links = list(local_links('[a](missing.md#anchor) [b](https://example.com/x) '
@@ -106,8 +136,7 @@ class ArchitectureDocsTests(unittest.TestCase):
 
     def test_design_inventory_is_preserved(self):
         # Existing historical IDs, including allocation gaps, must survive reconciliation.
-        numbers = list(map(int, re.findall(r'^### D(\d+)\b',
-                                         (ROOT / 'DESIGN.md').read_text(), re.MULTILINE)))
+        numbers = decision_numbers((ROOT / 'DESIGN.md').read_text())
         expected = set(range(1, 53)) - {32, 37, 38, 42, 48, 49}
         self.assertTrue(expected <= set(numbers))
         self.assertEqual(len(numbers), len(set(numbers)))
