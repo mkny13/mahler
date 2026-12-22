@@ -69,6 +69,31 @@ class SpawnLauncherTests(unittest.TestCase):
         self.assertEqual(self.responsible(grandchild), launcher)
         self.assertEqual(self.responsible(launcher), launcher)
 
+    def test_takes_responsibility_when_the_inherited_one_has_exited(self):
+        # An agent's tools outlive the tick's launcher. macOS then reports such
+        # a process as its own responsible process, but its children do not
+        # inherit that, so the launcher must still take responsibility.
+        orphan = Path(str(self.pidfile) + ".orphaned")
+        script = ('while [ ! -e "$1" ]; do sleep .02; done; '
+                  'exec "$0" -- /bin/sh -c \'sleep 30 & echo $! > "$0"; wait\' "$2"')
+        outer = subprocess.Popen(
+            [self.binary, "--", "/bin/sh", "-c", script, self.binary, str(orphan),
+             str(self.pidfile)], start_new_session=True)
+        self.addCleanup(self._kill_group, outer.pid)
+        time.sleep(.5)
+        outer.kill()  # the outer launcher alone; its child carries on
+        outer.wait(timeout=10)
+        orphan.touch()
+        grandchild = _wait_for(self.pidfile)
+        launcher = int(subprocess.run(["ps", "-o", "pgid=", "-p", str(grandchild)],
+                                      capture_output=True, text=True, check=True).stdout)
+        responsible = self.responsible(grandchild)
+        command = subprocess.run(["ps", "-o", "comm=", "-p", str(responsible)],
+                                 capture_output=True, text=True).stdout.strip()
+        self.assertNotEqual(responsible, grandchild)
+        self.assertNotEqual(responsible, launcher)  # the dead outer pid
+        self.assertEqual(command, self.binary)
+
     def test_signal_is_forwarded_and_child_status_returned(self):
         proc = subprocess.Popen(
             [self.binary, "--", "/bin/sh", "-c",

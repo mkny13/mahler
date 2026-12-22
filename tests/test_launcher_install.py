@@ -178,7 +178,7 @@ class LauncherInstallTests(unittest.TestCase):
         self.assertEqual(first.returncode, 0, first.stderr)
         for name in names:
             binary = self.home / f".mahler/bin/mahler-{name}"
-            self.assertTrue(os.access(binary, os.X_OK), name)
+            self.assertTrue(os.access(binary, os.X_OK), "launcher is not executable")
             sig = subprocess.run(["codesign", "-dv", str(binary)], capture_output=True, text=True)
             self.assertIn(f"Identifier=local.mahler.{name}\n", sig.stderr)
             self.assertIn(f"grant Full Disk Access to ~/.mahler/bin/mahler-{name}", first.stdout)

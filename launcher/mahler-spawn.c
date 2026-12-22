@@ -26,8 +26,7 @@
  * nested launcher does not mistake an inherited value for its own. */
 #define MARKER "MAHLER_SPAWN_DISCLAIMED"
 
-/* Private libSystem calls (also used by LLDB and Chromium). */
-extern pid_t responsibility_get_pid_responsible_for_pid(pid_t);
+/* Private libSystem call (also used by LLDB and Chromium). */
 extern int responsibility_spawnattrs_setdisclaim(posix_spawnattr_t *, int);
 
 extern char **environ;
@@ -44,8 +43,10 @@ static void disclaim(char **argv) {
     char self[32];
     snprintf(self, sizeof self, "%d", (int)getpid());
     const char *done = getenv(MARKER);
-    if (responsibility_get_pid_responsible_for_pid(getpid()) == getpid() ||
-        (done != NULL && strcmp(done, self) == 0))
+    /* Do not ask responsibility_get_pid_responsible_for_pid: once the inherited
+     * responsible process has exited it answers with our own pid, yet our
+     * children would not be charged to us. Always re-spawn once. */
+    if (done != NULL && strcmp(done, self) == 0)
         return;
     char path[MAXPATHLEN];
     uint32_t size = sizeof path;
