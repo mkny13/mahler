@@ -320,7 +320,11 @@ def build(ctx, project, item, role, platform, prep, context=None, quota_resume=N
             from .sync import EVIDENCE_CONTRACT   # local: sync imports the runner chain
             handoff += (
                 "\nFor this parent-verify item: " + EVIDENCE_CONTRACT +
-                "\nDo not attempt GitHub writes, comment on issues, or edit issues.\n")
+                "\nDo not attempt GitHub writes, comment on issues, or edit issues.\n"
+                "If a criterion needs a conductor-owned or manual check you cannot run here "
+                "(such as `mahler console-walkthrough`), end with `STATUS: BLOCKED "
+                "conductor-check: console-walkthrough — <reason>`; the item then waits "
+                "instead of failing.\n")
 
     if quota_resume is not None and role in ("build", "fix"):
         handoff += (

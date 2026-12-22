@@ -591,6 +591,16 @@ class WaitTests(unittest.TestCase):
         waits.recheck(self.ctx, "p")
         self.assertEqual(len(self.pings), 1)
 
+    def test_conductor_check_wait_stays_waiting_until_backstop(self):
+        self.hold("conductor_check", resume="ready")
+        for _ in range(3):
+            self.advance(hours=7)
+            waits.recheck(self.ctx, "p")
+            self.assertEqual(self.led.item("p", 1)["state"], "waiting")
+        self.advance(hours=72)
+        waits.recheck(self.ctx, "p")
+        self.assertEqual(self.led.item("p", 1)["state"], "needs_you")
+
     def test_go_on_waiting_item_resumes_ready_and_clears_record(self):
         self.hold()
         sync._apply_instruction(self.ctx, "p", self.led.item("p", 1), "go", None)

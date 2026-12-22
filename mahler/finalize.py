@@ -556,6 +556,24 @@ def _repeated_build_blocker(e):
     return bool(normalize(e.rest)) and normalize(match[1]) == normalize(e.rest)
 
 
+_CONDUCTOR_CHECK = re.compile(r"conductor-check:|console[- ]walkthrough|walkthrough", re.I)
+
+
+def _is_verify_conductor_check_blocker(e):
+    """A parent-verify build run that ended BLOCKED because a conductor-owned /
+    manual check (the console walkthrough) was not run (mahler#2296)."""
+    from . import sync
+    return bool(e.run["role"] == "build" and e.verb == "BLOCKED" and e.item is not None
+                and _CONDUCTOR_CHECK.search(e.rest or "")
+                and sync.parent_verify_parent(e.item) is not None)
+
+
+def _ended_verify_blocked_check(e):
+    """Park on the check (D52) without charging an attempt, so it never fails."""
+    waits.hold(e.led, e.project, e.number, "conductor_check", e.rest, resume="ready")
+    return True
+
+
 def _blocked_dependencies(e):
     return ci_blockers.references(e.led, e.project, e.number, e.rest, e.pol['repo'])
 
@@ -1370,6 +1388,7 @@ ENDINGS = (
      and _ACCESS_BLOCKER.search(e.rest or ""), _access_blocked),
     (lambda e: e.verb == "BLOCKED" and e.run["role"] in ("build", "fix")
      and _blocked_dependencies(e), _ended_blocked_dependency),
+    (_is_verify_conductor_check_blocker, _ended_verify_blocked_check),
     (_repeated_build_blocker, _retry),
     (lambda e: e.verb == "BLOCKED" and e.run["role"] in ("build", "fix")
      and e.blocked_external, _ended_blocked_external),

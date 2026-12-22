@@ -15,7 +15,7 @@ from .ledger import iso, parse
 
 CAUSES = ("ci_repo_wide", "ci_stalled", "ci_missing", "ci_cancelled", "merge_queue", "capacity", "github", "setup",
           "worktree_conflict", "review_inconclusive", "review_nonconvergent", "launch",
-          "dependency_vetting", "conductor_gap", "other")
+          "dependency_vetting", "conductor_gap", "conductor_check", "other")
 RESUMES = ("verifying", "ready", "inbox", "plan-check")
 BACKOFF_MINUTES = (15, 30, 60, 120, 240, 360)   # capped at the last value
 # A cause whose first retry must not come sooner than this (mahler#1261).
@@ -341,6 +341,12 @@ def _wake_conductor_gap(ctx, project, item, record):
     return True, "conductor gap closed; gate rechecked on current head"
 
 
+def _wake_conductor_check(ctx, project, item, record):
+    """A manual/conductor-owned check (e.g. `mahler console-walkthrough`) was not
+    run. Nothing here can run it, so stay waiting; `_backstop` escalates."""
+    return False, "waiting for conductor-owned check"
+
+
 def _wake_dependency_vetting(ctx, project, item, record):
     """Re-run the gate against the PR's current head (fetching it again). Missing
     conductor evidence never launches a build or fix: a passing gate resumes
@@ -445,6 +451,7 @@ WAKES["worktree_conflict"] = _wake_worktree_conflict
 WAKES["review_inconclusive"] = _wake_review_inconclusive
 WAKES["dependency_vetting"] = _wake_dependency_vetting
 WAKES["conductor_gap"] = _wake_conductor_gap
+WAKES["conductor_check"] = _wake_conductor_check
 
 
 def _fresh_record(led, item):
