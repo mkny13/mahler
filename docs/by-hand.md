@@ -84,3 +84,26 @@ Other useful commands: `mahler status`, `mahler usage --probe`, `mahler pause` /
 `mahler add mahler "title" --body … [--label type:goal]`, `mahler next-id mahler <prefix>` (shared sequential IDs,
 e.g. decision numbers — never invent one).
 
+## macOS permissions on the mini
+
+macOS checks privacy grants against a process's responsible process, so each
+long-lived Mahler service runs under its own named binary in `~/.mahler/bin/`.
+`launcher/install.sh` builds them (re-run it by hand after `launcher/` changes).
+Grant only these, never python, node or a shell:
+
+| Binary | What it runs | Permission |
+|---|---|---|
+| `mahler-launch` | the tick | Full Disk Access |
+| `mahler-run` | agent runs | Full Disk Access |
+| `mahler-run` | GUI-driving agent runs | Accessibility |
+| `mahler-serve` | the console | Full Disk Access |
+| `mahler-poll` | the Trello poll | Full Disk Access |
+| `mahler-gateway` | the API-credits gateway | Full Disk Access |
+
+`mahler-run` needs both of its rows. Its Accessibility grant replaces the one
+made to python3.15 on 2026-12-21 for phish-in run 19403; remove python3.15 once
+`mahler-run` is granted. A rebuilt binary loses its grants.
+
+After installing, restart the console and poll jobs so they use their launchers:
+`launchctl bootout gui/$(id -u)/local.mahler.serve` (and `.trello-poll`), then
+the `launchctl bootstrap` commands `install.sh` prints.

@@ -29,11 +29,32 @@ if [ "$(uname -s)" = "Darwin" ]; then
     printf '%s\n' "$want" > "$M/bin/mahler-launch.sha256"
     echo "grant Full Disk Access to ~/.mahler/bin/mahler-launch"
   fi
+  # One named launcher per long-lived service (mahler#2317), from one source.
+  # Same rule: a rebuild voids the grants, so rebuild only on change.
+  for name in run serve poll gateway; do
+    bin="$M/bin/mahler-$name"
+    want=$( (printf '%s\n' "$name"; cat "$SRC/launcher/mahler-spawn.c") | shasum -a 256 | cut -d' ' -f1)
+    have=$(cat "$bin.sha256" 2>/dev/null || true)
+    [ -x "$bin" ] && [ "$want" = "$have" ] && continue
+    tmpbin=$(mktemp "$bin.XXXXXX")
+    trap 'rm -f "$tmpbin"' EXIT
+    clang -O2 -Wall -Werror "-DSERVICE_ID=\"$name\"" -o "$tmpbin" "$SRC/launcher/mahler-spawn.c"
+    codesign --force --sign - --identifier "local.mahler.$name" "$tmpbin"
+    chmod 755 "$tmpbin"
+    mv -f "$tmpbin" "$bin"
+    printf '%s\n' "$want" > "$bin.sha256"
+    echo "grant Full Disk Access to ~/.mahler/bin/mahler-$name"
+    if [ "$name" = run ]; then
+      echo "grant Accessibility to ~/.mahler/bin/mahler-run (replaces the python3.15 grant; then remove that one)"
+    fi
+  done
 fi
 sed "s#__HOME__#$HOME#g" "$SRC/launcher/local.mahler.plist" \
   > "$HOME/Library/LaunchAgents/local.mahler.plist"
 sed "s#__HOME__#$HOME#g" "$SRC/launcher/local.mahler.trello-poll.plist" \
   > "$HOME/Library/LaunchAgents/local.mahler.trello-poll.plist"
+sed "s#__HOME__#$HOME#g" "$SRC/launcher/local.mahler.serve.plist" \
+  > "$HOME/Library/LaunchAgents/local.mahler.serve.plist"
 [ -f "$M/config.toml" ] || cp "$SRC/config.example.toml" "$M/config.toml"
 ln -sf "$M/app/bin/mahler" "$HOME/.local/bin/mahler"
 
@@ -41,3 +62,4 @@ echo "installed. app at $(git -C "$M/app" rev-parse --short HEAD); config at $M/
 echo "start:  launchctl bootstrap gui/$(id -u) $HOME/Library/LaunchAgents/local.mahler.plist"
 echo "stop:   launchctl bootout gui/$(id -u)/local.mahler"
 echo "poll:   launchctl bootstrap gui/$(id -u) $HOME/Library/LaunchAgents/local.mahler.trello-poll.plist"
+echo "serve:  launchctl bootstrap gui/$(id -u) $HOME/Library/LaunchAgents/local.mahler.serve.plist"
