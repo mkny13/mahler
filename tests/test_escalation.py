@@ -71,6 +71,8 @@ class TierEscalationTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         d = self.tmp.name
         self.enterContext(mock.patch.object(config, "RUNS_DIR", d))
+        # The snapshot retry count is still exercised; only the real wait goes.
+        self.enterContext(mock.patch.object(finalize, "SNAPSHOT_RETRY_DELAY", 0))
         self.log_path = os.path.join(d, "agent.log")
         with open(self.log_path, "w") as fh:
             fh.write("failed\n")
@@ -98,7 +100,10 @@ class TierEscalationTests(unittest.TestCase):
             log_path=self.log_path, status_path=self.status_path,
             worktree=self.tmp.name)
         self.led.con.execute("UPDATE runs SET started_at=? WHERE id=?", (started, run_id))
-        finalize.finalize(self.ctx, self.led.run(run_id))
+        with mock.patch.object(finalize.runner, "snapshot",
+                               side_effect=finalize.runner.GitError("snapshot failed")) as snap:
+            finalize.finalize(self.ctx, self.led.run(run_id))
+        self.assertEqual(snap.call_count, 0 if role == "sort" else 3)
 
     def test_capacity_interrupted_fixes_charge_each_head_only_once(self):
         for trigger, number in (("ci", 95), ("review", 96)):

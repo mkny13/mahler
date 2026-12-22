@@ -10,9 +10,10 @@ mkdir -p "$scratch/home" "$scratch/tmp" "$scratch/unrelated"
 # Remove inherited credentials, Python paths and user pip configuration.
 env -i PATH="$PATH" HOME="$scratch/home" TMPDIR="$scratch/tmp" \
     PIP_CONFIG_FILE=/dev/null PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1 \
-    /bin/sh -eu -s -- "$repo" "$scratch" <<'SHELL'
+    /bin/sh -eu -s -- "$repo" "$scratch" "${MAHLER_SDK_VENV_TEMPLATE:-}" <<'SHELL'
 repo=$1
 scratch=$2
+venv_template=$3
 python3 -I - "$repo/sdk_runner" "$scratch/source" <<'PY'
 from pathlib import Path
 import shutil
@@ -23,7 +24,19 @@ if not (source / 'README.md').is_file():
 shutil.copytree(source, sys.argv[2],
                 ignore=shutil.ignore_patterns('build', 'dist', '*.egg-info', '__pycache__'))
 PY
-python3 -I -m venv "$scratch/venv"
+if [ -n "$venv_template" ]; then
+    python3 -I - "$venv_template" "$scratch/venv" <<'PY'
+from pathlib import Path
+import shutil
+import sys
+source = Path(sys.argv[1])
+if not (source / 'bin/python').is_file():
+    raise SystemExit('MAHLER_SDK_VENV_TEMPLATE must name a virtual environment')
+shutil.copytree(source, sys.argv[2], symlinks=True)
+PY
+else
+    python3 -I -m venv "$scratch/venv"
+fi
 python="$scratch/venv/bin/python"
 "$python" -I -m pip wheel --no-deps "$scratch/source" --wheel-dir "$scratch/wheels"
 set -- "$scratch"/wheels/mahler_sdk_runner-*.whl
