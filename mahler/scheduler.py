@@ -29,7 +29,7 @@ from datetime import timedelta
 from .finalize import ensure_needs_you_comments, recheck_blocked
 from .ship import ship
 from .sync import close_finished_parents, inspect_dependency_cycles, mirror_labels, sync
-from .tick import expire, notice_burst_override_expiry, queue_maintenance, reconcile_priority_boost, schedule
+from .tick import expire, notice_burst_override_expiry, queue_maintenance, retry_unpushed_work, reconcile_priority_boost, schedule
 from .usage import compute_burst, refresh_usage
 from .watchdog import watchdog
 from .warmup import relearn, relearn_due, warmup_pass
@@ -347,6 +347,7 @@ def _tick(ctx):
         run_pass(ctx, "platform_audit.queue", lambda: platform_audit.queue(ctx, projects))
         run_pass(ctx, "practices_audit.queue", lambda: practices_audit.queue(ctx, projects))
         run_pass(ctx, "ci_duration.check", lambda: ci_duration.check(ctx, projects))
+        run_pass(ctx, "retry_unpushed_work", lambda: retry_unpushed_work(ctx, projects))
         run_pass(ctx, "schedule", lambda: schedule(ctx, projects))
     record_holds(ctx)
     # The durable timer represents a continuous scheduler stall.  Shipping also

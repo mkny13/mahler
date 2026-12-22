@@ -274,6 +274,41 @@ class WorktreeTests(Base):
         self.assertNotIn(wt, self.worktrees())
         self.assertEqual(sh(self.repo, "git", "branch", "--list", "mahler/12-slug"), "")
 
+    def unpushed(self, number, **item):
+        run_id = self.make_run(number)
+        wt = os.path.join(self.wtroot, "t", f"{number}-run{run_id}")
+        self.led.upsert_item("t", number, state="ready", **item)
+        self.led.set_kv(f"unpushed_worktree:t#{number}",
+                        json.dumps({"run": run_id, "worktree": wt}))
+        return run_id, wt
+
+    def commit_in(self, wt):
+        write(os.path.join(wt, "work.txt"), "finished\n")
+        sh(wt, "git", "add", "work.txt")
+        sh(wt, "git", "commit", "-qm", "finished work")
+
+    def test_unpushed_worktree_kept_past_grace(self):
+        _, wt = self.unpushed(30)
+        self.commit_in(wt)
+        janitor.sweep(self.ctx, self.ctx.policy("t"))
+        self.assertTrue(os.path.isdir(wt))
+        self.assertIsNotNone(self.led.get_kv("unpushed_worktree:t#30"))
+
+    def test_unpushed_worktree_removed_once_head_is_on_the_remote(self):
+        _, wt = self.unpushed(31)
+        self.commit_in(wt)
+        sh(wt, "git", "push", "-q", "origin", "HEAD:refs/heads/mahler/snapshot/31-x")
+        janitor.sweep(self.ctx, self.ctx.policy("t"))
+        self.assertFalse(os.path.isdir(wt))
+
+    def test_unpushed_worktree_removed_and_record_cleared_when_item_done(self):
+        _, wt = self.unpushed(32)
+        self.commit_in(wt)
+        self.led.set_state("t", 32, "done")
+        janitor.sweep(self.ctx, self.ctx.policy("t"))
+        self.assertFalse(os.path.isdir(wt))
+        self.assertIsNone(self.led.get_kv("unpushed_worktree:t#32"))
+
     def test_worktree_removal_backstop_reaps_and_logs_with_run_id(self):
         run_id = self.make_run(20)
         wt = os.path.join(self.wtroot, "t", f"20-run{run_id}")

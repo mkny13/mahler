@@ -1250,6 +1250,10 @@ def _ended_done(e):
     queue into `verifying`."""
     if not _manual_steps_recorded(e):
         return _retry(e)
+    if e.push_failed and e.run["role"] in ("build", "fix"):
+        # The finished commits exist only in the kept worktree (mahler#2323):
+        # never ship the old branch or report a push that did not happen.
+        return _push_failed_done(e)
     e.led.set_kv(_verify_wait_key(e.project, e.number), None)
     e.led.set_kv(_decide_key(e.project, e.number), None)
     if e.run["role"] == "fix":
@@ -1280,8 +1284,6 @@ def _ended_done(e):
         no_change.begin(e)
         return True
     if not (e.saved or e.item["branch"]):
-        if e.push_failed:
-            return _push_failed_done(e)
         return _retry(e)                        # DONE, but nothing to ship
     e.led.set_kv(f"push_failures:{e.project}#{e.number}", None)
     e.set_state("verifying", "build done — the conductor ships it",
@@ -1503,27 +1505,89 @@ SNAPSHOT_RETRY_DELAY = 3        # seconds between snapshot push tries
 MAX_PUSH_FAILURES = 3           # consecutive DONE runs whose push failed, before asking the owner
 
 
+def unpushed_key(project, number):
+    return f"unpushed_worktree:{project}#{number}"
+
+
 def _push_failed_done(e):
     """A DONE run whose snapshot push failed is not a failed attempt: the work
-    exists, only the conductor's push did not land. Requeue without spending an
-    attempt (bounded), and ping; park for the owner if it keeps failing."""
+    exists, only the conductor's push did not land. The commits wait in the kept
+    worktree (kv `unpushed_worktree:`), the item stays `ready` but unlaunchable
+    (tick skips it) and each tick retries the push from that worktree
+    (`retry_unpushed`). Park for the owner if it keeps failing."""
     key = f"push_failures:{e.project}#{e.number}"
     n = int(e.led.get_kv(key) or 0) + 1
     e.led.set_kv(key, str(n))
     where = e.run["worktree"]
+    e.led.set_kv(unpushed_key(e.project, e.number),
+                 json.dumps({"run": e.run["id"], "worktree": where}))
+    refund = _fix_charge_refund(e)
     if n >= MAX_PUSH_FAILURES:
         e.led.set_kv(key, None)
         question = (f"Run {e.run['id']} finished but its work could not be pushed {n} times; "
                     f"the commits are in the kept worktree {where}")
-        e.set_state("needs_you", question, question=question, options=json.dumps([]))
+        e.set_state("needs_you", question, question=question, options=json.dumps([]), **refund)
         e.ping(f"Push keeps failing — {e.project} #{e.number}", question,
                priority="high", tags="warning", console=True, card=True)
         return True
     e.set_state("ready", f"DONE but the snapshot push failed ({n}/{MAX_PUSH_FAILURES}) — "
-                         f"retrying, no attempt spent")
+                         f"retrying, no attempt spent", **refund)
     e.ping(f"Push failed — {e.project} #{e.number}",
            f"{e.run['platform']} ended DONE but the push failed; work kept at {where}",
            priority="default", tags="warning", card=True)
+    return True
+
+
+def retry_unpushed(ctx, project, item):
+    """Re-run the snapshot push from the kept worktree of a DONE run whose push
+    failed. Called by the tick for `ready` items holding the kv. -> True if it did anything."""
+    led = ctx.led
+    number = item["number"]
+    kv = unpushed_key(project, number)
+    try:
+        rec = json.loads(led.get_kv(kv) or "{}")
+    except ValueError:
+        rec = {}
+    wt, run_id = rec.get("worktree"), rec.get("run")
+    if not wt or not run_id or not os.path.isdir(wt):
+        ctx.say(f"{project}#{number}: kept worktree is gone — dropping the unpushed record")
+        led.set_kv(kv, None)
+        return True
+    pol = ctx.policy(project)
+    try:
+        saved = runner.snapshot(pol["path"], wt, run_id, number, pol.get("base", "main"),
+                                env=config.run_env(ctx.cfg, config.gh_account_of(pol)))
+    except (runner.GitError, OSError) as err:
+        ctx.say(f"{project}#{number}: push retry failed — {err}")
+        key = f"push_failures:{project}#{number}"
+        n = int(led.get_kv(key) or 0) + 1
+        if n >= MAX_PUSH_FAILURES:
+            led.set_kv(key, None)
+            question = (f"Run {run_id} finished but its work could not be pushed {n} times; "
+                        f"the commits are in the kept worktree {wt}")
+            led.set_state(project, number, "needs_you", question,
+                          question=question, options=json.dumps([]))
+            ctx.ping(f"Push keeps failing — {project} #{number}", question, project, number,
+                     priority="high", tags="warning", console=True, card=True)
+        else:
+            led.set_kv(key, str(n))
+        return True
+    if saved:
+        led.upsert_item(project, number, branch=saved["ref"])
+    led.set_kv(kv, None)
+    led.set_kv(f"push_failures:{project}#{number}", None)
+    cur = led.item(project, number)
+    if saved or cur["branch"]:
+        led.set_state(project, number, "verifying", "build done — the conductor ships it")
+        ctx.ping(f"Build finished — {project} #{number}",
+                 "the push succeeded on retry; the conductor ships it next",
+                 project, number, priority="low", card=True)
+    try:
+        run = led.run(run_id)
+        runner.remove_worktree(pol["path"], wt, run["branch"] if run else None,
+                               runner.worktree_root(pol))
+    except Exception as err:    # noqa: BLE001 — the janitor sweeps leftovers
+        ctx.say(f"{project}#{number}: kept worktree not removed — {err}")
     return True
 
 
