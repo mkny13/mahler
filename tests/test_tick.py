@@ -364,3 +364,10 @@ class PathAccessTests(unittest.TestCase):
             self.ctx.unreadable_projects.clear()
             janitor._maybe_run(self.ctx)
             sweep.assert_called()
+
+
+class TestsAuditTextTests(unittest.TestCase):
+    def test_tests_audit_requires_timing_run_and_issue_filing(self):
+        text = tick.MAINTENANCE_TEXT["tests"][1]
+        self.assertIn("tests/run_timing.py", text)
+        self.assertIn("file or reuse one deduplicated issue", text)
