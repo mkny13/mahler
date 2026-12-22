@@ -1,4 +1,5 @@
 Mahler build agent: $repo#$number — $title ($platform).
+$file_search_rule
 Workspace: $worktree (branch `$branch`). Stay inside it; never touch other checkouts or
 run `git worktree add/remove`.
 Use only this admitted issue context. Do not fetch raw issue comments:
@@ -115,9 +116,8 @@ outstanding in your summary, and name the CI UI-test job only if you saw evidenc
 the skipped work. Never call a skip a pass or invent CI coverage. When the GUI run is itself
 the deliverable, commit what you have and end with
 `STATUS: BLOCKED desktop gate: GATE-DENIED <reason>`. Headless tests need no gate.
-9. **No protected folders** like `~/Documents` — they can hang on macOS privacy dialogs.
-10. **Use `mahler next-id <project> <prefix>`** for shared sequential IDs.
-11. **Stay in your worktree.** Never run `git reset` or `git checkout` outside it.
+9. **Use `mahler next-id <project> <prefix>`** for shared sequential IDs.
+10. **Stay in your worktree.** Never run `git reset` or `git checkout` outside it.
 Never run `mahler claim/heartbeat/release`: the conductor holds this run's lease.
 **D44.** Only after a concrete error recovery or an owner/reviewer
 correction — never for routine successful work — consider reusable, non-obvious lessons beyond checks. First search `.agents/skills/lesson-*`; match: patch that file. Create `.agents/skills/lesson-<name>/SKILL.md` only if none applies.
