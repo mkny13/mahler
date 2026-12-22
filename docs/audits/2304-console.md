@@ -4,7 +4,7 @@ Audited: `mahler/console/*` (all ten files) and `mahler/console_walkthrough.py`,
 
 ## Summary
 
-The console is built the right way. Reads come from one state snapshot, writes sit behind an explicit `ACTIONS` registry, and `tests/test_console_boundary.py` enforces the D27 split between ledger-only and queued actions. I found no action that bypasses the tick in a way D27 forbids. I found four reproduced defects: a non-object line in a run log breaks the whole Running view, the outbox holds the SQLite write lock across GitHub calls, `capture` and `digest_seen` accept unvalidated input, and `cut_release` returns a 500 on a mixed-type list. There is also one reasoned defect in the live-text validator, one production-imports-tests design problem, and about 15 dead CSS selectors. The page and state code (`state.py` 3630 lines, `page.py` 2673 lines) was sampled rather than read line by line, so "no significant problem" there means none found.
+The console is built the right way. Reads come from one state snapshot, writes sit behind an explicit `ACTIONS` registry, and `tests/test_console_boundary.py` enforces the D27 split between ledger-only and queued actions. I found no action that bypasses the tick in a way D27 forbids. I found six reproduced defects: a non-object line in a run log breaks the whole Running view, the outbox holds the SQLite write lock across GitHub calls, several actions accept unvalidated input, and a shared capability pool can hide the silent-run permission banner. There is also one reasoned defect in the live-text validator, one production-imports-tests design problem, and about 15 dead CSS selectors; every audited file, including all 3,630 lines of `state.py` and 2,673 lines of `page.py`, was read end to end.
 
 ## Coverage
 
@@ -15,9 +15,9 @@ The console is built the right way. Reads come from one state snapshot, writes s
 | `console/live_text.py` | read: console-5 |
 | `console/logtail.py` | read: console-1, console-8 |
 | `console/outbox.py` | read: console-6 |
-| `console/page.py` | sampled (dispatch, view tables, CSS/JS cross-check): console-D1 (dead CSS); otherwise no significant problem |
+| `console/page.py` | read end to end: console-D1 (dead CSS); otherwise no significant problem |
 | `console/revert.py` | read, no significant problem (idempotent via KV key and marker, conflict path handled) |
-| `console/state.py` | sampled (`_runs`, `_needs`, seen cursors): console-1 (caller side) |
+| `console/state.py` | read end to end: console-1 (caller side), console-10 |
 | `console/console.css` | cross-checked against producers: console-D1 |
 | `console/console.js` | function and fetch-endpoint check: no unused function, every `/api/*` endpoint has a handler; no significant problem |
 | `console_walkthrough.py` | read: console-7 |
@@ -68,6 +68,17 @@ The console is built the right way. Reads come from one state snapshot, writes s
 - Failing state: a slow `gh` call, such as a retry or network stall, on any queued action.
 - Wrong result: every other writer fails with `database is locked` after 10 s: console POSTs (pause, answer, Undo), the Trello poller, `mahler` CLI. A second connection while a handler ran gave `second writer BLOCKED during handler (simulated gh call): database is locked`. Reproduced with `python3 /tmp/aud/r3.py`. The same transaction also means a crash after the GitHub side effect but before `finish_action` rolls the row back to pending. `capture`, `answer` and `cut_release` then run again and duplicate the issue or comment (`uat_fail` and `atlas_issue` have markers; these three do not).
 - Prior-coverage check: `1670-operator-maintenance.md:61` described the transaction as the intended fence and did not examine its duration. The tick-freeze RCA concerns a different lock.
+
+### console-10: shared capability aliases can hide the silent-run permission banner (reproduced)
+- Evidence: `mahler/console/state.py:620-638` collapses aliases such as `work-codex-gpt1-low` and `work-codex-gpt1-medium` to the display name `work-codex-gpt1`, and `_quota` replaces the row's platform name with that display name at `mahler/console/state.py:765-772`. `_silent_runs` then queries `runs.platform` using the display name at `mahler/console/state.py:2307-2315`, although run rows retain the actual alias.
+- Failing state: a shared pool is on the `hold` state after a `work-codex-gpt1-low` run stopped with `stop_reason='silent'`.
+- Wrong result: `_silent_runs` returns no row, so `_banners` omits the `RUN SAT SILENT` warning and its instruction to check for a macOS permission dialog. Reproduction (`python3` with `Ledger(':memory:')`, two aliases in `quota_group='codex@work'`, and one ended silent run):
+  ```
+  quota names: ['work-codex-gpt1']
+  members: ['work-codex-gpt1-low', 'work-codex-gpt1-medium']
+  silent banner matches: []
+  ```
+- Prior-coverage check: not in the `1670-*`, `1698-*`, `1809-*` or `2289-*` audits, `docs/security/`, `docs/rca/`, D15, or the `state.py` history; the existing banner test covers only the single-name `kilo` pool.
 
 ## Design
 
@@ -127,6 +138,13 @@ The console is built the right way. Reads come from one state snapshot, writes s
 - Body: move the walkthrough fixture seeding from `tests/test_serve.py` helpers into `mahler/console/fixture.py` and import it from both; delete the CSS selectors listed under "What to delete".
 - Acceptance: `grep -n "from tests" mahler` finds nothing; `tests/test_console_walkthrough.py` passes; every deleted selector has no match in `page.py`, `state.py` or `console.js`.
 - Prior-coverage check: `2289-operator-intake.md:37` kept the command itself; nothing covers the import or the CSS.
+
+### Draft 5: Preserve real platform aliases when finding silent runs (console-10)
+- Title: Console: shared capability pools hide the silent-run permission banner
+- Suggested: `type:bug`, `size:s`
+- Body: `_quota` replaces a shared pool's real platform alias with a display-only name such as `work-codex-gpt1`. `_silent_runs` uses that display name in `WHERE platform=?`, so an ended `work-codex-gpt1-low` run with `stop_reason='silent'` is not found and the operator never sees the permission-dialog warning. Keep the pool's display name for rendering, but search silent runs across its `members` and return the actual matched platform (deduplicating a shared pool to its newest silent run).
+- Acceptance: a console test creates a held pool with at least two suffixed aliases and a silent run on a non-display alias, then asserts that `_banners` contains one `RUN SAT SILENT` warning naming the actual alias and the permission-dialog guidance; the existing single-platform banner test still passes.
+- Prior-coverage check: no earlier audit, commit or D15 entry covers display-name lookup against `runs.platform`; the current test covers only `kilo`, whose display and stored names are identical.
 
 ## Owner recommendations
 
