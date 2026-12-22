@@ -2137,6 +2137,7 @@ crossed" rule, declared per project in `~/.mahler/config.toml`, not a loophole o
   exact behaviour, unchanged.
 
 ### D27 — The operator console: server-rendered, standard library, writes through the tick
+**Status:** Amended (2026-12-22, mahler#2295): The phone Needs you tab carries only needs-you items; shipment history is on Built.
 **Status:** Amended by D43 (2026-10-10): Supervised discussion workers may write project-bound issues.
 **Status:** Amended by D10 (2026-10-06): The console no longer requests manual shipment verdicts.
 
@@ -2170,7 +2171,8 @@ is [docs/console/design.md](docs/console/design.md): desktop `3a`, phone `2a`, c
 - **An answer is a GitHub comment.** The tick posts it on the issue after a 60-second grace,
   which is what Undo cancels, and the existing reply-means-answer path re-sorts the item.
   No second state machine.
-- **What changed** on desktop and phone shows recent shipments with their evidence,
+- **What changed** (a hidden view; neither layout's Needs you shows it, and Built is
+  the visible shipment history) shows recent shipments with their evidence,
   links and optional **This is broken** capture. It is history, not an owner inbox:
   no pending-verdict count, pass control or backlog reminder. D10's 2026-10-06
   decision (277 pending changes versus 5 historical passes) retires manual verdicts.

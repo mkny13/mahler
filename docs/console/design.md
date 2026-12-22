@@ -346,8 +346,8 @@ Header row: current view title, and right-aligned a bordered peak-hours button
   after answering.
 - **What changed** — recent shipments with evidence, staging/PR links and optional
   **This is broken** reporting through the bug sheet. No pending-verdict count,
-  bulk pass action or owner testing queue. The phone uses the same history and
-  failure flow. D10 retains historical evidence while completion uses automated
+  bulk pass action or owner testing queue. It is a hidden view: neither layout's
+  Needs you shows it, and Built is the visible shipment history (mahler#2295). D10 retains historical evidence while completion uses automated
   evidence or a 14-day quiet period, with early adverse reopening.
 - **Capture** — same composer at `max-width: 560px`, plus an explicit target
   line: *"Opens a GitHub issue in mkny13/&lt;project&gt; · labels type:feature, p2,

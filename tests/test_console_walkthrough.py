@@ -37,6 +37,24 @@ class WalkthroughTests(unittest.TestCase):
              mock.patch("mahler.console_walkthrough.subprocess.run", side_effect=visit):
             self.assertEqual(console_walkthrough.run(cfg, "claude"), 0)
 
+    def test_fixture_phone_needs_you_shows_only_needs_you_items(self):
+        cfg = make_cfg()
+        cfg.setdefault("platforms", {})["claude"] = {"kind": "claude"}
+
+        def visit(_argv, **_kwargs):
+            prompt = argv_for.call_args.args[1]
+            url = re.search(r"http://127\.0\.0\.1:\d+", prompt).group()
+            with urllib.request.urlopen(url + "/?layout=phone&tab=needs") as response:
+                html = response.read().decode()
+            self.assertRegex(html, r'data-act="answer"[^>]*data-number="302"')
+            self.assertNotIn(">Fail</button>", html)
+            self.assertNotIn("What changed</span>", html)
+
+        with mock.patch("mahler.console_walkthrough.platforms.argv_for",
+                        return_value=["fake-agent"]) as argv_for, \
+             mock.patch("mahler.console_walkthrough.subprocess.run", side_effect=visit):
+            self.assertEqual(console_walkthrough.run(cfg, "claude"), 0)
+
     def test_fixture_backlog_renders(self):
         cfg = make_cfg()
         cfg.setdefault("platforms", {})["claude"] = {"kind": "claude"}
