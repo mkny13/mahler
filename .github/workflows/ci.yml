@@ -5,7 +5,7 @@ on:
   push:
     branches: [main]
 jobs:
-  test:
+  checks:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -27,8 +27,63 @@ jobs:
       - run: /bin/sh scripts/verify_sdk_runner.sh
       # GitHub's Ubuntu runner image already includes Chrome.
       - run: google-chrome --version
+  unittest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
       - run: python -m unittest discover -s tests -v
+  self-update-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
       - name: Launcher self-update test gate
         run: python3 -m unittest discover -s "$PWD/tests"
+  random:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
       - run: python tests/run_random.py
+  strict:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
       - run: python -X dev tests/run_strict.py
+  test:
+    needs: [checks, unittest, self-update-gate, random, strict]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all CI jobs to succeed
+        env:
+          CHECKS_RESULT: ${{ needs.checks.result }}
+          UNITTEST_RESULT: ${{ needs.unittest.result }}
+          SELF_UPDATE_RESULT: ${{ needs.self-update-gate.result }}
+          RANDOM_RESULT: ${{ needs.random.result }}
+          STRICT_RESULT: ${{ needs.strict.result }}
+        run: |
+          for result in "$CHECKS_RESULT" "$UNITTEST_RESULT" "$SELF_UPDATE_RESULT" "$RANDOM_RESULT" "$STRICT_RESULT"; do
+            if [ "$result" != success ]; then
+              echo "A required CI job did not succeed: $result"
+              exit 1
+            fi
+          done

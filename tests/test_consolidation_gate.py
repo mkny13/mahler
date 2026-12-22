@@ -3,6 +3,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -186,16 +187,69 @@ class GateTest(unittest.TestCase):
 
 
 class WorkflowContractTest(unittest.TestCase):
-    def test_gate_is_in_test_job_with_explicit_event_refs(self):
+    def test_parallel_jobs_and_required_result(self):
+        with open(WORKFLOW, encoding="utf-8") as fh:
+            workflow = fh.read()
+        jobs = dict(re.findall(
+            r"(?ms)^  ([A-Za-z0-9_-]+):\n(.*?)(?=^  [A-Za-z0-9_-]+:|\Z)",
+            workflow.split("jobs:\n", 1)[1],
+        ))
+        commands = {
+            "checks": ("python -m mahler.repo_guard",
+                       "/bin/sh scripts/verify_sdk_runner.sh", "google-chrome --version"),
+            "unittest": ("python -m unittest discover -s tests -v",),
+            "self-update-gate": ('python3 -m unittest discover -s "$PWD/tests"',),
+            "random": ("python tests/run_random.py",),
+            "strict": ("python -X dev tests/run_strict.py",),
+        }
+        for name, expected in commands.items():
+            with self.subTest(job=name):
+                self.assertIn(name, jobs)
+                job = jobs[name]
+                self.assertNotRegex(job, r"(?m)^    (needs|if):")
+                self.assertIn("runs-on: ubuntu-latest", job)
+                self.assertIn("uses: actions/checkout@v7", job)
+                self.assertIn("fetch-depth: 0", job)
+                self.assertIn("uses: actions/setup-python@v7", job)
+                self.assertIn('python-version: "3.14"', job)
+                for command in expected:
+                    self.assertIn("run: " + command, job)
+
+        test = jobs["test"]
+        needs = re.search(r"(?m)^    needs: \[([^]]+)\]$", test)
+        self.assertIsNotNone(needs)
+        self.assertEqual({name.strip() for name in needs.group(1).split(",")}, set(commands))
+        self.assertRegex(test, r"(?m)^    if: always\(\)$")
+        mappings = dict(re.findall(
+            r"(?m)^          ([A-Z_]+): \$\{\{ needs\.([a-z-]+)\.result \}\}$", test,
+        ))
+        self.assertEqual(set(mappings.values()), set(commands))
+        script = re.search(r"(?ms)^        run: \|\n((?:^          .*\n)+)", test)
+        self.assertIsNotNone(script)
+        script = textwrap.dedent(script.group(1))
+        env = os.environ.copy()
+        env.update({variable: "success" for variable in mappings})
+        result = subprocess.run(["/bin/sh", "-e", "-c", script], env=env, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for variable in mappings:
+            for value in ("failure", "cancelled", "skipped", ""):
+                with self.subTest(job=mappings[variable], result=value):
+                    failed_env = dict(env, **{variable: value})
+                    result = subprocess.run(
+                        ["/bin/sh", "-e", "-c", script], env=failed_env, capture_output=True,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+
+    def test_gate_is_in_checks_job_with_explicit_event_refs(self):
         with open(WORKFLOW, encoding="utf-8") as fh:
             workflow = fh.read()
         self.assertRegex(
             workflow,
             r"(?ms)^on:\n  pull_request:\n  merge_group:\n  push:\n    branches: \[main\]\n",
         )
-        test_job = re.search(r"(?ms)^  test:\n(.*?)(?=^  [A-Za-z0-9_-]+:|\Z)", workflow)
-        self.assertIsNotNone(test_job)
-        job = test_job.group(1)
+        checks_job = re.search(r"(?ms)^  checks:\n(.*?)(?=^  [A-Za-z0-9_-]+:|\Z)", workflow)
+        self.assertIsNotNone(checks_job)
+        job = checks_job.group(1)
         self.assertIn("fetch-depth: 0", job)
         gate_step = re.search(r"(?ms)^      - name: Lesson consolidation gate\n(.*?)(?=^      - |\Z)", job)
         self.assertIsNotNone(gate_step)
@@ -227,13 +281,13 @@ class WorkflowContractTest(unittest.TestCase):
             "github.event.after",
         ):
             self.assertIn(event_ref, gate)
+        self.assertIn("python -m mahler.repo_guard", job)
         for command in (
-            "python -m mahler.repo_guard",
             "python -m unittest discover -s tests -v",
             "python tests/run_random.py",
             "python -X dev tests/run_strict.py",
         ):
-            self.assertIn(command, job)
+            self.assertIn(command, workflow)
 
 
 if __name__ == "__main__":
