@@ -165,6 +165,9 @@ MODEL_UNAVAILABLE_WORDS = (
     "model not found", "unknown model", "invalid model", "not a valid model",
     "unsupported model", "model is not supported", "does not support model",
     "model not allowed", "model not enabled", "model_not_found",
+    # Anthropic's 400 for a model that needs retention the organization
+    # hasn't enabled (Opus 5.6 on the API, mahler#2305).
+    "data retention enabled",
 )
 
 # Match one model ID, optionally quoted, rather than arbitrary intervening
@@ -693,7 +696,7 @@ PLAN_ROLES = ("plan", "design")
 def credit_model(pconf, role=None):
     """The model an API-credits platform runs for `role`: its planning model
     for plan/design, else its general model."""
-    model = pconf.get("model") or "claude-sonnet-5-5"
+    model = pconf.get("model") or "claude-sonnet-5-6"
     if role in PLAN_ROLES:
         return pconf.get("plan_model") or model
     return model
@@ -1752,6 +1755,8 @@ def _note_credit_exhausted(res, ev):
 
 def _classify_error(res, ev):
     """Classify an error before the broad quota vocabulary."""
+    if is_model_unavailable(ev):
+        return    # a request id containing "429" or "credit" is not a quota hit
     blob = json.dumps(ev).lower()
     if is_credit_exhausted(blob):
         _note_credit_exhausted(res, ev)
