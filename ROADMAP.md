@@ -39,33 +39,38 @@ Playwright and preview deploys already in place, and it has real personal data.
 - #925 delivered the approved console panel. One live work conversation and its confirmed
   issue links remain post-merge evidence; the operator-started discussion feature is shipped.
 
-## Current state (repository evidence, 2026-11-27)
+## Current state (repository evidence, 2026-12-22)
 
 This reconciliation uses the current modules, CLI parser, MCP tools/list response and
-hermetic tests. Earlier committed audits provide supporting evidence, not live machine
-or project inventory: [lifecycle](docs/audits/1670-lifecycle-state.md),
-[execution/shipping](docs/audits/1670-execution-shipping.md),
-[routing/accounts](docs/audits/1670-routing-quota-accounts.md), and
-[operator/maintenance](docs/audits/1670-operator-maintenance.md).
+hermetic tests. The 2289 audits provide supporting evidence, not live machine
+or project inventory: [lifecycle](docs/audits/2289-lifecycle-scheduling.md),
+[execution/shipping](docs/audits/2289-execution-shipping.md),
+[routing/accounts](docs/audits/2289-routing-quota-accounts.md), and
+[operator/intake](docs/audits/2289-operator-intake.md). The architecture map
+also links the earlier 1670 audits.
 The phase records below preserve dated rollout observations and original plans;
 operator configuration remains the authority for enablement, credentials and exposure.
 
-- **Lifecycle and self-hosting:** eleven item states, epoch-fenced leases, canonical
-  remote lease operations, trust-gated intake, timed priority and external waits are
-  implemented. The launcher gates updates on CI and local tests, with launch breakers,
+- **Lifecycle and self-hosting:** twelve item states, epoch-fenced leases, canonical
+  remote lease operations, trust-gated intake, timed priority, plan checks and external waits
+  are implemented. Host pressure limits launches and the whole-tick budget skips optional
+  passes in degraded mode. The launcher gates updates on CI and local tests, with launch breakers,
   canaries and rollback to launch-proven commits. Launcher installation is separate.
 - **Execution and shipping:** agents verify and commit locally; the conductor snapshots,
   pushes, opens PRs, watches CI, coordinates independent head-bound review and confirms
-  merges. Post-merge checks and 14 quiet days support automatic completion. Optional
+  merges. Cancelled checks and recognized transient registry failures are rerun before a
+  fix is charged. Post-merge checks and 14 quiet days support automatic completion. Optional
   failure reports create linked p1 fixes; manual-verdict panels are superseded (D10).
 - **Routing and accounts:** deterministic account-aware routing, fail-closed metered
-  quota freshness, Claude burst, reset credits, warm-ups, model availability, run usage,
+  quota freshness, Claude burst, bounded spending of provably banked expiring free reset
+  credits, warm-ups, model availability, run usage,
   scorecard and historical capacity reporting are built. Opt-in runners and the D41
   confirmed-credit gateway/Agent SDK integration exist; tests do not prove live enablement.
   Work GitHub and Claude identities require scoped configuration with no personal fallback.
 - **Operator surfaces:** phone/desktop console, settings, capture, answers with Undo,
   What changed/failure reports, logs, release feed, CLI, seven-tool local MCP, and restricted
-  operator-started discussions are shipped. Atlas inventory and project-scoped lessons/history
+  operator-started discussions are shipped. Trello polls independently drain queued answers;
+  discussion workers use restricted direct issue writes. Atlas inventory and project-scoped lessons/history
   are built. The remaining MCP tools (`ask_user`, `report_progress`, `get_context`) are planned.
 - **Maintenance:** scheduled project reviews, platform and practices audits, ledger and
   PostgreSQL backups, cleanup, digests, net backlog and notification redaction are implemented.

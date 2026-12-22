@@ -36,7 +36,8 @@ revoke it in Trello and issue a new one.
 Option A uses outbound HTTPS polling only: no listeners, webhooks, registration or
 Tailscale Funnel. No model or agent is used. A separate one-shot launchd job runs at
 load and approximately every 15 seconds; the ordinary tick provides a fallback at most
-once per ten minutes. Polls and ticks share a lock, so a busy tick may delay a poll.
+once per ten minutes. Standalone and fallback polls share `trello-poll.lock` but not
+the tick lock, so a busy tick does not prevent a standalone poll.
 
 After this change is merged, re-run `launcher/install.sh` on the mini and enable the
 separate job with `launchctl bootstrap gui/$(id -u) "$HOME/Library/LaunchAgents/local.mahler.trello-poll.plist"`.
