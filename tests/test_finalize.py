@@ -78,6 +78,8 @@ class RunTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = tmp.name
+        # The snapshot retry count is still exercised; only the real wait goes.
+        self.enterContext(mock.patch.object(finalize, "SNAPSHOT_RETRY_DELAY", 0))
         self.cfg = copy.deepcopy(config.DEFAULTS)
         self.cfg["projects"]["x"] = {"path": self.tmp, "repo": "x/y"}
         self.led = Ledger(":memory:", clock=lambda: NOW)

@@ -71,6 +71,8 @@ class TierEscalationTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         d = self.tmp.name
         self.enterContext(mock.patch.object(config, "RUNS_DIR", d))
+        # The snapshot retry count is still exercised; only the real wait goes.
+        self.enterContext(mock.patch.object(finalize, "SNAPSHOT_RETRY_DELAY", 0))
         self.log_path = os.path.join(d, "agent.log")
         with open(self.log_path, "w") as fh:
             fh.write("failed\n")
