@@ -366,6 +366,37 @@ class PathAccessTests(unittest.TestCase):
             sweep.assert_called()
 
 
+class UnpushedWorkTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = copy.deepcopy(config.DEFAULTS)
+        self.cfg["projects"]["x"] = {"repo": "x/y", "path": "/unused"}
+        self.led = Ledger(":memory:")
+        self.addCleanup(self.led.close)
+        self.ctx = scheduler.Ctx(self.cfg, self.led, dry_run=False)
+
+    def test_candidates_skip_items_with_finished_work_in_a_kept_worktree(self):
+        for n in (1, 2):
+            self.led.upsert_item("x", n, state="ready")
+        self.led.set_kv("unpushed_worktree:x#2", json.dumps({"run": 1, "worktree": "/wt"}))
+        nums = [it["number"] for _, _, it in tick._candidates(self.ctx, [self.ctx.policy("x")])]
+        self.assertEqual(nums, [1])
+
+    def test_retry_hook_runs_per_item_and_survives_a_crash(self):
+        from mahler import finalize
+        for n in (1, 2, 3):
+            self.led.upsert_item("x", n, state="ready")
+        for n in (1, 2):
+            self.led.set_kv(f"unpushed_worktree:x#{n}", "{}")
+        seen = []
+        def fake(ctx, project, item):
+            seen.append(item["number"])
+            if item["number"] == 1:
+                raise RuntimeError("boom")
+        with mock.patch.object(finalize, "retry_unpushed", side_effect=fake):
+            tick.retry_unpushed_work(self.ctx, [self.ctx.policy("x")])
+        self.assertEqual(seen, [1, 2])
+
+
 class TestsAuditTextTests(unittest.TestCase):
     def test_tests_audit_requires_timing_run_and_issue_filing(self):
         text = tick.MAINTENANCE_TEXT["tests"][1]

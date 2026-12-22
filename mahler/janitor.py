@@ -524,8 +524,39 @@ def _stale_worktrees(ctx, pol):
             branch = branch if branch and branch.endswith(f"-r{run['id']}") else None
         else:
             branch = run["branch"]
+        if _holds_unpushed_work(ctx, pol, run, wt):
+            continue                             # finished commits never reached the remote
         out.append((wt, branch, run["id"], run["number"]))
     return out
+
+
+def _holds_unpushed_work(ctx, pol, run, wt):
+    """True while the item's push-failure record (finalize.unpushed_key) points
+    at this worktree and its work is not on the remote (mahler#2323). A done
+    item, or a HEAD already on a remote branch with a clean tree, releases it."""
+    led = ctx.led
+    key = f"unpushed_worktree:{pol['name']}#{run['number']}"
+    try:
+        rec = json.loads(led.get_kv(key) or "{}")
+    except ValueError:
+        rec = {}
+    if not rec or rec.get("run") != run["id"]:
+        return False
+    item = led.item(pol["name"], run["number"])
+    if item is not None and item["state"] == "done":
+        if not ctx.dry_run:
+            led.set_kv(key, None)
+        return False
+    env = config.run_env(ctx.cfg, config.gh_account_of(pol))
+    try:
+        if runner.git(wt, "status", "--porcelain", env=env).strip():
+            return True
+        head = runner.git(wt, "rev-parse", "HEAD", env=env).strip()
+        if runner.git(pol["path"], "branch", "-r", "--contains", head, env=env).strip():
+            return False
+    except runner.GitError:
+        pass
+    return True
 
 
 def _stale_branches(ctx, pol, repo, env=None):
