@@ -1542,6 +1542,30 @@ class RunTests(unittest.TestCase):
             finalize.recheck_blocked(self.ctx, [{"name": "x"}])
         self.assertEqual(self.led.item("x", 5)["state"], "verifying")
 
+    def _verify_item(self):
+        self.led.upsert_item("x", 5, issue_body="<!-- mahler:parent-verify:44:abc -->\nbody")
+
+    def test_verify_walkthrough_blocked_waits_without_charging_attempts(self):
+        self._verify_item()
+        for reason in ("conductor-check: console-walkthrough — needs a browser platform",
+                       "the ten-step console walkthrough needs a paid agent platform run",
+                       "needs a browser-capable platform for the walkthrough"):
+            self.led.set_state("x", 5, "working", "test run")
+            self.blocked_done(reason)
+            item = self.led.item("x", 5)
+            self.assertEqual(item["state"], "waiting", reason)
+            self.assertEqual(item["attempts"], 0)
+            self.assertEqual(json.loads(self.led.get_kv("wait:x#5"))["cause"], "conductor_check")
+
+    def test_non_verify_or_unrelated_walkthrough_blocked_is_ordinary(self):
+        self.led.upsert_item("x", 5, issue_body="plain issue")
+        self.blocked_done("console-walkthrough needs a browser")
+        self.assertNotEqual(self.led.item("x", 5)["state"], "waiting")
+        self._verify_item()
+        self.led.set_state("x", 5, "working", "test run")
+        self.blocked_done("the database is missing a column")
+        self.assertNotEqual(self.led.item("x", 5)["state"], "waiting")
+
     def test_blocked_without_gate_marker_is_an_ordinary_blocked(self):
         # A GUI child that itself exited 75, or prose about a lock, proves
         # nothing was launched by the gate: it keeps the ordinary handling.
