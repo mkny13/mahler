@@ -240,16 +240,16 @@ class WorkflowContractTest(unittest.TestCase):
                     )
                     self.assertNotEqual(result.returncode, 0)
 
-    def test_gate_is_in_test_job_with_explicit_event_refs(self):
+    def test_gate_is_in_checks_job_with_explicit_event_refs(self):
         with open(WORKFLOW, encoding="utf-8") as fh:
             workflow = fh.read()
         self.assertRegex(
             workflow,
             r"(?ms)^on:\n  pull_request:\n  merge_group:\n  push:\n    branches: \[main\]\n",
         )
-        test_job = re.search(r"(?ms)^  test:\n(.*?)(?=^  [A-Za-z0-9_-]+:|\Z)", workflow)
-        self.assertIsNotNone(test_job)
-        job = test_job.group(1)
+        checks_job = re.search(r"(?ms)^  checks:\n(.*?)(?=^  [A-Za-z0-9_-]+:|\Z)", workflow)
+        self.assertIsNotNone(checks_job)
+        job = checks_job.group(1)
         self.assertIn("fetch-depth: 0", job)
         gate_step = re.search(r"(?ms)^      - name: Lesson consolidation gate\n(.*?)(?=^      - |\Z)", job)
         self.assertIsNotNone(gate_step)
@@ -281,13 +281,13 @@ class WorkflowContractTest(unittest.TestCase):
             "github.event.after",
         ):
             self.assertIn(event_ref, gate)
+        self.assertIn("python -m mahler.repo_guard", job)
         for command in (
-            "python -m mahler.repo_guard",
             "python -m unittest discover -s tests -v",
             "python tests/run_random.py",
             "python -X dev tests/run_strict.py",
         ):
-            self.assertIn(command, job)
+            self.assertIn(command, workflow)
 
 
 if __name__ == "__main__":
