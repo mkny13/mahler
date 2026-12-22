@@ -6,7 +6,7 @@ import re
 
 from .config import account_of, variant_name, _variant_spec
 
-from .platforms import effort_value
+from .platforms import credit_model, effort_value
 from .redact import redact
 
 GUIDANCE = "CLI rejected its model; model configuration needs repair (change model or effort)"
@@ -15,12 +15,16 @@ GUIDANCE = "CLI rejected its model; model configuration needs repair (change mod
 def selection(pconf, run=None):
     run = dict(run or {})
     role = run.get("role") or "build"
+    # A credits platform picks its model by role (plan_model for plan/design).
+    default = credit_model(pconf, role) if pconf.get("api_credits") else None
     role = "sort" if role in ("design", "plan") else role
     model = run.get("configured_model")
     if model is None:
         model = run.get("model")
+    if model is None:
+        model = default or pconf.get("sort_model" if role == "sort" else "build_model") or pconf.get("model") or ""
     return {"kind": pconf.get("kind"),
-            "model": model if model is not None else (pconf.get("sort_model" if role == "sort" else "build_model") or pconf.get("model") or ""),
+            "model": model,
             "effort": run.get("effort") or effort_value(pconf, role) or "default",
             "role": role}
 

@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from unittest import mock
 
-from mahler import api_credits, config, finalize, platforms, redact, router, runner
+from mahler import api_credits, config, finalize, model_availability, platforms, redact, router, runner
 from mahler.ledger import Ledger, iso
 
 UTC = timezone.utc
@@ -1119,7 +1119,7 @@ class KeychainTests(Base):
     def test_agent_sdk_argv_never_carries_the_key(self):
         with mock.patch.object(platforms, "sdk_run_exe", return_value="/x/mahler-sdk-run"):
             argv = platforms.argv_for(self.pconf, "do it", "/wt", "build", 60, run_dir="/r")
-        self.assertEqual(argv[argv.index("--model") + 1], "claude-sonnet-5-5")
+        self.assertEqual(argv[argv.index("--model") + 1], "claude-sonnet-5-6")
         self.assertNotIn("-k", argv)
         self.assertFalse(any("sk-ant" in a for a in argv))
 
@@ -1311,7 +1311,9 @@ enabled = true
 workspace_id = "wrkspc_mahler"
 """
 
-OPUS = "claude-opus-5-5"
+OPUS = "claude-opus-5-5"          # allowed, deliberately has no built-in price row
+OPUS_56 = "claude-opus-5-6"
+SONNET_56 = "claude-sonnet-5-6"
 
 
 class SynthesizedGrantTests(unittest.TestCase):
@@ -1506,15 +1508,44 @@ class PlanModelTests(AutoBase):
         return a[a.index("--model") + 1]
 
     def test_defaults_allow_opus_and_plan_model(self):
-        self.assertIn(OPUS, api_credits.DEFAULT_API_CREDITS["allowed_models"])
-        self.assertEqual(config.DEFAULTS["platforms"]["claude-api"]["plan_model"], OPUS)
+        allowed = api_credits.DEFAULT_API_CREDITS["allowed_models"]
+        for model in (SONNET_56, OPUS_56, "claude-sonnet-5-5", OPUS):
+            self.assertIn(model, allowed)
+        base = config.DEFAULTS["platforms"]["claude-api"]
+        self.assertEqual((base["model"], base["plan_model"]), (SONNET_56, OPUS_56))
+
+    def test_built_in_prices_cover_the_5_6_models(self):
+        rates = api_credits.MODEL_PRICING
+        self.assertEqual(rates[SONNET_56], {"input": 2.0, "output": 10.0,
+                                            "cache_write": 2.5, "cache_read": 0.10})
+        self.assertEqual(rates[OPUS_56], {"input": 4.0, "output": 20.0,
+                                          "cache_write": 5.0, "cache_read": 0.20})
+        self.assertIn("claude-sonnet-5-5", rates)
+        self.assertEqual(api_credits.DEFAULT_PRICING, rates[SONNET_56])
 
     def test_argv_uses_opus_for_plan_and_design_only(self):
         self.build()
         for role in ("plan", "design"):
-            self.assertEqual(self.argv(role), OPUS)
+            self.assertEqual(self.argv(role), OPUS_56)
         for role in ("sort", "build", "fix", "review"):
-            self.assertEqual(self.argv(role), "claude-sonnet-5-5")
+            self.assertEqual(self.argv(role), SONNET_56)
+
+    def test_default_models_are_usable_for_every_role(self):
+        self.build()
+        for role in ("plan", "design", "build", "sort", "fix", "review"):
+            self.assertEqual(router.usage_state(self.led, self.name, self.pconf, role=role)[0], "ok")
+
+    def test_rejected_plan_model_blocks_plan_but_not_build(self):
+        # A rejection is recorded from the run that hit it; routing asks by role.
+        self.build()
+        model_availability.reject(self.led, self.name, self.pconf,
+                                  {"role": "sort", "configured_model": OPUS_56},
+                                  {"model_diagnostic": "data retention enabled"})
+        for role in ("plan", "design"):
+            record = model_availability.blocked(self.led, self.name, self.pconf, role)
+            self.assertEqual(record["diagnostic"], "data retention enabled")
+        for role in ("sort", "build", "fix", "review"):
+            self.assertIsNone(model_availability.blocked(self.led, self.name, self.pconf, role))
 
     def test_non_credit_sdk_platform_ignores_plan_model(self):
         with mock.patch.object(platforms, "sdk_run_exe", return_value="/x"):
@@ -1523,6 +1554,7 @@ class PlanModelTests(AutoBase):
 
     def test_unpriced_opus_blocks_plan_design_only(self):
         self.build()
+        self.pconf["plan_model"] = OPUS
         self.assertNotIn(OPUS, api_credits.model_pricing(self.pconf["credit_pool"]))
         for role in ("plan", "design"):
             state, detail = router.usage_state(self.led, self.name, self.pconf, role=role)
@@ -1533,6 +1565,7 @@ class PlanModelTests(AutoBase):
 
     def test_partial_pricing_is_not_pricing(self):
         self.build('[api_credits.model_pricing."claude-opus-5-5"]\ninput = 5.0\noutput = 25.0\n')
+        self.pconf["plan_model"] = OPUS
         self.assertNotIn(OPUS, api_credits.model_pricing(self.pconf["credit_pool"]))
         self.assertEqual(router.usage_state(self.led, self.name, self.pconf, role="plan")[0], "hard")
         self.assertEqual(router.usage_state(self.led, self.name, self.pconf, role="build")[0], "ok")
@@ -1540,6 +1573,7 @@ class PlanModelTests(AutoBase):
     def test_complete_pricing_enables_plan_design(self):
         self.build('[api_credits.model_pricing."claude-opus-5-5"]\ninput = 5.0\noutput = 25.0\n'
                    'cache_write = 6.25\ncache_read = 0.5\n')
+        self.pconf["plan_model"] = OPUS
         for role in ("plan", "design"):
             self.assertEqual(router.usage_state(self.led, self.name, self.pconf, role=role)[0], "ok")
 
@@ -1569,8 +1603,7 @@ class PlanModelTests(AutoBase):
         self.assertEqual((merged["input"], merged["output"]), (2.0, 1.0))
 
     def test_runner_launch_uses_opus_for_design_and_planned_sort(self):
-        self.build('[api_credits.model_pricing."claude-opus-5-5"]\ninput = 5.0\noutput = 25.0\n'
-                   'cache_write = 6.25\ncache_read = 0.5\n')
+        self.build()
         ctx = mock.MagicMock()
         ctx.cfg = self.cfg
         ctx.led = self.led
@@ -1579,11 +1612,11 @@ class PlanModelTests(AutoBase):
             prep = {"worktree": run_dir, "run_dir": run_dir,
                     "branch": "mahler/1-x", "base_ref": "main"}
             cases = [
-                ("design", {"number": 1, "labels": "[]"}, None, OPUS),
-                ("sort", {"number": 2, "labels": '["type:goal"]'}, "plan", OPUS),
-                ("sort", {"number": 3, "labels": '["type:goal"]'}, None, OPUS),
-                ("sort", {"number": 4, "labels": '["size:s"]'}, "sort", "claude-sonnet-5-5"),
-                ("build", {"number": 5, "labels": "[]"}, "build", "claude-sonnet-5-5"),
+                ("design", {"number": 1, "labels": "[]"}, None, OPUS_56),
+                ("sort", {"number": 2, "labels": '["type:goal"]'}, "plan", OPUS_56),
+                ("sort", {"number": 3, "labels": '["type:goal"]'}, None, OPUS_56),
+                ("sort", {"number": 4, "labels": '["size:s"]'}, "sort", SONNET_56),
+                ("build", {"number": 5, "labels": "[]"}, "build", SONNET_56),
             ]
             for role, item, routing_role, expected_model in cases:
                 with self.subTest(role=role, number=item["number"], routing_role=routing_role):
