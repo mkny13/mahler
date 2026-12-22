@@ -37,6 +37,18 @@ class RecipeVersionTests(unittest.TestCase):
             self.assertNotEqual(prompt.recipe_sha("review", True), prompt.recipe_sha("review"))
 
 
+class FileSearchRuleTests(unittest.TestCase):
+    def test_every_agent_prompt_forbids_searching_outside_the_workspace(self):
+        prompts = {role: prompt.render(role)
+                   for role in ("sort", "plan-check", "build", "fix", "review", "design")}
+        prompts["review-claim"] = prompt.render("review", claim_mode=True)
+        for role, rendered in prompts.items():
+            with self.subTest(role=role):
+                text = " ".join(rendered.split())
+                self.assertEqual(text.count("Never search `~`, `/` or `/Volumes`"), 1)
+                self.assertIn("Skip missing files", text)
+
+
 class PlanCheckRecipeTests(unittest.TestCase):
     def test_rendered_status_contract(self):
         text = prompt.render("plan-check")
