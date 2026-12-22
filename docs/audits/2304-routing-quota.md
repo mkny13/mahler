@@ -106,7 +106,7 @@ Consequence, reasoned from reading: for a risky-titled `needs:gh-read` item, `_r
 
 ### routing-quota-7: `usage_state` rewrites other blockers to `soft` while a model block is active
 
-**Reasoned from reading.** `mahler/router.py:483-486`. If `model_availability.blocked(...)` is true, the result is `"hard" if state == "hard" else "soft"`. That turns `blocked` (signed out or login expired) and `no_credit` into `soft`. Routing is unaffected because `pick` needs `ok`. `diagnose` (`:1050-1055`) does check `no_credit` and `blocked` first, but only on the unmasked state. The console and `reason_groups` (`:1343`) therefore group a signed-out login under "over quota". The fix is small: return the original state unless it is `ok` or `stale`. Low severity.
+**Reasoned from reading.** `mahler/router.py:483-486` (prior coverage: not in `1670`, `2289`). If `model_availability.blocked(...)` is true, the result is `"hard" if state == "hard" else "soft"`. That turns `blocked` (signed out or login expired) and `no_credit` into `soft`. Routing is unaffected because `pick` needs `ok`. `diagnose` (`:1050-1055`) does check `no_credit` and `blocked` first, but only on the unmasked state. The console and `reason_groups` (`:1343`) therefore group a signed-out login under "over quota". The fix is small: return the original state unless it is `ok` or `stale`. Low severity.
 
 ## Design
 
@@ -137,7 +137,7 @@ docstring promises the line rises to 260-30-10 = 220
 ### routing-quota-11: latent inconsistencies between helpers
 
 Reasoned from reading; no failing input exists today.
-- `mahler/router.py:218`, `:656`, `:918` treat a missing `enabled` as disabled, but `usage.py:~318` (`refresh_agy`), `usage.py:~545` (`discussion_capacity`), `resets.py:53` and `:190` treat it as enabled. `config.resolve_platforms` currently sets `enabled` on every platform (checked: no platform lacks it), so nothing differs yet. One shared `config.is_enabled(pc)` would close it.
+- `mahler/router.py:218`, `:656`, `:918` treat a missing `enabled` as disabled, but `usage.py:319` (`refresh_agy`), `usage.py:545` (`discussion_capacity`), `resets.py:53` and `:190` treat it as enabled. `config.resolve_platforms` currently sets `enabled` on every platform (checked: no platform lacks it), so nothing differs yet. One shared `config.is_enabled(pc)` would close it.
 - `router.burst_status` (`:229`) hard-codes a 15-minute freshness limit while `_quota_usage_state` uses the platform's `stale_minutes`. They agree today (all Claude platforms have 15).
 
 ## What to delete
