@@ -85,3 +85,82 @@ renewal flips capacity 0->1 past max_parallel=1: True [(1, 1), (2, 1)]
 ```
 
 Prior coverage: `1670-lifecycle-state.md` states heartbeat renewal is conformant. It did not cover heartbeating after expiry. Not #2322.
+
+## Design
+
+### lifecycle-sync-6: three dependency-cycle detectors, with different actions
+
+`tick._detect_cycle` (`tick.py:405`) looks only at `ready` items in one project and, from inside candidate collection, moves the newest member to `needs_you`. `sync.inspect_dependency_cycles` (`sync.py:178`) covers every open item across projects, including parent links, and only pings. `sync._reaches_in_depends_graph` (`sync.py:143`) is a third graph walk, with its own parent logic. The first one turns a scheduling pass into a state writer, and sends a "dependency cycle" to `needs_you`, which D52 reserves for owner-only decisions. It misses cycles through an `inbox` item, and the report-only detector already finds those.
+
+Simpler alternative: keep `inspect_dependency_cycles` as the one detector, give it the park action (or drop the park and keep the ping), and have `_candidates` just hold items with unmet dependencies. Cost: small; `tests/test_schedule.py` cycle tests move to the sync module. Whether to keep the automatic park is an owner-visible choice (see Owner recommendations).
+
+Prior coverage: `2289-lifecycle-scheduling.md` lists `dependency_cycles` as a pass and `_detect_cycle` as live. Neither compares the two.
+
+### lifecycle-sync-7: project capacity is counted in three places
+
+`tick._init_schedule_state` counts active runs (`:642`), `in_flight` counts `verifying` items (`:651`), and `Ledger.claim` counts capacity leases (`ledger.py:2010`). D24 calls the lease count canonical. Only the first two gate scheduling, and they disagree with the third on sorts (lifecycle-sync-1). Simpler alternative: let the scheduler read the same live `capacity=1` lease count `claim` enforces, plus the `verifying` gate, and drop the run-based counter. Cost: medium, since `st["in_project"]` feeds holds, the console's capacity text and `_account_start`; the dry-run planner (`work_order.snapshot`) would need leases only for items it pretends to start. Do it together with the lifecycle-sync-1 fix.
+
+Prior coverage: D19 and D24 describe the lease count. No earlier audit compared it with the scheduler's counter.
+
+### lifecycle-sync-2b: `done` means both "merged" and "closed"
+
+The cause of lifecycle-sync-2. A separate terminal state (for example `closed`) would be clearer but touches `STATES`, the label mirror, the console and every `done` query. The cheap alternative, recording the close reason and excluding not-planned items from the dependency satisfaction set, costs a few lines. Use the cheap one (see the draft).
+
+## What to delete
+
+| Candidate | Search | Result |
+|---|---|---|
+| `GH.blocking_of` (`gh.py:387`) | `grep -rn "blocking_of" mahler bin tests scripts docs *.md`; plus an AST scan of every def in the six files against all of `mahler/` and `bin/` | only the definition and two tests. `_relationships_of` still feeds `blocked_by_of` |
+| `GH.ensure_area_label` (`gh.py:712`) | same search | the definition only (added by #198; area labels are created at onboarding) |
+| `Ledger.tick_health_records` (`ledger.py:1572`) | same search | only tests call it. `tick_health_state` and `record_tick_health` are used; the records are read by nothing in production |
+
+The AST scan flagged no other function or class in the six files with zero references. No setting or KV key was found with a writer and no reader in these files (the two checked were `dropped_depends:*` and `plan-note:*`, both read).
+
+## Issue drafts
+
+### Draft 1: Sorts must not count against a project's build slots (lifecycle-sync-1, -7)
+
+- **Suggested labels:** `type:bug`, `size:m`
+- **Body:** `tick._init_schedule_state` (`tick.py:642`) counts sort runs in `in_project`, and `_check_eligible` (`:757`) refuses candidates once it reaches `max_parallel`. D19 and `Ledger.claim` say sorts take no slot. Repro (`Ledger(':memory:')`, one `max_parallel=1` project, a live sort run on #1, a ready #2): the plan is empty and the hold reads "at capacity". The reverse also holds: a running build stops the sort of a new issue. Fix: count only runs of roles that take capacity (build, fix, review, plan-check, design), or read live `capacity=1` leases, in both the initial count and `_account_start`. Keep the `verifying` gate as is.
+- **Acceptance check:** a new `tests/test_schedule.py` case where a sort run is live and a build is planned (and the reverse) fails before and passes after; existing capacity tests still pass.
+- **Prior-coverage check:** not in `1670`, `2289` or #2322; D19 text is the requirement.
+
+### Draft 2: A not-planned close must not release dependents (lifecycle-sync-2)
+
+- **Suggested labels:** `type:bug`, `size:m`
+- **Body:** `sync.py:719-749` marks any closed, unmerged issue `done`, and `done` satisfies dependencies. Fix: read `stateReason` with the closed check (`gh.issue_state` or a new `issue_close_info`); for `NOT_PLANNED` or duplicate, record it on the item (event plus KV), do not count the item as satisfying a dependency, and send one ping naming the dependents (the existing `_parked_ping` path). Also stop and report any open PR still linked to the closed issue. Leave `mirror_done`'s label as is. See Owner recommendations for the dependent-handling choice.
+- **Acceptance check:** a sync test with a mocked `issue_state` returning closed and not-planned leaves the dependent held with a visible hold, and a completed-reason close still releases it.
+- **Prior-coverage check:** `705-completion.md` records a NOT_PLANNED close but not this effect; `sync.py:2006` handles it only for parents.
+
+### Draft 3: Detect closes in the 304 probe and keep cross-repo blockers qualified (lifecycle-sync-3, -4)
+
+- **Suggested labels:** `type:bug`, `size:s`
+- **Body:** (a) Change the probe in `gh.issues_changed` (`gh.py:410`) to `state=all` so a close, which bumps `updated_at`, re-sorts to the top; update the docstring and `tests/test_etag.py`. (b) Keep `repository` or `url` from `blockedBy` nodes in `_relationship_numbers` and emit qualified `{"repo", "number"}` dependencies for other repositories. Verify the field names against `gh issue list --json blockedBy` on a real repo first.
+- **Acceptance check:** (a) a probe test where the ETag changes after a non-top close; (b) a relationship fixture with a cross-repo node produces a qualified dependency and the item stays blocked until that target is merged.
+- **Prior-coverage check:** `1670` and `976` do not cover either; D4 only describes the dependency list.
+
+### Draft 4: Heartbeat and renewal must respect expiry and capacity (lifecycle-sync-5)
+
+- **Suggested labels:** `type:bug`, `size:s`
+- **Body:** `Ledger.heartbeat` (`ledger.py:2045`) should add `AND expires_at > now`, so an expired lease must be re-claimed (with the capacity check) instead of silently revived. `tick.expire` already calls `heartbeat` for interactive leases with fresh presence (`tick.py:359`); switch it to `claim` with the same holder. The renewal branch in `claim` should re-check capacity when `capacity` goes from 0 to 1. Add the same check to the remote relay.
+- **Acceptance check:** extend `tests/test_ledger.py` with the `r2.py` scenario (A expires, B claims, A heartbeat returns False) and a renewal-capacity case; the existing lease and handoff tests pass.
+- **Prior-coverage check:** not #2322; `1670` called heartbeat renewal conformant without testing expiry.
+
+### Draft 5: Remove zero-caller code (lifecycle-sync-8, -9)
+
+- **Suggested labels:** `type:chore`, `size:s`
+- **Body:** Delete `GH.blocking_of`, `GH.ensure_area_label` and `Ledger.tick_health_records`, and the tests that only exercise them (`tests/test_gh.py:785,850`, the `tick_health_records` assertions in `tests/test_ledger.py` and `tests/test_tick_health.py`; rewrite those to read the table directly if they check retention). Removing those tests is in scope for this issue, not a weakening.
+- **Acceptance check:** the repo-wide search in "What to delete" finds no reference; the full suite passes.
+- **Prior-coverage check:** `2289` found "no dead code" in the lifecycle modules but did not scan `gh.py` or `ledger.py` methods.
+
+### Draft 6: One dependency-cycle detector (lifecycle-sync-6)
+
+- **Suggested labels:** `type:chore`, `size:m`, add `type:goal` only if the owner picks the park option
+- **Body:** Replace `tick._detect_cycle` with the result of `inspect_dependency_cycles` (shared helper returning the SCCs), and make `_candidates` hold members with a visible `deps` hold. Keep or drop the automatic `needs_you` park per the owner's answer.
+- **Acceptance check:** the cycle tests in `tests/test_schedule.py` pass against the shared helper, including a cycle through an `inbox` item.
+- **Prior-coverage check:** `2289` treats them separately.
+
+## Owner recommendations
+
+1. **When Mahler's issue is closed as "not planned", what should happen to the issues waiting on it?** Today they start building as if it had shipped. Options: hold them and send you one notice naming them (recommended: nothing builds on work that never happened, and you decide in one tap); or let them go on as now. Cost of the first: a dependent can sit until you edit its "Depends on" line.
+2. **Should a dependency cycle still move an item to "needs you"?** Today the newest item in the cycle is parked and you get a ping. The alternative is a ping only, with the items held in the queue. Parking is louder, and shows a cycle as a to-do. Only the ping would match the rule that "needs you" is for decisions only you can make.
