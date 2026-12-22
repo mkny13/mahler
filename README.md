@@ -21,13 +21,14 @@ separate optional console process.
   handling, platform pins, and comment commands.
 - Quota-aware routing, multi-account isolation, leases, pre-emption, worktree
   isolation, snapshots, retries, and cross-platform handoffs.
-- Conductor-owned pushes, PR creation, CI watching, independent head-bound review,
-  merge confirmation, post-merge checks, and revert PRs.
+- Conductor-owned pushes, PR creation, CI watching and transient-check reruns,
+  independent head-bound review, merge confirmation, post-merge checks, and revert PRs.
 - A phone and desktop console for status, backlog, capture, needs-you answers,
   live logs, stop-and-handoff, quota controls, merge reverts, What changed, and optional failure reports.
   Shipments complete on automated evidence or after 14 quiet days; adverse evidence
   within that window reopens early automated completions and creates fix work.
-- Optional Builds board on Trello (cards per ask, monthly Done clearing): see [docs/trello-handoff.md](docs/trello-handoff.md).
+- Optional Builds board on Trello (cards per ask, monthly Done clearing); standalone
+  polls can deliver queued answers independently of the tick. See [docs/trello-handoff.md](docs/trello-handoff.md).
 - Phone notifications via ntfy for questions, handoffs, shipped work, and
   quota exhaustion alerts.
 - A small local MCP server for queue and lease operations, plus operator-started

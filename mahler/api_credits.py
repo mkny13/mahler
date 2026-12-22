@@ -1,10 +1,11 @@
 """Spend the work Team plan's Claude API credits (DESIGN D41, mahler#903).
 
-The Team plan includes a pooled Claude API credit balance each billing cycle
-($260 today; it changes with seat count). Mahler may spend `allowance_usd`
-($20) of it per cycle at will. In the last `burst_lead_hours` before the cycle
-ends, unused credits are about to expire, so the line rises to whatever the
-whole organization has left: `pool_usd - org spend this cycle - margin`.
+The Team plan includes a pooled Claude API credit balance each billing cycle.
+The active hand-entered or synthesized grant determines the default allowance;
+an explicit `allowance_usd` is capped at that grant. In the last
+`burst_lead_hours` before the cycle ends, unused credits are about to expire,
+so the line rises to whatever the whole organization has left:
+`pool_usd - org spend this cycle - margin`.
 
 The credits do not cover Claude Code, so the `claude` CLI is never used here
 (and config.CREDENTIAL_VARS still strips ANTHROPIC_API_KEY from every other

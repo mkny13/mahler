@@ -3,14 +3,18 @@
 A map of the system as shipped. It describes what the code does today and points to the
 records that explain why. It does not repeat them:
 
-- [DESIGN.md](DESIGN.md) is the decision record (D1–D61). It keeps history, so older
+- [DESIGN.md](DESIGN.md) is the decision record (D1–D2132), with sparse IDs. It keeps history, so older
   sections may describe a target that later decisions amended.
 - [ROADMAP.md](ROADMAP.md) says what is done, in progress, and planned.
 - [README.md](README.md) covers setup and operation.
 - [CLAUDE.md](CLAUDE.md) and [AGENTS.md](AGENTS.md) are the rules agents follow.
 
-Reconciled with repository code, CLI help and hermetic tests on 2026-11-27.
-The committed 2026-11-22 drift audits provide earlier evidence:
+Reconciled with repository code, CLI help and hermetic tests on 2026-12-22, using the
+2289 audits: [lifecycle and scheduling](docs/audits/2289-lifecycle-scheduling.md),
+[execution and shipping](docs/audits/2289-execution-shipping.md),
+[routing and accounts](docs/audits/2289-routing-quota-accounts.md), and
+[operator and intake](docs/audits/2289-operator-intake.md).
+The earlier 1670 drift audits provide additional evidence:
 [lifecycle](docs/audits/1670-lifecycle-state.md) supplies the state/tick corrections;
 [execution and shipping](docs/audits/1670-execution-shipping.md) supplies run and merge evidence;
 [routing and accounts](docs/audits/1670-routing-quota-accounts.md) supplies credential and quota boundaries;
@@ -32,21 +36,23 @@ the standard library only. It shells out to `git`, `gh` and the agent CLIs.
 | Launcher | `launcher/` | Hand-installed. Runs one tick every 60 s under `launchd`, updates `~/.mahler/app` to a CI-green `origin/main`, and rolls back (D17). |
 | Trello intake | `mahler/trello_poll.py`, `mahler/board_events.py`, `mahler/trello.py` | Outbound one-shot poll every 15 s, ten-minute tick fallback, durable deduplication and token-free routing (D58). |
 | Scheduler | `mahler/scheduler.py` | The tick's entry: lock, `Ctx`, and the order of passes. |
-| Passes | `mahler/watchdog.py`, `mahler/sync.py`, `mahler/finalize.py`, `mahler/ship.py` (dependency and bot PRs in `mahler/dependency_prs.py`, CI-blocker detection in `mahler/ci_blocker_detect.py`, the dependency-vetting gate in `mahler/vet_gate.py`, red CI and reruns in `mahler/ci_failures.py`, the review gate, routing and stall waits in `mahler/review_gate.py`, review findings and review-triggered fixes in `mahler/review_fix.py`; split plan in `docs/plans/ship-split.md`), `mahler/tick.py`, `mahler/usage.py`, `mahler/warmup.py`, `mahler/resets.py`, `mahler/platform_audit.py` | One module per pass. |
+| Passes | `mahler/watchdog.py`, `mahler/sync.py`, `mahler/finalize.py`, `mahler/ship.py` (dependency and bot PRs in `mahler/dependency_prs.py`, CI-blocker detection in `mahler/ci_blocker_detect.py`, the dependency-vetting gate in `mahler/vet_gate.py` and `mahler/dependency_vetting.py`, red CI and reruns in `mahler/ci_failures.py` and `mahler/ci_infra.py`, the review gate, routing and stall waits in `mahler/review_gate.py`, review findings and review-triggered fixes in `mahler/review_fix.py`; split plan in `docs/plans/ship-split.md`), `mahler/tick.py`, `mahler/usage.py`, `mahler/warmup.py`, `mahler/resets.py`, `mahler/platform_audit.py` | Tick passes and supporting shipping logic; modules may serve multiple passes. |
+| Tick support | `mahler/plan_check.py`, `mahler/work_order.py`, `mahler/host_pressure.py`, `mahler/tick_health.py` | Plan-check gating and comments; deterministic work ordering; host-pressure launch cap; whole-tick budget and stall monitoring. |
+| Additional passes | `mahler/handoff.py`, `mahler/ci_duration.py`, `mahler/review_stall.py`, `mahler/github_wait_status.py` | Reconcile the handoff board, monitor CI duration and review stalls, and publish GitHub wait status. |
 | Ledger | `mahler/ledger.py` | SQLite (WAL): execution state and leases; `runs.recipe_sha` records the rendered recipe template version. |
 | Router | `mahler/router.py`, `mahler/platforms.py`, `mahler/config.py` | Quota-aware, deterministic platform and account choice. |
 | Runner | `mahler/runner.py`, `mahler/prompt.py`, `recipes/` | Worktrees, detached agent processes, snapshots, and the prompt each role is given. |
 | GitHub | `mahler/gh.py` | Project-bound GitHub operations through `gh`; account-scoped CLI, App or PAT identity. |
 | Console | `mahler/serve.py`, `mahler/console/` | Optional web console (D27). A separate process. |
 | MCP server | `mahler/mcp.py` | Local stdio JSON-RPC. Seven tools: `list_items`, `add_item`, `claim`, `heartbeat`, `release`, `handoff`, `next_id`. |
-| CLI | `mahler/cli.py`, `bin/mahler` | Operator and interactive-session commands, plus `mahler hooks` for Claude Code. |
+| CLI | `mahler/cli.py`, `bin/mahler`, `mahler/hooks.py`, `mahler/version.py`, `mahler/console_walkthrough.py` | Operator commands; Claude hook management, local version reporting and a fixture console walkthrough. |
 | Maintenance | `mahler/backup.py`, `mahler/digest.py`, `mahler/janitor.py`, `mahler/releases.py`, `mahler/notify.py`, `mahler/board.py`, `mahler/presence.py`, `mahler/launch_health.py`, `mahler/repo_guard.py` | Backups, daily digest, cleanup, release ledger, ntfy pings, session presence, launch circuit breaker, CI repo guard. |
 | Waits and holds | `mahler/waits.py`, `mahler/holds.py`, `mahler/ci_blockers.py` | External waits with wake/backoff records, typed scheduling holds and repository CI blockers. |
 | Completion and failures | `mahler/post_merge.py`, `mahler/failures.py`, `mahler/no_change.py`, `mahler/review.py` | Post-merge evidence, linked failure fixes, independently verified no-change claims and head-bound review verdicts. |
 | Discussions and API credits | `mahler/discuss.py`, `mahler/discuss_tools.py`, `mahler/discuss_credits.py`, `mahler/api_credits.py`, `sdk_runner/` | Operator-started issue-only workers; credits-first gateway with reservations, spending against a hand-entered or synthesized grant (`grant_source` in the snapshot). The optional SDK runner is separately installed and has its own dependencies. |
 | GitHub identity | `mahler/github_app.py`, `mahler/github_pat.py` | Repository-scoped credentials; no ambient fallback for required scoped identities. |
 | Screenshots | `mahler/screenshots.py`, `mahler/screenshot_delivery.py`, `mahler/desktop.py` | Capture/delivery evidence and the exclusive desktop gate. |
-| Lessons and history | `mahler/lessons.py`, `mahler/history.py` | Scan-passed base lessons and redacted, project-scoped ended-run search. |
+| Lessons and history | `mahler/lessons.py`, `mahler/history.py`, `mahler/consolidation_gate.py`, `mahler/redact.py` | Scan-passed lessons, committed-tree consolidation gate, redaction and project-scoped ended-run search. |
 | Scorecard and capacity | `mahler/scorecard.py`, `mahler/capacity.py`, `mahler/run_usage.py`, `mahler/model_availability.py`, `mahler/cline_free.py` | Measured routing evidence, `scorecard --by-recipe` reporting, bounded historical capacity, usage accounting and model availability. |
 | Atlas | `mahler/atlas.py` | Cached inventory from configured projects, scan roots and session metadata; not an autonomous dispatcher. |
 | Practices audits | `mahler/practices_audit.py` | Recurring evidence/proposal reports; no repository or policy remediation. |
@@ -65,9 +71,14 @@ and evidence (DESIGN D4, D5, D43).
   (compare-and-set, with epochs), `runs`, `usage`, `events`, `counters`, `console_actions`,
   `uat`, `post_merge_checks`, `completion_evidence`, `releases`, `release_items`,
   `backlog_snapshots`, `run_notes`, `lesson_usage`, `credit_reservations`,
-  `capacity_intervals`, `capacity_platform_sets`, the `chat_sessions`/`chat_turns`/
-  `chat_mutations`/`chat_turn_mutations` discussion tables, and a `kv` table for small flags
-  and caches (pause, holds, breakers, review evidence).
+  `capacity_intervals`, `capacity_platform_sets`, the `trello_cards`/`board_events`/
+  `trello_writes` handoff-board tables (D57, D58), `tick_health` (recent durations,
+  stalls and stale-tick monitoring), the `chat_sessions`/`chat_turns`/`chat_mutations`/
+  `chat_turn_mutations` discussion tables, and a `kv` table for small flags and caches
+  (pause, holds, breakers, review evidence, host-pressure state, plan-check and wait records).
+- Host-pressure state (`kv: host_pressure`), plan-check records
+  (`kv: plan-check:<project>#<n>`) and tick-health rows are execution state, not
+  GitHub-authoritative.
 - **`~/.mahler/config.toml`**: machine policy (projects, accounts, platforms, routing,
   caps). Per-repo `.mahler/project.toml` declares verify, release and data contracts and
   is checked in so agents can read it.
@@ -89,23 +100,30 @@ or temp dirs.
 `mahler tick` takes an exclusive lock (an overlapping tick exits at once), then runs these
 passes in order, each exception-safe per project:
 
-1. Reconcile timed project priority expiry (D51), run the due Trello fallback, route
-   pending board events, then drain the console outbox (D58).
+1. Evaluate host pressure and the effective launch cap (D61), reconcile timed project
+   priority expiry (D51), run the due Trello fallback, route pending board events,
+   then drain the console outbox (D58).
 2. Compute account/quota-group Claude burst state (D23), then run the watchdog.
 3. Sync each enabled, reachable project: trust-gated issue intake, comment commands,
    replies, labels, dependencies and parents (D46). One project's failure is isolated.
-4. Run the watchdog again, backfill failure links, expire leases, recheck blocked work
-   and external waits (D52), then close finished parents.
+4. Run the watchdog again, backfill failure links and needs-you comments, flush pending
+   plan-check comments (D59), expire leases, recheck blocked work and external waits
+   (D52), close finished parents, then check dependency cycles.
 5. Unless paused: refresh usage, spend banked resets, learn warm-up times (report-only),
-   run warm-ups, queue maintenance, platform and practices audits, then schedule.
+   run warm-ups, queue maintenance, platform and practices audits, the CI-duration check,
+   then schedule.
    Eligibility includes account, capability, quota freshness, holds and capacity.
-6. Record scheduling holds. Unless paused, ship and advance post-merge validation.
-7. Flush capacity observations and mirror state labels.
+6. Record scheduling holds and refresh review-stall timers. Unless paused, ship and
+   advance post-merge validation, then reconcile handoffs.
+7. Flush capacity observations, reconcile GitHub-wait status, and mirror state labels.
 8. Run configured data and ledger backups, digest, Atlas scan and janitor even while
    paused, then run the watchdog again.
 
 Passes have time budgets (normally 300 seconds); watchdog checks also run between
-long passes and after failures. Shared-project lease operations use the canonical
+long passes and after failures. The whole tick has a budget (`[tick] max_minutes`,
+default 10). Once exceeded, optional passes are skipped and named in the tick-health
+record, while the watchdog, `ship`, `handoff.reconcile` and `dependency_cycles` still
+run. Slow or stalled ticks raise a notification and a recovery notice. Shared-project lease operations use the canonical
 remote ledger and fail closed on transport failure (D24).
 
 Exit code 3 requests rollback when a global launch breaker is open and `launch_ok`
@@ -147,11 +165,15 @@ names a different, launch-proven commit (D17).
 
 The conductor owns the mechanical tail (D18, D19, D28). One lease holder, `conductor`,
 carries an item while it verifies, and watching takes no run capacity. Unmerged
-`verifying` items still count against project build admission (D19).
+`verifying` items normally count against project build admission (D19); an item waiting
+on its recorded unmerged CI-blocker dependency is exempt from the in-flight gate and
+overlapping area/file claims so the dependency can build.
 
 1. Push the branch and open a PR with `Fixes #N`, the agent's summary and the issue's
    "Needs a human to check" list.
-2. Watch CI across ticks. Red CI starts a `fix` run from the failing log tail.
+2. Watch CI across ticks. Actionable failures start a `fix` run from the failing log tail;
+   cancelled checks and recognized transient registry failures are rerun first without
+   charging a fix attempt.
 3. For `size:m`, `size:l` and risk-keyword items, run an independent **review** on a
    different platform between green CI and merge (D11). Review has a blocking bar and a
    convergence check; operational review waits use `waiting` (D52). Verdicts bind to
@@ -173,9 +195,10 @@ item tracks draws a "PR nobody is shipping" ping.
   in [docs/commands.md](docs/commands.md).
 - **Console** (`mahler serve`, D27; design in [docs/console/design.md](docs/console/design.md)).
   Reads come from `console/state.py`. Writes are `POST /api/<action>`. Those that touch
-  only local state apply at once. Those that reach GitHub or a running agent are queued
-  through the ledger and applied by the next tick, so GitHub traffic keeps each project's
-  own login.
+  only local state apply at once. Most writes that reach GitHub or a running agent are
+  queued through the ledger for the next tick; Trello polling can independently drain
+  queued answers, and D43 workers make restricted issue writes directly. GitHub traffic
+  keeps each project's own login.
 - **CLI** (`mahler --help`) and Claude Code hooks (`mahler hooks`) for interactive
   sessions, which follow the lease protocol (`claim`, `heartbeat`, `ship`, `release`).
 - **Discussions** are operator-started, project-bound issue workers (D43), separate
@@ -188,7 +211,7 @@ item tracks draws a "PR nobody is shipping" ping.
 
 ### CLI command inventory
 
-Top-level names accepted by `mahler --help` and its parser (2026-11-27):
+Top-level names accepted by `mahler --help` and its parser (2026-12-22):
 
 - `desktop`, `tick`, `trello-poll`, `status`, `events`, `scorecard`, `review-adjudicate`.
 - `capacity`, `config`, `gateway`, `serve`, `hooks`, `warmup`, `usage`.
