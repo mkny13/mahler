@@ -91,8 +91,17 @@ class RenderedPrompt(str):
         return result
 
 
+# macOS shows the owner a privacy prompt whenever a run's process tree touches
+# Photos, Desktop and the like, which a home-wide `find` always does (mahler#2316).
+FILE_SEARCH_RULE = (
+    "Never search `~`, `/` or `/Volumes`, or open protected folders "
+    "(`~/Documents`). Skip missing files."
+)
+
+
 def render(recipe, **vars):
     vars.setdefault("issue_context", "")
+    vars["file_search_rule"] = FILE_SEARCH_RULE
     vars["manual_steps_contract"] = (
         "DONE: exactly one `## Manual steps for the owner` section in the "
         "final report or MAHLER_PR_BODY_FILE: `None` or a numbered list of "
