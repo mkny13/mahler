@@ -446,6 +446,22 @@ def _detect_cycle(led, project, enabled):
         return None
     return {n: sorted(members) for n, members in cycle_map.items()}
 
+def retry_unpushed_work(ctx, projects):
+    """Retry the push of finished work kept in a worktree (mahler#2323);
+    exception-safe per item."""
+    from . import finalize
+    if ctx.dry_run:
+        return
+    for p in projects:
+        for it in ctx.led.items(p["name"], ["ready"]):
+            if not ctx.led.get_kv(finalize.unpushed_key(p["name"], it["number"])):
+                continue
+            try:
+                finalize.retry_unpushed(ctx, p["name"], it)
+            except Exception as err:    # noqa: BLE001
+                ctx.say(f"{p['name']}#{it['number']}: unpushed-work retry crashed — {err}")
+
+
 def _candidates(ctx, projects):
     """One global candidate list of (pol, role, item) across all enabled
     projects — sorts and settled builds compete for the same slots (mahler#9)."""
@@ -504,6 +520,9 @@ def _candidates(ctx, projects):
                                  f"{name}: queue held behind parked CI blocker #{parked}",
                                  "Held items: " + ", ".join(held), name, parked)
                 continue
+            if led.get_kv(f"unpushed_worktree:{name}#{it['number']}"):
+                ctx.hold("unpushed_work", project=name, number=it["number"])
+                continue  # Finished commits wait in a kept worktree: retry the push, never relaunch.
             kids = led.open_children(name, it["number"])
             if kids:
                 ctx.hold("open_children", project=name, number=it["number"], on=kids)
