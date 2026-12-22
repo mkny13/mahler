@@ -240,6 +240,39 @@ class ReadLogResumeInfoTests(unittest.TestCase):
                 self.assertTrue(log.get("tool_wait_active"))
                 self.assertFalse(log.get("tool_wait_killed"))
 
+    def test_claude_unrecognized_model_notice_is_not_a_failure(self):
+        """Claude Code 2.1.353 prints this for 5.6 and then runs normally (mahler#2303)."""
+        for model in ("claude-sonnet-5-6", "claude-opus-5-6"):
+            notice = ('[claude-code:unrecognized_model] '
+                      + json.dumps({"model": model, "query_source": "sdk"}))
+            events = [
+                {"type": "system", "subtype": "init", "session_id": "s1", "model": model},
+                notice,
+                {"type": "assistant", "message": {"model": model, "content": [
+                    {"type": "text", "text": "pong"}]}},
+                {"type": "result", "subtype": "success", "is_error": False,
+                 "result": "STATUS: DONE", "session_id": "s1",
+                 "usage": {"input_tokens": 2, "cache_creation_input_tokens": 3,
+                           "cache_read_input_tokens": 4, "output_tokens": 5}},
+            ]
+            for complete in (True, False):    # a run killed early must not look refused either
+                with self.subTest(model=model, complete=complete), \
+                        tempfile.TemporaryDirectory() as d:
+                    path = os.path.join(d, "claude.log")
+                    with open(path, "w") as fh:
+                        for ev in events if complete else events[:2]:
+                            fh.write((ev if isinstance(ev, str) else json.dumps(ev)) + "\n")
+                    log = platforms.read_log(path, "claude")
+                    for flag in ("quota_hit", "model_unavailable", "auth_denied",
+                                 "credit_exhausted"):
+                        self.assertFalse(log[flag], flag)
+                    self.assertIsNone(log["last_error"])
+                    if complete:
+                        self.assertTrue(log["ok"])
+                        self.assertEqual(log["final"], "STATUS: DONE")
+                        self.assertEqual(log["tokens"]["out"], 5)
+                        self.assertIsNotNone(log["tokens"]["in"])
+
     def test_claude_results_preserve_earlier_result(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "claude.log")

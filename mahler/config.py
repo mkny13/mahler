@@ -176,6 +176,10 @@ DEFAULTS = {
         "claude-haiku-4-5-20251001": {"in": 0.80, "out": 4.00},
         "claude-sonnet-5": {"in": 3.00, "cached_in": 0.30, "out": 15.00},
         "claude-sonnet-5-5": {"in": 2.00, "cached_in": 0.20, "out": 10.00},
+        # Same-price successors (mahler#2303), platform docs read 2026-12-21.
+        # The 5.5 rows stay so earlier runs keep their price.
+        "claude-opus-5-6": {"in": 4.00, "cached_in": 0.20, "out": 20.00},
+        "claude-sonnet-5-6": {"in": 2.00, "cached_in": 0.10, "out": 10.00},
         # Antigravity aliases (mahler#1706): agy IDs carry their effort, so
         # each priced effort repeats the model's API-equivalent basis.
         "claude-sonnet-5-5-medium": {"in": 2.00, "cached_in": 0.20, "out": 10.00},
@@ -329,31 +333,31 @@ DEFAULTS = {
         },
         "claude": {
             "enabled": True, "kind": "claude",
-            "sort_model": "claude-sonnet-5-5", "build_model": "claude-sonnet-5-5",
+            "sort_model": "claude-sonnet-5-6", "build_model": "claude-sonnet-5-6",
             "max_size": "m", "tier": 3,
             "soft": {"5h": 60, "weekly": 70},
             "hard": {"5h": 70, "weekly": 80},
             "stale_minutes": 15,
             "quota_group": "claude",
-            "variants": ["claude-sonnet-5-5", "claude-sonnet-5-5@low",
-                         "claude-sonnet-5-5@high", "claude-opus-5-5@low",
-                         "claude-opus-5-5@medium"],
+            "variants": ["claude-sonnet-5-6", "claude-sonnet-5-6@low",
+                         "claude-sonnet-5-6@high", "claude-opus-5-6@low",
+                         "claude-opus-5-6@medium"],
         },
         # Same CLI, same account/quota as "claude" (kind: claude) — forces Opus
         # for hard tasks (size:l by default via min_size: "l", or via explicit
         # `platform:claude-opus` pin) without spending Antigravity's separate,
-        # scarcer Claude/Opus pool. Issue #421 (D33): pinned to `claude-opus-5-5`
-        # with the 5.5 effort levels as variant candidates.
+        # scarcer Claude/Opus pool. Issue #421 (D33): pinned to `claude-opus-5-6`
+        # with the 5.6 effort levels as variant candidates.
         "claude-opus": {
             "enabled": True, "kind": "claude",
-            "sort_model": "claude-opus-5-5", "build_model": "claude-opus-5-5",
+            "sort_model": "claude-opus-5-6", "build_model": "claude-opus-5-6",
             "min_size": "l", "tier": 4,
             "soft": {"5h": 45, "weekly": 70},
             "hard": {"5h": 70, "weekly": 80},
             "stale_minutes": 15,
             "quota_group": "claude",
-            "variants": ["claude-opus-5-5", "claude-opus-5-5@medium",
-                         "claude-opus-5-5@high"],
+            "variants": ["claude-opus-5-6", "claude-opus-5-6@medium",
+                         "claude-opus-5-6@high"],
         },
         # Antigravity's model IDs carry their effort (`gemini-4-neon-high`),
         # so agy variants name exact `agy models` IDs and never use `@effort`
