@@ -1717,9 +1717,6 @@ def _transitive_ranges(before, after, dep, opener, cache):
     if not locks:
         return []
     for path in locks:
-        old = _lock_packages(path, before[path]) if path in before else {}
-        if any(name.lower() == dep.name.lower() for _, name, _ in old.values()):
-            return []
         text = after[path]
         if path.endswith("pnpm-lock.yaml"):
             if dep.name in _pnpm_packages(text, path, direct_only=True):

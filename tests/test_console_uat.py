@@ -1,4 +1,4 @@
-"""Read-only shipment history on both console layouts (mahler#750)."""
+"""Read-only shipment history cards (mahler#750)."""
 import unittest
 from mahler.console import actions, outbox, page, state
 from test_console import make_cfg, make_led
@@ -17,7 +17,7 @@ class ShipmentHistoryTests(unittest.TestCase):
     def snapshot(self):
         return state.build(self.cfg, self.led)
 
-    def test_twenty_newest_per_enabled_project_in_both_layouts(self):
+    def test_twenty_newest_per_enabled_project(self):
         for project in ("mahler", "groundwork", "old"):
             for n in range(1, 25):
                 self.add(n, project)
@@ -25,7 +25,7 @@ class ShipmentHistoryTests(unittest.TestCase):
         self.assertEqual([s["project"] for s in snapshot["sessions"]], ["groundwork", "mahler"])
         for session in snapshot["sessions"]:
             self.assertEqual([r["number"] for r in session["changes"]], list(range(24, 4, -1)))
-        for html in (page._d_test(snapshot), page._p_needs(snapshot)):
+        for html in [page._d_test(snapshot)]:
             self.assertEqual(html.count('data-uat='), 40)
             self.assertEqual(html.count('class="uat-session"'), 2)
             self.assertNotIn('data-uat="old', html)
@@ -41,7 +41,7 @@ class ShipmentHistoryTests(unittest.TestCase):
         snapshot = self.snapshot()
         self.assertEqual(snapshot["landing"], {"tab": "running", "view": "running"})
         self.assertNotIn("uat_count", snapshot)
-        for html in (page._d_test(snapshot), page._p_needs(snapshot)):
+        for html in [page._d_test(snapshot)]:
             for text in ("Automated completion", "Quiet period completed", "Historical pass recorded", "Defect reported", "If you notice: &lt;script&gt;optional&lt;/script&gt;"):
                 self.assertIn(text, html)
             self.assertEqual(html.count("If you notice:"), 1)
@@ -61,7 +61,7 @@ class ShipmentHistoryTests(unittest.TestCase):
         for template in ("https://staging.example/", "https://staging.example/{number}", "https://staging.example/{pr}"):
             self.cfg = make_cfg(projects={"mahler": {"uat_url": template, "uat_url_label": "Try app"}})
             snapshot = self.snapshot()
-            for html in (page._d_test(snapshot), page._p_needs(snapshot)):
+            for html in [page._d_test(snapshot)]:
                 self.assertIn('href="' + template.replace('{number}', '1').replace('{pr}', '101') + '"', html)
                 self.assertEqual(html.count('>Try app'), 1 if template.endswith('/') else 2)
 
@@ -115,7 +115,7 @@ class ShipmentScreenshotTests(unittest.TestCase):
     def snapshot(self):
         return state.build(self.cfg, self.led)
 
-    def test_one_and_ten_private_images_on_both_layouts(self):
+    def test_one_and_ten_private_images(self):
         capture_fixture(self.led, self.tmp.name)
         capture_fixture(self.led, self.tmp.name, number=2, count=10, head="b" * 40)
         snapshot = self.snapshot()
@@ -126,7 +126,7 @@ class ShipmentScreenshotTests(unittest.TestCase):
         self.assertEqual(rows[1]["sha"], "f" * 40)
         self.assertTrue(set(x["id"] for x in rows[1]["screenshots"]).isdisjoint(
             x["id"] for x in rows[2]["screenshots"]))
-        for html in (page._d_test(snapshot), page._p_needs(snapshot)):
+        for html in [page._d_test(snapshot)]:
             self.assertEqual(html.count('<img '), 11)
             self.assertEqual(html.count('class="screenshot-gallery"'), 2)
             self.assertEqual(html.count('>Fail</button>'), 2)
@@ -161,7 +161,7 @@ class ShipmentScreenshotTests(unittest.TestCase):
         image = self.snapshot()["uat"][0]["screenshots"][0]
         (directory / "0.png").unlink()
         self.assertIsNone(state.screenshot_image(self.cfg, self.led, image["id"]))
-        for html in (page._d_test(self.snapshot()), page._p_needs(self.snapshot())):
+        for html in [page._d_test(self.snapshot())]:
             self.assertIn("Screenshots unavailable.", html)
             self.assertNotIn('<img ', html)
             self.assertIn('>Fail</button>', html)
@@ -202,7 +202,7 @@ class PostMergeStatusTests(unittest.TestCase):
     def views(self):
         snap = state.build(self.cfg, self.led)
         change = snap["sessions"][0]["changes"][0]
-        return change["post_merge"], (page._d_test(snap), page._p_needs(snap))
+        return change["post_merge"], (page._d_test(snap),)
 
     def test_no_check_shows_no_status(self):
         pm, htmls = self.views()

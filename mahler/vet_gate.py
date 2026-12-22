@@ -185,6 +185,7 @@ def _hold_dependency_vetting(ctx, project, item, pr, gh, view, detail, *, kind="
         wake["eligible_at"] = eligible_at
         if kind == "gate" and not dependency_vetting.is_transient_error(detail):
             wake["fixable_checked_sha"] = sha
+            wake["fixable_check_version"] = waits.FIXABLE_CHECK_VERSION
     if kind == "evidence":
         wake["evidence"] = waits.vetting_evidence(led, project, n, pr, sha)
     waits.hold(led, project, n, "dependency_vetting", reason, resume="verifying",

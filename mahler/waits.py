@@ -21,6 +21,8 @@ BACKOFF_MINUTES = (15, 30, 60, 120, 240, 360)   # capped at the last value
 # A cause whose first retry must not come sooner than this (mahler#1261).
 MIN_DELAY = {"review_inconclusive": timedelta(hours=6)}
 AGE_MARGIN = timedelta(minutes=10)
+# Bump when the age-fixability logic changes: existing age waits are re-checked once.
+FIXABLE_CHECK_VERSION = 2
 
 
 def key(project, n):
@@ -385,6 +387,7 @@ def _wake_dependency_vetting(ctx, project, item, record):
             wake["eligible_at"] = eligible_at
             wake["sha"] = sha
             wake["fixable_checked_sha"] = sha
+            wake["fixable_check_version"] = FIXABLE_CHECK_VERSION
             record["wake"] = wake
         else:
             had_age_marker = "eligible_at" in wake
@@ -491,7 +494,9 @@ def _recheck_item(ctx, project, item):
                         now - (eligible_dt or since) >= timedelta(hours=limit))
     unchecked_age = (cause == "dependency_vetting" and eligible_dt and not transient
                      and not evidence_wait and ("fixable_checked_sha" not in wake
-                                                or wake.get("fixable_checked_sha") != wake.get("sha")))
+                                                or wake.get("fixable_checked_sha") != wake.get("sha")
+                                                or wake.get("fixable_check_version")
+                                                != FIXABLE_CHECK_VERSION))
     if next_at and now < next_at and not overdue_evidence and not unchecked_age:
         return
     met, detail = WAKES.get(cause, _wake_time)(ctx, project, item, record)

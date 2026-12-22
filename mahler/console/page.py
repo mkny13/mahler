@@ -1412,7 +1412,7 @@ def _uat_done(u):
     return ""
 
 
-def _uat_cards(s, phone=False):
+def _uat_cards(s):
     out = []
     for session in (s["sessions"] if "sessions" in s else _uat_sessions(s["uat"])):
         out.append(f'<article class="uat-session"><header><h3>{e(session["title"])}</h3>'
@@ -1421,7 +1421,7 @@ def _uat_cards(s, phone=False):
             row = dict(u)
             if session["link"]:
                 row["link"] = None
-            out.append(f'<div class="{"puat" if phone else "uat"}{_edge(u)}" data-uat="{e(u["ref"])}">'
+            out.append(f'<div class="uat{_edge(u)}" data-uat="{e(u["ref"])}">'
                        f'{_uat_left(row)}{_post_merge_html(u)}{_uat_done(u) or _uat_buttons(u)}</div>')
         out.append('</article>')
     return "".join(out)
@@ -2394,12 +2394,7 @@ def _p_needs(s):
     if not s["needs"]:
         out.append('<div class="empty" style="font-size:13.5px;padding:4px 0">Nothing waiting on '
                    'you. Runs continue on their own.</div>')
-    out.append("</div>")
-    if s["uat"]:
-        out.append(f'<div class="psect" style="gap:12px"><span class="lbl">What changed</span>')
-        out.append(_uat_cards(s, phone=True))
-        out.append("</div>")
-    out.append("</div></section>")
+    out.append("</div></div></section>")
     return "".join(out)
 
 

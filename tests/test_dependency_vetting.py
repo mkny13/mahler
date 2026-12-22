@@ -91,6 +91,18 @@ class TransitiveAgePinTests(unittest.TestCase):
                 self.assertIsNotNone(result.eligible_at)
                 self.assertEqual(len(result), 2)
 
+    def test_bumped_existing_transitive_dependency_gets_eligible_pin(self):
+        for lock in ("package-lock.json", "pnpm-lock.yaml"):
+            with self.subTest(lock=lock):
+                after = self.files(lock)
+                before = dict(after)
+                before[lock] = after[lock].replace("1.2.5", "1.2.3")
+                if lock == "package-lock.json":
+                    before[lock] = after[lock].replace('"1.2.5"', '"1.2.3"')
+                self.assertNotEqual(before[lock], after[lock])
+                result = vetting.vet(before, after, now=NOW, opener=self.opener())
+                self.assertEqual(result.fix_pins, {"child": "1.2.4"})
+
     def test_pnpm_v6_transitive_edge_uses_parent_declared_range(self):
         def files(child):
             text = ("lockfileVersion: '6.0'\ndependencies:\n"
