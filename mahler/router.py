@@ -182,6 +182,19 @@ def peak_status_line(cfg, led):
             f"(in {fmt_countdown(until - now)})")
 
 
+def burst_config_for(cfg, group):
+    """Return the effective burst settings for one Claude quota group."""
+    burst = cfg.get("burst", {})
+    groups = burst.get("groups", [])
+    if not groups or group in groups:
+        return burst
+    base = burst.copy()
+    for path, change in cfg.get("_burst_override", {}).get("changes", {}).items():
+        if path.startswith("burst."):
+            base[change["key"]] = change["before"]
+    return base
+
+
 def burst_status(cfg, led, name="claude"):
     """Detect an active Claude burst window (D23) and return the burst lines.
 
@@ -199,7 +212,8 @@ def burst_status(cfg, led, name="claude"):
         weekly burst): only "5h" gets burst lines; "weekly" keeps its normal
         reserve lines so the weekly reserve stays yours
     """
-    bconf = cfg.get("burst", {})
+    group = cfg.get("platforms", {}).get(name, {}).get("quota_group", name)
+    bconf = burst_config_for(cfg, group)
     if not bconf.get("enabled", False):
         return None
     now = led.now()

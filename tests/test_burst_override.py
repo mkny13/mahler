@@ -80,6 +80,38 @@ class BurstOverrideTests(unittest.TestCase):
         for key in ("host", "burst.mystery", "platforms.copilot.enabled", "projects.mahler.path"):
             self.assertIn(key, warnings)
 
+    def test_group_override_validation_and_config_check(self):
+        self.assertEqual(self.load({})["burst"]["groups"], [])
+        for value in ([], ["claude"], ["claude@work", "claude"]):
+            with self.subTest(value=value):
+                cfg = self.load({"burst_override": {"until": FUTURE, "burst": {"groups": value}}})
+                self.assertEqual(cfg["burst"]["groups"], value)
+                self.assertNotIn("burst_override.burst.groups", " ".join(cfg["_envelope"]["warnings"]))
+        for value in ("claude", 1, [1], [""], ["  "], ["claude", 1]):
+            with self.subTest(value=value):
+                cfg = self.load({"burst": {"groups": ["claude@work"]},
+                                 "burst_override": {"until": FUTURE, "burst": {"groups": value}}})
+                self.assertEqual(cfg["burst"]["groups"], ["claude@work"])
+                self.assertIn("burst_override.burst.groups", " ".join(cfg["_envelope"]["warnings"]))
+        self.path.write_text(config.dumps_toml({"burst_override": {
+            "until": "2999-12-20T09:00:00-05:00", "burst": {"groups": ["claude"]}}}))
+        out = io.StringIO()
+        with patch.object(config, "CONFIG_PATH", self.path), redirect_stdout(out):
+            self.assertEqual(cli.main(["config", "check"]), 0)
+        self.assertIn("burst.groups", out.getvalue())
+        self.assertIn("claude", out.getvalue())
+
+    def test_base_group_validation_even_when_override_would_hide_it(self):
+        for value in ("claude", 1, [1], [""], ["  "], ["claude", 1]):
+            with self.subTest(value=value):
+                user = {"burst": {"groups": value}, "burst_override": {
+                    "until": FUTURE, "burst": {"groups": ["claude"]}}}
+                with self.assertRaises(ValueError):
+                    self.load(user)
+                cfg = config._merge(config.DEFAULTS, {"burst": {"groups": value}})
+                with self.assertRaises(ValueError):
+                    config.validate_accounts(cfg)
+
     def test_cli_reports_active_override_and_effective_values(self):
         until = "2999-12-20T09:00:00-05:00"
         self.path.write_text(config.dumps_toml({"burst_override": {"until": until,

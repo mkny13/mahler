@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from mahler import config, presence, runner, usage, watchdog
+from mahler import config, presence, router, runner, usage, watchdog
 from mahler.ledger import Ledger, iso
 try:
     from test_accounts import NOW, work_cfg
@@ -110,3 +110,63 @@ class BurstLifetimeTests(unittest.TestCase):
     def test_ordinary_launch_has_no_stamp(self):
         rid = self.launch(None)
         self.assertIsNone(self.led.run(rid)['burst_lines'])
+
+    def set_override(self, groups):
+        self.cfg['burst'] = dict(config.DEFAULTS['burst'])
+        self.cfg['claude_peak']['enabled'] = True
+        burst = {'weekly_lead_hours': 168, 'human_quiet_minutes': 0,
+                 'soft': 95, 'hard': 99}
+        if groups is not None:
+            burst['groups'] = groups
+        warnings = config.apply_burst_override(self.cfg, {
+            'burst_override': {'until': (NOW + timedelta(days=10)).isoformat(), 'burst': burst}},
+            now=NOW)
+        self.cfg['claude_peak']['enabled'] = False
+        self.assertEqual(warnings, [])
+
+    def set_resets(self, name, weekly_hours=72, session_minutes=120):
+        self.led.record_usage(name, '5h', 60, iso(NOW + timedelta(minutes=session_minutes)))
+        self.led.record_usage(name, 'weekly', 60, iso(NOW + timedelta(hours=weekly_hours)))
+
+    def test_scoped_override_preserves_other_group_lines_and_routing(self):
+        self.set_override(['claude'])
+        for name in ('claude', 'claude-work'):
+            self.set_resets(name)
+        lines = usage.compute_burst(self.ctx, self.projects)
+        self.assertEqual(lines, {'claude': {'5h': (95, 99), 'weekly': (95, 99)}})
+        pc = self.cfg['platforms']['claude-work']
+        for window in ('5h', 'weekly'):
+            self.assertEqual(router.effective_lines(self.led, 'claude-work', pc, window, lines),
+                             (pc['soft'][window], pc['hard'][window]))
+        route = {'build': ['work-copilot', 'claude-work', 'claude']}
+        order = router.candidates_for_priority(self.cfg, 'build', ['personal', 'work'],
+                                               route, burst_lines=lines)
+        self.assertEqual(order, ['claude', 'work-copilot', 'claude-work'])
+
+    def test_unlisted_group_retains_normal_windows_and_quiet_period(self):
+        self.set_override(['claude'])
+        self.set_resets('claude', weekly_hours=72)
+        for weekly, session, expected in ((4, 120, {'5h': (90, 97), 'weekly': (90, 97)}),
+                                          (72, 30, {'5h': (90, 97)})):
+            with self.subTest(weekly=weekly, session=session):
+                self.set_resets('claude-work', weekly, session)
+                self.ctx.burst_lines = None
+                self.assertEqual(usage.compute_burst(self.ctx, self.projects)['claude@work'], expected)
+                self.led.set_kv('human:claude@work', iso(NOW - timedelta(minutes=5)))
+                self.led.set_kv('human:claude', iso(NOW - timedelta(minutes=5)))
+                self.ctx.burst_lines = None
+                self.assertEqual(set(usage.compute_burst(self.ctx, self.projects)), {'claude'})
+                self.led.set_kv('human:claude@work', iso(NOW - timedelta(minutes=21)))
+                self.ctx.burst_lines = None
+                self.assertIn('claude@work', usage.compute_burst(self.ctx, self.projects))
+
+    def test_empty_or_unset_groups_preserve_global_override(self):
+        for groups in (None, []):
+            with self.subTest(groups=groups):
+                self.set_override(groups)
+                for name in ('claude', 'claude-work'):
+                    self.set_resets(name)
+                self.ctx.burst_lines = None
+                lines = usage.compute_burst(self.ctx, self.projects)
+                self.assertEqual(set(lines), {'claude', 'claude@work'})
+                self.assertEqual(lines['claude'], lines['claude@work'])

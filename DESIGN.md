@@ -1907,6 +1907,7 @@ headroom rule, because it's when you're most likely using Claude yourself. Revis
 evidence settles.
 
 ### D23 — Use it or lose it: burst before a Claude window resets
+**Status:** Amended (2026-12-21, mahler#2302): Burst overrides can target Claude quota groups without changing other groups' normal bursts.
 **Status:** Amended (2026-12-04, mahler#1927): Eligible API credits go before Claude subscriptions.
 
 D23's burst order is otherwise unchanged. Eligible Team API credits (`api_credits` platforms on the pool's account, within the project's allowed accounts, pool state `ok`) now go immediately before the first Claude subscription (`kind == "claude"`, any account) for every role (build, fix, review, sort, plan) after measured ranking, D23 promotion and escalation filtering, whenever the pool is `ok`, not only near expiry. This is an authorized exception to route-list opt-in: an unpinned route containing a permitted Claude slot gains missing credits candidates just before it (also across a project's merged accounts). Routes with no Claude slot, pins, and omitted priority roles gain nothing; non-Claude candidates ahead of the first Claude stay ahead. Allowance, grant, credential, tier, hold and size gates remain authoritative; `claude-api` `max_size` is now `l`. Pool enablement and spending limits are unchanged.
@@ -1940,6 +1941,9 @@ weekly window stood at 81%, over the 70% soft line, so Claude sat idle until the
 - The burst needs a fresh usage sample with a known reset time. Unknown usage still counts as
   over the line (D8).
 - `[burst]` in the config holds the lead times and lines, and `enabled = false` turns it off.
+  `groups = []` targets all Claude quota groups; a non-empty `groups` list in
+  `[burst_override.burst]` targets those named groups, while unlisted groups retain
+  the base burst lead times, lines, and human quiet period.
 - **Review/fix project-stall exception (mahler#1815).** A project may set
   `review_stall_hours` (default 2; finite and strictly positive) to define how long a
   current review/fix `capacity_wait` must continuously occupy all `max_parallel` verifying
