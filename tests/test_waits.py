@@ -189,6 +189,37 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(record["next_at"], iso(T0 + timedelta(days=5, minutes=10)))
         self.assertEqual(self.led.item("p", 1)["state"], "waiting")
 
+    def test_age_wait_stamped_by_older_logic_rechecks_once_and_wakes_for_pin(self):
+        from mahler.dependency_vetting import VettingDetail
+        self.led.upsert_item("p", 1, pr=88)
+        self.ctx.gh = lambda project: SiteGH()
+        eligible = iso(T0 + timedelta(days=5))
+        self.hold("dependency_vetting", wake={"pr": 88, "kind": "gate", "sha": "abc",
+                                             "eligible_at": eligible,
+                                             "fixable_checked_sha": "abc"})
+        detail = VettingDetail("published less than 14 days ago: child",
+                               fix_hint="Pin child to 1.2.4")
+        with mock.patch("mahler.ship._vet_gate", return_value=(detail, eligible)) as gate:
+            waits.recheck(self.ctx, "p")
+        gate.assert_called_once()
+        self.assertEqual(self.led.item("p", 1)["state"], "verifying")
+
+    def test_age_wait_stamped_by_older_logic_stamps_version_and_stops_polling(self):
+        self.led.upsert_item("p", 1, pr=88)
+        self.ctx.gh = lambda project: SiteGH()
+        eligible = iso(T0 + timedelta(days=5))
+        self.hold("dependency_vetting", wake={"pr": 88, "kind": "gate", "sha": "abc",
+                                             "eligible_at": eligible,
+                                             "fixable_checked_sha": "abc"})
+        with mock.patch("mahler.ship._vet_gate", return_value=(
+                "published less than 14 days ago: child", eligible)) as gate:
+            waits.recheck(self.ctx, "p")
+            waits.recheck(self.ctx, "p")
+        gate.assert_called_once()
+        self.assertEqual(self.record()["wake"]["fixable_check_version"],
+                         waits.FIXABLE_CHECK_VERSION)
+        self.assertEqual(self.led.item("p", 1)["state"], "waiting")
+
     def test_existing_age_wait_lookup_failure_uses_backoff(self):
         self.led.upsert_item("p", 1, pr=88)
         remote = mock.Mock()
