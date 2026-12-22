@@ -2956,10 +2956,13 @@ class RunTests(unittest.TestCase):
             fh.write("## Manual steps for the owner\nNone\nSTATUS: DONE wired the exporter\n")
         with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
                 mock.patch.object(runner, "snapshot",
-                                  side_effect=runner.GitError("no space left on device")), \
+                                  side_effect=runner.GitError("no space left on device")) as snap, \
                 mock.patch.object(runner, "remove_worktree") as rm, \
+                mock.patch.object(finalize.time, "sleep") as sleep, \
                 mock.patch.object(self.ctx, "ping"):
             finalize.finalize(self.ctx, self.run)
+        self.assertEqual(snap.call_count, 3)
+        self.assertEqual(sleep.call_args_list, [mock.call(0), mock.call(0)])
         rm.assert_not_called()               # the worktree is kept, not removed
         run = self.led.q("SELECT status, outcome FROM runs WHERE id=?", (self.run_id,))[0]
         self.assertEqual((run["status"], run["outcome"]), ("ended", "DONE"))

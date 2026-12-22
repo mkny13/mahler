@@ -100,7 +100,10 @@ class TierEscalationTests(unittest.TestCase):
             log_path=self.log_path, status_path=self.status_path,
             worktree=self.tmp.name)
         self.led.con.execute("UPDATE runs SET started_at=? WHERE id=?", (started, run_id))
-        finalize.finalize(self.ctx, self.led.run(run_id))
+        with mock.patch.object(finalize.runner, "snapshot",
+                               side_effect=finalize.runner.GitError("snapshot failed")) as snap:
+            finalize.finalize(self.ctx, self.led.run(run_id))
+        self.assertEqual(snap.call_count, 0 if role == "sort" else 3)
 
     def test_capacity_interrupted_fixes_charge_each_head_only_once(self):
         for trigger, number in (("ci", 95), ("review", 96)):
