@@ -18,9 +18,11 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
-from mahler import config, platforms, presence, router, scheduler, ship, tick, usage
+from mahler import (config, no_change, platforms, presence, router, scheduler, ship,
+                    ship_reserve, tick, usage, waits)
 from mahler.ledger import Ledger, RoutedLedger, iso, remote_lease_operation
 from mahler.gh import depends_of
+from tests.test_ship import FakeGH
 
 NOW = datetime(2026, 9, 12, 12, 0, tzinfo=timezone.utc)
 
@@ -1912,3 +1914,169 @@ class CodexDefaultRunTests(unittest.TestCase):
             cols = run_usage.columns({"tokens": {"in": 1000000, "out": 1000000}}, run, ctx.cfg)
             self.assertEqual(cols["model"], "gpt-5.6-sol")
             self.assertAlmostEqual(cols["cost_usd"], 3.0)
+
+
+class ShipReservationTests(unittest.TestCase):
+    """D63 (mahler#2328): fixes and reviews that can launch get slots ahead of
+    sorts and plan-checks. Each `tick` here runs the scheduler's passes in tick
+    order: schedule, ship, then the backfill of whatever ship did not use."""
+
+    def setUp(self):
+        from mahler import cline_free
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.enterContext(mock.patch.object(config, "RUNS_DIR", tmp.name))
+        self.enterContext(mock.patch.object(cline_free, "fetch_free_models", return_value=None))
+        self.enterContext(mock.patch.object(platforms, "probe_cline_model", return_value=None))
+        self.enterContext(mock.patch.object(platforms, "available", return_value=True))
+        self.gh = FakeGH()
+        self.enterContext(mock.patch.object(scheduler.Ctx, "gh", return_value=self.gh))
+        self.enterContext(mock.patch.object(scheduler.Ctx, "ping"))
+        self.enterContext(mock.patch.object(tick, "start", side_effect=self.fake_start))
+        self.enterContext(mock.patch.object(ship, "start", side_effect=self.fake_start))
+        self.started = []
+
+    def fake_start(self, ctx, project, item, role, platform, handoff_from=None, **_kw):
+        n = item["number"]
+        run_id = ctx.led.create_run(project=project, number=n, role=role,
+                                    platform=platform, epoch=0, status="running")
+        lease, _ = ctx.led.claim(project, n, f"run:{run_id}", "auto", 60,
+                                 platform=platform, run_id=run_id,
+                                 capacity=role != "sort", handoff_from=handoff_from)
+        if lease is None:
+            ctx.led.update_run(run_id, status="ended", outcome="not claimed")
+            return False
+        self.started.append((role, f"{project}#{n}", platform))
+        return True
+
+    def mk(self, names=("pr", "a", "b", "c", "d", "e"), max_runs=6, **over):
+        projects = {name: proj(path=f"/tmp/{name}", **over) for name in names}
+        cfg = mk_cfg(projects, total=4, max_runs=max_runs)
+        led = Ledger(":memory:", clock=lambda: NOW)
+        self.addCleanup(led.close)
+        seed(led, **{p: (10, 10) for p in ("claude", "agy-claude", "agy-gemini")})
+        return scheduler.Ctx(cfg, led, dry_run=False), led
+
+    def red_pr(self, led, project="pr", number=5, ci="red"):
+        """A verifying item whose PR the last ship pass saw with this CI state."""
+        led.upsert_item(project, number, state="verifying", priority=2, title="red",
+                        branch="mahler/5-x", sorted_at=iso(NOW))
+        led.upsert_item(project, number, pr=88)
+        led.set_kv(f"ci:{project}#{number}:88",
+                   json.dumps({"state": ci, "base": "main", "sha": "abc123"}))
+        self.gh.rollup = [{"state": {"red": "FAILURE", "pending": "PENDING"}[ci]}]
+
+    def queue_triage(self, led, projects="abcde"):
+        for i, name in enumerate(projects):
+            item(led, name, 10 + i, state="inbox", age_minutes=60)
+            item(led, name, 20 + i, state="plan-check", age_minutes=60)
+
+    def busy(self, led, *names):
+        """Unrelated runs already holding slots."""
+        for name in names:
+            led.create_run(project=name, number=900, role="sort",
+                           platform="agy-gemini", epoch=0, status="running")
+
+    def tick(self, ctx):
+        projects = list(config.enabled_projects(ctx.cfg))
+        tick.schedule(ctx, projects)
+        before_ship = list(self.started)
+        ship.ship(ctx, projects)
+        ship_reserve.backfill(ctx)
+        return before_ship
+
+    def roles(self):
+        return [role for role, _ref, _platform in self.started]
+
+    def held(self, ctx):
+        return {(f"{h['project']}#{h['number']}", h["rule"])
+                for h in ctx.holds if h["kind"] == "ship_reserved"}
+
+    def test_red_ci_fix_starts_ahead_of_queued_sorts(self):
+        ctx, led = self.mk()
+        self.red_pr(led)
+        self.queue_triage(led)
+        before_ship = self.tick(ctx)
+        self.assertEqual(len(before_ship), 3, self.started)
+        self.assertNotIn("fix", [role for role, *_ in before_ship])
+        self.assertEqual([ref for role, ref, _ in self.started if role == "fix"], ["pr#5"])
+        self.assertEqual(len(led.active_runs()), 4)
+        self.assertTrue(self.held(ctx))
+
+    def test_sorts_fill_every_slot_when_no_fix_or_review_can_launch(self):
+        ctx, led = self.mk()
+        self.red_pr(led, ci="pending")
+        self.queue_triage(led)
+        before_ship = self.tick(ctx)
+        self.assertEqual(len(before_ship), 4, self.started)
+        self.assertNotIn("fix", self.roles())
+        self.assertEqual(self.held(ctx), set())
+
+    def test_fix_blocked_by_a_launch_breaker_or_lease_reserves_nothing(self):
+        def breaker(led):
+            led.set_kv("launch_broken:pr", json.dumps(
+                {"retry_at": iso(NOW + timedelta(hours=1))}))
+
+        def session(led):
+            led.claim("pr", 5, "session:mike", "interactive", 60)
+
+        for name, block in (("none", None), ("breaker", breaker), ("lease", session)):
+            with self.subTest(name):
+                ctx, led = self.mk()
+                self.red_pr(led)
+                if block:
+                    block(led)
+                projects = list(config.enabled_projects(ctx.cfg))
+                held = ship_reserve.reservations(
+                    ctx, projects, tick._init_schedule_state(ctx, projects))
+                self.assertEqual([e["number"] for e in held], [] if block else [5])
+
+    def test_sort_in_the_blocked_project_never_takes_the_last_slot(self):
+        ctx, led = self.mk()
+        self.red_pr(led)
+        self.busy(led, "d", "e")
+        item(led, "pr", 9, state="inbox", priority=1)
+        item(led, "a", 10, state="inbox", priority=3)
+        self.tick(ctx)
+        self.assertEqual(sorted((role, ref) for role, ref, _ in self.started),
+                         [("fix", "pr#5"), ("sort", "a#10")])
+        self.assertEqual(self.held(ctx), {("pr#9", "build_slot")})
+
+    def test_sort_cannot_take_the_reserved_platform_slot(self):
+        ctx, led = self.mk(max_runs=1)
+        ctx.cfg["routing"] = {role: ["agy-claude"]
+                              for role in ("sort", "plan", "build", "fix", "review")}
+        self.red_pr(led)
+        item(led, "a", 10, state="inbox", priority=1)
+        before_ship = self.tick(ctx)
+        self.assertEqual(before_ship, [])
+        self.assertEqual(self.started, [("fix", "pr#5", "agy-claude")])
+        self.assertEqual(self.held(ctx), {("a#10", "platform")})
+
+    def test_unused_reservation_goes_back_to_a_sort_in_the_same_tick(self):
+        ctx, led = self.mk()
+        self.red_pr(led)
+        self.queue_triage(led)
+        # CI went pending since the last ship pass: the reserved fix never starts.
+        self.gh.rollup = [{"state": "PENDING"}]
+        before_ship = self.tick(ctx)
+        self.assertEqual(len(before_ship), 3, self.started)
+        self.assertEqual(len(self.started), 4)
+        self.assertNotIn("fix", self.roles())
+
+    def test_waiting_no_change_review_holds_the_only_slot(self):
+        """The host cap can fall to 1; a review parked for capacity still wins."""
+        ctx, led = self.mk(names=("pr", "a"))
+        ctx.cfg["concurrency"]["total"] = 1
+        led.upsert_item("pr", 5, state="verifying", title="no change", sorted_at=iso(NOW))
+        no_change.save(led, "pr", 5, {"phase": "waiting", "base_sha": "base0",
+                                      "inconclusive": 0, "run_id": 1})
+        waits.hold(led, "pr", 5, "capacity", "every run slot is busy",
+                   resume="verifying", wake={"role": "review"})
+        led.clock = lambda: NOW + timedelta(days=1)
+        seed(led, **{p: (10, 10) for p in ("claude", "agy-claude", "agy-gemini")})
+        item(led, "a", 10, state="inbox", priority=1)
+        projects = list(config.enabled_projects(ctx.cfg))
+        tick.schedule(ctx, projects)
+        self.assertEqual(self.started, [])
+        self.assertEqual(self.held(ctx), {("a#10", "slot")})

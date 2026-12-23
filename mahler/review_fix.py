@@ -12,7 +12,7 @@ import re
 from datetime import timedelta
 
 from . import host_pressure, platforms, review, router, waits
-from .ci_failures import _record_fix_charge
+from .ci_failures import _record_fix_charge, fix_exhausted, fix_route
 from .gh import GHError, checks_state
 from .ledger import CONDUCTOR, iso, row_get
 from .review_gate import (
@@ -196,6 +196,29 @@ def _resume_source(ctx, project, item, head, key, busy, size, min_tier):
             size=size, min_tier=min_tier, burst_lines=ctx.burst_lines):
         return source
     return None
+
+
+def launchable(ctx, project, items):
+    """(item, route) for each of `items` whose failed review a fix run could
+    pick up (DESIGN D63). Read-only: ledger evidence, no GitHub calls."""
+    led, out = ctx.led, []
+    for item in items:
+        n, pr = item["number"], item["pr"]
+        if not pr:
+            continue
+        ci = _kv_json(led, f"ci:{project}#{n}:{pr}")
+        sha = ci.get("sha")
+        if ci.get("state") not in ("green", "none") or not sha:
+            continue
+        info = _kv_json(led, f"review:{project}#{n}")
+        if (not _review_in_cycle(led, project, n, info, completed=True)
+                or review.effective_for_item(led, project, n, pr=pr, sha=sha) != "fail"):
+            continue
+        key = f"reviewfix:{project}#{n}:{pr}:{sha}"
+        if fix_exhausted(ctx, project, item, key):
+            continue
+        out.append((item, {**fix_route(ctx, project, item), "resume_key": key}))
+    return out
 
 
 def _accumulated_findings(led, project, n, pr, latest):
