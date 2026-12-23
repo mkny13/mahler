@@ -34,7 +34,7 @@ from .tick import expire, notice_burst_override_expiry, queue_maintenance, retry
 from .usage import compute_burst, refresh_usage
 from .watchdog import watchdog
 from .warmup import relearn, relearn_due, warmup_pass
-from . import plan_check, post_merge, resets, tick_health
+from . import plan_check, post_merge, resets, ship_reserve, tick_health
 
 
 class Ctx:
@@ -49,6 +49,7 @@ class Ctx:
         self._scorecard_rows = None
         self.burst_lines = None    # D23: set by compute_burst during this tick
         self.capacity = capacity.Observer(self)   # mahler#734: this tick's waiting work
+        self.ship_reservation = None   # D63: what `schedule` held back for `ship`
         self.tick_health = None
 
     @property
@@ -391,6 +392,10 @@ def _tick(ctx):
                  lambda name=p["name"]: review_stall.refresh(ctx, name))
     if not ctx.led.paused():
         run_pass(ctx, "ship", lambda: ship(ctx, projects))
+        # D63: slots held for a fix or review that `ship` didn't start go back
+        # to the sorts and plan-checks that waited for them, this same tick.
+        if run_pass(ctx, "schedule.backfill", lambda: ship_reserve.backfill(ctx)) is True:
+            record_holds(ctx)
         run_pass(ctx, "post_merge.advance", lambda: post_merge.advance(ctx, projects))
     run_pass(ctx, "handoff.reconcile", lambda: handoff.reconcile(ctx, projects))
     with _timed(ctx, "capacity.flush"):

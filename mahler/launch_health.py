@@ -311,6 +311,13 @@ def _key(project=None):
     return "launch_broken" + (f":{project}" if project else "")
 
 
+def blocked(led, project):
+    """True while a launch breaker (global or this project's) is pausing starts.
+    Read-only: unlike `allowed`, records no hold and reserves no canary."""
+    return any(state and led.now() < parse(state["retry_at"])
+               for state in (_read(led, key, None) for key in (_key(), _key(project))))
+
+
 def allowed(ctx, project, number, consume=False):
     """Reserve at most one canary per scope, only immediately before an attempt."""
     led = ctx.led

@@ -10,7 +10,7 @@ import re
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
-from . import capacity, ci_blockers, cline_free, config, host_pressure, model_availability, launch_health, platforms, presence, prompt, review_stall, router, runner, waits
+from . import capacity, ci_blockers, cline_free, config, host_pressure, model_availability, launch_health, platforms, presence, prompt, review_stall, router, runner, ship_reserve, waits
 from .gh import GHError, dependency_target
 from .ledger import CONDUCTOR, iso, parse, resume_state, row_get
 from .usage import compute_burst
@@ -1092,10 +1092,36 @@ def _background_margin_ok(ctx, platform, st):
     return True
 
 
-def _schedule_background(ctx, background, st, visit=None):
+def _ship_hold(ctx, p, role, it, rule, held, skipped):
+    """Keep a sort or plan-check waiting for a reserved fix or review slot."""
+    ctx.hold("ship_reserved", project=p["name"], number=it["number"], rule=rule,
+             reserved=[f"{e['project']}#{e['number']}" for e in held])
+    _observe(ctx, p, role, it, "ship_reserved")
+    skipped.append((p, role, it))
+
+
+def _route_beside_ship(ctx, p, role, it, st, held, cap, skipped):
+    """_route, leaving `held` slots and their platform slots free for the fixes
+    and reviews `ship` is about to start (DESIGN D63). Only sorts and
+    plan-checks yield; a candidate kept waiting is added to `skipped`."""
+    if not held or role not in ship_reserve.YIELDING_ROLES:
+        return _route(ctx, p, role, it, st)
+    rule = ship_reserve.blocked_by(ctx.cfg, st, held, p["name"], p["max_parallel"], cap)
+    if rule:
+        ctx.say(f"{p['name']}#{it['number']}: {role} waits — "
+                "a fix or review has first claim on the slot")
+        _ship_hold(ctx, p, role, it, rule, held, skipped)
+        return None, False, None
+    view = ship_reserve.with_held(ctx.cfg, st, held)
+    platform, explore, effective_size = _route(ctx, p, role, it, view)
+    if not platform and view["busy"] != st["busy"]:
+        _ship_hold(ctx, p, role, it, "platform", held, skipped)
+    return platform, explore, effective_size
+
+
+def _schedule_background(ctx, background, st, cap, held, skipped, visit=None):
     """Try each background candidate once, after every foreground one (#1955)."""
     cfg = ctx.cfg
-    cap = host_pressure.effective_cap(cfg, ctx.led, ctx)
     reserve = cfg.get("scheduling", {}).get("background_reserve_slots", 2)
     for p, role, it in background:
         name, n = p["name"], it["number"]
@@ -1112,7 +1138,8 @@ def _schedule_background(ctx, background, st, visit=None):
         eligible, area, item_files = _check_eligible(ctx, p, role, it, st)
         if not eligible:
             continue
-        platform, explore, effective_size = _route(ctx, p, role, it, st)
+        platform, explore, effective_size = _route_beside_ship(
+            ctx, p, role, it, st, held, cap, skipped)
         if not platform:
             continue
         group = cfg["platforms"][platform].get("quota_group", platform)
@@ -1133,7 +1160,7 @@ def _schedule_background(ctx, background, st, visit=None):
         _account_start(cfg, platform, name, area, item_files, st)
 
 
-def schedule(ctx, projects, *, visit=None, prepared=None):
+def schedule(ctx, projects, *, visit=None, prepared=None, limit=None):
     """Hand out run slots across every project at once (mahler#9).
 
     Order: priority first; then ready builds before inbox sorts when the
@@ -1144,6 +1171,10 @@ def schedule(ctx, projects, *, visit=None, prepared=None):
     at most one run per project — so no project waits more than one slot
     behind another. Per-project max_parallel, per-platform max_runs, leases,
     hot hold and the settle/dependency gates all still apply.
+
+    Fixes and reviews that `ship` could start reserve their slots ahead of
+    sorts and plan-checks (D63). `limit` is `ship_reserve.backfill`'s second
+    call: at most that many starts, with nothing reserved.
     """
     cfg = ctx.cfg
     cap = host_pressure.effective_cap(cfg, ctx.led, ctx)
@@ -1157,6 +1188,13 @@ def schedule(ctx, projects, *, visit=None, prepared=None):
     for p, _role, it in work:
         _observe_pin_block(ctx, p, it, st)
 
+    # Nothing competes for the reservation without a sort or plan-check waiting.
+    held = []
+    if limit is not None:
+        cap = min(cap, st["total"] + limit)
+    elif any(role in ship_reserve.YIELDING_ROLES for _p, role, _it in work):
+        held = ship_reserve.reservations(ctx, projects, st)
+    skipped = []             # sorts and plan-checks a reservation kept waiting
     st["said"] = set()       # projects already told they're at capacity
     st["foreground_groups"] = set()   # quota groups foreground routing selected
     candidates = list(work)
@@ -1185,7 +1223,8 @@ def schedule(ctx, projects, *, visit=None, prepared=None):
             eligible, area, item_files = _check_eligible(ctx, p, role, it, st)
             if not eligible:
                 continue
-            platform, explore, effective_size = _route(ctx, p, role, it, st)
+            platform, explore, effective_size = _route_beside_ship(
+                ctx, p, role, it, st, held, cap, skipped)
             if not platform:
                 continue
             st["foreground_groups"].add(
@@ -1201,7 +1240,10 @@ def schedule(ctx, projects, *, visit=None, prepared=None):
             _account_start(cfg, platform, name, area, item_files, st)
             started.add(name)
     if background:
-        _schedule_background(ctx, background, st, visit=visit)
+        _schedule_background(ctx, background, st, cap, held, skipped, visit=visit)
+    if limit is not None:
+        return               # the first pass already recorded who is waiting
+    ctx.ship_reservation = (held, skipped, projects) if skipped else None
     if st["total"] >= cap:
         # The global ceiling stopped the loop: still record who was waiting on it.
         for p, role, it in candidates:
