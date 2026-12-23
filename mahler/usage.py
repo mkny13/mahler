@@ -359,6 +359,30 @@ def refresh_agy(cfg, led, accounts, wanted):
                     led.record_usage(name, w, pct, resets)
 
 
+def note_quota_contract(cfg, led, service, account, status, counted):
+    """Record one scheduled Claude or Kiro read and alert on the second
+    consecutive 'drift' (mahler#2347). 'ok' clears the count and the latch;
+    'unavailable' leaves both. `counted` holds the logins whose drift this pass
+    already counted: platforms sharing a login are one read, not several. The
+    alert names the service and account only, never reply content."""
+    led.set_kv(f"{service}:contract:status:{account}", status)
+    count_key = f"{service}:contract:drifts:{account}"
+    alert_key = f"notified:{service}-contract:{account}"
+    if status == "ok":
+        led.set_kv(count_key, "")
+        led.set_kv(alert_key, "")
+    elif status == "drift" and (service, account) not in counted:
+        counted.add((service, account))
+        drifts = int(led.get_kv(count_key) or 0) + 1
+        led.set_kv(count_key, str(drifts))
+        if drifts >= 2 and not led.get_kv(alert_key):
+            notify.send(cfg, f"{service.title()} ({account}) quota contract drift",
+                        f"{service.title()} usage output for account {account} no longer "
+                        "matches the expected quota contract.",
+                        priority="high", tags="warning")
+            led.set_kv(alert_key, iso(led.now()))
+
+
 def refresh_usage(ctx, projects):
     led, cfg = ctx.led, ctx.cfg
     # D41: Team API credit pools — key checks, cached org spend, expiry
@@ -403,6 +427,7 @@ def refresh_usage(ctx, projects):
     own = {n for n, pc in cfg["platforms"].items()
            if config.account_of(pc) == config.DEFAULT_ACCOUNT}
     refresh_cline_holds(cfg, led)
+    drift_counted = set()
     for name in wanted:
         pconf = cfg["platforms"][name]
         account = config.account_of(pconf)
@@ -444,6 +469,8 @@ def refresh_usage(ctx, projects):
             if last and led.now() - last < timedelta(minutes=pconf.get("stale_minutes", 15)):
                 continue
             samples = platforms.probe_kiro(env=config.run_env(cfg, account))
+            note_quota_contract(cfg, led, "kiro", account,
+                                getattr(samples, "status", "unavailable"), drift_counted)
             for peer in quota_peers(cfg, name):
                 if not cfg["platforms"][peer].get("metered", True):
                     continue
@@ -473,6 +500,8 @@ def refresh_usage(ctx, projects):
                 note_auth(cfg, led, name, "claude", account, auth == "signed_out",
                           _claude_fix(cfg, account))
         free = platforms.oauth_usage(**source) if source else []   # zero tokens
+        note_quota_contract(cfg, led, "claude", account,
+                            getattr(free, "status", "unavailable"), drift_counted)
         if free:
             # A successful usage response proves that this login is usable even
             # when the separate keychain read was transiently unavailable.

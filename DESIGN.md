@@ -478,6 +478,7 @@ With explicit leases, "nobody's picked this up in an hour" stops being a judgeme
 `ready` item is simply available.
 
 ### D8 — Platforms, quota sensing and routing
+**Status:** Amended (2026-12-23, mahler#2347): The scheduled Claude and Kiro reads alert when the reply changes shape.
 **Status:** Amended (2026-12-04, mahler#1927): Eligible API credits go before Claude subscriptions.
 **Status:** Amended by D33 (2026-09-23): Measured routing can change the fixed build order.
 
@@ -674,6 +675,14 @@ first. A statusline sidecar (writing `rate_limits` from your own interactive ses
 count as "unknown", and the router treats unknown as "over soft". The probe showed
 `overageStatus: rejected`, so extra usage is currently refused at the account level. Mahler
 doesn't rely on that and stops on its own thresholds regardless.
+
+**Quota contract drift (mahler#2347).** The scheduled read is the only place the real
+Claude or Kiro reply is seen, so the check lives there: no extra request, and no logins in
+CI (D25). Each read is `ok`, `drift` (the service answered, but not in the shape Mahler
+reads) or `unavailable` (network, command or login failure). A drifted reading is never
+recorded; Claude still falls back to the lean probe. The second consecutive `drift` for a
+service and account sends one high-priority alert naming only those two. `ok` re-arms it
+and `unavailable` changes nothing. Antigravity and Codex keep their own checks.
 
 ### D9 — Handoff protocol
 **Status:** Amended by D18 (2026-09-12): The conductor ships build snapshots and handles role-specific finalization.

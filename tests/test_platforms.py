@@ -951,6 +951,10 @@ class VibeTests(unittest.TestCase):
 
 
 class KiroUsageProbeTests(unittest.TestCase):
+    # Every Kiro reply below is synthetic (or of unknown origin), not a recorded
+    # capture, so it cannot show that kiro-cli still answers this way. The
+    # scheduled read's drift check does that (mahler#2347).
+
     def test_parse_kiro_usage_real_output(self):
         text = ("Estimated Usage | resets on 2026-11-01 | KIRO FREE\n"
                 "Credits (0.23 of 50 covered in plan), 0.5%\n"
@@ -1016,6 +1020,59 @@ class KiroUsageProbeTests(unittest.TestCase):
         with mock.patch.object(platforms, "kiro_exe", return_value="/app/kiro-cli"), \
              mock.patch.object(platforms.subprocess, "run", return_value=result):
             self.assertEqual(platforms.probe_kiro(), [])
+
+
+class KiroReplyStatusTests(unittest.TestCase):
+    """mahler#2347: ok, drift or unavailable. All replies are synthetic."""
+
+    def probe(self, text="", returncode=0, error=None, stdout=None):
+        if stdout is None:
+            stdout = json.dumps({"type": "runFinished", "data": {"finalText": text}})
+        result = mock.Mock(returncode=returncode, stdout=stdout, stderr="")
+        with mock.patch.object(platforms, "kiro_exe", return_value="/app/kiro-cli"), \
+                mock.patch.object(platforms.subprocess, "run", return_value=result,
+                                  side_effect=error):
+            return platforms.probe_kiro()
+
+    def test_valid_replies_are_ok(self):
+        head = "Estimated Usage | resets on 2026-11-01 | KIRO FREE\n"
+        for text, pct in ((head + "Credits (0 of 50 covered in plan)", 0.0),
+                          (head + "Credits (50 of 50 covered in plan)", 100.0),
+                          ("Credits (1.5 of 50 covered in plan)", 3.0),
+                          (head + "Credits (5 of 50 covered in plan)\nSign in to "
+                           "https://app.kiro.dev to manage your plan", 10.0)):
+            with self.subTest(text=text):
+                u = self.probe(text)
+                self.assertEqual((u.status, [s[1] for s in u]), ("ok", [pct]))
+
+    def test_changed_replies_are_drift_and_carry_no_samples(self):
+        line = "Credits (5 of 50 covered in plan)"
+        for text in ("Usage: 5/50",
+                     "Credits (0 of 0 covered in plan)",
+                     "Credits (99 of 50 covered in plan)",
+                     "Credits (1.2.3 of 50 covered in plan)",
+                     f"resets on 2026-13-45\n{line}",
+                     f"resets on Nov 1\n{line}",
+                     "resets on 2026-02-30"):
+            with self.subTest(text=text):
+                u = self.probe(text)
+                self.assertEqual((u.status, list(u)), ("drift", []))
+
+    def test_command_and_login_failures_are_unavailable(self):
+        cases = [{"error": platforms.subprocess.TimeoutExpired("kiro-cli", 30)},
+                 {"error": OSError()},
+                 {"text": "Credits (5 of 50 covered in plan)", "returncode": 1},
+                 {"stdout": ""},
+                 {"text": "   \n"}]
+        cases += [{"text": t} for t in (
+            "You are not logged in. Run kiro-cli login.", "Please sign in to continue.",
+            "error: authentication required", "Signed out")]
+        for case in cases:
+            with self.subTest(case=case):
+                u = self.probe(**case)
+                self.assertEqual((u.status, list(u)), ("unavailable", []))
+        with mock.patch.object(platforms, "kiro_exe", return_value=None):
+            self.assertEqual(platforms.probe_kiro().status, "unavailable")
 
 
 class KiroReadLogTests(unittest.TestCase):

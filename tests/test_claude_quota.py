@@ -2,6 +2,7 @@
 spend rules, the reset_rate_limits call and the Capacity detail. No network,
 no real ~/.claude, no real keychain."""
 import copy
+import http.client as http_client
 import io
 import json
 import tempfile
@@ -18,6 +19,9 @@ from mahler.ledger import Ledger
 ORG = "11111111-2222-3333-4444-555555555555"
 
 
+# The usage replies built here are synthetic: hand-written to Mahler's decoder,
+# not recorded from Anthropic. They cannot show that the real service still
+# matches; the scheduled read's drift check does that (mahler#2347).
 def grant(gid="grant_1", left=1, ends=None, usable=True, paused=False, **extra):
     g = {"id": gid, "resets_left": left, "usable_now": usable, "paused": paused,
          "ends_at": ends, "clears": ["five_hour", "seven_day"], "type": "banked",
@@ -103,6 +107,59 @@ class CedarEmberParsingTests(unittest.TestCase):
                 mock.patch("urllib.request.urlopen") as urlopen:
             self.assertEqual(platforms.oauth_usage(), [])
         urlopen.assert_not_called()
+
+
+class ClaudeReplyStatusTests(unittest.TestCase):
+    """mahler#2347: ok, drift or unavailable. All replies are synthetic."""
+
+    def read(self, payload=b"", error=None, token="tok"):
+        with mock.patch.object(platforms, "claude_oauth_token", return_value=token), \
+                mock.patch("urllib.request.urlopen", side_effect=error,
+                           return_value=FakeResponse(payload)):
+            return platforms.oauth_usage(keychain_service=None, credentials_file="x")
+
+    def test_valid_replies_are_ok(self):
+        window = {"utilization": 20, "resets_at": None}
+        for reply, expected in (
+                ({"five_hour": window, "seven_day": window},
+                 [("5h", 20.0, None), ("weekly", 20.0, None)]),
+                ({"five_hour": None, "seven_day": window}, [("weekly", 20.0, None)]),
+                ({"five_hour": window}, [("5h", 20.0, None)]),
+                ({"five_hour": {"utilization": None}, "seven_day": None}, []),
+                ({"five_hour": {"utilization": 0}, "seven_day": {"utilization": 130.5}},
+                 [("5h", 0.0, None), ("weekly", 130.5, None)]),
+                ({"five_hour": window, "cedar_ember": "malformed"}, [("5h", 20.0, None)])):
+            with self.subTest(reply=reply):
+                u = self.read(json.dumps(reply).encode())
+                self.assertEqual((u.status, list(u)), ("ok", expected))
+
+    def test_changed_replies_are_drift_and_carry_no_samples(self):
+        good = {"utilization": 20.0, "resets_at": None}
+        replies = [b"not json", b"<html></html>", b"[]", b"5", b'"x"', b"null", b"{}",
+                   json.dumps({"renamed": good}).encode()]
+        replies += [json.dumps({"five_hour": good, "seven_day": w}).encode()
+                    for w in ("80%", [], 80, False, {}, {"used": 1})]
+        replies += [json.dumps({"five_hour": good,
+                                "seven_day": {"utilization": v}}).encode()
+                    for v in (True, False, "45", [], -1, float("nan"),
+                              float("inf"), 10 ** 400)]
+        for payload in replies:
+            with self.subTest(payload=payload[:80]):
+                u = self.read(payload)
+                self.assertEqual((u.status, list(u)), ("drift", []))
+                self.assertNotIsInstance(u, platforms.ClaudeUsage)
+
+    def test_network_http_and_login_failures_are_unavailable(self):
+        def http(code):
+            return urllib.error.HTTPError("u", code, "x", {}, io.BytesIO(b""))
+        cases = [{"error": e} for e in (
+            urllib.error.URLError("down"), http(401), http(500), TimeoutError(),
+            OSError(), http_client.IncompleteRead(b""), ValueError("bad header"))]
+        cases.append({"token": None})
+        for case in cases:
+            with self.subTest(case=case):
+                u = self.read(**case)
+                self.assertEqual((u.status, list(u)), ("unavailable", []))
 
 
 class ClaudeOrgAndConsumeTests(unittest.TestCase):
