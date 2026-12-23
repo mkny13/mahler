@@ -123,7 +123,11 @@ Passes have time budgets (normally 300 seconds); watchdog checks also run betwee
 long passes and after failures. The whole tick has a budget (`[tick] max_minutes`,
 default 10). Once exceeded, optional passes are skipped and named in the tick-health
 record, while the watchdog, `ship`, `handoff.reconcile` and `dependency_cycles` still
-run. Slow or stalled ticks raise a notification and a recovery notice. Shared-project lease operations use the canonical
+run. Slow or stalled ticks raise a notification and a recovery notice: either three
+ticks in a row over the budget (or with three stalls), or a sustained rise under it,
+where the median of the last 6 completed ticks exceeds both 1.3 times and 90 seconds
+above the median of completed ticks older than 6 hours (needs 100 of them). The alert
+keeps that baseline until both rules are clear. Shared-project lease operations use the canonical
 remote ledger and fail closed on transport failure (D24).
 
 Exit code 3 requests rollback when a global launch breaker is open and `launch_ok`

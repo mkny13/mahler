@@ -23,6 +23,7 @@ import re
 import socket
 import secrets
 import sqlite3
+import statistics
 import subprocess
 import zlib
 from decimal import Decimal
@@ -31,6 +32,14 @@ from datetime import datetime, timedelta, timezone
 from .config import MAINTENANCE_PASSES, ensure_private_dir
 from .redact import redact
 
+
+# Sustained slow-tick rule (mahler#2332): the median of the latest ticks against the
+# median of completed ticks old enough to be the recent normal.
+TICK_BASELINE_MIN_AGE = timedelta(hours=6)
+TICK_BASELINE_MIN_SAMPLES = 100
+TICK_CURRENT_SAMPLES = 6
+TICK_SLOW_RATIO = 1.3
+TICK_SLOW_MARGIN_SECONDS = 90
 
 # Covers the 60 s launcher cadence plus waiting for green CI before self-update.
 MAHLER_POST_MERGE_TIMEOUT_FLOOR = 3600
@@ -1586,6 +1595,7 @@ class Ledger:
             "alerted": bool(state.get("alerted", False)),
             "unhealthy": list(state.get("unhealthy") or []),
             "in_progress": state.get("in_progress"),
+            "baseline": state.get("baseline"),
         }
 
     def start_tick_health(self, started_at):
@@ -1613,8 +1623,27 @@ class Ledger:
             "AND passes IS NOT NULL AND passes != '{}' ORDER BY id DESC LIMIT ?", (limit,))
         return [r["passes"] for r in rows.fetchall()]
 
+    def _tick_baseline(self, now):
+        """Median seconds of retained completed ticks old enough to be the normal, or None."""
+        rows = self.q("SELECT elapsed_seconds FROM tick_health "
+                      "WHERE status='completed' AND completed_at < ?",
+                      (iso(now - TICK_BASELINE_MIN_AGE),))
+        if len(rows) < TICK_BASELINE_MIN_SAMPLES:
+            return None
+        return statistics.median(r["elapsed_seconds"] for r in rows)
+
+    def _tick_current(self):
+        rows = self.q("SELECT elapsed_seconds FROM tick_health WHERE status='completed' "
+                      "ORDER BY id DESC LIMIT ?", (TICK_CURRENT_SAMPLES,))
+        return statistics.median(r["elapsed_seconds"] for r in rows)
+
     def record_tick_health(self, record, max_seconds):
-        """Atomically save history and reserve any episode notification."""
+        """Atomically save history and reserve any episode notification.
+
+        An episode starts on the absolute rule (3 ticks over `max_seconds` or with
+        3 stalls) or on a sustained rise against the baseline, and ends only when
+        both are clear. The returned state carries `slowdown` when the latter fired.
+        """
         with self._tx():
             state = self.tick_health_state()
             self.con.execute(
@@ -1631,23 +1660,31 @@ class Ledger:
                 "(SELECT id FROM tick_health ORDER BY id DESC LIMIT 10080)")
             state["latest"] = record
             state["in_progress"] = None
-            action = None
+            action = slowdown = None
             if record["status"] != "completed":
                 state["unhealthy"] = []
             else:
                 state["last_completed"] = record["completed_at"]
-                if record["elapsed_seconds"] > max_seconds or len(record["stalls"]) >= 3:
-                    state["unhealthy"] = (state["unhealthy"] + [record])[-3:]
-                    if len(state["unhealthy"]) == 3 and not state["alerted"]:
-                        state["alerted"] = True
+                # A latched episode keeps its baseline: slow ticks must not become normal.
+                baseline = (state["baseline"] if state["alerted"]
+                            else self._tick_baseline(parse(record["completed_at"])))
+                current = self._tick_current()
+                slow = baseline is not None and current > max(
+                    TICK_SLOW_RATIO * baseline, baseline + TICK_SLOW_MARGIN_SECONDS)
+                unhealthy = (record["elapsed_seconds"] > max_seconds
+                             or len(record["stalls"]) >= 3)
+                state["unhealthy"] = (state["unhealthy"] + [record])[-3:] if unhealthy else []
+                if not state["alerted"]:
+                    if len(state["unhealthy"]) == 3 or slow:
+                        state["alerted"], state["baseline"] = True, baseline
                         action = "alert"
-                else:
-                    state["unhealthy"] = []
-                    if state["alerted"]:
-                        state["alerted"] = False
-                        action = "recovery"
+                        if len(state["unhealthy"]) < 3:
+                            slowdown = {"current": current, "baseline": baseline}
+                elif not unhealthy and not slow:
+                    state["alerted"], state["baseline"] = False, None
+                    action = "recovery"
             self.set_kv("tick_health", json.dumps(state))
-        return action, state
+        return action, {**state, "slowdown": slowdown}
 
     # ---------- timed project priority (mahler#1123) ----------
 
