@@ -1523,6 +1523,7 @@ A newer `origin/main` remains eligible for the normal update checks. The launche
 is still hand-installed: re-run `launcher/install.sh` to activate these changes.
 
 ### D18 — Agents build; the conductor ships
+**Status:** Amended (2026-12-23, mahler#2329): parent-verification no-change claims get fresh review on a changed base, `/mahler go` clears rejected claims, and parked verification claims recover once after a base move.
 
 This amends D9's universal handoff model.
 Decided 2026-09-12, after weak free models kept finishing the code and then dropping the tail
@@ -1581,7 +1582,9 @@ on mahler#8 (run 23) pushed working commits, then ended on "Now opening the PR:"
   epoch/base and completion operations. Base drift requires a fresh review; stale runs
   cannot decide. Missing reviewer capacity waits; inconclusive reviews are bounded by
   max_attempts. An evidenced failure charges one normal build retry with actionable
-  findings. The repeated identical base/explanation guard remains after rejection.
+  findings. After rejection, same-base claims and claims from ordinary builds remain
+  refused; a parent-verification claim on a different configured-base SHA enters a
+  fresh independent review.
   An evidenced pass posts a deduplicated comment and closes only after GitHub confirms
   closure. Optional `human_checks` observations remain evidence, not UAT gates (#741).
   `pending_practices_checks` defers only finite matching proposal checks to the installed

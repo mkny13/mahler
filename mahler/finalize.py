@@ -1228,17 +1228,23 @@ def _parent_evidence_recorded(e):
     key = sync.evidence_key(e.project, e.number, e.run["id"])
     if not e.led.get_kv(key):
         e.led.set_kv(key, json.dumps({"parent": parent, "verify": e.number, "run": e.run["id"],
-                                      "entries": entries, "done": False}))
+                                      "entries": entries, "done": False,
+                                      "claim_review_required": bool(
+                                          getattr(e, "no_work_base", None))}))
     return True
 
 
-MAX_NO_CHANGE_REFUSALS = 2
+MAX_NO_CHANGE_REFUSALS = no_change.MAX_NO_CHANGE_REFUSALS
 
 
 def _refuse_repeat_no_change(e):
     """A no-change claim was already rejected: refuse another, charging no attempt."""
     record = no_change.read(e.led, e.project, e.number)
     if record.get("phase") != "rejected":
+        return False
+    from . import sync
+    if (sync.parent_verify_parent(e.item) is not None
+            and e.no_work_base != record.get("base_sha")):
         return False
     refusals = record.setdefault("refusals", [])
     if e.run["id"] not in [r.get("run") for r in refusals]:

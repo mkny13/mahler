@@ -400,11 +400,17 @@ def build(ctx, project, item, role, platform, prep, context=None, quota_resume=N
         rejected = no_change.read(led, project, item["number"])
         if rejected.get("phase") == "rejected":
             evidence = (rejected.get("review_evidence") or []) + (rejected.get("practices_evidence") or [])
+            rejection = ("\nDo NOT end DONE with no code changes again: a new claim can get a fresh "
+                         f"review only if the configured base has moved since {rejected.get('base_sha')}. "
+                         "Otherwise that claim will be refused. Change the code and commit it, or end "
+                         "BLOCKED or NEEDS-YOU with a reason.\n")
+            from . import sync
+            if sync.parent_verify_parent(item) is None:
+                rejection = ("\nDo NOT end DONE with no code changes again: that claim will be refused. "
+                             "Change the code and commit it, or end BLOCKED or NEEDS-YOU with a reason.\n")
             handoff += ("\n\nA previous run claimed no change was needed, and independent review "
                         "rejected it (the no-change claim was rejected). Reviewer evidence:\n"
-                        + "\n".join(f"- {line}" for line in evidence)
-                        + "\nDo NOT end DONE with no code changes again: that claim will be refused. "
-                        "Change the code and commit it, or end BLOCKED or NEEDS-YOU with a reason.\n")
+                        + "\n".join(f"- {line}" for line in evidence) + rejection)
 
     claim = {}
     if role == "review" and row_get(item, "claim_base_sha"):
