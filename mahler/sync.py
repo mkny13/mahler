@@ -1283,6 +1283,8 @@ def _apply_instruction(ctx, project, item, verb, arg, *, is_owner=False):
     if verb == "stop":
         verb = "park"
     if verb == "go":
+        if no_change.read(led, project, n).get("phase") == "rejected":
+            led.set_kv(no_change.key(project, n), None)
         resume_item(led, project, n)
     elif verb == "park":
         led.set_state(project, n, "parked", "you parked it")

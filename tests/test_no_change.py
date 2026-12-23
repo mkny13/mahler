@@ -615,6 +615,150 @@ class ClaimTests(unittest.TestCase):
         self.parent_verify_done(final)
         self.assertTrue(json.loads(self.led.get_kv(key))['done'])
 
+    def test_parent_verify_rejected_claim_can_be_reviewed_on_a_new_base_and_tick_parent(self):
+        from mahler import sync
+
+        parent_body = "## Done when\n- [ ] Phone page has no Fail buttons\n"
+        self.gh.issue_body.side_effect = lambda n: parent_body if n == 653 else ""
+        self.gh.edit_issue_body.side_effect = lambda n, body: (
+            self.led.upsert_item("x", n, issue_body=body) if n == 653 else None)
+        self.led.upsert_item("x", 653, issue_body=parent_body)
+        self.led.upsert_item("x", 5, state="working",
+                             issue_body="<!-- mahler:parent-verify:653:abc -->")
+        no_change.save(self.led, "x", 5, {
+            "mode": "claim", "claim_run": 29, "base_sha": "base-a", "phase": "rejected",
+            "refusals": [{"run": 28, "platform": "claude"}],
+            "review_evidence": ["The phone page still showed Fail buttons"]})
+        old_key = sync.evidence_key("x", 5, 29)
+        self.led.set_kv(old_key, json.dumps({
+            "parent": 653, "verify": 5, "run": 29, "done": False,
+            "entries": [{"met": True, "criterion": "Phone page has no Fail buttons",
+                         "evidence": "earlier rejected run"}]}))
+        sync.post_parent_evidence(self.ctx, [{"name": "x"}])
+        self.assertIn("[ ] Phone page has no Fail buttons", parent_body)
+
+        final = ("## Manual steps for the owner\nNone\n\n"
+                 "PARENT-EVIDENCE:\n"
+                 "- met | Phone page has no Fail buttons | six-view journey passes at base-b\n"
+                 "END-PARENT-EVIDENCE\nSTATUS: DONE verification complete")
+        ending = finalize.Ending(
+            self.ctx, {"id": 31, "epoch": 1, "project": "x", "number": 5,
+                       "platform": "claude", "role": "build"},
+            self.led.item("x", 5), self.ctx.policy("x"),
+            {"final": final, "last_text": final}, "claude", "DONE",
+            "verification complete", None, "DONE")
+        ending.no_work_base = "base-b"
+        self.assertTrue(finalize._ended_done(ending))
+        self.assertEqual(self.led.item("x", 5)["state"], "verifying")
+        claim = no_change.read(self.led, "x", 5)
+        self.assertEqual((claim["phase"], claim["base_sha"], claim["claim_run"]),
+                         ("waiting", "base-b", 31))
+        new_key = sync.evidence_key("x", 5, 31)
+        self.assertEqual(json.loads(self.led.get_kv(new_key))["entries"][0]["met"], True)
+        sync.post_parent_evidence(self.ctx, [{"name": "x"}])
+        self.assertIn("[ ] Phone page has no Fail buttons", self.led.item("x", 653)["issue_body"])
+
+        payload = json.dumps({"mode": "claim", "evidence": ["Phone page verified at base-b"],
+                              "human_checks": []})
+        claim.update(phase="reviewing", run_id=31, epoch=1)
+        no_change.save(self.led, "x", 5, claim)
+        review_ending = finalize.Ending(
+            self.ctx, {"id": 31, "epoch": 1, "project": "x", "number": 5,
+                       "platform": "claude"},
+            self.led.item("x", 5), self.ctx.policy("x"), {}, "claude", "REVIEW-PASS",
+            payload, None, "REVIEW-PASS")
+        no_change.finish(review_ending)
+        with mock.patch.object(no_change, "fetched_base", return_value="base-b"):
+            self.advance()
+        self.assertEqual(no_change.read(self.led, "x", 5)["phase"], "done")
+        sync.post_parent_evidence(self.ctx, [{"name": "x"}])
+        self.assertIn("[x] Phone page has no Fail buttons", self.led.item("x", 653)["issue_body"])
+
+    def test_rejected_claim_remains_refused_on_same_base_and_for_regular_builds(self):
+        from mahler import sync
+
+        for parent_verify, new_base in ((True, "base"), (False, "new-base")):
+            with self.subTest(parent_verify=parent_verify):
+                body = "<!-- mahler:parent-verify:653:abc -->" if parent_verify else ""
+                self.led.upsert_item("x", 5, state="working", issue_body=body, pr=None)
+                no_change.save(self.led, "x", 5, {
+                    "mode": "claim", "claim_run": 40, "base_sha": "base", "phase": "rejected",
+                    "refusals": []})
+                final = ("## Manual steps for the owner\nNone\n\n"
+                         "PARENT-EVIDENCE:\n- met | Criterion | checked\nEND-PARENT-EVIDENCE\n"
+                         "STATUS: DONE verified") if parent_verify else (
+                             "## Manual steps for the owner\nNone\n\nSTATUS: DONE verified")
+                ending = finalize.Ending(
+                    self.ctx, {"id": 41, "epoch": 1, "project": "x", "number": 5,
+                               "platform": "claude", "role": "build"},
+                    self.led.item("x", 5), self.ctx.policy("x"),
+                    {"final": final, "last_text": final}, "claude", "DONE",
+                    "verified", None, "DONE")
+                ending.no_work_base = new_base
+                self.assertTrue(finalize._ended_done(ending))
+                self.assertEqual(self.led.item("x", 5)["state"], "ready")
+                self.assertEqual(no_change.read(self.led, "x", 5)["phase"], "rejected")
+
+    def test_go_clears_only_a_rejected_no_change_claim(self):
+        from mahler import sync
+
+        self.led.upsert_item("x", 5, state="parked")
+        no_change.save(self.led, "x", 5, {"phase": "rejected", "base_sha": "base"})
+        sync._apply_instruction(self.ctx, "x", self.led.item("x", 5), "go", None)
+        self.assertEqual(no_change.read(self.led, "x", 5), {})
+
+        no_change.save(self.led, "x", 5, {"phase": "waiting", "base_sha": "base"})
+        sync._apply_instruction(self.ctx, "x", self.led.item("x", 5), "go", None)
+        self.assertEqual(no_change.read(self.led, "x", 5)["phase"], "waiting")
+
+    def test_parked_rejected_parent_verify_recovers_once_after_base_moves(self):
+        self.led.upsert_item("x", 5, state="parked",
+                             issue_body="<!-- mahler:parent-verify:653:abc -->")
+        no_change.save(self.led, "x", 5, {
+            "mode": "claim", "claim_run": 50, "base_sha": "base-a", "phase": "rejected",
+            "refusals": [{"run": 48}, {"run": 49}]})
+        recovery_key = "no_change_recovered:x#5"
+
+        self.ctx.dry_run = True
+        with mock.patch.object(no_change, "fetched_base", return_value="base-b"):
+            no_change.recover_legacy(self.ctx, "x")
+        self.assertEqual(self.led.item("x", 5)["state"], "parked")
+        self.assertTrue(no_change.read(self.led, "x", 5))
+
+        self.ctx.dry_run = False
+        self.led.claim("x", 5, "human", "interactive", 10, capacity=False)
+        with mock.patch.object(no_change, "fetched_base", return_value="base-b"):
+            no_change.recover_legacy(self.ctx, "x")
+        self.assertEqual(self.led.item("x", 5)["state"], "parked")
+        self.led.release("x", 5, holder="human")
+
+        with mock.patch.object(no_change, "fetched_base", return_value="base-b"):
+            no_change.recover_legacy(self.ctx, "x")
+        self.assertEqual(self.led.item("x", 5)["state"], "ready")
+        self.assertEqual(no_change.read(self.led, "x", 5), {})
+        self.assertEqual(self.led.get_kv(recovery_key), "1")
+
+        self.led.set_state("x", 5, "parked", "parked again")
+        no_change.save(self.led, "x", 5, {
+            "mode": "claim", "claim_run": 51, "base_sha": "base-b", "phase": "rejected",
+            "refusals": [{"run": 48}, {"run": 49}]})
+        with mock.patch.object(no_change, "fetched_base", return_value="base-c"):
+            no_change.recover_legacy(self.ctx, "x")
+        self.assertEqual(self.led.item("x", 5)["state"], "parked")
+        self.assertEqual(no_change.read(self.led, "x", 5)["base_sha"], "base-b")
+
+    def test_rejected_parent_verify_prompt_names_base_needed_for_fresh_review(self):
+        from mahler import prompt
+
+        self.led.upsert_item("x", 5, issue_body="<!-- mahler:parent-verify:653:abc -->")
+        no_change.save(self.led, "x", 5, {
+            "phase": "rejected", "base_sha": "base-a", "review_evidence": ["Missing fix"]})
+        rendered = prompt.build(
+            self.ctx, "x", self.led.item("x", 5), "build", "claude",
+            {"replayed": False, "kept": None, "worktree": "/tmp/work", "branch": "mahler/5"})
+        self.assertIn("base-a", rendered)
+        self.assertIn("fresh review", rendered)
+
     def test_parent_verify_missing_or_malformed_evidence_retries_not_closes(self):
         for run_id, final in ((8, 'STATUS: DONE all good'),
                               (9, 'PARENT-EVIDENCE:\n- met Docs\nEND-PARENT-EVIDENCE\nSTATUS: DONE')):

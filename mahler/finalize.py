@@ -1232,13 +1232,17 @@ def _parent_evidence_recorded(e):
     return True
 
 
-MAX_NO_CHANGE_REFUSALS = 2
+MAX_NO_CHANGE_REFUSALS = no_change.MAX_NO_CHANGE_REFUSALS
 
 
 def _refuse_repeat_no_change(e):
     """A no-change claim was already rejected: refuse another, charging no attempt."""
     record = no_change.read(e.led, e.project, e.number)
     if record.get("phase") != "rejected":
+        return False
+    from . import sync
+    if (sync.parent_verify_parent(e.item) is not None
+            and e.no_work_base != record.get("base_sha")):
         return False
     refusals = record.setdefault("refusals", [])
     if e.run["id"] not in [r.get("run") for r in refusals]:

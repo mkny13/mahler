@@ -7,6 +7,9 @@ from . import config, host_pressure, practices_audit, redact, router, runner, wa
 from .ledger import CONDUCTOR
 
 
+MAX_NO_CHANGE_REFUSALS = 2
+
+
 def key(project, number):
     return f"no_change:{project}#{number}"
 
@@ -358,7 +361,7 @@ def advance(ctx, project, item):
 
 
 def recover_legacy(ctx, project):
-    """Re-review only passed legacy manual claims; never interpret old prose."""
+    """Recover eligible parked no-change claims; never interpret legacy prose."""
     if ctx.dry_run:
         return
     led = ctx.led
@@ -388,3 +391,50 @@ def recover_legacy(ctx, project):
             record.pop("verdict", None)
             save(led, project, n, record)
             led.set_state(project, n, "verifying", "legacy no-change claim requires fresh review")
+    _recover_rejected_parent_verify(ctx, project)
+
+
+def _recover_rejected_parent_verify(ctx, project):
+    """Resume a parked parent-verification item once after its base advances."""
+    from . import sync
+
+    led = ctx.led
+    for item in led.items(project, ["parked"]):
+        n = item["number"]
+        record = read(led, project, n)
+        marker = f"no_change_recovered:{project}#{n}"
+        if (item["pr"] or sync.parent_verify_parent(item) is None
+                or record.get("phase") != "rejected"
+                or len(record.get("refusals") or []) < MAX_NO_CHANGE_REFUSALS
+                or not record.get("base_sha") or led.get_kv(marker)):
+            continue
+        if any(run["number"] == n for run in led.active_runs(project)):
+            continue
+        lease = led.lease(project, n)
+        if lease and lease["holder"] != CONDUCTOR:
+            continue
+
+        base_sha = fetched_base(ctx, project)
+        if base_sha == record["base_sha"]:
+            continue
+        lease, _ = led.claim(project, n, CONDUCTOR, "auto",
+                             ctx.policy(project)["auto_lease_minutes"], capacity=False)
+        if not lease:
+            continue
+        with led._tx():
+            if not _owned(ctx, project, n, lease["epoch"]):
+                continue
+            current = led.item(project, n)
+            current_record = read(led, project, n)
+            if (not current or current["state"] != "parked" or current["pr"]
+                    or sync.parent_verify_parent(current) is None
+                    or current_record.get("phase") != "rejected"
+                    or current_record.get("base_sha") == base_sha
+                    or len(current_record.get("refusals") or []) < MAX_NO_CHANGE_REFUSALS
+                    or led.get_kv(marker)
+                    or any(run["number"] == n for run in led.active_runs(project))):
+                continue
+            led.set_kv(key(project, n), None)
+            led.set_kv(marker, "1")
+            sync.resume_item(led, project, n,
+                             "base moved after rejected parent-verification claim")
