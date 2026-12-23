@@ -2872,6 +2872,7 @@ locked-screen assumption in risk 8: agents may drive the GUI, but only through t
 - Scheduling a weekly smoke inside the window (using `--scheduled`) stays in couch-tour#358.
 
 ### D41 — Team-plan API credits: credits first with grant-derived allowance (mahler#903)
+**Status:** Amended (2026-12-23, mahler#2370): A lagging org reading no longer lets Mahler's own spend eat the safety margin.
 **Status:** Amended (2026-12-04, mahler#1928): Grants may be synthesized and the allowance derives from the grant.
 **Status:** Amended (2026-12-04, mahler#1927): Eligible credits go before Claude subscriptions for every role.
 
@@ -3014,8 +3015,9 @@ end of each grant and don't roll over.
   sees beyond what the reservation ledger already covers shrinks a *new* reservation's room by
   the same amount (`reservation_ceiling_usd`), so the gateway's atomic check and the displayed
   "remaining" figure always agree. Outside the burst, the remaining headroom is `allowance −
-  Mahler's spend`. When a fresh org reading exists it is capped at `pool − org spend − margin`,
-  so teammates' spend can close the allowance too. Inside the burst window, with a fresh org
+  Mahler's spend`. It is also capped at `pool − margin − max(org spend, Mahler's spend)`, where org spend counts
+  only from a fresh reading, so teammates' spend can close the allowance too and a lagging
+  reading can't hide Mahler's own. Inside the burst window, with a fresh org
   reading, the same allowance and pool headroom limits apply. A new run starts only if
   headroom minus `run_reserve_usd` for each live run still covers another reserve (soft). At
   zero, running work yields (hard, via the watchdog).

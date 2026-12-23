@@ -1465,6 +1465,17 @@ class AutomaticGrantLineTests(AutoBase):
         self.assertEqual(s["remaining_usd"], 140.0)
         self.assertEqual(s["reservation_ceiling_usd"], 240.0)
 
+    def test_lagging_org_reading_keeps_the_safety_margin(self):
+        self.build()
+        gid = self.snap()["grant_id"]
+        self.led.reserve_credit(self.group, gid, "a", 295.0, 300.0)
+        self.org(0.0)
+        s = self.snap()
+        self.assertEqual(s["remaining_usd"], -5.0)
+        self.assertEqual(s["state"], "hard")
+        self.assertEqual(s["reservation_ceiling_usd"], 290.0)
+        self.assertIsNone(self.gateway().grant_fn())
+
     def test_gateway_refuses_at_the_computed_ceiling(self):
         self.build("allowance_usd = 1\n")
         gw = self.gateway()
