@@ -3,6 +3,7 @@
 import copy
 import json
 import os
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -159,6 +160,42 @@ class CreditExhaustionTests(unittest.TestCase):
                          ("DONE", "fixed"))
         self.assertEqual(platforms.status_line("STATUS: BLOCKED token <redacted>"),
                          ("BLOCKED", "token <redacted>"))
+
+    def test_status_line_reads_json_verdicts_quoting_angle_brackets(self):
+        payload = json.dumps({"findings": [{
+            "severity": "blocking", "category": "scope", "location": "a.py:1",
+            "scenario": "see <http://www.cidoc-crm.org/cidoc-crm/>", "consequence": "c",
+            "done_when": "Links use show.link.tag.<slug> and <next-beta-tag>"}]})
+        for verb in ("REVIEW-FAIL", "REVIEW-PASS"):
+            with self.subTest(verb=verb):
+                self.assertEqual(platforms.status_line(f"STATUS: {verb} {payload}"),
+                                 (verb, payload))
+
+    def test_status_line_keeps_real_text_containing_angle_brackets(self):
+        for verb, rest in (
+                ("DONE", "links now use show.link.tag.<slug>"),
+                ("DONE", "status lines quoting <reason> are no longer dropped"),
+                ("BLOCKED", "the build rejects <next-beta-tag>"),
+                ("BLOCKED", "<http://example.test/> returns 500"),
+                ("NEEDS-YOU", "[product] Should <title> show the venue? "
+                              "[OPTIONS: show <venue> | hide it]")):
+            with self.subTest(verb=verb, rest=rest):
+                self.assertEqual(platforms.status_line(f"STATUS: {verb} {rest}"), (verb, rest))
+
+    def test_status_line_skips_every_template_in_the_recipes(self):
+        recipes = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                               "recipes")
+        templates = []
+        for name in sorted(os.listdir(recipes)):
+            with open(os.path.join(recipes, name), encoding="utf-8") as fh:
+                text = fh.read()
+            templates += re.findall(r"`(STATUS: [^`\n]*<[^`\n]*)`", text)
+            templates += re.findall(r"(?m)^(STATUS: .*<.*)$", text)
+        self.assertTrue(templates)
+        for line in templates:
+            for echoed in (line, f"`{line}`.", f"**{line}**"):
+                with self.subTest(line=echoed):
+                    self.assertEqual(platforms.status_line(echoed), (None, None))
 
 
 class ReadLogResumeInfoTests(unittest.TestCase):
