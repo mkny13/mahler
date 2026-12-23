@@ -1229,6 +1229,45 @@ class BannerTests(unittest.TestCase):
         self.assertEqual(banners[0]["act"], "resume")
         self.assertIn("printed nothing for 10 minutes", banners[3]["text"])
 
+    def alias_pool(self):
+        """Two capability-suffixed aliases sharing one quota group (mahler#2376)."""
+        cfg = make_cfg()
+        for name in ("pool-low", "pool-high"):
+            cfg["platforms"][name] = dict(cfg["platforms"]["kilo"], quota_group="pool")
+            cfg["routing"]["build"].append(name)
+        led = make_led()
+        all_fresh(led)
+        return cfg, led
+
+    def silent_stop(self, led, platform, held=True):
+        """What a silent stop leaves behind: the run, and a hold on the alias that ran."""
+        led.create_run(project="mahler", number=3, role="build", platform=platform, epoch=1,
+                       status="ended", stop_reason="silent")
+        if held:
+            led.record_usage(platform, router.HOLD, 100.0,
+                             iso(led.now() + timedelta(minutes=40)))
+
+    def silent_kinds(self, cfg, led):
+        return [k for k in self.kinds(cfg, led) if k.startswith("RUN SAT SILENT")]
+
+    def test_silent_run_on_non_display_alias_shows_one_banner(self):
+        cfg, led = self.alias_pool()
+        self.silent_stop(led, "pool-high")
+        self.assertEqual(self.silent_kinds(cfg, led), ["RUN SAT SILENT · POOL-HIGH"])
+
+    def test_silent_runs_on_both_aliases_show_one_banner_per_pool(self):
+        cfg, led = self.alias_pool()
+        self.silent_stop(led, "pool-low")
+        self.silent_stop(led, "pool-high")
+        self.assertEqual(self.silent_kinds(cfg, led), ["RUN SAT SILENT · POOL-LOW"])
+
+    def test_silent_run_on_released_alias_is_not_revived_by_a_held_sibling(self):
+        cfg, led = self.alias_pool()
+        self.silent_stop(led, "pool-high", held=False)
+        led.record_usage("pool-low", router.HOLD, 100.0,
+                         iso(led.now() + timedelta(minutes=40)))
+        self.assertEqual(self.silent_kinds(cfg, led), [])
+
 
 class EndSessionTests(unittest.TestCase):
     def transcripts(self):
