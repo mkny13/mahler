@@ -888,6 +888,17 @@ class InconclusiveRecoveryTests(SiteTests):
         waits.recheck(self.ctx, "p")
         self.assertEqual(self.item()["state"], "waiting")
 
+    def test_hold_recovered_before_the_fix_gets_one_more_fresh_review(self):
+        self.held()
+        self.led.set_kv("reviewrecovery:p#1:abc", "1")  # written by the #2327 recovery
+        waits.recheck(self.ctx, "p")
+        self.assertEqual(self.item()["state"], "verifying")
+        self.assertFalse(self.led.get_kv("reviewinconclusive:p#1:abc"))
+        waits.hold(self.led, "p", 1, "review_inconclusive", "x", resume="verifying",
+                   wake={"sha": "abc"})
+        waits.recheck(self.ctx, "p")
+        self.assertEqual(self.item()["state"], "waiting")
+
 
 class MigrationTests(SiteTests):
     """waits.migrate_legacy converts conductor-generated escalations once (#1261)."""

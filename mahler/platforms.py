@@ -2229,14 +2229,26 @@ def lessons_report(text):
     return [], 0
 
 
+# A recipe's own STATUS template echoed back (#2218): a placeholder where the template
+# puts it, or nothing but one. Angle brackets elsewhere are real text (#2387).
+_TEMPLATE_REST = re.compile(
+    r"\[<category>\]"
+    r"|(?:\[credentials\] )?<the (?:single )?question\b[^<>]*>"
+    r"|(?:desktop gate: GATE-DENIED |CI-RETRY |two failed approaches: )?"
+    r"<(?:one-line summary\b[^<>]*|handoff summary|reason|evidence)>")
+_BARE_PLACEHOLDER = re.compile(r"<(?!redacted>)[^<>]{2,}>")
+
+
 def status_line(text):
     """Last `STATUS: ...` line an agent printed -> (verb, rest) or (None, None)."""
     for line in reversed((text or "").splitlines()):
         line = line.strip().strip("`*_~")
         if line.upper().startswith("STATUS:"):
             body = line.split(":", 1)[1].strip()
-            if re.search(r"<(?!redacted>)[^<>\n]{2,}>", body):
-                continue
             verb, _, rest = body.partition(" ")
-            return verb.strip("`*_~").upper(), rest.strip()
+            rest = rest.strip()
+            bare = rest.strip("`*_~. ")
+            if _TEMPLATE_REST.match(rest.lstrip("`*_~ ")) or _BARE_PLACEHOLDER.fullmatch(bare):
+                continue
+            return verb.strip("`*_~").upper(), rest
     return None, None
