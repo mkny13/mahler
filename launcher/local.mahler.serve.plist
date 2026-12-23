@@ -1,12 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- TEMPLATE — not installed automatically. The operator console
-     (`mahler serve`, DESIGN D27) as a launchd job.
+<!-- TEMPLATE. The operator console (`mahler serve`, DESIGN D27) as a
+     launchd job, started through its named launcher (mahler#2317).
+     launcher/install.sh installs it but does not start it:
 
-     To install (a machine decision, like `tailscale serve` below):
-
-       sed "s|__HOME__|$HOME|g" launcher/local.mahler.serve.plist \
-         > ~/Library/LaunchAgents/local.mahler.serve.plist
        launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.mahler.serve.plist
 
      The server binds to 127.0.0.1 by default. To view it from your phone on the
@@ -22,6 +19,8 @@
   <string>local.mahler.serve</string>
   <key>ProgramArguments</key>
   <array>
+    <string>__HOME__/.mahler/bin/mahler-serve</string>
+    <string>--</string>
     <string>__HOME__/.mahler/app/bin/mahler</string>
     <string>serve</string>
     <string>--port</string>

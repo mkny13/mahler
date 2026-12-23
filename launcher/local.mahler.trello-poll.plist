@@ -6,6 +6,8 @@
   <string>local.mahler.trello-poll</string>
   <key>ProgramArguments</key>
   <array>
+    <string>__HOME__/.mahler/bin/mahler-poll</string>
+    <string>--</string>
     <string>__HOME__/.mahler/app/bin/mahler</string>
     <string>trello-poll</string>
   </array>

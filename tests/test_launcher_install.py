@@ -50,6 +50,8 @@ class LauncherInstallTests(unittest.TestCase):
             "launcher/install.sh",
             "launcher/mahler-launcher",
             "launcher/mahler-launch.c",
+            "launcher/mahler-spawn.c",
+            "launcher/local.mahler.serve.plist",
             "launcher/local.mahler.plist",
             "launcher/local.mahler.trello-poll.plist",
             "config.example.toml",
@@ -163,6 +165,38 @@ class LauncherInstallTests(unittest.TestCase):
         third = self._run_install()
         self.assertEqual(third.returncode, 0, third.stderr)
         self.assertIn(line, third.stdout)
+
+    @unittest.skipUnless(
+        sys.platform == "darwin" and shutil.which("clang") and shutil.which("codesign"),
+        "needs macOS clang and codesign",
+    )
+    def test_service_launchers_built_signed_and_rebuilt_only_on_change(self):
+        self.env["PATH"] = os.environ["PATH"]
+        names = ("run", "serve", "poll", "gateway")
+
+        first = self._run_install()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        for name in names:
+            binary = self.home / f".mahler/bin/mahler-{name}"
+            self.assertTrue(os.access(binary, os.X_OK), "launcher is not executable")
+            sig = subprocess.run(["codesign", "-dv", str(binary)], capture_output=True, text=True)
+            self.assertIn(f"Identifier=local.mahler.{name}\n", sig.stderr)
+            self.assertIn(f"grant Full Disk Access to ~/.mahler/bin/mahler-{name}", first.stdout)
+        self.assertIn("grant Accessibility to ~/.mahler/bin/mahler-run", first.stdout)
+        self.assertEqual(first.stdout.count("grant Accessibility"), 1)
+        serve = self.home / "Library/LaunchAgents/local.mahler.serve.plist"
+        self.assertNotIn("__HOME__", serve.read_text().split("<plist")[1])
+
+        second = self._run_install()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertNotIn("grant ", second.stdout)
+
+        with open(self.source / "launcher/mahler-spawn.c", "a") as handle:
+            handle.write("\n/* changed */\n")
+        third = self._run_install()
+        self.assertEqual(third.returncode, 0, third.stderr)
+        for name in names:
+            self.assertIn(f"grant Full Disk Access to ~/.mahler/bin/mahler-{name}", third.stdout)
 
     def test_missing_source_artifact_fails(self):
         (self.source / "launcher/mahler-launcher").unlink()
