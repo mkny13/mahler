@@ -115,6 +115,8 @@ CREATE TABLE IF NOT EXISTS items (
     created_at       TEXT,
     sorted_at        TEXT,
     state_changed_at TEXT,
+    claim_prev_state TEXT,                -- state before an interactive claim (mahler#2322)
+    claim_prev_changed_at TEXT,           -- and its state_changed_at
     last_comment_at  TEXT,
     mirror           TEXT,
     PRIMARY KEY (project, number)
@@ -441,6 +443,24 @@ STATES = ("inbox", "ready", "plan-check", "working", "verifying", "needs_you", "
 
 CONDUCTOR = "conductor"          # the lease holder that ships (DESIGN D18)
 
+FINISHED_STATES = ("shipped", "done")   # merged work; never claimed or resumed
+
+
+def is_finished(item):
+    """True for an item whose work has merged, which a claim must refuse."""
+    return item is not None and item["state"] in FINISHED_STATES
+
+
+def resume_state(item):
+    """Where a `working` item goes when its claim ends without shipping."""
+    saved = item["claim_prev_state"]
+    if saved and saved != "working" and saved not in FINISHED_STATES:
+        return saved
+    # Nothing saved: a displaced autonomous run, or a claim older than the column.
+    if item["pr"]:
+        return "verifying"
+    return "ready" if item["sorted_at"] else "inbox"
+
 
 def row_get(row, key, default=None):
     """A column off an item/run row, whatever the row type, never None."""
@@ -562,7 +582,9 @@ class Ledger:
                              ("esc_fails", "INTEGER NOT NULL DEFAULT 0"),
                              ("files", "TEXT NOT NULL DEFAULT '[]'"),
                              ("question", "TEXT"),
-                             ("options", "TEXT NOT NULL DEFAULT '[]'")):
+                             ("options", "TEXT NOT NULL DEFAULT '[]'"),
+                             ("claim_prev_state", "TEXT"),
+                             ("claim_prev_changed_at", "TEXT")):
                 if col not in cols:
                     self.con.execute(f"ALTER TABLE items ADD COLUMN {col} {ddl}")
             run_cols = {r["name"] for r in self.con.execute("PRAGMA table_info(runs)")}
@@ -1941,6 +1963,8 @@ class Ledger:
             raise ValueError("shipped work requires verification evidence before done")
         if cur is not None and cur["state"] == state and not extra:
             return cur
+        if state != "working":
+            extra.update(claim_prev_state=None, claim_prev_changed_at=None)
         self.upsert_item(project, number, state=state,
                          state_changed_at=iso(self.now()), **extra)
         self.event("state", project, number,
@@ -1969,6 +1993,34 @@ class Ledger:
         return self.item(project, number)
 
     # ---------- leases ----------
+
+    def claim_working(self, project, number, why=None):
+        """Mark a claimed item `working`, remembering the state it came from."""
+        with self._tx():
+            item = self.item(project, number)
+            if item is not None and item["state"] == "working":
+                return item      # re-claim, steal or displaced run: keep what's saved
+            return self.set_state(
+                project, number, "working", why,
+                claim_prev_state=item["state"] if item else "inbox",
+                claim_prev_changed_at=item["state_changed_at"] if item else None)
+
+    def end_claim(self, project, number, to_state, why=None):
+        """Move a still-`working` item on once its lease has ended. `"resume"`
+        puts it back where it was claimed from (see `resume_state`)."""
+        item = self.item(project, number)
+        if not item or item["state"] != "working":
+            return
+        changed_at = None
+        if to_state == "resume":
+            to_state = resume_state(item)
+            if to_state == item["claim_prev_state"]:
+                changed_at = item["claim_prev_changed_at"]
+        self.set_state(project, number, to_state, why=why)
+        if changed_at:
+            # Wait and CI-failure records are bound to this timestamp. A claim
+            # that changed nothing must not make them look stale.
+            self.upsert_item(project, number, state_changed_at=changed_at)
 
     def lease(self, project, number, live_only=True):
         r = self.q1("SELECT * FROM leases WHERE project=? AND number=?", (project, number))
@@ -2065,10 +2117,8 @@ class Ledger:
             if n and not lease_only:
                 self.event("release", project, number, {"holder": holder, "epoch": epoch})
                 if to_state is not None:
-                    item = self.item(project, number)
-                    if item and item["state"] == "working":
-                        self.set_state(project, number, to_state,
-                                       why=why or (f"released by {holder}" if holder else "lease released"))
+                    self.end_claim(project, number, to_state,
+                                   why=why or (f"released by {holder}" if holder else "lease released"))
             return n == 1
 
     def lease_check(self, project, number, epoch):
@@ -2730,11 +2780,9 @@ class RoutedLedger:
                 self.local.event("release", project, number,
                                  {"holder": holder, "epoch": epoch})
                 if to_state is not None:
-                    item = self.local.item(project, number)
-                    if item and item["state"] == "working":
-                        self.local.set_state(
-                            project, number, to_state,
-                            why=why or (f"released by {holder}" if holder else "lease released"))
+                    self.local.end_claim(
+                        project, number, to_state,
+                        why=why or (f"released by {holder}" if holder else "lease released"))
             return released
         except RemoteLedgerError as exc:
             self._remember(project, exc)
