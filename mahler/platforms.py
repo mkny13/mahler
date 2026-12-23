@@ -1009,33 +1009,67 @@ def oauth_usage(keychain_service="Claude Code-credentials", credentials_file=Non
     The same body carries `cedar_ember`, the login's banked rate-limit reset
     grants (mahler#1598, D35); keep_ids only for the transient read right
     before spending one.
-    -> ClaudeUsage [(window, used_pct, resets_iso)] or [] if unavailable."""
+    -> ClaudeUsage [(window, used_pct, resets_iso)], status 'ok'; otherwise an
+    empty QuotaRead whose status says why (mahler#2347): 'unavailable' (no
+    login, network or HTTP failure) or 'drift' (the reply changed shape)."""
+    import http.client
     import urllib.error
     import urllib.request
     token = claude_oauth_token(keychain_service, credentials_file)
     if not token:
-        return []
+        return QuotaRead()
     req = urllib.request.Request(
         "https://api.anthropic.com/api/oauth/usage?cedar_ember=1", headers={
             "Authorization": f"Bearer {token}", "anthropic-beta": "oauth-2025-04-20",
             "User-Agent": "mahler"})
     try:
         with urllib.request.urlopen(req, timeout=15) as r:
-            body = json.load(r)
-    except (urllib.error.URLError, OSError, ValueError):
-        return []
+            raw = r.read()
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
+        return QuotaRead()
     try:
+        body = json.loads(raw)
+        if not _claude_shape_ok(body):
+            return QuotaRead(status="drift")
         return _claude_usage(body, keep_ids=keep_ids)
-    except (TypeError, ValueError, AttributeError, KeyError):
-        return []
+    except (TypeError, ValueError, AttributeError, KeyError, OverflowError,
+            RecursionError):
+        return QuotaRead(status="drift")
 
 
-class ClaudeUsage(list):
+class QuotaRead(list):
+    """Quota samples with a sanitized read status: 'ok', 'drift' or
+    'unavailable' (mahler#2347)."""
+
+    def __init__(self, samples=(), status="unavailable"):
+        super().__init__(samples)
+        self.status = status
+
+
+class ClaudeUsage(QuotaRead):
     """Claude routing samples plus banked reset-grant metadata (mahler#1598)."""
 
     def __init__(self, samples, metadata):
-        super().__init__(samples)
+        super().__init__(samples, "ok")
         self.metadata = metadata
+
+
+def _claude_shape_ok(body):
+    """Whether a usage reply still has the windows Mahler reads. A null window
+    or a null `utilization` is valid; `cedar_ember` fails closed separately."""
+    if not isinstance(body, dict) or not {"five_hour", "seven_day"} & body.keys():
+        return False
+    for key in ("five_hour", "seven_day"):
+        window = body.get(key)
+        if window is None:
+            continue
+        if not isinstance(window, dict) or "utilization" not in window:
+            return False
+        pct = window["utilization"]
+        if pct is not None and (isinstance(pct, bool) or not isinstance(pct, (int, float))
+                                or not math.isfinite(pct) or pct < 0):
+            return False
+    return True
 
 
 _GRANT_ID = re.compile(r"^[a-z0-9_-]{1,40}$")
@@ -1635,29 +1669,44 @@ _KIRO_CREDITS_RE = re.compile(
     r"credits?\s*\(([\d.]+)\s*of\s*(\d+)\s+covered", re.IGNORECASE)
 
 
+_KIRO_SIGN_IN_RE = re.compile(
+    r"signed out|not (?:signed|logged) in|unauthenticated|kiro-cli login"
+    r"|(?:login|authentication|sign[- ]?in) (?:is )?required"
+    r"|please (?:sign|log)[- ]?in", re.IGNORECASE)
+
+
+class KiroUsage(QuotaRead):
+    """Kiro routing samples with their read status (mahler#2347)."""
+
+
 def parse_kiro_usage(text):
     """Parse a Kiro /usage probe's text response -> [("monthly", pct, resets_iso)].
 
     Kiro reports a monthly credit plan (KIRO FREE = 50 credits/month). The
-    percentage is extracted from the text rather than computed, so it matches
-    Kiro's own rounding. Returns [] if the text doesn't contain a credit line.
+    percentage is computed from used/total credits. An empty result carries
+    status 'unavailable' (no text, or a sign-in message) or 'drift' (no usable
+    credit line or reset date).
     """
-    if not text:
-        return []
-    m = _KIRO_USAGE_RE.search(text)
-    resets = m.group(1) if m else None
-    if resets:
-        resets_iso = f"{resets}T00:00:00+00:00"
-    else:
-        resets_iso = _next_month_start(datetime.now(timezone.utc)).isoformat()
+    if not text or not text.strip():
+        return KiroUsage()
     m = _KIRO_CREDITS_RE.search(text)
     if not m:
-        return []
-    used, total = float(m.group(1)), float(m.group(2))
-    if total <= 0:
-        return []
-    pct = round(100 * used / total, 1)
-    return [("monthly", pct, resets_iso)]
+        return KiroUsage(status="unavailable" if _KIRO_SIGN_IN_RE.search(text) else "drift")
+    try:
+        used, total = float(m.group(1)), float(m.group(2))
+        if not (math.isfinite(total) and total > 0 and 0 <= used <= total):
+            return KiroUsage(status="drift")
+        if re.search(r"resets on", text, re.IGNORECASE):
+            resets = _KIRO_USAGE_RE.search(text)
+            if not resets:
+                return KiroUsage(status="drift")
+            datetime.fromisoformat(resets.group(1))       # ValueError: no such day
+            resets_iso = f"{resets.group(1)}T00:00:00+00:00"
+        else:
+            resets_iso = _next_month_start(datetime.now(timezone.utc)).isoformat()
+    except ValueError:
+        return KiroUsage(status="drift")
+    return KiroUsage([("monthly", round(100 * used / total, 1), resets_iso)], "ok")
 
 
 def probe_kiro(env=None, timeout=30):
@@ -1665,20 +1714,21 @@ def probe_kiro(env=None, timeout=30):
 
     Sends the prompt "/usage" to `kiro-cli chat --output-format stream-json` and
     parses the ACP JSONL events (runStarted, metadata, sessionUpdate, runFinished).
-    -> [("monthly", pct, resets_iso)] or [] if unavailable.
+    -> KiroUsage [("monthly", pct, resets_iso)], or empty with status
+    'unavailable' or 'drift' (mahler#2347).
     """
     exe = kiro_exe()
     if not exe:
-        return []
+        return KiroUsage()
     try:
         r = subprocess.run(
             [exe, "chat", "/usage", "--output-format", "stream-json",
              "--no-interactive", "--trust-tools", ""],
             capture_output=True, text=True, timeout=timeout, cwd=HOME, env=env)
-    except (subprocess.SubprocessError, OSError):
-        return []
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return KiroUsage()
     if r.returncode != 0:
-        return []
+        return KiroUsage()
     text_parts = []
     for line in r.stdout.splitlines():
         try:
