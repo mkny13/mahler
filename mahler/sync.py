@@ -1896,11 +1896,54 @@ def _parent_verify(ctx, project, number, blockers, fingerprint, inventory, comme
 def close_finished_parents(ctx, projects):
     """Reconcile tracking parents, independently of child verification clocks."""
     post_parent_evidence(ctx, projects)   # ticks first, so this pass sees them
+    due = set() if ctx.dry_run else _due_parent_rechecks(ctx, projects)
     for p in projects:
         try:
-            _close_finished_parents_project(ctx, p["name"])
+            _close_finished_parents_project(ctx, p["name"], due)
         except Exception as e:  # one project cannot stop the tick
             ctx.say(f"{p['name']}: close_finished_parents failed — {e}")
+
+
+# Unchanged tracking parents re-read from GitHub per tick, across all projects.
+# Changed ones are always evaluated; this rotation catches what the inventory
+# cannot show (a linked PR, a sub-issue link, a quiet-period expiry).
+PARENT_RECHECKS = 4
+
+
+def _due_parent_rechecks(ctx, projects):
+    """The longest-unread parents' keys. Stamped now, so a failing project's
+    parents cannot hold the slots."""
+    records = []
+    for p in projects:
+        prefix = f"parent_seen:{p['name']}:"
+        for row in ctx.led.q("SELECT key, value FROM kv WHERE substr(key, 1, ?)=? AND value!=''",
+                             (len(prefix), prefix)):
+            records.append((json.loads(row["value"]), row["key"]))
+    records.sort(key=lambda r: (r[0]["at"], r[1]))
+    due = set()
+    for record, key in records[:PARENT_RECHECKS]:
+        ctx.led.set_kv(key, json.dumps({**record, "at": iso(ctx.led.now())}))
+        due.add(key)
+    return due
+
+
+def _parent_signature(led, project, parent, children, items, inventory):
+    """Fingerprint of what a parent's evaluation reads locally, or None when the
+    inventory cannot prove the issues unchanged."""
+    rows = {r["number"]: r for r in inventory}
+    ledger = {it["number"]: it for it in items}
+    numbers = [parent["number"], *sorted(
+        set(children) | {r["number"] for r in _verify_matches(inventory, parent["number"])})]
+    facts = []
+    for n in numbers:
+        row, item = rows.get(n) or {}, ledger.get(n)
+        if not row.get("updated_at"):
+            return None
+        facts.append((n, row["updated_at"], str(row.get("state")),
+                      item and item["state"], item and item["pr"],
+                      led.get_kv(f"parent_complete:{project}:{n}")))
+    facts.append(parent["labels"])
+    return hashlib.sha256(json.dumps(facts).encode()).hexdigest()
 
 
 def _prless_child_evidence(ctx, project, parent, child, issue, has_linked_pr):
@@ -1951,13 +1994,20 @@ def _prless_child_evidence(ctx, project, parent, child, issue, has_linked_pr):
     return None
 
 
-def _close_finished_parents_project(ctx, project):
+def _close_finished_parents_project(ctx, project, due):
     led, gh = ctx.led, ctx.gh(project)
     items = led.items(project)
     parents = [it for it in items if it["state"] == "parent" or (
         it["state"] not in {"done", "shipped"} and
         set(json.loads(it["labels"] or "[]")) & {"type:goal", "mahler:parent"})
         or led.get_kv(f"parent_pending:{project}:{it['number']}")]
+    if not ctx.dry_run:       # a finished parent must not keep a recheck slot
+        prefix = f"parent_seen:{project}:"
+        current = {f"{prefix}{p['number']}" for p in parents}
+        for row in led.q("SELECT key FROM kv WHERE substr(key, 1, ?)=? AND value!=''",
+                         (len(prefix), prefix)):
+            if row["key"] not in current:
+                led.set_kv(row["key"], "")
     if not parents:
         return
     inventory = gh.parent_issue_inventory()
@@ -1966,21 +2016,33 @@ def _close_finished_parents_project(ctx, project):
     # No recursion means cycles remain waiting without manufacturing evidence.
     for parent in parents:
         n = parent["number"]
+        seen_key = f"parent_seen:{project}:{n}"
         try:
+            known = {it["number"] for it in items if it["parent"] == n}
+            known.update(it["number"] for it in inventory
+                         if part_of("\n".join(line for section, line in
+                                    _parent_sections(it.get("body") or "")
+                                    if section not in {"original request", "context", "dependencies"})) == n)
+            record = json.loads(led.get_kv(seen_key) or "{}")
+            signature = _parent_signature(led, project, parent,
+                                          known | set(record.get("children", ())) - {n},
+                                          items, inventory)
+            if (not ctx.dry_run and signature and record.get("sig") == signature
+                    and seen_key not in due):
+                continue
             body = gh.issue_body(n)
             state = gh.issue_state(n)
             key = f"parent_complete:{project}:{n}"
             pending = f"parent_pending:{project}:{n}"
             if state not in {"OPEN", "CLOSED"}:
                 raise GHError("unknown parent issue state")
-            children = _parent_children(body, repo) | set(gh.sub_issues(n))
-            children.update(it["number"] for it in items if it["parent"] == n)
-            children.update(it["number"] for it in inventory
-                            if part_of("\n".join(line for section, line in
-                                       _parent_sections(it.get("body") or "")
-                                       if section not in {"original request", "context", "dependencies"})) == n)
+            children = _parent_children(body, repo) | set(gh.sub_issues(n)) | known
             children.difference_update(r["number"] for r in _verify_matches(inventory, n))
             children.discard(n)
+            signature = _parent_signature(led, project, parent, children, items, inventory)
+            if signature and not ctx.dry_run:
+                led.set_kv(seen_key, json.dumps({
+                    "sig": signature, "children": sorted(children), "at": iso(led.now())}))
             reasons = {it["number"]: str(it.get("state_reason") or it.get("stateReason") or "")
                        .strip().lower().replace(" ", "_") for it in inventory}
             # A goal may be built directly after planning. Its type alone does
@@ -2060,6 +2122,8 @@ def _close_finished_parents_project(ctx, project):
                     for child in ticked:
                         led.set_kv(f"parent_tick:{project}:{n}#{child}", "1")
                     body = gh.issue_body(n)
+            if waiting:
+                continue
             checklist_blockers = _parent_checklist(body)
             comments = gh.issue_comments(n)
             if (checklist_blockers == ["Done-when checklist absent or unparseable"]
@@ -2070,8 +2134,6 @@ def _close_finished_parents_project(ctx, project):
                     evidence.append(f"Completion rested on the latest verify evidence "
                                     f"(run {evidence_run}): every criterion met")
             blockers = checklist_blockers + blockers
-            if waiting:
-                continue
             if blockers:
                 explanation = "Parent completion blocked:\n" + "\n".join(f"- {b}" for b in blockers)
                 fingerprint = hashlib.sha256(json.dumps(
@@ -2138,6 +2200,8 @@ def _close_finished_parents_project(ctx, project):
             led.set_kv(pending, "")
         except Exception as e:  # reads and partially successful writes retry next tick
             ctx.say(f"{project}#{n}: parent completion unresolved — {e}")
+            if not ctx.dry_run:
+                led.set_kv(seen_key, "")
 
 
 def mirror_labels(ctx, project):

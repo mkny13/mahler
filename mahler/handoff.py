@@ -235,8 +235,10 @@ def _ping(ctx, root, want, need):
                  priority="high", tags="bell", console=True)
 
 
-def _sync_checklist(client, card_id, steps):
-    existing = [c for c in client.get_checklists(card_id) if c.get("name") == CHECKLIST]
+def _sync_checklist(client, card_id, steps, checklists=None):
+    if checklists is None:
+        checklists = client.get_checklists(card_id)
+    existing = [c for c in checklists if c.get("name") == CHECKLIST]
     have = [[i.get("name") for i in c.get("checkItems") or []] for c in existing]
     if len(existing) == 1 and have[0] == steps:
         return
@@ -247,9 +249,11 @@ def _sync_checklist(client, card_id, steps):
         client.add_check_item(card_id, checklist["id"], step)
 
 
-def _steps_all_checked(client, card_id, steps):
+def _steps_all_checked(client, card_id, steps, checklists=None):
     """True when the card's one Your steps checklist lists exactly these steps, all ticked."""
-    existing = [c for c in client.get_checklists(card_id) if c.get("name") == CHECKLIST]
+    if checklists is None:
+        checklists = client.get_checklists(card_id)
+    existing = [c for c in checklists if c.get("name") == CHECKLIST]
     if len(existing) != 1:
         return False
     items = existing[0].get("checkItems") or []
@@ -268,7 +272,29 @@ def _owner_moved_back(ctx, root, current):
                       question=question, options="[]")
 
 
-def reconcile_root(ctx, client, root, items):
+SNAPSHOT_LIMIT = 1000        # Trello's page cap: a full page may be truncated
+
+
+def _snapshot(client):
+    """Every open card on the four lists, by ID, or None to read cards one by one.
+
+    A few list reads replace one read per mapped card, which grew with history
+    (mahler#2333). A mapped card that is absent is archived, deleted or off these
+    lists: there is nothing to do for it.
+    """
+    cards = {}
+    try:
+        for list_name in ORDER:
+            page = client.list_cards(list_name)
+            if len(page) >= SNAPSHOT_LIMIT:
+                return None
+            cards.update({card["id"]: dict(card) for card in page})
+    except Exception:
+        return None
+    return cards
+
+
+def reconcile_root(ctx, client, root, items, snapshot=None):
     led, project, n = ctx.led, root["project"], root["number"]
     descendants = _descendants(items, n)
     want, need, steps = desired(led, root, descendants)
@@ -288,7 +314,12 @@ def reconcile_root(ctx, client, root, items):
                 _sync_checklist(client, card_id, steps)
             return
         rec = {"list": None, "expect": None}
-    card = client.get_card(card_id)
+    if snapshot is None or rec.get("list") is None:
+        card = client.get_card(card_id)          # no snapshot, or newer than it
+    else:
+        card = snapshot.get(card_id)
+        if card is None:
+            return
     if card.get("closed"):
         return                                   # archived: leave it alone
     names = {v: k for k, v in client.lists.items()}
@@ -309,9 +340,10 @@ def reconcile_root(ctx, client, root, items):
             rec.pop("expect", None)
             _save(led, project, n, rec)
             return
-    if want == "Your move" and current == "Your move" and steps and _steps_all_checked(
-            client, card_id, steps):
-        want = "Done"                             # owner ticked every required step
+    checklists = card.get("checklists")           # listed with Your move cards
+    if want == "Your move" and current == "Your move" and steps:
+        if _steps_all_checked(client, card_id, steps, checklists):
+            want = "Done"                         # owner ticked every required step
     pin = rec.get("pin")
     if pin and ORDER.index(want) <= ORDER.index(pin):
         want = current                            # stay where the owner put it
@@ -334,7 +366,7 @@ def reconcile_root(ctx, client, root, items):
         rec.update(list=current)
         _save(led, project, n, rec)
     if want == "Your move" and steps:
-        _sync_checklist(client, card_id, steps)
+        _sync_checklist(client, card_id, steps, checklists)
 
 
 ARCHIVE_KEY = "handoff_done_archived_month"
@@ -396,15 +428,17 @@ def reconcile(ctx, projects):
         archive_done(ctx, client)
     except Exception as err:
         ctx.say(f"handoff: Done archival will retry — {_one_line(str(err))}")
-    failures = 0
+    failures, snapshot, listed = 0, None, False
     for project in projects:
         name = project["name"]
         items = ctx.led.items(name)
         for root in items:
             if root["parent"] is not None:
                 continue
+            if not listed and ctx.led.trello_card(name, root["number"]) is not None:
+                snapshot, listed = _snapshot(client), True
             try:
-                reconcile_root(ctx, client, root, items)
+                reconcile_root(ctx, client, root, items, snapshot)
                 failures = 0
             except Exception as err:
                 failures += 1
