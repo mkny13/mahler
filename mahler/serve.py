@@ -207,9 +207,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
 
         if path.startswith("/attachments/"):
-            import re, os
+            import os
             filename = path[len("/attachments/"):]
-            if not re.match(r"^[0-9a-f]{32}\.(png|jpe?g|gif|webp|heic)$", filename):
+            if not actions.ATTACHMENT_NAME.fullmatch(filename):
                 self.send_error(404)
                 return
             

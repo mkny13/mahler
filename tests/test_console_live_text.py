@@ -150,6 +150,44 @@ class RenderTests(unittest.TestCase):
             self.assertNotIn(SECRET, live_text.cache_key(kind, live_text.input_hash(kind, facts)))
 
 
+class PromptRefTests(unittest.TestCase):
+    """mahler#2374: valid_text rejects '#', so no prompt may hand the model one."""
+
+    def setUp(self):
+        self.led = make_led()
+        self.addCleanup(self.led.close)
+        self.led.upsert_item("mahler", 12, state="needs_you", priority=1,
+                             title="Follow up mahler#9 after PR #34 and issue #7 (#8)")
+        self.led.upsert_item("mahler", 5, title="Working", state="working")
+        self.led.create_run(project="mahler", number=5, role="build",
+                            platform="cline-free", epoch=1)
+
+    def test_no_prompt_carries_a_ref(self):
+        s = state.build(make_cfg(), self.led)
+        s["needs"][0]["question"] = "Merge mkny13/mahler#12, pull request #3 or C#?"
+        s["idle"] = {"headline": "mahler#12 waits.", "reasons": [
+            {"text": "mahler#5 waits for groundwork#6 (parked) to close."}]}
+        s["running_view"] = {"idle": None}
+        s["bottleneck_rows"] = [{"template": "x" * (live_text.FACT_LIMIT - 8) + " mahler#1234"}]
+        slots = live_text.collect(s)
+        self.assertEqual({kind for kind, _, _ in slots}, set(live_text.KINDS))
+        self.assertTrue(any(f.get("ref") for _, f, _ in slots))
+        self.assertTrue(any(f.get("runs") for _, f, _ in slots))
+        for kind, facts, _ in slots:
+            with self.subTest(kind=kind, facts=facts):
+                prompt = live_text.prompt(kind, facts)
+                self.assertNotIn("#", prompt)
+                self.assertNotIn('"ref"', prompt)
+
+    def test_rewritten_facts_still_read_and_cache_identity_is_unchanged(self):
+        facts = {"ref": "mahler#1", "title": "Ship PR #34 for issue #7, then mahler#9"}
+        prompt = live_text.prompt(live_text.NEEDS_WHAT, facts)
+        self.assertIn("Ship PR for the issue, then an item", prompt)
+        self.assertIn("mahler#1", live_text.canonical(live_text.NEEDS_WHAT, facts))
+        self.assertNotEqual(live_text.input_hash(live_text.NEEDS_WHAT, facts),
+                            live_text.input_hash(live_text.NEEDS_WHAT, dict(facts, ref="mahler#2")))
+
+
 class WorkerTests(unittest.TestCase):
     def setUp(self):
         self.led = make_led()

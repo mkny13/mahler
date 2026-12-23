@@ -10,6 +10,7 @@ instead, so all GitHub traffic keeps the project's own login (D25).
 
 import json
 import math
+import re
 from datetime import timedelta
 
 from .. import config, holds, presence, redact, router
@@ -21,6 +22,21 @@ from .state import CAPTURE_RECENT_MINUTES, SEEN_KEY, brief_seen_key
 class ActionError(ValueError):
     """A request the console can't act on: bad input or a stale page."""
 
+
+# The names `attach` gives uploads; serve.py serves only these. Use fullmatch.
+ATTACHMENT_NAME = re.compile(r"[0-9a-f]{32}\.(png|jpe?g|gif|webp|heic)")
+MAX_NOTES = 64 * 1024          # characters; the HTTP body cap (serve.MAX_BODY)
+
+
+def _attachment(body):
+    """The uploaded file's name, or None. It is copied into an issue body, so
+    nothing but an upload-route name gets through."""
+    name = body.get("attachment")
+    if name is None or name == "":
+        return None
+    if not isinstance(name, str) or not ATTACHMENT_NAME.fullmatch(name):
+        raise ActionError("attachment must be an uploaded file")
+    return name
 
 
 def client_log(cfg, led, body):
@@ -143,6 +159,9 @@ def digest_seen(cfg, led, body):
     upto = body.get("upto")
     if not isinstance(upto, int) or isinstance(upto, bool) or upto < 0:
         raise ActionError("upto: a non-negative event id")
+    # A future id would keep the "N new" chip clear for events not yet seen.
+    if upto > (led.q1("SELECT MAX(id) AS id FROM events")["id"] or 0):
+        raise ActionError("upto: no such event yet")
     try:
         seen = int(led.get_kv(SEEN_KEY) or 0)
     except (TypeError, ValueError):
@@ -328,8 +347,9 @@ def capture(cfg, led, body):
                                   or not 1 <= len(client_id) <= 200):
         raise ActionError("client_id must be 1-200 characters")
     payload = {"text": text.strip()}
-    if body.get("attachment"):
-        payload["attachment"] = body["attachment"]
+    attachment = _attachment(body)
+    if attachment:
+        payload["attachment"] = attachment
     if client_id is not None:
         payload["client_id"] = client_id
     with led._tx():
@@ -581,8 +601,9 @@ def uat_fail(cfg, led, body):
     if not isinstance(note, str) or len(note) > 2000:
         raise ActionError("note must be a string of at most 2000 characters")
     payload = {"note": note}
-    if body.get("attachment"):
-        payload["attachment"] = body["attachment"]
+    attachment = _attachment(body)
+    if attachment:
+        payload["attachment"] = attachment
     return _queue_failure_report(cfg, led, body, payload)
 
 
@@ -694,11 +715,16 @@ def cut_release(cfg, led, body):
 
     previewed_items = body.get("item_numbers")
     if previewed_items is not None:
-        if not isinstance(previewed_items, list):
+        if (not isinstance(previewed_items, list)
+                or any(type(n) is not int for n in previewed_items)):
             raise ActionError("item_numbers must be a list of numbers")
         current_numbers = sorted(it.number for it in draft.items)
         if sorted(previewed_items) != current_numbers:
             raise ActionError("draft has changed since preview; please preview again")
+
+    notes = body.get("notes")
+    if notes is not None and (not isinstance(notes, str) or len(notes) > MAX_NOTES):
+        raise ActionError(f"notes must be text of at most {MAX_NOTES} characters")
 
     latest_rel = led.latest_release(project)
     if latest_rel:
@@ -721,7 +747,7 @@ def cut_release(cfg, led, body):
             "version": norm_ver,
             "checkpoint_sha": checkpoint_sha,
             "item_numbers": [it.number for it in draft.items],
-            "notes": body.get("notes"),
+            "notes": notes,
         }
         action_id = led.queue_action("cut_release", project, None, payload, delay_seconds=0)
         led.event("console_release_queued", project, None, {

@@ -191,13 +191,36 @@ def apply(s, led):
     return s
 
 
+# valid_text rejects "#", so the model must never be handed a ref to repeat.
+_PR_REF = re.compile(r"\b(PRs?|pull requests?)\s+(?:[\w./-]*)#\d+", re.I)
+_ISSUE_REF = re.compile(r"(?:\bthe\s+)?\bissue\s+(?:[\w./-]*)#\d+", re.I)
+_REF = re.compile(r"(?:[\w.-]+/)?(?:[\w.-]+)?#\d+")
+
+
+def _without_refs(value):
+    """Prompt-only copy of the facts: no `ref` keys, and refs in sentences
+    rewritten so they still read. Cache identity keeps the originals."""
+    if isinstance(value, str):
+        value = _PR_REF.sub(r"\1", value)
+        value = _ISSUE_REF.sub("the issue", value)
+        return _REF.sub("an item", value).replace("#", "")   # e.g. a truncated ref
+    if isinstance(value, dict):
+        return {k: _without_refs(v) for k, v in value.items() if k != "ref"}
+    if isinstance(value, list):
+        return [_without_refs(v) for v in value]
+    return value
+
+
 class Unavailable(Exception):
     """No key, spent pool or gateway refusal: stop this pass, keep templates."""
 
 
 def prompt(kind, facts):
+    data = _without_refs(json.loads(canonical(kind, facts)))
     return (f"{INSTRUCTIONS[kind]} Plain text only, under {MAX_TEXT} characters, "
-            "no markdown, no quotes. Use only these facts:\n" + canonical(kind, facts))
+            "no markdown, no quotes. Do not write issue or pull request numbers. "
+            "Use only these facts:\n"
+            + json.dumps(data, sort_keys=True, separators=(",", ":")))
 
 
 class Worker:
