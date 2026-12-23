@@ -134,8 +134,12 @@ class Client:
         return dict(self._settings['lists'])
 
     def list_cards(self, list_name):
-        """Open cards in one configured list; used only to adopt an uncertain create."""
-        result = self._request('GET', '/lists/' + self._list(list_name) + '/cards')
+        """Open cards in one configured list.
+
+        Your move cards also carry their checklists, so an unchanged board needs
+        no per-card reads."""
+        query = '?checklists=all' if list_name == 'Your move' else ''
+        result = self._request('GET', '/lists/' + self._list(list_name) + '/cards' + query)
         if not isinstance(result, list):
             raise TrelloError('Trello response is invalid')
         return result

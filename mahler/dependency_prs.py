@@ -363,6 +363,16 @@ def _note_ambiguous_dependency(ctx, project, n, view):
              f"will not merge it. {view.get('url', '')}", tags="warning")
 
 
+def _list_open_prs(ctx, project, gh):
+    """gh.open_prs(), listed once per project within one ship pass (mahler#2333)."""
+    cache = getattr(ctx, "_open_prs_cache", None)
+    if not isinstance(cache, dict):
+        return gh.open_prs()
+    if project not in cache:
+        cache[project] = gh.open_prs()
+    return cache[project]
+
+
 def _dependency_prs(ctx, project):
     """Adopt low-risk bot PRs after ordinary work, with durable queue recovery."""
     pol, led = ctx.policy(project), ctx.led
@@ -410,7 +420,7 @@ def _dependency_prs(ctx, project):
         "SELECT detail FROM events WHERE project=? AND kind=?", (project, "dependency_adopted"))]
     count = sum(parse(e["merged_at"]).astimezone().date() == today for e in adopted)
     tracked = {it["pr"] for it in led.items(project) if it["pr"]}
-    for pr in gh.open_prs():
+    for pr in _list_open_prs(ctx, project, gh):
         n = pr["number"]
         if n in tracked or not (pr.get("headRefName") or "").startswith(_BOT_BRANCHES):
             continue
@@ -590,9 +600,9 @@ def _close_superseded_dependency_groups(ctx, project, gh):
     led = ctx.led
     try:
         groups = {}
-        for pr in gh.open_prs():
-            if not (pr.get("headRefName") or "").startswith("dependabot/"):
-                continue
+        bots = [pr for pr in _list_open_prs(ctx, project, gh)
+                if (pr.get("headRefName") or "").startswith("dependabot/")]
+        for pr in bots if len(bots) > 1 else ():     # one PR cannot be superseded
             view = gh.dependency_pr_view(pr["number"])
             if view.get("state") != "OPEN":
                 continue
@@ -606,6 +616,9 @@ def _close_superseded_dependency_groups(ctx, project, gh):
                     continue
                 gh.pr_close(old, f"Superseded by #{newest}, a newer Dependabot PR for the "
                                  "same group. Closing this one.")
+                cache = getattr(ctx, "_open_prs_cache", None)
+                if isinstance(cache, dict) and project in cache:
+                    cache[project] = [p for p in cache[project] if p["number"] != old]
                 issue_url = led.get_kv(f"dependency-issue:{project}:{old}")
                 led.event("dependency_pr_closed", project, None, {"bot_pr": old, "pr": newest})
                 ctx.say(f"{project}: closed superseded bot PR #{old} (newer group PR #{newest})")

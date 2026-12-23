@@ -132,6 +132,7 @@ from .dependency_prs import (  # noqa: F401 — re-exported (mahler#1902)
     _dependency_prs,
     _close_superseded_dependency_groups,
     _close_superseded_bot_prs,
+    _list_open_prs,
     _BOT_BRANCHES,
 )
 
@@ -168,6 +169,7 @@ def _required_checks_or_defer(ctx, project, item, pr, view):
 
 def ship(ctx, projects):
     """One pass over every project's finished-but-unmerged changes."""
+    ctx._open_prs_cache = {}
     for p in projects:
         try:
             _ship_project(ctx, p["name"])
@@ -185,6 +187,7 @@ def ship(ctx, projects):
             _unowned_prs(ctx, p["name"])
         except Exception as e:                  # noqa: BLE001 — a tick must not break
             ctx.say(f"{p['name']}: unowned-PR check failed — {e}")
+    ctx._open_prs_cache = None
 
 
 UNOWNED_SCAN_MINUTES = 15
@@ -338,7 +341,7 @@ def _unowned_prs(ctx, project):
     gh = ctx.gh(project)
     # A rebuild marker lingers once the rebuild re-adopts its PR; a done item
     # still recording the PR is no rebuild window, so the marker doesn't shield it.
-    for pr in gh.open_prs():
+    for pr in _list_open_prs(ctx, project, gh):
         n = pr["number"]
         if (pr.get("isDraft")
                 or (pr.get("headRefName") or "").startswith(_BOT_BRANCHES)

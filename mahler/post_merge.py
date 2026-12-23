@@ -198,17 +198,31 @@ def _register_workflows(ctx, project, number, view):
         }))
 
 
+# A merge older than this whose runs are all finished (or absent) is re-read at
+# most this often; a new or still-running one is read every tick.
+WORKFLOW_RECHECK = timedelta(minutes=30)
+
+
 def _watch_workflows(ctx, name, policy):
     """Observe Actions independently of opt-in deploy/live/smoke commands."""
-    from datetime import timedelta
     from . import failures
-    from .ledger import parse
+    from .ledger import iso, parse
     # Recover shipments whose process stopped before register(), including those
     # that already completed their separate automated-evidence journey.
     for uat in ctx.led.q("SELECT * FROM uat WHERE project=?", (name,)):
         _register_workflows(ctx, name, uat["number"], {
             "mergeCommit": {"oid": uat["sha"]}, "mergedAt": uat["shipped_at"]})
     prefix = f"workflow-watch:{name}:"
+    live = []
+    for watch in ctx.led.q("SELECT key,value FROM kv WHERE substr(key,1,?)=?",
+                           (len(prefix), prefix)):
+        try:
+            row = json.loads(watch["value"])
+            if not row.get("done") and ctx.led.now() < parse(row["since"]) + timedelta(days=14):
+                live.append((watch["key"], row))
+        except Exception:
+            ctx.say(f"{name}: post-merge workflow observation unavailable")
+    live.sort(key=lambda w: w[1].get("checked", ""))     # longest unread first
     gh = ctx.gh(name)
     runs_by_sha = {}
     try:
@@ -221,24 +235,30 @@ def _watch_workflows(ctx, name, policy):
         ctx.say(f"{name}: post-merge workflow observation unavailable")
         return
 
-    watches = ctx.led.q("SELECT key,value FROM kv WHERE substr(key,1,?)=?",
-                       (len(prefix), prefix))
     observed = {}
     complete = True
     fallback_count = 0
     retire = []
-    for watch in watches:
+    settled = []
+    for key, row in live:
         try:
-            row = json.loads(watch["value"])
-            if row.get("done") or ctx.led.now() >= parse(row["since"]) + timedelta(days=14):
-                continue
+            fallback = False
             if row.get("base") and row["base"] != branch:
                 continue
             if row["sha"] in runs_by_sha:
                 runs = runs_by_sha[row["sha"]]
+            elif (row.get("checked")
+                    and ctx.led.now() < parse(row["checked"]) + WORKFLOW_RECHECK):
+                # Not re-read: its failures still outrank older successes.
+                for identity, run_id, attempt in row.get("failed", ()):
+                    order = (run_id, attempt)
+                    if identity not in observed or order > observed[identity][0]:
+                        observed[identity] = (order, None, row)
+                continue
             elif fallback_count < WORKFLOW_FALLBACK_LIMIT:
                 fallback_count += 1
                 runs = gh.workflow_runs_for_commit(row["sha"])
+                fallback = True
             else:
                 # Budget deferral is not an observation error: successfully
                 # fetched runs can still recover incidents and retire watches.
@@ -259,13 +279,18 @@ def _watch_workflows(ctx, name, policy):
                     run.get("status") == "completed"
                     and run.get("conclusion") not in {"failure", "timed_out", "startup_failure"}
                     for _, run in latest.values()):
-                retire.append((watch["key"], row))
+                retire.append((key, row))
+            elif (fallback and all(run.get("status") == "completed" for _, run in latest.values())
+                    and ctx.led.now() >= parse(row["since"]) + WORKFLOW_RECHECK):
+                settled.append((key, {**row, "checked": iso(ctx.led.now()), "failed": [
+                    [identity, *order] for identity, (order, run) in latest.items()
+                    if run.get("conclusion") != "success"]}))
         except Exception:
             complete = False
             ctx.say(f"{name}: post-merge workflow observation unavailable")
     for _, run, row in observed.values():
         try:
-            if run.get("status") != "completed":
+            if run is None or run.get("status") != "completed":
                 continue
             if run.get("conclusion") in {"failure", "timed_out", "startup_failure"}:
                 output = f"{run.get('name')}: {run['conclusion']} — {run.get('html_url', '')}"
@@ -278,6 +303,8 @@ def _watch_workflows(ctx, name, policy):
             complete = False
             ctx.say(f"{name}: post-merge workflow observation unavailable")
     if complete:
+        for key, row in settled:
+            ctx.led.set_kv(key, json.dumps(row))
         for key, row in retire:
             row["done"] = True
             ctx.led.set_kv(key, json.dumps(row))

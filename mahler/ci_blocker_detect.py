@@ -7,11 +7,12 @@ ship.py re-exports these names, so callers and tests keep using ship.*.
 
 import json
 import re
+from datetime import timedelta
 
 from . import ci_blockers
 from . import gh as gh_module
 from .gh import GHError, checks_state
-from .ledger import iso
+from .ledger import iso, parse
 
 
 def _ship():
@@ -180,6 +181,34 @@ def _base_step_shared(gh, check, base_url, red_by_pr, rollups, required):
     return True
 
 
+# A green (or check-less) base commit, once it has had time to register its
+# checks, is re-read at most this often: a rerun or scheduled check can still turn it red.
+BASE_SETTLE = timedelta(minutes=10)
+BASE_RECHECK = timedelta(minutes=30)
+
+
+def _base_checks_if_due(ctx, project, gh, base, verifying):
+    """gh.base_checks(base), or None when the base is unchanged and known green."""
+    led = ctx.led
+    sha = gh.branch_sha(base) if hasattr(gh, "branch_sha") else None
+    if not isinstance(sha, str):
+        return gh.base_checks(base)
+    key = f"base_checks:{project}"
+    rec = json.loads(led.get_kv(key) or "{}")
+    if rec.get("sha") != sha:
+        rec = {"sha": sha, "seen": iso(led.now())}
+    elif (verifying < 2 and rec.get("checked")
+            and led.now() - parse(rec["checked"]) < BASE_RECHECK):
+        return None
+    rollup = gh.base_checks(base)
+    rec.pop("checked", None)
+    if (checks_state(rollup) in ("green", "none")
+            and led.now() - parse(rec["seen"]) >= BASE_SETTLE):
+        rec["checked"] = iso(led.now())
+    led.set_kv(key, json.dumps(rec))
+    return rollup
+
+
 def detect_ci_blocker(ctx, project):
     """Record a project CI hold from observable failures: one required check red
     on >=2 open PRs, or red on the base branch (mahler#1240)."""
@@ -189,8 +218,11 @@ def detect_ci_blocker(ctx, project):
     gh = ctx.gh(project)
     base = ctx.policy(project).get("base", "main")
     try:
-        base_rollup = gh.base_checks(base) if hasattr(gh, "base_checks") else []
         prs = [i["pr"] for i in led.items(project, ["verifying"]) if i["pr"]]
+        base_rollup = (_base_checks_if_due(ctx, project, gh, base, len(prs))
+                       if hasattr(gh, "base_checks") else [])
+        if base_rollup is None:
+            return
         if len(prs) < 2 and not gh_module.failing_checks(base_rollup):
             return
         required = _ship()._required_checks(ctx, project, base)
