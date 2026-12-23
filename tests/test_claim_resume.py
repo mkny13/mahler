@@ -98,7 +98,7 @@ class ClaimCase(unittest.TestCase):
 
 
 class EndingAClaimTests(ClaimCase):
-    def end_each_held_state(self, end):
+    def assert_end_restores_each_state(self, end):
         for n, state in enumerate(HELD_STATES, start=1):
             with self.subTest(state=state):
                 before = self.held_item(n, state)
@@ -108,7 +108,7 @@ class EndingAClaimTests(ClaimCase):
                 self.assert_restored(n, before)
 
     def test_cli_release_restores_the_state(self):
-        self.end_each_held_state(self.cli_release)
+        self.assert_end_restores_each_state(self.cli_release)
 
     def test_mcp_claim_and_release_restore_the_state(self):
         for n, state in enumerate(HELD_STATES, start=1):
@@ -120,10 +120,10 @@ class EndingAClaimTests(ClaimCase):
                 self.assert_restored(n, before)
 
     def test_interactive_expiry_restores_the_state(self):
-        self.end_each_held_state(lambda n: self.expire())
+        self.assert_end_restores_each_state(lambda n: self.expire())
 
     def test_orphan_sweep_restores_the_state(self):
-        self.end_each_held_state(self.orphan)
+        self.assert_end_restores_each_state(self.orphan)
 
     def test_orphan_sweep_reports_the_state_it_set(self):
         self.held_item(1, "parked")
@@ -132,8 +132,7 @@ class EndingAClaimTests(ClaimCase):
         self.led.release("p", 1, holder=lease["holder"], to_state=None)
         ctx = scheduler.Ctx(self.cfg, self.led)
         tick.sweep_orphans(ctx)
-        self.assertTrue(any("p#1" in line and line.endswith("parked") for line in ctx.lines),
-                        ctx.lines)
+        self.assertRegex("\n".join(ctx.lines), r"p#1: .*returned to parked")
 
     def test_wait_record_still_applies_after_release(self):
         self.held_item(1, "ready")
