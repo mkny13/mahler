@@ -1593,6 +1593,25 @@ class InteractiveLeaseRenewalTests(unittest.TestCase):
         self.assertIsNone(self.led.lease("a", 1))
         self.assertEqual(self.led.item("a", 1)["state"], "ready")
 
+    def test_recent_activity_cannot_revive_a_lease_whose_slot_was_taken(self):
+        self.expired_lease()
+        self.led.claim("a", 2, "run:2", "auto", 30, max_parallel=1)
+        with mock.patch.object(presence, "last_claude_activity",
+                               return_value=self.t["now"] - timedelta(minutes=5)):
+            tick.expire(self.ctx)
+        self.assertIsNone(self.led.lease("a", 1))
+        self.assertEqual(self.led.item("a", 1)["state"], "ready")
+
+    def test_relay_heartbeat_does_not_revive_an_expired_lease(self):
+        request = {"version": 1, "project": "a", "number": 30,
+                   "holder": "work-laptop/run:7", "ttl_minutes": 10}
+        lease = remote_lease_operation(
+            {**request, "operation": "claim", "kind": "auto"}, self.ctx.cfg, self.led)["lease"]
+        self.t["now"] = NOW + timedelta(minutes=11)
+        self.assertFalse(remote_lease_operation(
+            {**request, "operation": "heartbeat", "epoch": lease["epoch"]},
+            self.ctx.cfg, self.led))
+
 
 class ScheduleHoldTests(unittest.TestCase):
     def test_candidate_holds(self):

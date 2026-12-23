@@ -2094,6 +2094,12 @@ class Ledger:
             live = cur is not None and parse(cur["expires_at"]) > now
             info = {}
             if live and cur["holder"] == holder:
+                # A renewal that starts occupying a slot needs a free one (mahler#2366).
+                if capacity and not cur["capacity"]:
+                    occupied = self._occupied_slots(project, number, max_parallel, now)
+                    if occupied:
+                        info["at_capacity"] = occupied
+                        return None, info
                 self.con.execute(
                     "UPDATE leases SET heartbeat_at=?, expires_at=?, capacity=? "
                     "WHERE project=? AND number=?",
@@ -2118,13 +2124,10 @@ class Ledger:
                 else:
                     info["held_by"] = dict(cur)
                     return None, info
-            if capacity and max_parallel is not None:
-                occupied = self.q(
-                    "SELECT * FROM leases WHERE project=? AND number<>? "
-                    "AND capacity=1 AND expires_at>?",
-                    (project, number, iso(now)))
-                if len(occupied) >= int(max_parallel):
-                    info["at_capacity"] = [dict(row) for row in occupied]
+            if capacity:
+                occupied = self._occupied_slots(project, number, max_parallel, now)
+                if occupied:
+                    info["at_capacity"] = occupied
                     return None, info
             item = self.item(project, number)
             if item is None:
@@ -2144,14 +2147,43 @@ class Ledger:
                         **({"preempted": info["preempted"]["holder"]} if "preempted" in info else {})})
         return self.lease(project, number, live_only=False), info
 
+    def _occupied_slots(self, project, number, max_parallel, now):
+        """The live capacity leases on other items, if they fill the limit."""
+        if max_parallel is None:
+            return []
+        occupied = self.q(
+            "SELECT * FROM leases WHERE project=? AND number<>? "
+            "AND capacity=1 AND expires_at>?",
+            (project, number, iso(now)))
+        return [dict(row) for row in occupied] if len(occupied) >= int(max_parallel) else []
+
     def heartbeat(self, project, number, holder, epoch, ttl_minutes):
-        """Extend a lease we still hold. False means it was taken over or reaped."""
+        """Extend a live lease we hold. False means it expired, was taken over or reaped."""
         now = self.now()
         cur = self.con.execute(
             "UPDATE leases SET heartbeat_at=?, expires_at=? "
-            "WHERE project=? AND number=? AND holder=? AND epoch=?",
-            (iso(now), iso(now + timedelta(minutes=ttl_minutes)), project, number, holder, epoch))
+            "WHERE project=? AND number=? AND holder=? AND epoch=? AND expires_at>?",
+            (iso(now), iso(now + timedelta(minutes=ttl_minutes)), project, number, holder, epoch,
+             iso(now)))
         return cur.rowcount == 1
+
+    def resume_lease(self, project, number, holder, epoch, ttl_minutes, max_parallel=None):
+        """The conductor's heartbeat for a holder it knows is still working: an
+        expired lease nobody has taken comes back with the same epoch, but only
+        if its capacity slot is still free. False means it must stop.
+        """
+        now = self.now()
+        with self._tx():
+            cur = self.lease(project, number, live_only=False)
+            if cur is None or cur["holder"] != holder or cur["epoch"] != int(epoch):
+                return False
+            if (parse(cur["expires_at"]) <= now and cur["capacity"]
+                    and self._occupied_slots(project, number, max_parallel, now)):
+                return False
+            self.con.execute(
+                "UPDATE leases SET heartbeat_at=?, expires_at=? WHERE project=? AND number=?",
+                (iso(now), iso(now + timedelta(minutes=ttl_minutes)), project, number))
+        return True
 
     def release(self, project, number, holder=None, epoch=None, to_state="ready", why=None,
                 lease_only=False):
@@ -2815,6 +2847,14 @@ class RoutedLedger:
         except RemoteLedgerError as exc:
             self._remember(project, exc)
             return False
+
+    def resume_lease(self, project, number, holder, epoch, ttl_minutes, max_parallel=None):
+        if not self._remote(project):
+            return self.local.resume_lease(
+                project, number, holder, epoch, ttl_minutes,
+                max_parallel=config_project(self.cfg, project).get("max_parallel"))
+        # The relay has no resume operation: a lapsed remote lease stays lapsed.
+        return self.heartbeat(project, number, holder, epoch, ttl_minutes)
 
     def release(self, project, number, holder=None, epoch=None, to_state="ready", why=None):
         if not self._remote(project):

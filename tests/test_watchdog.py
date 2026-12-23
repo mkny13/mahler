@@ -539,6 +539,43 @@ class LeaseLossTests(unittest.TestCase):
         self.assertEqual((row["status"], row["stop_reason"]), ("stopping", "lost-lease"))
 
 
+class LapsedLeaseTests(unittest.TestCase):
+    """A lease that expired while its run stayed alive (host sleep, slow tick)."""
+
+    def run_watchdog(self, slot_taken):
+        clock = [NOW - timedelta(minutes=30)]
+        led = Ledger(":memory:", clock=lambda: clock[0])
+        self.addCleanup(led.close)
+        ctx = scheduler.Ctx(config.DEFAULTS, led, dry_run=False)
+        led.upsert_item("x", 1, state="working", sorted_at=iso(NOW))
+        lease, _ = led.claim("x", 1, "run:11", "auto", 10)
+        led.create_run(id=11, project="x", number=1, role="build",
+                       platform="cline-free", epoch=lease["epoch"],
+                       pid=5151, worktree="/tmp/wt11", branch="b11", base_ref="main",
+                       log_path="/nonexistent/11/agent.log",
+                       status_path="/nonexistent/11/exit",
+                       started_at=iso(NOW - timedelta(minutes=1)))
+        clock[0] = NOW
+        if slot_taken:
+            led.claim("x", 2, "interactive:you", "interactive", 30, max_parallel=1)
+        with mock.patch.object(runner, "alive", return_value=True), \
+                mock.patch.object(runner, "terminate") as term, \
+                mock.patch.object(watchdog, "_health", return_value=None):
+            watchdog.watchdog(ctx)
+        return led, lease, term
+
+    def test_run_keeps_its_lease_when_the_slot_is_still_free(self):
+        led, lease, term = self.run_watchdog(slot_taken=False)
+        term.assert_not_called()
+        self.assertTrue(led.lease_check("x", 1, lease["epoch"]))
+
+    def test_run_is_stopped_when_its_slot_was_taken(self):
+        led, _, term = self.run_watchdog(slot_taken=True)
+        term.assert_called_once_with(5151)
+        self.assertIsNone(led.lease("x", 1))
+        self.assertEqual(led.run(11)["stop_reason"], "lost-lease")
+
+
 class TimeoutHandoffTests(unittest.TestCase):
     """A run stopped past a duration limit is snapshotted and handed off with
     an automatic comment on the issue (mahler#91)."""
