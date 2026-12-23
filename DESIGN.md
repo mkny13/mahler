@@ -777,7 +777,6 @@ linked p1 bug with the note, attachment and shipment identity. No pass is needed
 The separate console walkthrough remains a software test practice, not a shipment gate.
 
 ### D11 — The agents' feedback loop
-
 **Status:** Amended (2026-12-22, mahler#2327): scope/spec quotes fall back to the issue body without a Done-when heading, rejection is per finding and recorded, and held rejected reviews recover.
 **Status:** Amended (2026-11-21, mahler#1604): Explicit production targets are accepted under the detector identity rules.
 **Status:** Amended by D40 (2026-10-06): GUI-driving work is permitted through the desktop gate.
