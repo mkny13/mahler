@@ -24,6 +24,8 @@ MIN_DELAY = {"review_inconclusive": timedelta(hours=6)}
 AGE_MARGIN = timedelta(minutes=10)
 # Bump when the age-fixability logic changes: existing age waits are re-checked once.
 FIXABLE_CHECK_VERSION = 2
+# Bump after fixing a cause of discarded verdicts, so held heads get one fresh review.
+REVIEW_RECOVERY_VERSION = "2"
 
 
 def key(project, n):
@@ -277,10 +279,10 @@ def _recover_review_inconclusive(ctx, project, item, record):
 
     if not stored:
         once = f"reviewrecovery:{project}#{n}:{sha}"
-        if led.get_kv(once):
+        if led.get_kv(once) == REVIEW_RECOVERY_VERSION:
             return False
         with led._tx():
-            led.set_kv(once, "1")
+            led.set_kv(once, REVIEW_RECOVERY_VERSION)
             # Clears the hard exclusion; earlier platforms stay a soft preference.
             _wake_review_inconclusive(ctx, project, item, record)
             lift("no stored review payloads; running a fresh review")
