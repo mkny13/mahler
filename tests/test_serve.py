@@ -19,6 +19,7 @@ from http.server import ThreadingHTTPServer
 from unittest import mock
 
 from mahler import config, serve
+from mahler.console import logtail
 from mahler.ledger import Ledger, RoutedLedger
 
 
@@ -783,6 +784,40 @@ class TestCliWiring(unittest.TestCase):
 
 
 class TestRunLog(_Served):
+    def test_log_non_object_json_is_parsed_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = os.path.join(tmp, "run.log")
+            with open(log, "w") as f:
+                f.write("42\nnull\n[1,2]\n")
+            run_id = self.led.create_run(project="mahler", number=5, role="build",
+                                         platform="cline-free", epoch=2, log_path=log)
+            with (mock.patch.object(config, "STATE", tmp),
+                  mock.patch.object(config, "load", return_value=self.cfg) as load,
+                  mock.patch.object(logtail, "tail", wraps=logtail.tail) as tail):
+                status, _, body = self.request(f"/api/run/{run_id}/log")
+            self.assertEqual(status, 200)
+            obj = json.loads(body)
+            self.assertEqual([line["text"] for line in obj["lines"]], ["[1,2]", "null", "42"])
+            self.assertEqual(obj["status"], {"text": "running", "tone": "mut"})
+            self.assertLessEqual(load.call_count, 1)
+            self.assertEqual(tail.call_count, 1)
+
+    def test_log_status_uses_older_tool_within_status_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = os.path.join(tmp, "run.log")
+            with open(log, "w") as f:
+                f.write('{"type":"tool_use","event":{"type":"tool_use","toolName":"Bash",'
+                        '"input":{"command":"git push origin HEAD"}}}\n')
+                f.write("plain line\n" * 45)
+            run_id = self.led.create_run(project="mahler", number=5, role="build",
+                                         platform="cline-free", epoch=2, log_path=log)
+            with mock.patch.object(config, "STATE", tmp):
+                status, _, body = self.request(f"/api/run/{run_id}/log")
+            self.assertEqual(status, 200)
+            obj = json.loads(body)
+            self.assertEqual(len(obj["lines"]), 40)
+            self.assertEqual(obj["status"], {"text": "pushing commits", "tone": "mut"})
+
     def test_log_returns_lines_and_status(self):
         # Insert a running run
         run_id = 9999
