@@ -346,7 +346,7 @@ screenshot_path = []              # inherited operator absolute executable direc
 # workspace_id = "wrkspc_…"      # Cost API attribution of Mahler's own spend; not a proven spend cap
 # api_key_expires = "2027-10-16T20:00:00-04:00"
 # admin_key_expires = "2027-10-16"
-# allowed_models = ["claude-sonnet-5-5"]   # the gateway refuses any other model
+# allowed_models = ["claude-sonnet-5-6", "claude-opus-5-6"]   # the gateway refuses any other model
 # max_output_tokens = 8192                # the gateway refuses a higher max_tokens
 # gateway_host = "127.0.0.1"               # loopback only — validated
 # base_url_env = "ANTHROPIC_BASE_URL"      # how the harness is pointed at the gateway
@@ -357,7 +357,7 @@ screenshot_path = []              # inherited operator absolute executable direc
 # pool_usd = 260
 #
 # [platforms.work-claude-api]
-# from = "claude-api"            # kind agent-sdk, claude-sonnet-5-5
+# from = "claude-api"            # kind agent-sdk, claude-sonnet-5-6 (plan/design: claude-opus-5-6)
 # account = "work"
 # enabled = true
 # reads_github = true            # eligible for issues labelled needs:gh-read

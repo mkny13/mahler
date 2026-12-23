@@ -78,6 +78,8 @@ class RunTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = tmp.name
+        # The snapshot retry count is still exercised; only the real wait goes.
+        self.enterContext(mock.patch.object(finalize, "SNAPSHOT_RETRY_DELAY", 0))
         self.cfg = copy.deepcopy(config.DEFAULTS)
         self.cfg["projects"]["x"] = {"path": self.tmp, "repo": "x/y"}
         self.led = Ledger(":memory:", clock=lambda: NOW)
@@ -1540,6 +1542,30 @@ class RunTests(unittest.TestCase):
             finalize.recheck_blocked(self.ctx, [{"name": "x"}])
         self.assertEqual(self.led.item("x", 5)["state"], "verifying")
 
+    def _verify_item(self):
+        self.led.upsert_item("x", 5, issue_body="<!-- mahler:parent-verify:44:abc -->\nbody")
+
+    def test_verify_walkthrough_blocked_waits_without_charging_attempts(self):
+        self._verify_item()
+        for reason in ("conductor-check: console-walkthrough — needs a browser platform",
+                       "the ten-step console walkthrough needs a paid agent platform run",
+                       "needs a browser-capable platform for the walkthrough"):
+            self.led.set_state("x", 5, "working", "test run")
+            self.blocked_done(reason)
+            item = self.led.item("x", 5)
+            self.assertEqual(item["state"], "waiting", reason)
+            self.assertEqual(item["attempts"], 0)
+            self.assertEqual(json.loads(self.led.get_kv("wait:x#5"))["cause"], "conductor_check")
+
+    def test_non_verify_or_unrelated_walkthrough_blocked_is_ordinary(self):
+        self.led.upsert_item("x", 5, issue_body="plain issue")
+        self.blocked_done("console-walkthrough needs a browser")
+        self.assertNotEqual(self.led.item("x", 5)["state"], "waiting")
+        self._verify_item()
+        self.led.set_state("x", 5, "working", "test run")
+        self.blocked_done("the database is missing a column")
+        self.assertNotEqual(self.led.item("x", 5)["state"], "waiting")
+
     def test_blocked_without_gate_marker_is_an_ordinary_blocked(self):
         # A GUI child that itself exited 75, or prose about a lock, proves
         # nothing was launched by the gate: it keeps the ordinary handling.
@@ -2949,15 +2975,125 @@ class RunTests(unittest.TestCase):
         self.assertEqual(claude_5h[0]["used_pct"], 45.0)
         self.assertEqual(opus_5h[0]["used_pct"], 45.0)
 
+    def push_failed_done(self, role="build", **item):
+        """A DONE run whose snapshot push fails. -> the ping mock."""
+        self.run["role"] = role
+        self.led.update_run(self.run_id, role=role)
+        if item:
+            self.led.upsert_item("x", 5, **item)
+        with open(self.log, "w") as fh:
+            fh.write("## Manual steps for the owner\nNone\nSTATUS: DONE finished\n")
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                mock.patch.object(runner, "snapshot",
+                                  side_effect=runner.GitError("push rejected: offline")), \
+                mock.patch.object(runner, "remove_worktree") as rm, \
+                mock.patch.object(finalize.time, "sleep"), \
+                mock.patch.object(self.ctx, "ping") as ping:
+            finalize.finalize(self.ctx, self.run)
+        rm.assert_not_called()
+        return ping
+
+    def assert_push_failure_path(self, ping, failures="1"):
+        item = self.led.item("x", 5)
+        self.assertEqual(item["state"], "ready")
+        self.assertEqual(self.led.get_kv("push_failures:x#5"), failures)
+        self.assertEqual(item["attempts"], 0)
+        titles = " ".join(str(c.args[0]) for c in ping.call_args_list)
+        self.assertNotIn("Build finished", titles)
+        self.assertNotIn("Fix pushed", titles)
+        rec = json.loads(self.led.get_kv("unpushed_worktree:x#5"))
+        self.assertEqual(rec, {"run": self.run_id, "worktree": self.run["worktree"]})
+
+    def test_done_build_with_old_branch_and_failed_push_is_not_shipped(self):
+        ping = self.push_failed_done(branch="mahler/snapshot/5-run1")
+        self.assert_push_failure_path(ping)
+
+    def test_done_build_with_pr_and_failed_push_is_not_shipped(self):
+        ping = self.push_failed_done(branch="mahler/snapshot/5-run1", pr=12)
+        self.assert_push_failure_path(ping)
+
+    def test_done_build_without_branch_and_failed_push_waits_for_retry(self):
+        ping = self.push_failed_done()
+        self.assert_push_failure_path(ping)
+
+    def test_done_fix_with_pr_and_failed_push_refunds_launch_charge(self):
+        self.led.upsert_item("x", 5, pr=12, branch="mahler/snapshot/5-run1",
+                             attempts=2, esc_tier=1, esc_fails=1)
+        self.led.set_kv(f"fix-charge:{self.run_id}", json.dumps({
+            "cycle": "red:x#5:12:abc", "before": {"attempts": 1, "esc_tier": 1, "esc_fails": 0},
+            "after": {"attempts": 2, "esc_tier": 1, "esc_fails": 1}}))
+        ping = self.push_failed_done(role="fix")
+        item = self.led.item("x", 5)
+        self.assertEqual(item["state"], "ready")
+        self.assertEqual((item["attempts"], item["esc_tier"], item["esc_fails"]), (1, 1, 0))
+        self.assertEqual(self.led.get_kv("push_failures:x#5"), "1")
+        self.assertNotIn("Fix pushed", " ".join(str(c.args[0]) for c in ping.call_args_list))
+        self.assertIsNotNone(self.led.get_kv("unpushed_worktree:x#5"))
+
+    def test_stale_run_with_failed_push_leaves_the_item_alone(self):
+        self.led.release("x", 5, holder=f"run:{self.run_id}")
+        self.led.claim("x", 5, "interactive:me", "interactive", 30)
+        self.led.set_state("x", 5, "working", "someone else")
+        self.push_failed_done(branch="mahler/snapshot/5-run1")
+        self.assertEqual(self.led.item("x", 5)["state"], "working")
+        self.assertIsNone(self.led.get_kv("unpushed_worktree:x#5"))
+        self.assertIsNone(self.led.get_kv("push_failures:x#5"))
+
+    def unpushed(self, failures=None):
+        wt = os.path.join(self.tmp, "wt")
+        os.makedirs(wt, exist_ok=True)
+        self.led.upsert_item("x", 5, state="ready", branch="mahler/snapshot/5-run1")
+        self.led.set_kv("unpushed_worktree:x#5", json.dumps({"run": self.run_id, "worktree": wt}))
+        if failures:
+            self.led.set_kv("push_failures:x#5", str(failures))
+        return wt
+
+    def test_retry_pushes_from_kept_worktree_and_moves_to_verifying(self):
+        wt = self.unpushed(failures=1)
+        saved = {"ref": "mahler/snapshot/5-run9", "sha": "abc", "ahead": 1, "stat": None}
+        with mock.patch.object(runner, "snapshot", return_value=saved) as snap, \
+                mock.patch.object(runner, "remove_worktree"), \
+                mock.patch.object(self.ctx, "ping"):
+            finalize.retry_unpushed(self.ctx, "x", self.led.item("x", 5))
+        self.assertEqual(snap.call_args.args[1], wt)
+        item = self.led.item("x", 5)
+        self.assertEqual((item["state"], item["branch"]), ("verifying", "mahler/snapshot/5-run9"))
+        self.assertIsNone(self.led.get_kv("unpushed_worktree:x#5"))
+        self.assertIsNone(self.led.get_kv("push_failures:x#5"))
+
+    def test_retry_failure_counts_then_asks_owner_naming_worktree(self):
+        wt = self.unpushed(failures=1)
+        with mock.patch.object(runner, "snapshot", side_effect=runner.GitError("offline")), \
+                mock.patch.object(self.ctx, "ping"):
+            finalize.retry_unpushed(self.ctx, "x", self.led.item("x", 5))
+            self.assertEqual(self.led.get_kv("push_failures:x#5"), "2")
+            self.assertEqual(self.led.item("x", 5)["state"], "ready")
+            finalize.retry_unpushed(self.ctx, "x", self.led.item("x", 5))
+        item = self.led.item("x", 5)
+        self.assertEqual(item["state"], "needs_you")
+        self.assertIn(wt, item["question"])
+
+    def test_retry_with_missing_worktree_clears_the_record(self):
+        self.unpushed()
+        os.rmdir(os.path.join(self.tmp, "wt"))
+        with mock.patch.object(runner, "snapshot") as snap:
+            finalize.retry_unpushed(self.ctx, "x", self.led.item("x", 5))
+        snap.assert_not_called()
+        self.assertIsNone(self.led.get_kv("unpushed_worktree:x#5"))
+        self.assertEqual(self.led.item("x", 5)["state"], "ready")
+
     def test_snapshot_failure_keeps_the_worktree_and_still_ends_the_run(self):
         with open(self.log, "w") as fh:
             fh.write("## Manual steps for the owner\nNone\nSTATUS: DONE wired the exporter\n")
         with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
                 mock.patch.object(runner, "snapshot",
-                                  side_effect=runner.GitError("no space left on device")), \
+                                  side_effect=runner.GitError("no space left on device")) as snap, \
                 mock.patch.object(runner, "remove_worktree") as rm, \
+                mock.patch.object(finalize.time, "sleep") as sleep, \
                 mock.patch.object(self.ctx, "ping"):
             finalize.finalize(self.ctx, self.run)
+        self.assertEqual(snap.call_count, 3)
+        self.assertEqual(sleep.call_args_list, [mock.call(0), mock.call(0)])
         rm.assert_not_called()               # the worktree is kept, not removed
         run = self.led.q("SELECT status, outcome FROM runs WHERE id=?", (self.run_id,))[0]
         self.assertEqual((run["status"], run["outcome"]), ("ended", "DONE"))

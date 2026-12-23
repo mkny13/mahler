@@ -2393,6 +2393,7 @@ Decided 2026-09-17 (mahler#358). Managed apps consume release notes via an HTTP 
 
 
 ### D33 — The cheapest variant that does the job, measured on our own work
+**Status:** Amended (2026-12-22, mahler#2305): The API-credits lane moves to the 5.6 models too.
 **Status:** Amended (2026-12-21, mahler#2303): The Claude CLI slots move from the 5.5 to the 5.6 models at the owner's request.
 **Status:** Amended (2026-12-13, mahler#2105): The scorecard measures additional Claude candidates and merged-item cost.
 **Status:** Amended (2026-12-07, mahler#1971): The scorecard excludes launch failures and repeated rejections and requires distinct items.
@@ -2438,7 +2439,8 @@ Decided 2026-09-23 (your call). Amends D8's fixed build order and amends D21's "
 - **2026-12-21 Claude 5.6 pins (mahler#2303).** The owner asked for Opus 5.6 and Sonnet 5.6, released that day at 5.5's list prices, on the `claude` and `claude-opus` slots and the work slots that inherit from them. This is an explicit exception to "newer isn't assumed better":
   - 5.6 replaces the 5.5 variants instead of joining them, because measured routing ranks proven variants first and 5.5 would have kept winning. The scorecard and `[prices]` keep the 5.5 history.
   - 5.6 starts unproven and earns its place from its own runs. Variants without an `@effort` use the model's default, which is `medium` for Sonnet 5.6 (it was `high` for 5.5), so their numbers aren't a like-for-like comparison.
-  - The API-credits lane stays on 5.5 (mahler#2305), and so do the Antigravity aliases until `agy models` lists 5.6.
+  - The Antigravity aliases stay on 5.5 until `agy models` lists 5.6.
+- **2026-12-22 API credits on 5.6 (mahler#2305).** The owner accepted Opus 5.6's 30-day data retention requirement, so `claude-api` runs Sonnet 5.6, and Opus 5.6 for plan and design. The gateway still allows the 5.5 models. If the organization lacks retention, the API's 400 is recorded as the model being unavailable, with its message, and only the roles that use that model are blocked.
 
 
 ### D15 — Deliberately not doing

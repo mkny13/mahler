@@ -110,7 +110,8 @@ DEFAULT_API_CREDITS = {
     # between the runner and api.anthropic.com. Only these models and this
     # output-token ceiling are approved; anything else is refused before any
     # request is forwarded.
-    "allowed_models": ["claude-sonnet-5-5", "claude-opus-5-5"],
+    "allowed_models": ["claude-sonnet-5-6", "claude-opus-5-6",
+                       "claude-sonnet-5-5", "claude-opus-5-5"],
     "max_output_tokens": 8192,
     "gateway_host": "127.0.0.1",     # loopback only — validate() refuses anything else
     "base_url_env": "ANTHROPIC_BASE_URL",   # the harness's base-URL override
@@ -994,7 +995,8 @@ def after_run(ctx, run, pconf, log):
 #
 # A conservative, static USD/MTok table — not a source of billing truth, only
 # of the reservation math below. Override per model with
-# [api_credits.model_pricing.<model>]. Rates current as of 2026-10-10.
+# [api_credits.model_pricing.<model>]. Rates current as of 2026-10-10
+# (5.6 rows: Anthropic's pricing page, 2026-12-22).
 
 # claude-sonnet-5-5's rates are confirmed from Cline 3.0.70's own model
 # registry (mahler#903 trial 1, 2026-10-10: `pricing":{"input":2,"output":10,
@@ -1003,11 +1005,13 @@ def after_run(ctx, run, pconf, log):
 # previous sonnet guess — update them from a verified source before relying
 # on either for a real reservation.
 MODEL_PRICING = {
+    "claude-sonnet-5-6": {"input": 2.0, "output": 10.0, "cache_write": 2.5, "cache_read": 0.10},
+    "claude-opus-5-6": {"input": 4.0, "output": 20.0, "cache_write": 5.0, "cache_read": 0.20},
     "claude-sonnet-5-5": {"input": 2.0, "output": 10.0, "cache_write": 2.5, "cache_read": 0.10},
     "claude-opus-5": {"input": 10.0, "output": 50.0, "cache_write": 12.5, "cache_read": 0.50},
     "claude-haiku-4-5": {"input": 0.53, "output": 2.67, "cache_write": 0.67, "cache_read": 0.027},
 }
-DEFAULT_PRICING = MODEL_PRICING["claude-sonnet-5-5"]
+DEFAULT_PRICING = MODEL_PRICING["claude-sonnet-5-6"]
 
 # Worst-case input: the whole serialized request body (system prompt, tool
 # definitions, tool calls and tool results, not just message text) at one

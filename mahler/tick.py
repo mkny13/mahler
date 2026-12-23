@@ -42,7 +42,7 @@ MAINTENANCE_TEXT = {
     "security": ("Security & Surface Area Audit", "Security & Surface Area Audit — credential boundaries (`.env` leaks, unpooled URLs), subshell executions (`subprocess.run` argument sanitization), permission boundaries, denial list checks, dependency scans."),
     "health": ("Codebase Health & Refactoring Pass", "Codebase Health & Refactoring Pass — unclosed resource leaks (DB connections, file descriptors), dead code / orphaned helpers, cyclomatic complexity hotspots."),
     "drift": ("Architecture & Specification Drift Audit", "Architecture & Specification Drift Audit — comparing implementation against `DESIGN.md` / `ARCHITECTURE.md` / `ROADMAP.md`, cleaning up zombie abstractions."),
-    "tests": ("Test Suite Health & Flakiness Audit", "Test Suite Health & Flakiness Audit — test isolation, false-green tests, execution time creep, `ResourceWarning` checks; fixtures hand-written to match the decoder rather than recorded from the real upstream service; no scheduled check that upstream API shapes still match (couch-tour#405)."),
+    "tests": ("Test Suite Health & Flakiness Audit", "Test Suite Health & Flakiness Audit — test isolation, false-green tests, execution time creep (run `tests/run_timing.py` in this pass, and for each avoidable slow test it finds file or reuse one deduplicated issue, not only a list of candidates), `ResourceWarning` checks; fixtures hand-written to match the decoder rather than recorded from the real upstream service; no scheduled check that upstream API shapes still match (couch-tour#405)."),
     "gate-coverage": ("Shipped-Artifact Gate Coverage Audit", """Inventory every artifact/target the project ships from release workflows, build scripts,
 package manifests and release documentation. Inspect the effective project `verify`
 command supplied to the run, the repository verify contract, and PR CI workflows
@@ -446,6 +446,22 @@ def _detect_cycle(led, project, enabled):
         return None
     return {n: sorted(members) for n, members in cycle_map.items()}
 
+def retry_unpushed_work(ctx, projects):
+    """Retry the push of finished work kept in a worktree (mahler#2323);
+    exception-safe per item."""
+    from . import finalize
+    if ctx.dry_run:
+        return
+    for p in projects:
+        for it in ctx.led.items(p["name"], ["ready"]):
+            if not ctx.led.get_kv(finalize.unpushed_key(p["name"], it["number"])):
+                continue
+            try:
+                finalize.retry_unpushed(ctx, p["name"], it)
+            except Exception as err:    # noqa: BLE001
+                ctx.say(f"{p['name']}#{it['number']}: unpushed-work retry crashed — {err}")
+
+
 def _candidates(ctx, projects):
     """One global candidate list of (pol, role, item) across all enabled
     projects — sorts and settled builds compete for the same slots (mahler#9)."""
@@ -504,6 +520,9 @@ def _candidates(ctx, projects):
                                  f"{name}: queue held behind parked CI blocker #{parked}",
                                  "Held items: " + ", ".join(held), name, parked)
                 continue
+            if led.get_kv(f"unpushed_worktree:{name}#{it['number']}"):
+                ctx.hold("unpushed_work", project=name, number=it["number"])
+                continue  # Finished commits wait in a kept worktree: retry the push, never relaunch.
             kids = led.open_children(name, it["number"])
             if kids:
                 ctx.hold("open_children", project=name, number=it["number"], on=kids)

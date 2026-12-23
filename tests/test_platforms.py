@@ -1100,7 +1100,7 @@ class KiroFixtureTests(unittest.TestCase):
 
 
 class AgentSdkTests(unittest.TestCase):
-    CONF = {"kind": "agent-sdk", "model": "claude-sonnet-5-5",
+    CONF = {"kind": "agent-sdk", "model": "claude-sonnet-5-6",
             "credit_pool": {"max_output_tokens": 4096}}
 
     def _log(self, lines):
@@ -1114,13 +1114,31 @@ class AgentSdkTests(unittest.TestCase):
         with mock.patch.object(platforms, "sdk_run_exe", return_value="/bin/mahler-sdk-run"):
             argv = platforms.argv_for(self.CONF, "p", "/wt", "build", 60, run_dir="/runs/1")
         self.assertEqual(argv[:9], ["/bin/mahler-sdk-run", "--prompt-file", "/runs/1/prompt.md",
-                                    "--cwd", "/wt", "--model", "claude-sonnet-5-5",
+                                    "--cwd", "/wt", "--model", "claude-sonnet-5-6",
                                     "--project-settings", "--max-output-tokens"])
         self.assertEqual(argv[9], "4096")
         denied = [argv[i + 1] for i, a in enumerate(argv) if a == "--disallowed-tool"]
         # Command stems first, then Read/Edit path rules (mahler#2071).
         self.assertEqual(denied, platforms.CLAUDE_DENY + platforms.claude_path_rules(
             platforms.blocked_paths("/wt", keep=["/runs/1"])))
+
+    def test_credit_model_fallback(self):
+        for role in (None, "build", "plan"):
+            self.assertEqual(platforms.credit_model({}, role), "claude-sonnet-5-6")
+
+    RETENTION = ('API Error: 400 {"type":"error","error":{"type":"invalid_request_error",'
+                 '"message":"In order to access this model, your organization or workspace '
+                 'must have data retention enabled"},"request_id":"req_011429credit429"}')
+
+    def test_data_retention_400_is_model_unavailable_not_quota(self):
+        self.assertTrue(platforms.is_model_unavailable(self.RETENTION))
+        log = self._log([{"type": "result", "usage": None, "total_cost_usd": None,
+                          "is_error": True, "errors": [self.RETENTION]}])
+        self.assertTrue(log["model_unavailable"])
+        self.assertIn("must have data retention enabled", log["model_diagnostic"])
+        self.assertFalse(log["ok"])
+        self.assertFalse(log["quota_hit"])
+        self.assertFalse(log["credit_exhausted"])
 
     def test_no_max_tokens_and_not_resumable(self):
         conf = {"kind": "agent-sdk", "model": "m"}
