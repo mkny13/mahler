@@ -37,7 +37,7 @@ the standard library only. It shells out to `git`, `gh` and the agent CLIs.
 | Trello intake | `mahler/trello_poll.py`, `mahler/board_events.py`, `mahler/trello.py` | Outbound one-shot poll every 15 s, ten-minute tick fallback, durable deduplication and token-free routing (D58). |
 | Scheduler | `mahler/scheduler.py` | The tick's entry: lock, `Ctx`, and the order of passes. |
 | Passes | `mahler/watchdog.py`, `mahler/sync.py`, `mahler/finalize.py`, `mahler/ship.py` (dependency and bot PRs in `mahler/dependency_prs.py`, CI-blocker detection in `mahler/ci_blocker_detect.py`, the dependency-vetting gate in `mahler/vet_gate.py` and `mahler/dependency_vetting.py`, red CI and reruns in `mahler/ci_failures.py` and `mahler/ci_infra.py`, the review gate, routing and stall waits in `mahler/review_gate.py`, review findings and review-triggered fixes in `mahler/review_fix.py`; split plan in `docs/plans/ship-split.md`), `mahler/tick.py`, `mahler/usage.py`, `mahler/warmup.py`, `mahler/resets.py`, `mahler/platform_audit.py` | Tick passes and supporting shipping logic; modules may serve multiple passes. |
-| Tick support | `mahler/plan_check.py`, `mahler/work_order.py`, `mahler/host_pressure.py`, `mahler/tick_health.py` | Plan-check gating and comments; deterministic work ordering; host-pressure launch cap; whole-tick budget and stall monitoring. |
+| Tick support | `mahler/plan_check.py`, `mahler/work_order.py`, `mahler/host_pressure.py`, `mahler/tick_health.py` | Plan-check gating and comments; deterministic work ordering; host-pressure launch cap; whole-tick budget, stall monitoring and per-pass durations (shown by `mahler status`). |
 | Additional passes | `mahler/handoff.py`, `mahler/ci_duration.py`, `mahler/review_stall.py`, `mahler/github_wait_status.py` | Reconcile the handoff board, monitor CI duration and review stalls, and publish GitHub wait status. |
 | Ledger | `mahler/ledger.py` | SQLite (WAL): execution state and leases; `runs.recipe_sha` records the rendered recipe template version. |
 | Router | `mahler/router.py`, `mahler/platforms.py`, `mahler/config.py` | Quota-aware, deterministic platform and account choice. |
@@ -72,8 +72,8 @@ and evidence (DESIGN D4, D5, D43).
   `uat`, `post_merge_checks`, `completion_evidence`, `releases`, `release_items`,
   `backlog_snapshots`, `run_notes`, `lesson_usage`, `credit_reservations`,
   `capacity_intervals`, `capacity_platform_sets`, the `trello_cards`/`board_events`/
-  `trello_writes` handoff-board tables (D57, D58), `tick_health` (recent durations,
-  stalls and stale-tick monitoring), the `chat_sessions`/`chat_turns`/`chat_mutations`/
+  `trello_writes` handoff-board tables (D57, D58), `tick_health` (recent tick and
+  per-pass durations, stalls and stale-tick monitoring; 7 days, at most 10080 rows), the `chat_sessions`/`chat_turns`/`chat_mutations`/
   `chat_turn_mutations` discussion tables, and a `kv` table for small flags and caches
   (pause, holds, breakers, review evidence, host-pressure state, plan-check and wait records).
 - Host-pressure state (`kv: host_pressure`), plan-check records

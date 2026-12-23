@@ -3,6 +3,7 @@ import os
 import json
 import re
 import sqlite3
+import statistics
 import sys
 import threading
 import time as _time
@@ -29,6 +30,33 @@ def duration_text(health):
     if seconds is None:
         return "Last tick duration unknown."
     return f"Last tick took {seconds / 60:.0f} min (completed {health['last_completed']})."
+
+
+def slowest_passes(led, ticks=20, top=5):
+    """The `top` passes by median seconds over the last `ticks` completed ticks with data."""
+    seconds = {}
+    for raw in led.tick_pass_history(ticks):
+        try:
+            sample = {str(name): float(value) for name, value in json.loads(raw).items()}
+        except (ValueError, TypeError, AttributeError):
+            continue  # unreadable telemetry must not break status
+        for name, value in sample.items():
+            seconds.setdefault(name, []).append(value)
+    rows = [{"pass": name, "median_seconds": statistics.median(values),
+             "max_seconds": max(values), "samples": len(values)}
+            for name, values in seconds.items()]
+    rows.sort(key=lambda r: (-r["median_seconds"], -r["max_seconds"], r["pass"]))
+    return rows[:top]
+
+
+def slowest_text(rows):
+    if not rows:
+        return "Slowest passes: no data yet."
+    width = max(len(r["pass"]) for r in rows)
+    lines = ["Slowest passes (median / max seconds, last 20 ticks with data; samples):"]
+    lines += [f"  {r['pass']:<{width}}  {r['median_seconds']:.1f} / {r['max_seconds']:.1f}"
+              f"  ({r['samples']})" for r in rows]
+    return "\n".join(lines)
 
 
 def stale_age(led, now, completed):
@@ -119,6 +147,7 @@ class TickHealth:
         self.budget_started = budget_now()
         self.stalls = []
         self.skipped = []
+        self.passes = {}
         self.degraded = False
         self.valid = True
 
@@ -132,6 +161,11 @@ class TickHealth:
     def start(self, led):
         led.start_tick_health(self.started_at)
 
+    def timed(self, name, seconds):
+        """Add one call's wall-clock seconds to its pass name."""
+        name = _location(name)
+        self.passes[name] = self.passes.get(name, 0) + seconds
+
     def stalled(self, name, operation):
         self.stalls.append({"pass": _location(name), "operation": _location(operation)})
 
@@ -143,7 +177,8 @@ class TickHealth:
             load = None
         record = {"started_at": self.started_at, "completed_at": iso(utcnow()),
                   "elapsed_seconds": elapsed, "status": "completed" if completed else "interrupted",
-                  "stalls": self.stalls, "skipped_passes": self.skipped, "loadavg": load}
+                  "stalls": self.stalls, "skipped_passes": self.skipped, "loadavg": load,
+                  "passes": {name: round(value, 3) for name, value in self.passes.items()}}
         action, state = led.record_tick_health(
             record, cfg.get("tick", {}).get("max_minutes", 10) * 60)
         if action == "alert":
@@ -162,6 +197,11 @@ class TickHealth:
 
 def budget_now():
     """Separate from the duration clock so tests can fake each independently."""
+    return _time.monotonic()
+
+
+def pass_now():
+    """Clock for per-pass timing, separately fakeable like budget_now."""
     return _time.monotonic()
 
 

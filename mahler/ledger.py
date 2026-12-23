@@ -309,7 +309,8 @@ CREATE TABLE IF NOT EXISTS tick_health (
     status TEXT NOT NULL,
     stalls TEXT NOT NULL,
     skipped_passes TEXT NOT NULL,
-    loadavg REAL
+    loadavg REAL,
+    passes TEXT                          -- JSON {pass name: wall-clock seconds} (mahler#2331)
 );
 CREATE TABLE IF NOT EXISTS lesson_usage (   -- D44: scoped to one project and account (D25)
     project      TEXT NOT NULL,
@@ -643,6 +644,9 @@ class Ledger:
                              ("bug", "INTEGER"), ("note", "TEXT")):
                 if col not in uat_cols:
                     self.con.execute(f"ALTER TABLE uat ADD COLUMN {col} {ddl}")
+            tick_cols = {r["name"] for r in self.con.execute("PRAGMA table_info(tick_health)")}
+            if "passes" not in tick_cols:
+                self.con.execute("ALTER TABLE tick_health ADD COLUMN passes TEXT")
             # Preserve shipped and historical done rows; only tracking is retired.
             self.con.execute("UPDATE items SET state = 'parent' WHERE state = 'tracking'")
             if not self.get_kv("capacity_intervals:compacted"):
@@ -1598,8 +1602,16 @@ class Ledger:
             record = dict(row)
             for key in ("stalls", "skipped_passes"):
                 record[key] = json.loads(record[key])
+            record["passes"] = json.loads(record["passes"] or "{}")
             result.append(record)
         return result
+
+    def tick_pass_history(self, limit):
+        """Raw `passes` JSON of the newest `limit` completed ticks that have data."""
+        rows = self.con.execute(
+            "SELECT passes FROM tick_health WHERE status='completed' "
+            "AND passes IS NOT NULL AND passes != '{}' ORDER BY id DESC LIMIT ?", (limit,))
+        return [r["passes"] for r in rows.fetchall()]
 
     def record_tick_health(self, record, max_seconds):
         """Atomically save history and reserve any episode notification."""
@@ -1607,10 +1619,11 @@ class Ledger:
             state = self.tick_health_state()
             self.con.execute(
                 "INSERT INTO tick_health (started_at, completed_at, elapsed_seconds, status, "
-                "stalls, skipped_passes, loadavg) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "stalls, skipped_passes, loadavg, passes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (record["started_at"], record["completed_at"], record["elapsed_seconds"],
                  record["status"], json.dumps(record["stalls"]),
-                 json.dumps(record["skipped_passes"]), record["loadavg"]))
+                 json.dumps(record["skipped_passes"]), record["loadavg"],
+                 json.dumps(record.get("passes") or {})))
             cutoff = iso(parse(record["completed_at"]) - timedelta(days=7))
             self.con.execute("DELETE FROM tick_health WHERE completed_at < ?", (cutoff,))
             self.con.execute(
