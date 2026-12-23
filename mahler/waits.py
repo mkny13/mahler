@@ -9,6 +9,7 @@ backstop (``wait_escalate_hours``) turns a wait into a ``needs_you`` question.
 import json
 import re
 from datetime import timedelta
+from types import SimpleNamespace
 
 from . import ci_blockers, host_pressure, no_change
 from .ledger import iso, parse
@@ -254,6 +255,75 @@ def _wake_review_inconclusive(ctx, project, item, record):
     return True, "retrying review with a fresh inconclusive count"
 
 
+def _recover_review_inconclusive(ctx, project, item, record):
+    """Lift a hold caused by discarded verdicts (#2327). A stored REVIEW-FAIL that now
+    parses becomes the head's verdict; holds with no stored payloads get one fresh
+    review. True when the hold was lifted."""
+    from . import finalize, review, review_gate
+
+    led, n = ctx.led, item["number"]
+    sha = (record.get("wake") or {}).get("sha")
+    if not sha or not item["pr"] or no_change.read(led, project, n):
+        return False
+    keys = [f"reviewinconclusive:{project}#{n}:{sha}",
+            f"reviewinconclusive-avoid:{project}#{n}:{sha}"]
+    entries = [r for k in keys for r in review_gate._kv_json_list(led, k)]
+    stored = [r for r in entries if "text" in r]
+
+    def lift(detail):
+        led.set_state(project, n, record["resume"], f"wait over (review_inconclusive): {detail}")
+        clear(led, project, n)
+        ctx.say(f"{project}#{n}: wait over (review_inconclusive) — {detail}")
+
+    if not stored:
+        once = f"reviewrecovery:{project}#{n}:{sha}"
+        if led.get_kv(once):
+            return False
+        with led._tx():
+            led.set_kv(once, "1")
+            # Clears the hard exclusion; earlier platforms stay a soft preference.
+            _wake_review_inconclusive(ctx, project, item, record)
+            lift("no stored review payloads; running a fresh review")
+        return True
+
+    body = item["issue_body"]
+    for entry in reversed(stored):
+        run = led.run(entry.get("run_id"))
+        if (entry.get("verb") != "REVIEW-FAIL" or not run
+                or not review_gate._review_in_cycle(led, project, n, {"run_id": run["id"]},
+                                                    completed=True)):
+            continue
+        if body is None:
+            body = ctx.gh(project).issue_body(n)
+        try:
+            findings = review.parse("fail", entry["text"], body)
+        except ValueError:
+            continue
+        if not findings:
+            continue
+        view = ctx.gh(project).pr_view(item["pr"])
+        if view.get("state") != "OPEN" or view.get("headRefOid") != sha:
+            return False
+        deferred = []
+        ending = SimpleNamespace(
+            ctx=ctx, led=led, project=project, number=n, item=item, run=dict(run),
+            rest=entry["text"],
+            set_state=lambda state, why, **cols: led.set_state(project, n, state, why, **cols))
+        with led._tx():
+            led.set_kv(finalize._review_kv_key(project, n),
+                       json.dumps({"run_id": run["id"], "pr": item["pr"], "sha": sha}))
+            finalize._review_failed(
+                ending, (True, findings),
+                lambda call, *args, **kwargs: deferred.append((call, args, kwargs)))
+            for k in (*keys, f"reviewinconclusive_capped:{project}#{n}"):
+                led.set_kv(k, "")
+            lift("a stored review verdict now parses")
+        for call, args, kwargs in deferred:
+            call(*args, **kwargs)
+        return True
+    return False
+
+
 def vetting_carry_key(project, n, pr, kind):
     return f"dep-vet-carry:{project}#{n}:{pr}:{kind}"
 
@@ -479,6 +549,12 @@ def _recheck_item(ctx, project, item):
         record = _fresh_record(led, item)
         led.set_kv(key(project, n), json.dumps(record))
     cause = record["cause"]
+    if cause == "review_inconclusive":
+        try:
+            if _recover_review_inconclusive(ctx, project, item, record):
+                return
+        except Exception as exc:  # noqa: BLE001 — the normal wake still applies
+            ctx.say(f"{project}#{n}: review recovery skipped — {exc}")
     since = parse(record["since"])
     limit = ctx.policy(project)["wait_escalate_hours"]
     wake = record.get("wake") or {}
