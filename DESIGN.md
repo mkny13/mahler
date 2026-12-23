@@ -249,6 +249,7 @@ The shipped schema is in `mahler/ledger.py` and
   and scheduling records. Items, handoffs and code are in GitHub; the DB is backed up nightly (D12).
 
 ### D6 — Ownership and locking (the core decision)
+**Status:** Amended (2026-12-22, mahler#2322): ending a claim without shipping resumes the state the item was claimed from instead of `ready`, and finished work can't be claimed.
 
 This is the problem thread and dispatch never had: anomalies are unclaimed by definition,
 but queued work can be claimed by anyone at any moment.
@@ -402,8 +403,8 @@ TASKS.md `## Now` items that reference `#N` are treated as a `primary` lease on 
 the primary checkout. It stays alive while that checkout shows activity. After **24 hours** of
 nothing, the lease expires. Mahler then snapshots the dirty tree **without touching it**: it
 builds a commit from a temporary index (`GIT_INDEX_FILE=… git add -A`, `write-tree`,
-`commit-tree`) and pushes it to `mahler/snapshot/<issue>-<date>`. The item goes back to `ready`,
-with the snapshot branch as its starting point. Your working tree, index and stash are never
+`commit-tree`) and pushes it to `mahler/snapshot/<issue>-<date>`. The item resumes the state it
+was claimed from (see "Claims and resuming" below), with the snapshot branch as its starting point. Your working tree, index and stash are never
 modified. This is how the phish-in-app case from BACKLOG gets picked up: two open Now items with
 matching dirty files, untouched.
 
@@ -418,6 +419,19 @@ inbox ─sort─▶ ready ─claim─▶ working ─PR─▶ verifying ─merge�
 needs-you ──────┘            failed (attempts ≥3 → needs-you)   reopened → ready (p1)
 parked (you said "not now")
 ```
+
+**Claims and resuming (mahler#2322).** An interactive claim moves an item to `working` from
+whatever state it was in and remembers that state. When the claim ends without shipping
+(`mahler release`, the MCP `release` tool, interactive lease expiry, orphan recovery), the
+item returns to it: `inbox` is still unsorted, `parked`, `needs-you`, `waiting` and `failed`
+keep their hold, question and attempts, and `verifying` keeps its open PR. The state's
+original timestamp comes back too, so wait records bound to it still apply. Re-claiming or
+`--steal` while `working` keeps the remembered state. Any move out of `working` (ship, issue
+close, an owner command, an autonomous path) forgets it, so that newer decision wins. With
+nothing remembered (a displaced autonomous run), the item resumes as `verifying` if it has a
+PR, otherwise `ready` if it was sorted, otherwise `inbox`. An expired autonomous lease still
+returns to `ready`. Claims on `shipped` or `done` items are refused and change nothing: file a
+follow-up issue.
 
 On GitHub, `shipped` and `done` are closed issues. Everything else is open, with a
 `mahler:<state>` label. Confirmed merges retain `mahler:shipped` on the closed

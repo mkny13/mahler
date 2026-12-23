@@ -1190,6 +1190,21 @@ class RemoteLedgerTests(unittest.TestCase):
         self.assertEqual(len(releases), 1)
         self.assertTrue(self.requests[-1][1]["caller_owns_state"])
 
+    def test_remote_release_resume_restores_the_callers_saved_state(self):
+        self.local.upsert_item("mahler", 1, state="parked")
+        lease, _ = self.routed.claim("mahler", 1, "interactive:chat", "interactive", 30)
+        self.routed.claim_working("mahler", 1, "claimed")
+        self.assertEqual(self.local.item("mahler", 1)["claim_prev_state"], "parked")
+
+        self.assertTrue(self.routed.release(
+            "mahler", 1, holder="interactive:chat", epoch=lease["epoch"],
+            to_state="resume"))
+
+        self.assertEqual(self.local.item("mahler", 1)["state"], "parked")
+        self.assertIsNone(self.local.item("mahler", 1)["claim_prev_state"])
+        self.assertNotIn("to_state", self.requests[-1][1])
+        self.assertIsNone(self.canonical.lease("mahler", 1))
+
     def test_remote_release_keeps_protocol_v1_state_compatibility(self):
         self.canonical.upsert_item("mahler", 1, state="working")
         lease, _ = self.canonical.claim(

@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import capacity, ci_blockers, cline_free, config, host_pressure, model_availability, launch_health, platforms, presence, prompt, review_stall, router, runner, waits
 from .gh import GHError, dependency_target
-from .ledger import CONDUCTOR, iso, parse, row_get
+from .ledger import CONDUCTOR, iso, parse, resume_state, row_get
 from .usage import compute_burst
 
 
@@ -330,15 +330,18 @@ def tier_budget_busy(cfg, tiers):
 
 def sweep_orphans(ctx):
     """Orphan sweep keyed on items (not just expiring leases):
-    1. Items in 'working' with no lease row and no active run -> return to 'ready'.
+    1. Items in 'working' with no lease row and no active run -> resume the state
+       they were claimed from (`ledger.resume_state`).
     2. Mirror case: items in 'ready'/'done' with a live lease row -> drop the lease row.
     """
     led = ctx.led
     for item in led.orphan_working_items():
         project, n = item["project"], item["number"]
-        led.set_state(project, n, "ready", "orphan: working with no lease or run returned to ready")
+        state = resume_state(item)
+        led.end_claim(project, n, "resume",
+                      why=f"orphan: working with no lease or run returned to {state}")
         led.event("orphan_recovered", project, n, {"reason": "working with no lease or run"})
-        ctx.say(f"{project}#{n}: orphan working item (no lease, no active run) returned to ready")
+        ctx.say(f"{project}#{n}: orphan working item (no lease, no active run) returned to {state}")
 
     for lease in led.orphan_lease_rows():
         project, n = lease["project"], lease["number"]
@@ -364,7 +367,8 @@ def expire(ctx):
                               pol["interactive_lease_minutes"])
                 continue
         led.release(project, n, holder=lease["holder"], epoch=lease["epoch"],
-                    to_state="ready", why=f"{lease['kind']} lease expired")
+                    to_state="ready" if lease["kind"] == "auto" else "resume",
+                    why=f"{lease['kind']} lease expired")
         ctx.say(f"{project}#{n}: {lease['kind']} lease by {lease['holder']} expired")
     sweep_orphans(ctx)
 

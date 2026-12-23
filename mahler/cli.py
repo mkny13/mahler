@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 
 from . import api_credits, board as board_mod, config, desktop, holds, mcp, notify, platforms, router, scheduler, usage as usage_mod
 from .gh import project_client, GHError
-from .ledger import Ledger, RoutedLedger, iso, parse, remote_lease_operation
+from .ledger import Ledger, RoutedLedger, is_finished, iso, parse, remote_lease_operation
 
 
 def ref(s):
@@ -864,6 +864,11 @@ def cmd_claim(a, cfg, led):
     if guarded is not None:
         return guarded
     pol = config.project_policy(cfg, project)
+    item = led.item(project, n)
+    if is_finished(item):
+        print(f"{project}#{n} is already {item['state']}; claim refused. File a follow-up "
+              f"issue instead: mahler add {project} \"title\"")
+        return 1
     lease, info = led.claim(project, n, f"interactive:{a.holder}", "interactive",
                             pol["interactive_lease_minutes"], steal=a.steal)
     if lease is None:
@@ -879,7 +884,7 @@ def cmd_claim(a, cfg, led):
         print(f"#{n} is held by {h['holder']} ({h['kind']}, last active {h['heartbeat_at']}). "
               "Use --steal to take it anyway.")
         return 1
-    led.set_state(project, n, "working", f"claimed by {a.holder}")
+    led.claim_working(project, n, f"claimed by {a.holder}")
     print(f"You hold {project}#{n} (epoch {lease['epoch']}) for "
           f"{pol['interactive_lease_minutes']} min of inactivity.")
     if "preempted" in info:
@@ -1057,7 +1062,7 @@ def cmd_release(a, cfg, led):
             return guarded
         holder = getattr(a, "holder", None) or default_holder()
         ok = led.release(project, n, holder=f"interactive:{holder}",
-                         to_state="ready", why=f"released by {holder}")
+                         to_state="resume", why=f"released by {holder}")
         print("released" if ok else "you didn't hold it")
         return 0
 
