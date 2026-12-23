@@ -249,6 +249,7 @@ The shipped schema is in `mahler/ledger.py` and
   and scheduling records. Items, handoffs and code are in GitHub; the DB is backed up nightly (D12).
 
 ### D6 — Ownership and locking (the core decision)
+**Status:** Amended (2026-12-23, mahler#2366): a heartbeat no longer revives an expired lease; only the conductor resumes one, with the same epoch, while its slot is still free, and a renewal that starts taking a slot checks capacity.
 **Status:** Amended (2026-12-22, mahler#2322): ending a claim without shipping resumes the state the item was claimed from instead of `ready`, and finished work can't be claimed.
 
 This is the problem thread and dispatch never had: anomalies are unclaimed by definition,

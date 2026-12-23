@@ -1600,7 +1600,7 @@ class InteractiveLeaseRenewalTests(unittest.TestCase):
                                return_value=self.t["now"] - timedelta(minutes=5)):
             tick.expire(self.ctx)
         self.assertIsNone(self.led.lease("a", 1))
-        self.assertEqual(self.led.item("a", 1)["state"], "resume")
+        self.assertEqual(self.led.item("a", 1)["state"], "ready")
 
     def test_relay_heartbeat_does_not_revive_an_expired_lease(self):
         request = {"version": 1, "project": "a", "number": 30,
