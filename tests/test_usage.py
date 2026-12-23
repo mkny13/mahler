@@ -218,6 +218,7 @@ class QuotaContractAlertTests(unittest.TestCase):
     def test_unavailable_neither_alerts_nor_resets(self):
         down = urllib.error.URLError("down")
         http = urllib.error.HTTPError("u", 401, "x", {}, io.BytesIO(b""))
+        self.addCleanup(http.close)
         for _ in range(2):
             self.refresh(["claude"], error=down)
             self.refresh(["claude"], error=http)

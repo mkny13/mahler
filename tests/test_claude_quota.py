@@ -151,7 +151,9 @@ class ClaudeReplyStatusTests(unittest.TestCase):
 
     def test_network_http_and_login_failures_are_unavailable(self):
         def http(code):
-            return urllib.error.HTTPError("u", code, "x", {}, io.BytesIO(b""))
+            error = urllib.error.HTTPError("u", code, "x", {}, io.BytesIO(b""))
+            self.addCleanup(error.close)
+            return error
         cases = [{"error": e} for e in (
             urllib.error.URLError("down"), http(401), http(500), TimeoutError(),
             OSError(), http_client.IncompleteRead(b""), ValueError("bad header"))]
