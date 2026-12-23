@@ -37,8 +37,9 @@ def _watch_one(ctx, run, now):
     if led.get_kv(f"fallback_verify:{run['id']}"):
         if ctx.dry_run:
             return
-        ours = led.heartbeat(run["project"], run["number"], f"run:{run['id']}",
-                             run["epoch"], pol["auto_lease_minutes"])
+        ours = led.resume_lease(run["project"], run["number"], f"run:{run['id']}",
+                                run["epoch"], pol["auto_lease_minutes"],
+                                max_parallel=pol.get("max_parallel"))
         record = json.loads(led.get_kv(f"fallback_verify:{run['id']}"))
         if (not ours or run["yield_at"] != record.get("yield_at")
                 or run["stop_reason"] != record.get("stop_reason")
@@ -88,8 +89,9 @@ def _watch_one(ctx, run, now):
             runner.cleanup_cli_state(ctx, run["project"], run["id"])
         return
     holder = f"run:{run['id']}"
-    still_ours = led.heartbeat(run["project"], run["number"], holder, run["epoch"],
-                               pol["auto_lease_minutes"])
+    still_ours = led.resume_lease(run["project"], run["number"], holder, run["epoch"],
+                                  pol["auto_lease_minutes"],
+                                  max_parallel=pol.get("max_parallel"))
     reason = None
     if run["yield_at"]:
         if ctx.cfg["platforms"][run["platform"]]["kind"] == "claude":

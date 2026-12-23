@@ -875,6 +875,51 @@ class LeaseTests(unittest.TestCase):
         lease, _ = self.led.claim("p", 1, "run:1", "auto", 10)
         self.assertFalse(self.led.heartbeat("p", 1, "run:1", lease["epoch"] + 1, 10))
 
+    def test_expired_heartbeat_does_not_revive_the_lease(self):
+        a, _ = self.led.claim("p", 1, "run:1", "auto", 10, max_parallel=1)
+        self.clock.advance(minutes=10)  # exactly at expiry counts as expired
+        b, _ = self.led.claim("p", 2, "run:2", "auto", 10, max_parallel=1)
+        self.assertIsNotNone(b)
+        self.assertFalse(self.led.heartbeat("p", 1, "run:1", a["epoch"], 10))
+        self.assertIsNone(self.led.lease("p", 1))
+        self.assertFalse(self.led.lease_check("p", 1, a["epoch"]))
+
+    def test_resume_lease_revives_with_the_same_epoch_when_capacity_is_free(self):
+        a, _ = self.led.claim("p", 1, "run:1", "auto", 10, max_parallel=1)
+        self.clock.advance(minutes=11)
+        self.assertTrue(self.led.resume_lease("p", 1, "run:1", a["epoch"], 10, max_parallel=1))
+        self.assertTrue(self.led.lease_check("p", 1, a["epoch"]))
+
+    def test_resume_lease_refuses_when_the_slot_was_taken(self):
+        a, _ = self.led.claim("p", 1, "run:1", "auto", 10, max_parallel=1)
+        self.clock.advance(minutes=11)
+        self.led.claim("p", 2, "run:2", "auto", 10, max_parallel=1)
+        self.assertFalse(self.led.resume_lease("p", 1, "run:1", a["epoch"], 10, max_parallel=1))
+        self.assertIsNone(self.led.lease("p", 1))
+
+    def test_resume_lease_refuses_another_holder_or_epoch(self):
+        a, _ = self.led.claim("p", 1, "run:1", "auto", 10)
+        self.clock.advance(minutes=11)
+        self.assertFalse(self.led.resume_lease("p", 1, "run:2", a["epoch"], 10))
+        self.assertFalse(self.led.resume_lease("p", 1, "run:1", a["epoch"] + 1, 10))
+        self.led.claim("p", 1, "run:2", "auto", 10)
+        self.assertFalse(self.led.resume_lease("p", 1, "run:1", a["epoch"], 10))
+
+    def test_renewal_raising_capacity_respects_max_parallel(self):
+        held, _ = self.led.claim("p", 1, "conductor", "auto", 10, capacity=False)
+        self.led.claim("p", 2, "run:2", "auto", 10, max_parallel=1)
+        again, info = self.led.claim("p", 1, "conductor", "auto", 10, max_parallel=1)
+        self.assertIsNone(again)
+        self.assertEqual(info["at_capacity"][0]["number"], 2)
+        row = self.led.lease("p", 1)
+        self.assertEqual((row["capacity"], row["epoch"]), (0, held["epoch"]))
+
+    def test_renewal_raising_capacity_succeeds_with_a_free_slot(self):
+        held, _ = self.led.claim("p", 1, "conductor", "auto", 10, capacity=False)
+        again, info = self.led.claim("p", 1, "conductor", "auto", 10, max_parallel=1)
+        self.assertTrue(info.get("renewed"))
+        self.assertEqual((again["capacity"], again["epoch"]), (1, held["epoch"]))
+
     def test_release_only_by_matching_holder(self):
         lease, _ = self.led.claim("p", 1, "run:1", "auto", 10)
         self.assertFalse(self.led.release("p", 1, holder="run:2"))
