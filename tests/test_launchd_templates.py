@@ -48,7 +48,8 @@ def _assert_console_contract(test_case: unittest.TestCase, plist: dict, home: Pa
     test_case.assertEqual(plist["Label"], "local.mahler.serve")
     test_case.assertEqual(
         plist["ProgramArguments"],
-        [f"{home}/.mahler/app/bin/mahler", "serve", "--port", "8787"],
+        [f"{home}/.mahler/bin/mahler-serve", "--",
+         f"{home}/.mahler/app/bin/mahler", "serve", "--port", "8787"],
     )
     test_case.assertTrue(plist["RunAtLoad"])
     test_case.assertTrue(plist["KeepAlive"])
@@ -76,7 +77,8 @@ class LaunchdTemplateTests(unittest.TestCase):
             b"__HOME__", str(home).encode())
         plist = plistlib.loads(rendered)
         self.assertEqual(plist["Label"], "local.mahler.trello-poll")
-        self.assertEqual(plist["ProgramArguments"], [f"{home}/.mahler/app/bin/mahler", "trello-poll"])
+        self.assertEqual(plist["ProgramArguments"], [
+            f"{home}/.mahler/bin/mahler-poll", "--", f"{home}/.mahler/app/bin/mahler", "trello-poll"])
         self.assertTrue(plist["RunAtLoad"])
         self.assertEqual(plist["StartInterval"], 15)
         self.assertEqual(plist["StandardOutPath"], f"{home}/.mahler/logs/trello-poll.out.log")
@@ -108,7 +110,7 @@ class LaunchdTemplateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="test path with spaces ") as home_text:
             home = Path(home_text)
             plist = plistlib.loads(_render_console_template(home))
-            plist["ProgramArguments"][2] = "--wrong-port"
+            plist["ProgramArguments"][4] = "--wrong-port"
 
             with self.assertRaises(AssertionError):
                 _assert_console_contract(self, plist, home)

@@ -1587,7 +1587,9 @@ def _spawn_gateway(name, log_path):
                           "bin", "mahler")
     fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     try:
-        subprocess.Popen([sys.executable, mahler, "gateway", name], stdin=subprocess.DEVNULL,
+        from .runner import under_launcher
+        argv = under_launcher("gateway", [sys.executable, mahler, "gateway", name])
+        subprocess.Popen(argv, stdin=subprocess.DEVNULL,
                          stdout=fd, stderr=fd, start_new_session=True, close_fds=True)
     finally:
         os.close(fd)

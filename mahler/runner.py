@@ -558,12 +558,23 @@ def prepare(ctx, project, item, role, platform, run_id):
             "head_sha": git(wt, "rev-parse", "HEAD")}
 
 
+def under_launcher(service, argv):
+    """`argv` run through the named `mahler-<service>` launcher, so macOS
+    charges permissions to it for the process's whole life (mahler#2317).
+    Unchanged off Darwin, or until launcher/install.sh has installed it."""
+    binary = os.path.join(config.STATE, "bin", f"mahler-{service}")
+    if sys.platform == "darwin" and os.path.isfile(binary) and os.access(binary, os.X_OK):
+        return [binary, "--", *argv]
+    return list(argv)
+
+
 def spawn(argv, cwd, log_path, status_path, env=None, append=False, prefix="", stdin_path=None):
     """Start `argv` detached, with its output in the run's log and its exit
     code in `status_path`. Every element is shlex-quoted, so untrusted content
     inside the argv (issue titles, agent output) is data, never shell
     (mahler#74). When `stdin_path` is given, stdin is redirected from that
-    file (< <quoted path>). -> the pid of the /bin/sh that owns the process group."""
+    file (< <quoted path>). -> the pid that owns the process group: the /bin/sh, or on macOS the
+    mahler-run launcher above it."""
     tracker = None
     gate = None
     if sys.platform == "darwin" and env:
@@ -612,8 +623,11 @@ def spawn(argv, cwd, log_path, status_path, env=None, append=False, prefix="", s
             os.close(marker_fd)
             raise
         pass_fds = (marker_fd,)
+    command = ["/bin/sh", "-c", prefix + shell]
+    if env and env.get("MAHLER_RUN_ID"):
+        command = under_launcher("run", command)
     try:
-        proc = subprocess.Popen(["/bin/sh", "-c", prefix + shell], cwd=cwd, env=env,
+        proc = subprocess.Popen(command, cwd=cwd, env=env,
                                 start_new_session=True,
                                 stdin=marker_stream or subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
