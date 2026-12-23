@@ -2,13 +2,13 @@
 
 ## Summary
 
-Five defects are confirmed, three reproduced. The scheduler counts sort runs against a project's `max_parallel`, which contradicts D19 and the lease table that D24 makes canonical. An issue closed on GitHub as "not planned" becomes `done` and unblocks its dependents, so work that was never built can release builds that wait on it. The cheap 304 probe cannot see a close of any issue but the most recently updated one, and native cross-repo "blocked by" links collapse to local issue numbers. The lease compare-and-set itself held up under expiry, handoff and preemption checks, with one small hole: a heartbeat revives an expired lease. Three cycle detectors with different actions, two zero-caller methods and one test-only method are the main design and deletion items.
+Eight defects are confirmed, six reproduced. The scheduler counts sort runs against a project's `max_parallel`, which contradicts D19 and the lease table that D24 makes canonical. An issue closed on GitHub as "not planned" becomes `done` and unblocks its dependents, so work that was never built can release builds that wait on it. The cheap 304 probe cannot see a close of any issue but the most recently updated one, and native cross-repo "blocked by" links collapse to local issue numbers. The lease compare-and-set itself held up under expiry, handoff and preemption checks, with one small hole: a heartbeat revives an expired lease. Three cycle detectors with different actions, two zero-caller methods and one test-only method are the main design and deletion items. A later full read of `gh.py` (#2338) added three trust defects, the worst being that the conductor can adopt a stranger's fork PR (lifecycle-sync-10).
 
 ## Coverage
 
 Prior-coverage sources read: `docs/audits/1670-lifecycle-state.md`, `2289-lifecycle-scheduling.md`, `1698-*`, `1809-*`, `dependency-lifecycle-976.md`, `2304-routing-quota.md`, `docs/security/`, `docs/rca/`, D15, and `git log` for the audited files. #2322 (ending a claim always makes the item `ready`) is not repeated. Reproductions ran from `/tmp/repro2307` with `Ledger(':memory:')`, a fake clock and mocked GitHub, never real `~/.mahler` state. They are not committed.
 
-`gh.py` (2195 lines) was read where it touches sync and scheduling: issue fetch and relationships, `issues_changed`, `issue_state`, `depends_of`, `dependency_target`, `trusted_actor`. PR, CI, release, artifact and discussion helpers were only searched for callers.
+`gh.py` (2195 lines) was read in full, in two passes: the sync and scheduling parts first (#2307), then every other helper with its main callers (#2338). No function is out of scope; the inventory below the table names each one. The only live GitHub call for the second pass was a read-only `gh pr list` against `cli/cli`.
 
 | Area | Result |
 |---|---|
@@ -16,7 +16,7 @@ Prior-coverage sources read: `docs/audits/1670-lifecycle-state.md`, `2289-lifecy
 | `mahler/tick.py` | read (expire, orphan sweep, candidates, eligibility, start); lifecycle-sync-1, -6, -7 |
 | `mahler/scheduler.py` | read (`run_pass`, `_tick`); no significant problem. Per-project sync and every pass are wrapped, so one project's failure does not stop the tick |
 | `mahler/work_order.py` | read in full; no significant problem |
-| `mahler/gh.py` | partly read (see above); lifecycle-sync-3, -4, -8 (delete) |
+| `mahler/gh.py` | read in full. Sync and scheduling: lifecycle-sync-3, -4, -8 (delete). Client, auth and rate backoff: no significant problem (no token reaches an error message; git pushes keep the account identity, D47). Issue inventory and labels: lifecycle-sync-12 (`issue_by_marker`), -8 (`ensure_area_label`). Discussion and comments: lifecycle-sync-12 (`find_comment`). PR: lifecycle-sync-10. CI and check state: no significant problem. Release, deployment and artifacts: no significant problem. Parsing and PR bodies: lifecycle-sync-11 (`completion_evidence`), otherwise no significant problem |
 | `mahler/sync.py` | read (`sync`, dependency pruning, cycle inspection); lifecycle-sync-2, -3, -4, -6 |
 | D4 | read; lifecycle-sync-2, -3, -4 |
 | D6 | read; lifecycle-sync-5. Compare-and-set, epoch fencing and preemption behave as written; `RoutedLedger` fails closed |
@@ -28,6 +28,27 @@ Prior-coverage sources read: `docs/audits/1670-lifecycle-state.md`, `2289-lifecy
 | D52 | read (scheduler side only; `waits.py` is out of scope); lifecycle-sync-6 |
 | D59 | read (plan-check candidates in `tick._candidates` only); no significant problem |
 | D61 | read (`schedule` cap use only; `host_pressure.py` is out of scope); no significant problem |
+
+### `gh.py` function inventory
+
+Nested functions are covered with the function that holds them. `blocking_of` and `ensure_area_label` are still the only functions with no production reference.
+
+- **Sync and scheduling:** `open_issues`, `_open_issue_associations`, `_relationships_of`, `_relationship_numbers`, `blocking_of`, `blocked_by_of`, `issues_changed`, `issue_state`, `depends_of`, `dependency_target`, `trusted_actor`
+- **Client, auth and transport:** `GHRateLimit.__init__`, `_etag_of`, `_safe_error`, `_gh`, `_is_missing_label_error`, `is_missing_issue_error`, `_git`, `_git_blob_bytes`, `project_client`, `GH.__init__`, `_env`, `_rate_key`, `GH._gh`, `_git_args`, `GH._git`, `_git_env`, `authenticated_login`, `app_login`, `_api_json`
+- **Issue inventory and labels:** `issue_labels`, `issue_body`, `issue_closed_by`, `issue_relocation`, `_parent_pages`, `parent_issue_inventory`, `sub_issues`, `closing_prs`, `issue_reopens`, `closed_issues_30d`, `issue_by_marker`, `create_issue`, `edit_issue_body`, `close_issue`, `reopen_issue`, `set_state_label`, `set_pin_labels`, `set_priority_label`, `add_label`, `remove_label`, `ensure_label`, `ensure_labels`, `ensure_pass_label`, `ensure_area_label`, `label_names`, `priority_of`, `pin_of`
+- **Discussion and comments:** `comment`, `issue_comments`, `find_comment`, `comment_create`, `comment_edit`, `discussion_issue`, `discussion_edit`
+- **PR:** `push_branch`, `pr_for_head`, `pr_create`, `pr_refresh_mergeability`, `pr_view`, `pr_edit_body`, `open_prs`, `dependency_pr_view`, `pr_merge_info`, `pr_for_commit`, `base_in_head`, `dependency_files`, `update_reviewed_branch`, `source_line`, `pr_merge`, `diff_files`, `pr_ci_toolchain_files`, `pr_close`, `delete_branch`, `branch_sha`, `request_dependency_rebase`, `request_dependency_recreate`, `default_branch_settings`, `branch_protection`, `branch_rules`, `ruleset`, `required_status_checks`
+- **CI and check state:** `_enrich_check_runs`, `actions_run`, `rerun_failed_jobs`, `failed_job_logs`, `rerun_run`, `workflow_runs_for_commit`, `workflow_runs_for_branch`, `workflow_runs_since`, `ci_retry_runs`, `failed_run_log`, `base_checks`, `failed_step`, `_execution_timestamp`, `_effective_checks`, `checks_state`, `failing_checks`, `failing_check_urls`, `cancelled_only`, `cancelled_run_ids`, `non_required_failures`
+- **Release, deployment and artifacts:** `classify_deployment_lookup_error`, `exact_preview`, `screenshot_preview`, `publish_artifacts`, `artifact_url`, `get_release`, `latest_release`, `get_tag_sha`, `release_create`
+- **Parsing and PR bodies:** `part_of`, `files_of`, `has_sections`, `parse_command`, `referenced_items`, `dependency_ref`, `needs_human_of`, `pr_body`, `merge_pr_body`, `pr_body_missing_section`, `pr_summary_of`, `completion_evidence`
+
+Noted and judged too small for a follow-up:
+
+- `push_branch`'s `ls-remote` (`gh.py:970`) is not wrapped in `GHError`. A timeout escapes raw, is caught per item (`ship.py:410`), and the next tick retries.
+- `open_prs` reads the newest 50 (`gh.py:1325`), `base_checks` one page of check runs and statuses (`gh.py:1576-1577`), `required_status_checks` one page of branch rules (`gh.py:855`). No managed repo was shown to be near these sizes.
+- `pr_for_commit` swallows errors, rate limits included, and can return an unmerged PR (`gh.py:1341-1353`). It is only a fallback, and revert rechecks `MERGED`.
+- `diff_files` returns `[]` on any error (`gh.py:1503-1514`). It only feeds the file list in a comment.
+- `screenshot_preview` excludes `production` but not `prod` (`gh.py:1230`). It still requires `production_environment: false`.
 
 ## Correctness
 
@@ -85,6 +106,44 @@ renewal flips capacity 0->1 past max_parallel=1: True [(1, 1), (2, 1)]
 ```
 
 Prior coverage: `1670-lifecycle-state.md` states heartbeat renewal is conformant. It did not cover heartbeating after expiry. Not #2322.
+
+### lifecycle-sync-10: the conductor can adopt a stranger's fork PR with the same branch name
+
+**Reproduced** (the lookup; the adoption is reasoned from reading). `gh.py:979-984` runs `gh pr list --head <branch> --limit 1` and takes the number, with no check of which repository the head is in. That filter matches fork PRs, newest first. `ship.py:954` records the result as the item's PR instead of opening one, even if the item had its own; `ship.py:514` (replacing a closed PR) and `cli.py:972` (`mahler ship`) do the same. The repo is public and `mahler/<N>-slug` names are predictable. Independent review and CI are then the only gates, and the review worktree is built from `origin/<branch>` (`runner.py:485-486`), the conductor's branch, not the fork head that would merge. No fork PR was opened against this repo, so the full path to a merge is not proven; CI for a first-time contributor also waits for approval. Follow-up: #2354.
+
+```
+$ gh pr list -R cli/cli --head patch-1 --state all --limit 5 --json number,isCrossRepository
+# 5 rows (#15297, #15128, #15003, #14873, #14664), every one "isCrossRepository": true
+$ python3 -I /tmp/repro2338/r.py $PWD          # mocked gh returns the fork PR
+gh pr list -R o/r --head mahler/5-x --state open --limit 1 --json number
+adopted: 99
+```
+
+Prior coverage: `dependency_prs.py` checks `isCrossRepository` for bot PRs only. D46 covers issue intake, not PRs.
+
+### lifecycle-sync-11: any commenter can mark a shipment verified
+
+**Reproduced.** `gh.py:2184-2193` requires `OWNER` for `Verified: ...` but nothing for the console pass sentence or `Smoke: PASS <ref>`. `sync.py:941-945` passes it every issue comment, and `accept_evidence` moves the item from `shipped` to `done`, skipping D10's 14-day window. A `console` completion is never reopened by later adverse evidence (`sync.py:963-964` covers `smoke` only). Parent verification reuses the function (`post_merge.py:532`). Follow-up: #2355.
+
+```
+$ python3 -I /tmp/repro2338/r.py $PWD          # authorAssociation NONE, after the merge
+('console', 'stranger')
+('smoke', 'stranger')
+```
+
+Prior coverage: D10 asks for an author, comment ID and time, not a trusted author. D46 covers issue intake only.
+
+### lifecycle-sync-12: hidden-marker lookups trust any author
+
+**Reproduced.** `find_comment` (`gh.py:1309-1314`) checks only the `<!-- mahler` prefix and the marker, which anyone can type. `issue_by_marker` (`gh.py:763-782`) checks only that the body contains the marker, and some markers are predictable (`dependency_prs.py:332`). A stranger can suppress a Mahler comment (`tick.py:1046`, `vet_gate.py:131`), get their comment overwritten with Mahler's status (`github_wait_status.py:89-106`, `screenshot_delivery.py:117-119`), or have their issue recorded as the tracking issue so none is filed (`dependency_prs.py:335-361`). Follow-up: #2356.
+
+```
+$ python3 -I /tmp/repro2338/r.py $PWD          # comment and issue by "stranger"
+find_comment: 1
+issue_by_marker: https://github.com/o/r/issues/7
+```
+
+Prior coverage: none found in the audits listed above.
 
 ## Design
 
