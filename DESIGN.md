@@ -777,6 +777,8 @@ linked p1 bug with the note, attachment and shipment identity. No pass is needed
 The separate console walkthrough remains a software test practice, not a shipment gate.
 
 ### D11 — The agents' feedback loop
+
+**Status:** Amended (2026-12-22, mahler#2327): scope/spec quotes fall back to the issue body without a Done-when heading, rejection is per finding and recorded, and held rejected reviews recover.
 **Status:** Amended (2026-11-21, mahler#1604): Explicit production targets are accepted under the detector identity rules.
 **Status:** Amended by D40 (2026-10-06): GUI-driving work is permitted through the desktop gate.
 
@@ -1243,7 +1245,9 @@ are best-effort and never gate finalization or prompt construction.
 - **Classified review intake** (mahler#678): REVIEW-PASS/REVIEW-FAIL accept a
   single-line JSON `findings` object, with each finding's severity (`blocking` or
   `follow-up`), category, location, scenario/evidence and consequence. Scope/spec
-  blockers must quote an exact Done-when line; reviewers must not contradict it.
+  blockers must quote an exact Done-when line (any issue-body line when there is no
+  `## Done when` heading); reviewers must not contradict it. An unmatched quote
+  demotes only that finding to follow-up; it never turns a declared blocker into a PASS.
   Only still-reproducible blockers enter fix handoffs. Mixed results retain both
   classes by review run and head in ledger KV; legacy pass notes and fail text
   remain supported. Malformed or inconsistent payloads require another review.

@@ -826,6 +826,69 @@ class SiteTests(unittest.TestCase):
         self.assertEqual((record["phase"], record["inconclusive"]), ("waiting", 0))
 
 
+class InconclusiveRecoveryTests(SiteTests):
+    """Holds caused by discarded review verdicts recover on the next tick (#2327)."""
+
+    LINE = "Done looks like: every frame shows its source."
+
+    def setUp(self):
+        super().setUp()
+        self.led.upsert_item("p", 1, issue_body="## Problem\n\n" + self.LINE + "\n")
+
+    def held(self, **entry):
+        rid = self.led.create_run(project="p", number=1, role="review", platform="claude",
+                                  epoch=1, status="ended")
+        self.led.update_run(rid, outcome="REVIEW-FAIL")
+        self.led.set_kv("reviewinconclusive:p#1:abc", json.dumps(
+            [{"run_id": rid, "platform": "claude", **entry}]))
+        waits.hold(self.led, "p", 1, "review_inconclusive", "x", resume="verifying",
+                   wake={"sha": "abc"})
+        return rid
+
+    def payload(self, done_when):
+        return json.dumps({"findings": [dict(
+            severity="blocking", category="scope", location="a.py:1", scenario="s",
+            consequence="c", done_when=done_when)]})
+
+    def test_stored_payload_that_now_parses_becomes_the_verdict(self):
+        rid = self.held(sha="abc", verb="REVIEW-FAIL", text=self.payload(self.LINE))
+        waits.recheck(self.ctx, "p")
+        waits.recheck(self.ctx, "p")
+        self.assertEqual(self.item()["state"], "verifying")
+        self.assertFalse(self.led.get_kv("wait:p#1"))
+        info = json.loads(self.led.get_kv("review:p#1"))
+        self.assertEqual((info["verdict"], info["sha"], info["pr"], info["run_id"]),
+                         ("fail", "abc", 88, rid))
+        self.assertIn("a.py:1", info["findings"])
+        self.assertEqual(len(json.loads(self.led.get_kv("reviewfindings:p#1"))), 1)
+        with mock.patch("mahler.ship._review_triggered_fix") as fix, \
+                mock.patch("mahler.ship._maybe_start_design", return_value=False), \
+                mock.patch("mahler.ship._unchanged_done_review", return_value=False), \
+                mock.patch("mahler.ship._vet_pr_dependencies", return_value=True), \
+                mock.patch("mahler.ship._review_not_converging"), \
+                mock.patch("mahler.review_gate._review_required", return_value=True):
+            ship._review_gate(self.ctx, "p", self.item(), 88,
+                              {"headRefOid": "abc", "statusCheckRollup": []})
+        fix.assert_called_once()
+
+    def test_payload_still_unparseable_keeps_waiting(self):
+        self.held(sha="abc", verb="REVIEW-FAIL", text=self.payload("not in the issue"))
+        waits.recheck(self.ctx, "p")
+        self.assertEqual(self.item()["state"], "waiting")
+
+    def test_unstored_payloads_clear_the_hold_and_excluded_reviewers_once(self):
+        self.held()
+        self.led.set_kv("reviewinconclusive-avoid:p#1:abc", json.dumps([{"platform": "kilo"}]))
+        waits.recheck(self.ctx, "p")
+        self.assertEqual(self.item()["state"], "verifying")
+        for key in ("reviewinconclusive:p#1:abc", "wait:p#1"):
+            self.assertFalse(self.led.get_kv(key))
+        waits.hold(self.led, "p", 1, "review_inconclusive", "x", resume="verifying",
+                   wake={"sha": "abc"})
+        waits.recheck(self.ctx, "p")
+        self.assertEqual(self.item()["state"], "waiting")
+
+
 class MigrationTests(SiteTests):
     """waits.migrate_legacy converts conductor-generated escalations once (#1261)."""
 

@@ -83,10 +83,22 @@ def effective_dispositions(rounds, info, threshold):
     return result
 
 
+def _done_when_section(issue_body):
+    return re.search(r"^## Done when\s*\n(.*?)(?=^## |\Z)", issue_body or "",
+                     re.MULTILINE | re.DOTALL | re.IGNORECASE)
+
+
 def _done_when_lines(issue_body):
-    section = re.search(r"^## Done when\s*\n(.*?)(?=^## |\Z)", issue_body or "",
-                        re.MULTILINE | re.DOTALL | re.IGNORECASE)
+    section = _done_when_section(issue_body)
     return {line.strip() for line in section[1].splitlines()} if section else set()
+
+
+def _blocker_criteria(issue_body):
+    """Lines a scope/spec blocker may quote: the Done-when section, or any line of an
+    issue that has no such heading (#2327)."""
+    if _done_when_section(issue_body):
+        return _done_when_lines(issue_body)
+    return {line.strip() for line in (issue_body or "").splitlines() if line.strip()}
 
 
 def _unmet_acceptance(finding, item):
@@ -142,7 +154,9 @@ def parse(verdict, text, issue_body=""):
     findings = payload["findings"]
     if not isinstance(findings, list):
         raise ValueError("expected findings list")
-    criteria = _done_when_lines(issue_body)
+    criteria = _blocker_criteria(issue_body)
+    declared_blocker = False
+    unmatched = ""
     for f in findings:
         if not isinstance(f, dict) or any(not isinstance(f.get(k), str) or not f[k].strip()
                 for k in ("severity", "category", "location", "scenario", "consequence")):
@@ -157,10 +171,14 @@ def parse(verdict, text, issue_body=""):
             raise ValueError("unknown severity")
         if f["category"] not in {"scope", "spec", "behavior", "security", "data-loss", "hardening", "testing"}:
             raise ValueError("unknown category")
+        declared_blocker = declared_blocker or f["severity"] == "blocking"
+        if "done_when" in f and not isinstance(f["done_when"], str):
+            del f["done_when"]     # render() and follow-up intake expect text.
         if f["severity"] == "blocking" and f["category"] in {"scope", "spec"}:
-            if (not isinstance(f.get("done_when"), str) or not f["done_when"].strip()
-                    or f["done_when"] not in criteria):
-                raise ValueError("scope/spec blocker needs an exact Done-when line")
+            if not f.get("done_when", "").strip() or f["done_when"] not in criteria:
+                # One bad quote must not discard the review's other findings.
+                f["severity"] = "follow-up"
+                unmatched = "scope/spec blocker needs an exact Done-when line"
         if "convergence" in f:
             try:
                 validate_convergence(f["convergence"])
@@ -168,8 +186,11 @@ def parse(verdict, text, issue_body=""):
                 # Optional attestation cannot erase a concrete blocking finding.
                 # Without valid evidence, normal (non-converged) severity applies.
                 del f["convergence"]
-    if (verdict == "fail") != any(f["severity"] == "blocking" for f in findings):
-        raise ValueError("verdict contradicts findings")
+    # A PASS is judged on what the reviewer declared: downgrading never creates approval.
+    blocked = (any(f["severity"] == "blocking" for f in findings) if verdict == "fail"
+               else declared_blocker)
+    if (verdict == "fail") != blocked:
+        raise ValueError("verdict contradicts findings" + (f": {unmatched}" if unmatched else ""))
     return findings
 
 
