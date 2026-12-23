@@ -2419,8 +2419,8 @@ def _try_cline_nudge(ctx, run, kind, log, pol):
     pid = runner.spawn(argv, wt, run["log_path"], run["status_path"], env=env,
                        append=True, stdin_path=resume_file)
     led.update_run(run["id"], nudged=next_nudged, status="running", pid=pid)
-    led.heartbeat(run["project"], run["number"], f"run:{run['id']}", run["epoch"],
-                  pol["auto_lease_minutes"])
+    led.resume_lease(run["project"], run["number"], f"run:{run['id']}", run["epoch"],
+                     pol["auto_lease_minutes"], max_parallel=pol.get("max_parallel"))
     return True
 
 

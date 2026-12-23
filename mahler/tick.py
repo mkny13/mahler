@@ -362,9 +362,10 @@ def expire(ctx):
         pol = ctx.policy(project)
         if lease["kind"] == "interactive":
             last = presence.last_claude_activity(pol["path"]) if pol.get("path") else None
-            if last and led.now() - last < timedelta(minutes=pol["interactive_lease_minutes"]):
-                led.heartbeat(project, n, lease["holder"], lease["epoch"],
-                              pol["interactive_lease_minutes"])
+            if (last and led.now() - last < timedelta(minutes=pol["interactive_lease_minutes"])
+                    and led.resume_lease(project, n, lease["holder"], lease["epoch"],
+                                         pol["interactive_lease_minutes"],
+                                         max_parallel=pol.get("max_parallel"))):
                 continue
         led.release(project, n, holder=lease["holder"], epoch=lease["epoch"],
                     to_state="ready" if lease["kind"] == "auto" else "resume",
