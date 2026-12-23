@@ -3,6 +3,7 @@ import sys
 
 from . import config
 from .gh import project_client
+from .ledger import is_finished
 
 def _decode_request(line):
     """Return (request, error_response); exactly one is None."""
@@ -173,7 +174,7 @@ def serve(cfg, led):
                         holder = "interactive:mcp"
                         lease, info = led.claim(args["project"], n, holder, "interactive", pol["interactive_lease_minutes"])
                         if lease:
-                            led.set_state(args["project"], n, "working", f"claimed by {holder}")
+                            led.claim_working(args["project"], n, f"claimed by {holder}")
                             msg += f"\nClaimed as {holder}"
                         else:
                             msg += f"\nFailed to claim: {info}"
@@ -181,13 +182,21 @@ def serve(cfg, led):
                 elif name == "claim":
                     pol = config.project_policy(cfg, args["project"])
                     holder = f"interactive:{args['holder']}"
-                    lease, info = led.claim(args["project"], args["number"], holder, "interactive",
-                                            pol["interactive_lease_minutes"], steal=args.get("steal", False))
-                    if lease is None:
+                    item = led.item(args["project"], args["number"])
+                    finished = is_finished(item)
+                    lease, info = (None, {}) if finished else led.claim(
+                        args["project"], args["number"], holder, "interactive",
+                        pol["interactive_lease_minutes"], steal=args.get("steal", False))
+                    if finished:
+                        content = [{"type": "text", "isError": True,
+                                    "text": f"{args['project']}#{args['number']} is already "
+                                            f"{item['state']}; claim refused. File a follow-up "
+                                            "issue instead (add_item)."}]
+                    elif lease is None:
                         h = info.get("held_by", {})
                         content = [{"type": "text", "text": f"Failed to claim. Held by {h.get('holder')} since {h.get('heartbeat_at')}"}]
                     else:
-                        led.set_state(args["project"], args["number"], "working", f"claimed by {holder}")
+                        led.claim_working(args["project"], args["number"], f"claimed by {holder}")
                         content = [{"type": "text", "text": f"Claimed successfully. Epoch {lease['epoch']}."}]
                 elif name == "heartbeat":
                     pol = config.project_policy(cfg, args["project"])
@@ -200,7 +209,7 @@ def serve(cfg, led):
                 elif name == "release":
                     holder = f"interactive:{args['holder']}"
                     ok = led.release(args["project"], args["number"], holder=holder,
-                                     to_state="ready", why=f"released by {holder}")
+                                     to_state="resume", why=f"released by {holder}")
                     content = [{"type": "text", "text": "Released successfully." if ok else "Failed to release. Not held."}]
                 elif name == "handoff":
                     pol = config.project_policy(cfg, args["project"])

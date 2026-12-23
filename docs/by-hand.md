@@ -34,6 +34,11 @@ mahler ship mahler#12         # when it's pushed: the conductor opens/watches th
 mahler release mahler#12      # when you stop without finishing
 ```
 
+`mahler release` puts the item back in the state it had when you claimed it (still unsorted,
+parked, waiting on you, failed, or in review with its PR), not necessarily `ready`. An
+expired claim does the same. You can't claim an item that is already `shipped` or `done`;
+file a follow-up issue instead.
+
 **Finish every task one of two ways**, never by leaving a PR open:
 
 1. **`mahler ship <project>#N`** (the default). Run it after you push. It hands your

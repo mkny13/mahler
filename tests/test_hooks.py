@@ -550,6 +550,7 @@ class TestInteractiveLeaseCommands(unittest.TestCase):
         class Rel:
             item = ("testproj", 7)
             holder = "aaaaaaaa"
+        self.led.upsert_item("testproj", 7, state="ready")
         with contextlib.redirect_stdout(io.StringIO()):
             cli.cmd_claim(Args(), self.cfg, self.led)
             self.assertEqual(cli.cmd_release(Rel(), self.cfg, self.led), 0)

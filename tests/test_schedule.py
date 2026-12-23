@@ -945,6 +945,7 @@ class QuotaGroupTests(unittest.TestCase):
         ctx, led = mk_ctx({"a": proj()})
         # mahler#162: item stuck in 'working' with no lease and no run
         item(led, "a", 124, state="working")
+        led.upsert_item("a", 124, sorted_at=iso(NOW))
         self.assertEqual(led.item("a", 124)["state"], "working")
         self.assertIsNone(led.lease("a", 124))
 
@@ -1571,7 +1572,7 @@ class InteractiveLeaseRenewalTests(unittest.TestCase):
         self.ctx = scheduler.Ctx(cfg, self.led, dry_run=True)
 
     def expired_lease(self):
-        self.led.upsert_item("a", 1, state="working")
+        self.led.upsert_item("a", 1, state="working", sorted_at=iso(NOW))
         self.led.claim("a", 1, "interactive:you", "interactive", 30)
         self.t["now"] = NOW + timedelta(minutes=45)     # past the 30-min TTL
 
