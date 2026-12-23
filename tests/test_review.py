@@ -737,6 +737,62 @@ class TestEffectiveReviewWithLedger(unittest.TestCase):
 
 
 
+# Shaped like frame-art runs 19389, 19390 and 19579: no "## Done when" heading.
+PROSE_BODY = """## Problem
+
+Frames lack a source.
+
+Done looks like: every frame shows its source.
+"""
+PROSE_LINE = "Done looks like: every frame shows its source."
+
+
+def _finding(category, done_when=None, location="app.py:1"):
+    f = dict(severity="blocking", category=category, location=location,
+             scenario=f"{category} case", consequence="Breaks")
+    if done_when:
+        f["done_when"] = done_when
+    return f
+
+
+class NoDoneWhenHeadingTests(unittest.TestCase):
+    def parse(self, verdict, findings, body=PROSE_BODY):
+        return review.parse(verdict, json.dumps({"findings": findings}), body)
+
+    def blockers(self, result):
+        return [f["category"] for f in result if f["severity"] == "blocking"]
+
+    def test_frame_art_payloads_are_accepted(self):
+        scope = [_finding("scope", PROSE_LINE, "a.py:1"), _finding("scope", PROSE_LINE, "b.py:2")]
+        for findings in ([scope[0]], scope, [*scope, _finding("testing")]):
+            payload = json.loads(json.dumps(findings))
+            with self.subTest(count=len(payload)):
+                self.assertEqual(len(self.blockers(self.parse("fail", payload))), len(payload))
+
+    def test_unmatched_finding_leaves_the_others(self):
+        result = self.parse("fail", [_finding("scope", "not in the issue"), _finding("testing")])
+        self.assertEqual(self.blockers(result), ["testing"])
+        self.assertEqual(result[0]["severity"], "follow-up")
+        self.assertEqual(result[0]["scenario"], "scope case")
+
+    def test_only_unmatched_blockers_still_raise(self):
+        for done_when in ("not in the issue", None):
+            with self.subTest(done_when=done_when), \
+                    self.assertRaisesRegex(ValueError, "exact Done-when"):
+                self.parse("fail", [_finding("scope", done_when)])
+
+    def test_pass_cannot_hide_a_declared_blocker(self):
+        with self.assertRaisesRegex(ValueError, "verdict contradicts"):
+            self.parse("pass", [_finding("spec", "not in the issue")])
+
+    def test_section_present_stays_strict(self):
+        body = PROSE_BODY + "\n## Done when\n- [ ] Sources shown\n"
+        result = self.parse("fail", [_finding("scope", PROSE_LINE), _finding("testing")], body)
+        self.assertEqual(self.blockers(result), ["testing"])
+        with self.assertRaisesRegex(ValueError, "exact Done-when"):
+            self.parse("fail", [_finding("scope", PROSE_LINE)], body)
+
+
 class TestConvergencePayload(unittest.TestCase):
     def test_evidence_validation_and_legacy_readability(self):
         import copy

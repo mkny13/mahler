@@ -997,7 +997,12 @@ def _prepare_review(e, verdict):
     try:
         body = e.ctx.gh(e.project).issue_body(e.number) if (e.rest or "").lstrip().startswith("{") else ""
         return True, review.parse(verdict, e.rest, body)
-    except (ValueError, GHError):
+    except GHError:
+        return False, None
+    except ValueError as err:
+        e.review_error = str(err)
+        e.led.event("review_rejected", e.project, e.number,
+                    f"review verdict rejected by validation: {err}")
         return False, None
 
 
@@ -1096,7 +1101,12 @@ def _review_inconclusive(e):
             seen = []
         if e.run["id"] not in [r.get("run_id") for r in seen]:
             if getattr(e, "reason", None) not in (*CAPACITY_STOPS, "silent", "zero_turns"):
-                seen.append({"run_id": e.run["id"], "platform": e.run["platform"]})
+                # The raw payload lets a later parser fix recover it (waits, #2327).
+                entry = {"run_id": e.run["id"], "platform": e.run["platform"], "sha": sha,
+                         "verb": getattr(e, "verb", None), "text": getattr(e, "rest", None) or ""}
+                if getattr(e, "review_error", None):
+                    entry["error"] = e.review_error
+                seen.append(entry)
                 e.led.set_kv(key, json.dumps(seen))
     e.led.set_kv(_review_kv_key(e.project, e.number), None)
     if getattr(e, "reason", None) in (*CAPACITY_STOPS, "silent", "zero_turns"):

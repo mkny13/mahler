@@ -396,6 +396,29 @@ class RunTests(unittest.TestCase):
         history = json.loads(self.led.get_kv("reviewfindings:x#5"))
         self.assertEqual(history[0]["classified"], [finding])
 
+    def test_review_fail_rejected_by_validation_records_reason_and_payload(self):
+        self.run["role"] = "review"
+        self.led.update_run(self.run_id, role="review")
+        self.led.upsert_item("x", 5, pr=88)
+        self.led.set_kv("review:x#5", json.dumps({
+            "run_id": self.run_id, "pr": 88, "sha": self.gh.head}))
+        text = json.dumps({"findings": [dict(
+            severity="blocking", category="scope", location="a.py:1", scenario="s",
+            consequence="c", done_when="not in the issue")]})
+        Path(self.log).write_text("STATUS: REVIEW-FAIL " + text + "\n")
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                mock.patch.object(runner, "remove_worktree"):
+            finalize.finalize(self.ctx, self.run)
+        events = [e["detail"] for e in self.led.q(
+            "SELECT detail FROM events WHERE kind='review_rejected'")]
+        self.assertEqual(len(events), 1)
+        self.assertIn("review verdict rejected by validation", events[0])
+        self.assertIn("exact Done-when", events[0])
+        [seen] = json.loads(self.led.get_kv("reviewinconclusive:x#5:" + self.gh.head))
+        self.assertEqual((seen["run_id"], seen["sha"], seen["verb"], seen["text"]),
+                         (self.run_id, self.gh.head, "REVIEW-FAIL", text))
+        self.assertIn("exact Done-when", seen["error"])
+
     def ci_retry_fixture(self):
         self.run["role"] = "fix"
         self.led.update_run(self.run_id, role="fix")

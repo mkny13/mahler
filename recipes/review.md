@@ -247,7 +247,7 @@ Clear overrides before every baseline setup/test subprocess. Edit only the basel
    PR metadata-only notes stay outside `findings`.
    Use category `scope`, `spec`, `behavior`, `security`, `data-loss`, `hardening`, or
    `testing`. Scope/spec blockers MUST include `done_when`: an exact complete line
-   copied from the issue's Done-when section (including its bullet/checkbox).
+   copied from the issue's Done-when section (body if none), with bullet/checkbox.
    Only reproducible blockers/actionable follow-ups.
 10. One STATUS line, one-line JSON; `severity`: `"blocking"`/`"follow-up"`.
    REVIEW-FAIL iff blockers remain. Findings need nonempty
