@@ -747,7 +747,7 @@ class ClaimTests(unittest.TestCase):
         self.assertEqual(self.led.item("x", 5)["state"], "parked")
         self.assertEqual(no_change.read(self.led, "x", 5)["base_sha"], "base-b")
 
-    def test_rejected_parent_verify_prompt_names_base_needed_for_fresh_review(self):
+    def test_rejected_parent_verify_prompt_names_base_and_new_base_is_eligible(self):
         from mahler import prompt
 
         self.led.upsert_item("x", 5, issue_body="<!-- mahler:parent-verify:653:abc -->")
@@ -757,7 +757,14 @@ class ClaimTests(unittest.TestCase):
             self.ctx, "x", self.led.item("x", 5), "build", "claude",
             {"replayed": False, "kept": None, "worktree": "/tmp/work", "branch": "mahler/5"})
         self.assertIn("base-a", rendered)
-        self.assertIn("fresh review", rendered)
+
+        ending = finalize.Ending(
+            self.ctx, {"id": 52, "epoch": 1, "project": "x", "number": 5,
+                       "platform": "claude", "role": "build"},
+            self.led.item("x", 5), self.ctx.policy("x"), {}, "claude", "DONE",
+            "verified", None, "DONE")
+        ending.no_work_base = "base-b"
+        self.assertFalse(finalize._refuse_repeat_no_change(ending))
 
     def test_parent_verify_missing_or_malformed_evidence_retries_not_closes(self):
         for run_id, final in ((8, 'STATUS: DONE all good'),
