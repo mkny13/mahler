@@ -1229,7 +1229,8 @@ def _parent_evidence_recorded(e):
     if not e.led.get_kv(key):
         e.led.set_kv(key, json.dumps({"parent": parent, "verify": e.number, "run": e.run["id"],
                                       "entries": entries, "done": False,
-                                      "claim_review_required": bool(e.no_work_base)}))
+                                      "claim_review_required": bool(
+                                          getattr(e, "no_work_base", None))}))
     return True
 
 
