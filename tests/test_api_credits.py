@@ -794,6 +794,65 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "non-negative number"):
             load(extra='\n[api_credits.model_pricing.claude-sonnet-5-5]\ninput = -1\n')
 
+    def test_enabled_default_models_load_with_builtin_prices(self):
+        cfg = load()
+        platform = cfg["platforms"]["work-claude-api"]
+        pricing = api_credits.model_pricing(platform["credit_pool"])
+        for field in ("model", "plan_model"):
+            self.assertTrue(api_credits.is_priced(pricing, platform[field]))
+        self.assertNotIn("claude-opus-5-5", api_credits.policy(cfg)["allowed_models"])
+
+    def test_enabled_unpriced_models_are_rejected_before_attach(self):
+        for field in ("model", "plan_model"):
+            base = BASE_TOML.replace(
+                'from = "claude-api"\naccount = "work"\nenabled = true',
+                f'from = "claude-api"\naccount = "work"\nenabled = true\n'
+                f'{field} = "claude-opus-5-5"')
+            with self.subTest(field=field), \
+                    mock.patch.object(api_credits, "attach") as attach, \
+                    mock.patch.object(api_credits, "_build_gateway") as gateway:
+                with self.assertRaises(ValueError) as error:
+                    load(base=base)
+                self.assertIn("work-claude-api", str(error.exception))
+                self.assertIn("claude-opus-5-5", str(error.exception))
+                attach.assert_not_called()
+                gateway.assert_not_called()
+
+    def test_disabled_platform_may_have_unpriced_models(self):
+        base = BASE_TOML.replace(
+            'from = "claude-api"\naccount = "work"\nenabled = true',
+            'from = "claude-api"\naccount = "work"\nenabled = false\n'
+            'model = "claude-opus-5-5"\nplan_model = "claude-opus-5-5"')
+        self.assertFalse(load(base=base)["platforms"]["work-claude-api"]["enabled"])
+
+    def test_model_pricing_overrides_at_load(self):
+        rates = {"input": 5.0, "output": 25.0, "cache_write": 6.25, "cache_read": 0.5}
+        for field in ("model", "plan_model"):
+            base = BASE_TOML.replace(
+                'from = "claude-api"\naccount = "work"\nenabled = true',
+                f'from = "claude-api"\naccount = "work"\nenabled = true\n'
+                f'{field} = "claude-opus-5-5"')
+            for missing in (*rates, None):
+                override = '\n[api_credits.model_pricing."claude-opus-5-5"]\n'
+                override += "".join(f"{key} = {value}\n" for key, value in rates.items()
+                                    if key != missing)
+                with self.subTest(field=field, missing=missing):
+                    if missing is None:
+                        cfg = load(extra=override, base=base)
+                        pricing = api_credits.model_pricing(
+                            cfg["platforms"]["work-claude-api"]["credit_pool"])
+                        self.assertEqual(pricing["claude-opus-5-5"], rates)
+                    else:
+                        with self.assertRaises(ValueError) as error:
+                            load(extra=override, base=base)
+                        self.assertIn("work-claude-api", str(error.exception))
+                        self.assertIn("claude-opus-5-5", str(error.exception))
+
+        cfg = load(extra='\n[api_credits.model_pricing."claude-sonnet-5-6"]\noutput = 1\n')
+        pricing = api_credits.model_pricing(cfg["platforms"]["work-claude-api"]["credit_pool"])
+        self.assertTrue(api_credits.is_priced(pricing, "claude-sonnet-5-6"))
+        self.assertEqual(pricing["claude-sonnet-5-6"]["output"], 1)
+
     def test_grants_validation(self):
         with self.assertRaisesRegex(ValueError, "expires_at must be after granted_at"):
             load(extra='\n[[api_credits.grants]]\ngranted_at = "2026-12-20"\n'
@@ -1311,7 +1370,7 @@ enabled = true
 workspace_id = "wrkspc_mahler"
 """
 
-OPUS = "claude-opus-5-5"          # allowed, deliberately has no built-in price row
+OPUS = "claude-opus-5-5"          # deliberately has no built-in price row
 OPUS_56 = "claude-opus-5-6"
 SONNET_56 = "claude-sonnet-5-6"
 
@@ -1520,8 +1579,9 @@ class PlanModelTests(AutoBase):
 
     def test_defaults_allow_opus_and_plan_model(self):
         allowed = api_credits.DEFAULT_API_CREDITS["allowed_models"]
-        for model in (SONNET_56, OPUS_56, "claude-sonnet-5-5", OPUS):
+        for model in (SONNET_56, OPUS_56, "claude-sonnet-5-5"):
             self.assertIn(model, allowed)
+        self.assertNotIn(OPUS, allowed)
         base = config.DEFAULTS["platforms"]["claude-api"]
         self.assertEqual((base["model"], base["plan_model"]), (SONNET_56, OPUS_56))
 
@@ -1564,7 +1624,7 @@ class PlanModelTests(AutoBase):
         self.assertEqual(a[a.index("--model") + 1], "m")
 
     def test_unpriced_opus_blocks_plan_design_only(self):
-        self.build()
+        self.build('allowed_models = ["claude-sonnet-5-6", "claude-opus-5-5"]\n')
         self.pconf["plan_model"] = OPUS
         self.assertNotIn(OPUS, api_credits.model_pricing(self.pconf["credit_pool"]))
         for role in ("plan", "design"):
@@ -1575,14 +1635,16 @@ class PlanModelTests(AutoBase):
             self.assertEqual(router.usage_state(self.led, self.name, self.pconf, role=role)[0], "ok")
 
     def test_partial_pricing_is_not_pricing(self):
-        self.build('[api_credits.model_pricing."claude-opus-5-5"]\ninput = 5.0\noutput = 25.0\n')
+        self.build('allowed_models = ["claude-sonnet-5-6", "claude-opus-5-5"]\n'
+                   '[api_credits.model_pricing."claude-opus-5-5"]\ninput = 5.0\noutput = 25.0\n')
         self.pconf["plan_model"] = OPUS
         self.assertNotIn(OPUS, api_credits.model_pricing(self.pconf["credit_pool"]))
         self.assertEqual(router.usage_state(self.led, self.name, self.pconf, role="plan")[0], "hard")
         self.assertEqual(router.usage_state(self.led, self.name, self.pconf, role="build")[0], "ok")
 
     def test_complete_pricing_enables_plan_design(self):
-        self.build('[api_credits.model_pricing."claude-opus-5-5"]\ninput = 5.0\noutput = 25.0\n'
+        self.build('allowed_models = ["claude-sonnet-5-6", "claude-opus-5-5"]\n'
+                   '[api_credits.model_pricing."claude-opus-5-5"]\ninput = 5.0\noutput = 25.0\n'
                    'cache_write = 6.25\ncache_read = 0.5\n')
         self.pconf["plan_model"] = OPUS
         for role in ("plan", "design"):
