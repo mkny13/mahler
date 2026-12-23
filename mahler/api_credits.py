@@ -110,8 +110,7 @@ DEFAULT_API_CREDITS = {
     # between the runner and api.anthropic.com. Only these models and this
     # output-token ceiling are approved; anything else is refused before any
     # request is forwarded.
-    "allowed_models": ["claude-sonnet-5-6", "claude-opus-5-6",
-                       "claude-sonnet-5-5", "claude-opus-5-5"],
+    "allowed_models": ["claude-sonnet-5-6", "claude-opus-5-6", "claude-sonnet-5-5"],
     "max_output_tokens": 8192,
     "gateway_host": "127.0.0.1",     # loopback only — validate() refuses anything else
     "base_url_env": "ANTHROPIC_BASE_URL",   # the harness's base-URL override
@@ -276,6 +275,7 @@ def current_grant(pol, now):
 def validate(cfg):
     """Fail closed on a policy that could spend the wrong account or money."""
     from .config import DEFAULT_ACCOUNT, account_of
+    from .platforms import credit_model
     raw = cfg.get("api_credits") or {}
     if not isinstance(raw, dict):
         raise ValueError("api_credits must be a table")
@@ -333,6 +333,7 @@ def validate(cfg):
     if not isinstance(pol["base_url_env"], str) or not pol["base_url_env"].strip():
         raise ValueError("api_credits.base_url_env must be a non-empty string")
     validate_model_pricing(pol["model_pricing"])
+    pricing = model_pricing(pol)
     for name, pconf in cfg.get("platforms", {}).items():
         if not is_credit_platform(pconf):
             continue
@@ -343,6 +344,11 @@ def validate(cfg):
         if pconf.get("enabled") and account_of(pconf) != account:
             raise ValueError(f"platform {name!r}: an enabled API-credits platform must "
                              f"spend account {account!r}, not {account_of(pconf)!r} (D25)")
+        if pconf.get("enabled"):
+            for role in (None, "plan"):
+                model = credit_model(pconf, role)
+                if not isinstance(model, str) or not is_priced(pricing, model):
+                    raise ValueError(f"platform {name!r}: model {model!r} has no complete pricing")
 
 
 def attach(cfg):

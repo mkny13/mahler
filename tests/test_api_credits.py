@@ -1624,7 +1624,7 @@ class PlanModelTests(AutoBase):
         self.assertEqual(a[a.index("--model") + 1], "m")
 
     def test_unpriced_opus_blocks_plan_design_only(self):
-        self.build()
+        self.build('allowed_models = ["claude-sonnet-5-6", "claude-opus-5-5"]\n')
         self.pconf["plan_model"] = OPUS
         self.assertNotIn(OPUS, api_credits.model_pricing(self.pconf["credit_pool"]))
         for role in ("plan", "design"):
@@ -1635,14 +1635,16 @@ class PlanModelTests(AutoBase):
             self.assertEqual(router.usage_state(self.led, self.name, self.pconf, role=role)[0], "ok")
 
     def test_partial_pricing_is_not_pricing(self):
-        self.build('[api_credits.model_pricing."claude-opus-5-5"]\ninput = 5.0\noutput = 25.0\n')
+        self.build('allowed_models = ["claude-sonnet-5-6", "claude-opus-5-5"]\n'
+                   '[api_credits.model_pricing."claude-opus-5-5"]\ninput = 5.0\noutput = 25.0\n')
         self.pconf["plan_model"] = OPUS
         self.assertNotIn(OPUS, api_credits.model_pricing(self.pconf["credit_pool"]))
         self.assertEqual(router.usage_state(self.led, self.name, self.pconf, role="plan")[0], "hard")
         self.assertEqual(router.usage_state(self.led, self.name, self.pconf, role="build")[0], "ok")
 
     def test_complete_pricing_enables_plan_design(self):
-        self.build('[api_credits.model_pricing."claude-opus-5-5"]\ninput = 5.0\noutput = 25.0\n'
+        self.build('allowed_models = ["claude-sonnet-5-6", "claude-opus-5-5"]\n'
+                   '[api_credits.model_pricing."claude-opus-5-5"]\ninput = 5.0\noutput = 25.0\n'
                    'cache_write = 6.25\ncache_read = 0.5\n')
         self.pconf["plan_model"] = OPUS
         for role in ("plan", "design"):
