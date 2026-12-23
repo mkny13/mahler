@@ -11,7 +11,7 @@ from pathlib import Path
 from time import monotonic
 
 from . import notify, redact
-from .ledger import Ledger, iso, parse, utcnow
+from .ledger import TICK_CURRENT_SAMPLES, Ledger, iso, parse, utcnow
 
 STALE_SECONDS = 900
 STALE_KEY = "tick_stale_monitor"
@@ -181,7 +181,15 @@ class TickHealth:
                   "passes": {name: round(value, 3) for name, value in self.passes.items()}}
         action, state = led.record_tick_health(
             record, cfg.get("tick", {}).get("max_minutes", 10) * 60)
-        if action == "alert":
+        if action == "alert" and state["slowdown"]:
+            passes = ", ".join(f'{r["pass"]} {r["median_seconds"]:.0f}s'
+                               for r in slowest_passes(led, TICK_CURRENT_SAMPLES))
+            notify.send(cfg, "Mahler ticks are slow",
+                        f'Recent ticks take {state["slowdown"]["current"] / 60:.1f} min; '
+                        f'the usual is {state["slowdown"]["baseline"] / 60:.1f} min. '
+                        f'Slowest passes: {passes or "no data yet"}.',
+                        priority="high", tags="warning")
+        elif action == "alert":
             samples = []
             for sample in state["unhealthy"]:
                 locations = ", ".join(f'{s["pass"]} ({s["operation"]})'

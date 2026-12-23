@@ -491,6 +491,113 @@ def pass_record(at, passes=None, status="completed"):
     return record
 
 
+class SustainedSlowdownTests(unittest.TestCase):
+    """Alert on ticks well above their recent normal, under the absolute limit (mahler#2332)."""
+    start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+    def setUp(self):
+        self.now = self.start
+        self.led = Ledger(":memory:", clock=lambda: self.now)
+        self.addCleanup(self.led.close)
+        self.cfg = copy.deepcopy(config.DEFAULTS)
+        self.send = self.enterContext(mock.patch("mahler.notify.send", return_value=True))
+
+    def history(self, count, seconds=360, status="completed"):
+        """Seed ticks that are all more than 6 hours old by the time the test starts."""
+        for n in range(count):
+            at = self.start - timedelta(hours=20) + timedelta(minutes=5 * n)
+            self.led.record_tick_health(
+                {**pass_record(at, status=status), "elapsed_seconds": seconds}, 600)
+
+    def tick(self, seconds, times=1, stalls=0):
+        for _ in range(times):
+            self.now += timedelta(seconds=seconds)
+            with mock.patch("mahler.tick_health.monotonic", side_effect=[0, seconds]), \
+                    mock.patch("mahler.tick_health.utcnow", return_value=self.now):
+                health = tick_health.TickHealth()
+                health.timed("sync:proj", seconds / 2)
+                health.timed("ship", 5)
+                for _ in range(stalls):
+                    health.stalled("sync", "worker:1")
+                health.finish(self.cfg, self.led, True)
+
+    def titles(self):
+        return [call.args[1] for call in self.send.call_args_list]
+
+    def test_sustained_rise_alerts_once_with_minutes_and_slowest_passes(self):
+        self.history(100)
+        self.tick(540, 3)
+        self.send.assert_not_called()           # median of the last 6 is not yet slow
+        self.tick(540)
+        self.assertEqual(self.titles(), ["Mahler ticks are slow"])
+        self.assertEqual(self.send.call_args.kwargs["priority"], "high")
+        message = self.send.call_args.args[2]
+        for expected in ("9.0 min", "6.0 min", "sync:proj"):
+            self.assertIn(expected, message)
+        self.tick(540, 20)
+        self.assertEqual(self.send.call_count, 1)
+
+    def test_single_spike_sends_nothing(self):
+        self.history(100)
+        self.tick(360, 5)
+        self.tick(590)
+        self.tick(360, 6)
+        self.send.assert_not_called()
+
+    def test_small_rise_within_margin_sends_nothing(self):
+        self.history(100)
+        self.tick(465, 10)                      # under both 1.3x and +90 s of 360 s
+        self.send.assert_not_called()
+
+    def test_fewer_than_100_completed_samples_sends_nothing(self):
+        self.history(99)
+        self.history(50, status="interrupted")  # only completed ticks are samples
+        self.tick(540, 10)
+        self.send.assert_not_called()
+
+    def test_recent_ticks_are_not_part_of_the_baseline(self):
+        self.history(99)
+        self.now += timedelta(hours=1)
+        self.tick(360, 20)
+        self.tick(540, 10)
+        self.send.assert_not_called()
+
+    def test_latched_baseline_holds_after_slow_ticks_age_into_history(self):
+        self.history(100)
+        self.tick(540, 4)
+        self.tick(540, 200)                     # 30 hours: slow ticks now dominate history
+        self.assertEqual(self.titles(), ["Mahler ticks are slow"])
+        self.assertTrue(self.led.tick_health_state()["alerted"])
+
+    def test_recovery_is_sent_once_when_back_near_the_latched_baseline(self):
+        self.history(100)
+        self.tick(540, 4)
+        self.tick(360, 2)                       # one fast tick is not yet a recovery
+        self.assertEqual(self.send.call_count, 1)
+        self.tick(360, 10)
+        self.assertEqual(self.titles(),
+                         ["Mahler ticks are slow", "Mahler tick health recovered"])
+        self.assertFalse(self.led.tick_health_state()["alerted"])
+
+    def test_absolute_alert_recovers_only_when_both_rules_are_clear(self):
+        self.history(100)
+        self.tick(660, 3)
+        self.assertEqual(self.titles(), ["Mahler ticks are slow"])
+        self.tick(540, 10)                      # under the limit, well above normal
+        self.assertEqual(self.send.call_count, 1)
+        self.tick(360, 6)
+        self.assertEqual(self.titles(),
+                         ["Mahler ticks are slow", "Mahler tick health recovered"])
+
+    def test_no_recovery_while_the_absolute_rule_is_not_clear(self):
+        self.history(100)
+        self.tick(540, 4)
+        self.tick(360, 10, stalls=3)
+        self.assertEqual(self.send.call_count, 1)
+        self.tick(360)
+        self.assertEqual(self.send.call_count, 2)
+
+
 class SlowestPassTests(unittest.TestCase):
     start = datetime(2026, 12, 1, tzinfo=timezone.utc)
 
