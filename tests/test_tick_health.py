@@ -1,14 +1,17 @@
 """Completed tick health and durable notification episodes."""
 import copy
+import io
+import json
 import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
-from mahler import config, scheduler, tick_health
+from mahler import cli, config, scheduler, tick_health
 from mahler.ledger import Ledger, iso
 
 
@@ -407,6 +410,284 @@ class TickHealthTests(unittest.TestCase):
             led.record_tick_health(record, 600)
             tick_health.check_stale(led, self.cfg, start + timedelta(seconds=1803))
             self.assertEqual(self.send.call_count, 2)
+
+
+class PassTimingTests(unittest.TestCase):
+    """Per-pass seconds recorded by the real _tick with a fake clock (mahler#2331)."""
+    tick = OverBudgetTests.tick
+    records = OverBudgetTests.records
+
+    def setUp(self):
+        self.durations = {}
+        self.errors = {}
+        OverBudgetTests.setUp(self)
+        self.enterContext(mock.patch("mahler.tick_health.pass_now", lambda: self.now))
+        self.project["backups"] = [{"x": 1}, {"x": 2}]
+        self.enterContext(mock.patch.object(scheduler, "_project_ok",
+                                            side_effect=self.make("project_access", True)))
+        self.enterContext(mock.patch.object(scheduler, "record_holds",
+                                            side_effect=self.make("record_holds")))
+        of = self.enterContext(mock.patch.object(scheduler.capacity, "of"))
+        of.return_value.flush.side_effect = self.make("capacity.flush")
+
+    def make(self, dotted, result=None):
+        def fn(*a, **k):
+            self.calls.append(dotted)
+            self.now += self.durations.get(dotted, 0)
+            if dotted in self.errors:
+                raise self.errors[dotted]
+            return False if dotted == "relearn_due" else result
+        return fn
+
+    def passes(self):
+        return self.records()[1][-1]["passes"]
+
+    def test_durations_recorded_and_summed_by_pass_name(self):
+        self.durations = {"sync": 4, "backup.run": 5, "watchdog": 2, "project_access": 11,
+                          "record_holds": 13, "capacity.flush": 17, "schedule": 19}
+        self.tick()
+        passes = self.passes()
+        self.assertEqual(passes["sync:proj"], 4)
+        self.assertEqual(passes["backup.run"], 10)          # two specs
+        self.assertEqual(passes["watchdog"], 6)             # three calls
+        self.assertEqual(passes["project_access"], 11)
+        self.assertEqual(passes["record_holds"], 13)
+        self.assertEqual(passes["capacity.flush"], 17)
+        self.assertEqual(passes["schedule"], 19)
+        self.assertEqual(self.records()[1][-1]["elapsed_seconds"], 80)
+
+    def test_failed_and_timed_out_passes_are_counted_with_nested_watchdog(self):
+        self.durations = {"outbox.drain": 7, "compute_burst": 9, "sync": 3, "watchdog": 2}
+        self.errors = {"outbox.drain": RuntimeError("boom"),
+                       "compute_burst": scheduler.PassBudgetExceeded("worker:1"),
+                       "sync": RuntimeError("sync down")}
+        self.tick()
+        passes = self.passes()
+        # A failed pass reaps through a nested watchdog: counted under both.
+        self.assertEqual(passes["outbox.drain"], 9)
+        self.assertEqual(passes["compute_burst"], 11)
+        self.assertEqual(passes["sync:proj"], 5)
+        self.assertEqual(passes["watchdog"], 12)
+
+    def test_skipped_passes_have_no_timing(self):
+        self.durations = {"outbox.drain": 900}
+        self.tick()
+        self.assertNotIn("schedule", self.passes())
+        self.assertEqual(self.passes()["outbox.drain"], 900)
+
+    def test_timing_errors_never_break_a_tick(self):
+        with mock.patch.object(tick_health.TickHealth, "timed", side_effect=OSError("disk")):
+            self.tick()
+        self.assertIn("schedule", self.calls)
+        self.assertEqual(self.records()[1][-1]["status"], "completed")
+        self.assertEqual(self.passes(), {})
+
+
+def pass_record(at, passes=None, status="completed"):
+    record = {"started_at": iso(at), "completed_at": iso(at), "elapsed_seconds": 1,
+              "status": status, "stalls": [], "skipped_passes": [], "loadavg": None}
+    if passes is not None:
+        record["passes"] = passes
+    return record
+
+
+class SustainedSlowdownTests(unittest.TestCase):
+    """Alert on ticks well above their recent normal, under the absolute limit (mahler#2332)."""
+    start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+    def setUp(self):
+        self.now = self.start
+        self.led = Ledger(":memory:", clock=lambda: self.now)
+        self.addCleanup(self.led.close)
+        self.cfg = copy.deepcopy(config.DEFAULTS)
+        self.send = self.enterContext(mock.patch("mahler.notify.send", return_value=True))
+
+    def history(self, count, seconds=360, status="completed"):
+        """Seed ticks that are all more than 6 hours old by the time the test starts."""
+        for n in range(count):
+            at = self.start - timedelta(hours=20) + timedelta(minutes=5 * n)
+            self.led.record_tick_health(
+                {**pass_record(at, status=status), "elapsed_seconds": seconds}, 600)
+
+    def tick(self, seconds, times=1, stalls=0):
+        for _ in range(times):
+            self.now += timedelta(seconds=seconds)
+            with mock.patch("mahler.tick_health.monotonic", side_effect=[0, seconds]), \
+                    mock.patch("mahler.tick_health.utcnow", return_value=self.now):
+                health = tick_health.TickHealth()
+                health.timed("sync:proj", seconds / 2)
+                health.timed("ship", 5)
+                for _ in range(stalls):
+                    health.stalled("sync", "worker:1")
+                health.finish(self.cfg, self.led, True)
+
+    def titles(self):
+        return [call.args[1] for call in self.send.call_args_list]
+
+    def test_sustained_rise_alerts_once_with_minutes_and_slowest_passes(self):
+        self.history(100)
+        self.tick(540, 3)
+        self.send.assert_not_called()           # median of the last 6 is not yet slow
+        self.tick(540)
+        self.assertEqual(self.titles(), ["Mahler ticks are slow"])
+        self.assertEqual(self.send.call_args.kwargs["priority"], "high")
+        message = self.send.call_args.args[2]
+        for expected in ("9.0 min", "6.0 min", "sync:proj"):
+            self.assertIn(expected, message)
+        self.tick(540, 20)
+        self.assertEqual(self.send.call_count, 1)
+
+    def test_single_spike_sends_nothing(self):
+        self.history(100)
+        self.tick(360, 5)
+        self.tick(590)
+        self.tick(360, 6)
+        self.send.assert_not_called()
+
+    def test_small_rise_within_margin_sends_nothing(self):
+        self.history(100)
+        self.tick(465, 10)                      # under both 1.3x and +90 s of 360 s
+        self.send.assert_not_called()
+
+    def test_fewer_than_100_completed_samples_sends_nothing(self):
+        self.history(99)
+        self.history(50, status="interrupted")  # only completed ticks are samples
+        self.tick(540, 10)
+        self.send.assert_not_called()
+
+    def test_recent_ticks_are_not_part_of_the_baseline(self):
+        self.history(99)
+        self.now += timedelta(hours=1)
+        self.tick(360, 20)
+        self.tick(540, 10)
+        self.send.assert_not_called()
+
+    def test_latched_baseline_holds_after_slow_ticks_age_into_history(self):
+        self.history(100)
+        self.tick(540, 4)
+        self.tick(540, 200)                     # 30 hours: slow ticks now dominate history
+        self.assertEqual(self.titles(), ["Mahler ticks are slow"])
+        self.assertTrue(self.led.tick_health_state()["alerted"])
+
+    def test_recovery_is_sent_once_when_back_near_the_latched_baseline(self):
+        self.history(100)
+        self.tick(540, 4)
+        self.tick(360, 2)                       # one fast tick is not yet a recovery
+        self.assertEqual(self.send.call_count, 1)
+        self.tick(360, 10)
+        self.assertEqual(self.titles(),
+                         ["Mahler ticks are slow", "Mahler tick health recovered"])
+        self.assertFalse(self.led.tick_health_state()["alerted"])
+
+    def test_absolute_alert_recovers_only_when_both_rules_are_clear(self):
+        self.history(100)
+        self.tick(660, 3)
+        self.assertEqual(self.titles(), ["Mahler ticks are slow"])
+        self.tick(540, 10)                      # under the limit, well above normal
+        self.assertEqual(self.send.call_count, 1)
+        self.tick(360, 6)
+        self.assertEqual(self.titles(),
+                         ["Mahler ticks are slow", "Mahler tick health recovered"])
+
+    def test_no_recovery_while_the_absolute_rule_is_not_clear(self):
+        self.history(100)
+        self.tick(540, 4)
+        self.tick(360, 10, stalls=3)
+        self.assertEqual(self.send.call_count, 1)
+        self.tick(360)
+        self.assertEqual(self.send.call_count, 2)
+
+
+class SlowestPassTests(unittest.TestCase):
+    start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+    def setUp(self):
+        self.led = Ledger(":memory:", clock=lambda: self.start)
+        self.addCleanup(self.led.close)
+        self.cfg = copy.deepcopy(config.DEFAULTS)
+
+    def add(self, passes=None, **kw):
+        self.led.record_tick_health(pass_record(self.start, passes, **kw), 600)
+
+    def status(self, as_json):
+        buf = io.StringIO()
+        with mock.patch("sys.stdout", buf):
+            cli.cmd_status(SimpleNamespace(json=as_json, project=None), self.cfg, self.led)
+        return buf.getvalue()
+
+    def test_median_max_samples_over_last_twenty_ticks_with_data(self):
+        self.add({"old": 1000})                       # falls outside the 20-tick window
+        for n in range(1, 21):
+            passes = {"a": n, "b": 50, "c": 3, "d": 2, "e": 1, "f": 0.5}
+            if n <= 2:
+                passes["rare"] = 40 * n
+            self.add(passes)
+            self.add({})                              # no data: does not use up the window
+            self.add()
+            self.add({"interrupted": 999}, status="interrupted")
+        slowest = tick_health.slowest_passes(self.led)
+        self.assertEqual(slowest, [
+            {"pass": "rare", "median_seconds": 60, "max_seconds": 80, "samples": 2},
+            {"pass": "b", "median_seconds": 50, "max_seconds": 50, "samples": 20},
+            {"pass": "a", "median_seconds": 10.5, "max_seconds": 20, "samples": 20},
+            {"pass": "c", "median_seconds": 3, "max_seconds": 3, "samples": 20},
+            {"pass": "d", "median_seconds": 2, "max_seconds": 2, "samples": 20},
+        ])
+
+    def test_status_shows_slowest_passes_in_both_forms(self):
+        self.add({"sync:proj": 41.25, "ship": 2})
+        self.add({"sync:proj": 90, "ship": 2})
+        text = self.status(False)
+        self.assertRegex(text, r"sync:proj\D+65\.6\D+90\.0\D+2\b")
+        self.assertLess(text.index("sync:proj"), text.index("ship"))
+        slowest = json.loads(self.status(True))["tick_health"]["slowest_passes"]
+        self.assertEqual(slowest[0], {"pass": "sync:proj", "median_seconds": 65.625,
+                                      "max_seconds": 90, "samples": 2})
+
+    def test_status_handles_no_data(self):
+        self.assertIn("no data", self.status(False).lower())
+        self.assertEqual(json.loads(self.status(True))["tick_health"]["slowest_passes"], [])
+
+    def test_unreadable_pass_data_is_ignored(self):
+        self.add({"ship": 2})
+        for bad in ("not json", "[1]", '{"x": "slow"}'):
+            self.add({"ship": 2})
+            self.led.con.execute("UPDATE tick_health SET passes=? WHERE id="
+                                 "(SELECT MAX(id) FROM tick_health)", (bad,))
+        self.assertEqual([p["pass"] for p in tick_health.slowest_passes(self.led)], ["ship"])
+
+    def test_retention_prunes_pass_history(self):
+        self.add({"ancient": 1})
+        later = self.start + timedelta(days=8)
+        self.led.record_tick_health(pass_record(later, {"ship": 2}), 600)
+        self.assertEqual([r["passes"] for r in self.led.tick_health_records()], [{"ship": 2}])
+        self.led.con.executemany(
+            "INSERT INTO tick_health (started_at, completed_at, elapsed_seconds, status, "
+            "stalls, skipped_passes, loadavg, passes) VALUES (?, ?, 1, 'completed', '[]', "
+            "'[]', NULL, '{}')", [(iso(later), iso(later))] * 10080)
+        self.led.record_tick_health(pass_record(later, {"ship": 3}), 600)
+        self.assertEqual(len(self.led.tick_health_records()), 10080)
+
+
+class PassColumnMigrationTests(unittest.TestCase):
+    def test_old_table_gains_passes_and_old_rows_read_empty(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        path = str(Path(tmp) / "ledger.db")
+        start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        with closing(sqlite3.connect(path)) as con:
+            con.execute("CREATE TABLE tick_health (id INTEGER PRIMARY KEY, started_at TEXT NOT NULL, "
+                        "completed_at TEXT NOT NULL, elapsed_seconds REAL NOT NULL, "
+                        "status TEXT NOT NULL, stalls TEXT NOT NULL, "
+                        "skipped_passes TEXT NOT NULL, loadavg REAL)")
+            con.execute("INSERT INTO tick_health VALUES (1, ?, ?, 1, 'completed', '[]', '[]', NULL)",
+                        (iso(start), iso(start)))
+            con.commit()
+        with closing(Ledger(path)) as led:
+            self.assertEqual(led.tick_health_records()[0]["passes"], {})
+            self.assertEqual(tick_health.slowest_passes(led), [])
+            led.record_tick_health(pass_record(start, {"ship": 2}), 600)
+        with closing(Ledger(path)) as led:
+            self.assertEqual([r["passes"] for r in led.tick_health_records()], [{}, {"ship": 2}])
 
 
 if __name__ == "__main__":

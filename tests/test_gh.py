@@ -18,6 +18,29 @@ class TestGH(unittest.TestCase):
         self.gh = GH("mkny13/mahler")
         self.gh._gh = MagicMock()
 
+    def test_pr_for_head_skips_newer_fork_pr_on_the_same_branch(self):
+        self.gh._gh.return_value = json.dumps([
+            {"number": 12, "isCrossRepository": True},
+            {"number": 11, "isCrossRepository": False},
+        ])
+        self.assertEqual(self.gh.pr_for_head("mahler/5-fix"), 11)
+
+    def test_pr_for_head_refuses_fork_and_unknown_origin_prs(self):
+        self.gh._gh.return_value = json.dumps([
+            {"number": 12, "isCrossRepository": True},
+            {"number": 13},
+            {"number": 14, "isCrossRepository": None},
+        ])
+        self.assertIsNone(self.gh.pr_for_head("mahler/5-fix"))
+
+    def test_pr_for_head_asks_for_repository_origin_and_looks_past_one_result(self):
+        self.gh._gh.return_value = "[]"
+        self.assertIsNone(self.gh.pr_for_head("mahler/5-fix"))
+        args = self.gh._gh.call_args.args
+        fields = args[args.index("--json") + 1]
+        self.assertIn("isCrossRepository", fields.split(","))
+        self.assertEqual(args[args.index("--limit") + 1], "1000")
+
     def test_pr_view_requests_base_ref_oid(self):
         self.gh._gh.return_value = json.dumps({"baseRefOid": "b" * 40})
         self.gh.pr_view(316)

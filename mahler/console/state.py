@@ -2305,13 +2305,19 @@ def _hot_hold_text(hold):
 
 
 def _silent_runs(led, quota):
-    """Runs stopped for printing nothing whose platform is still on hold."""
+    """Runs stopped for printing nothing whose platform is still on hold.
+
+    At most one per pool. A pool's name is for display only and its own state
+    is one member's, while runs and holds are recorded per member platform.
+    """
     out = []
-    for name in (q["name"] for q in quota if q["state"] == "hold"):
-        r = led.q1("SELECT * FROM runs WHERE platform=? AND stop_reason='silent'"
-                   " ORDER BY id DESC LIMIT 1", (name,))
-        if r:
-            out.append((name, r))
+    for q in quota:
+        for name in (m["name"] for m in q["capabilities"] if m["state"] == "hold"):
+            r = led.q1("SELECT * FROM runs WHERE platform=? AND stop_reason='silent'"
+                       " ORDER BY id DESC LIMIT 1", (name,))
+            if r:
+                out.append((name, r))
+                break
     return out
 
 

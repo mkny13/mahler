@@ -80,6 +80,27 @@ class TickHealthLedgerTests(unittest.TestCase):
                 self.assertFalse(led.tick_health_state()["alerted"])
 
 
+    def test_slowdown_baseline_survives_the_next_tick_start_and_reopen(self):
+        clock = Clock()
+        record = {"status": "completed", "stalls": [], "skipped_passes": [], "loadavg": None}
+
+        def add(led, seconds):
+            return led.record_tick_health(
+                {**record, "started_at": iso(clock()), "completed_at": iso(clock()),
+                 "elapsed_seconds": seconds}, 600)[0]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "ledger.db")
+            with closing(Ledger(path, clock=clock)) as led:
+                for _ in range(100):
+                    add(led, 360)
+                clock.advance(hours=7)
+                self.assertEqual([add(led, 540) for _ in range(4)], [None, None, None, "alert"])
+                led.start_tick_health(iso(clock()))
+            with closing(Ledger(path, clock=clock)) as led:
+                self.assertEqual(led.tick_health_state()["baseline"], 360)
+
+
 class QueueRankTests(unittest.TestCase):
     def test_existing_item_migrates_with_no_rank(self):
         with tempfile.TemporaryDirectory() as tmp:

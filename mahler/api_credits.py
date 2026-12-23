@@ -5,7 +5,7 @@ The active hand-entered or synthesized grant determines the default allowance;
 an explicit `allowance_usd` is capped at that grant. In the last
 `burst_lead_hours` before the cycle ends, unused credits are about to expire,
 so the line rises to whatever the whole organization has left:
-`pool_usd - org spend this cycle - margin`.
+`pool_usd - margin - max(org spend this cycle, Mahler's own spend)`.
 
 The credits do not cover Claude Code, so the `claude` CLI is never used here
 (and config.CREDENTIAL_VARS still strips ANTHROPIC_API_KEY from every other
@@ -606,9 +606,10 @@ def snapshot(led, name, pconf):
     margin = float(pool["safety_margin_usd"])
     in_window = now >= end - timedelta(hours=pool["burst_lead_hours"])
     burst = in_window and org is not None
-    # Headroom: the cap against Mahler's own spend, and the pool against the
-    # org's (fresh) or else Mahler's own spend, less the safety margin.
-    pool_left = pool_usd - (org if org is not None else mahler) - margin
+    # Headroom: the cap against Mahler's own spend, and the pool less the
+    # safety margin against the larger of the org's (fresh) and Mahler's own
+    # spend: a lagging org reading must not hide spend (mahler#2370).
+    pool_left = pool_usd - max(org or 0.0, mahler) - margin
     remaining = min(allowance - mahler, pool_left)
     line = min(allowance, pool_usd - margin)
     unresolved_other = led.unresolved_credit_reservations(group, exclude_grant_id=gid)
