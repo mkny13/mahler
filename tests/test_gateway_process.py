@@ -16,7 +16,8 @@ import time
 import unittest
 from unittest import mock
 
-from mahler import api_credits, config, finalize
+import tests  # noqa: F401  (isolates state when this module runs alone)
+from mahler import api_credits, config, finalize, runner, scheduler
 from mahler.ledger import Ledger
 
 from test_api_credits import Ctx, load
@@ -248,10 +249,44 @@ class GatewayFailureEndingTest(unittest.TestCase):
         self.assertFalse(log.get("gateway_failed"))
         self.assertEqual(self.ctx.pings, [])
 
+    def finalize_without_status(self, gateway_failed):
+        """Finalize a build run that left no STATUS line; -> the fallback verifier mock."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cfg["projects"]["work-only"].update(path=tmp.name, repo="x/y")
+        ctx = scheduler.Ctx(self.cfg, self.led, dry_run=False)
+        number = 2 if gateway_failed else 3
+        self.led.upsert_item("work-only", number, state="working")
+        rid = self.led.create_run(project="work-only", number=number, role="build",
+                                  platform="work-claude-api", status="running", epoch=1)
+        self.led.claim("work-only", number, f"run:{rid}", "auto", 10, run_id=rid)
+        log = os.path.join(tmp.name, "agent.log")
+        with open(log, "w") as fh:
+            fh.write(json.dumps({"type": "result", "subtype": "success",
+                                 "result": "stopped mid-task"}) + "\n")
+        run = dict(self.led.run(rid), log_path=log, status_path=os.path.join(tmp.name, "exit"),
+                   worktree=os.path.join(tmp.name, "wt"), branch="mahler/x")
+
+        def after_run(ctx, run, pconf, log):
+            log["gateway_failed"] = gateway_failed
+
+        with mock.patch.object(api_credits, "after_run", side_effect=after_run), \
+                mock.patch.object(api_credits, "revoke_run_token"), \
+                mock.patch.object(ctx, "gh"), \
+                mock.patch.object(ctx, "ping"), \
+                mock.patch.object(runner, "snapshot", return_value=None), \
+                mock.patch.object(runner, "reap_run_worktree"), \
+                mock.patch.object(runner, "remove_worktree"), \
+                mock.patch.object(finalize, "_try_verify_fallback", return_value=False) as fallback:
+            finalize.finalize(ctx, run)
+        self.assertEqual(self.led.run(rid)["status"], "ended")
+        return fallback
+
     def test_the_verify_green_fallback_is_skipped_for_a_gateway_failure(self):
-        with open(finalize.__file__) as fh:
-            source = fh.read()
-        self.assertIn('handler is _ended_unconfirmed and not log.get("gateway_failed")', source)
+        self.finalize_without_status(gateway_failed=True).assert_not_called()
+
+    def test_the_verify_green_fallback_runs_without_a_gateway_failure(self):
+        self.finalize_without_status(gateway_failed=False).assert_called_once()
 
 
 if __name__ == "__main__":

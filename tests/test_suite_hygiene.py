@@ -30,12 +30,28 @@ def body_nodes(function):
         pending.extend(ast.iter_child_nodes(node))
 
 
+def redefinitions(tree):
+    """A later definition silently replaces an earlier one, so its tests never run."""
+    scopes = [([node for node in tree.body if isinstance(node, ast.ClassDef)], 'class')]
+    for owner in ast.walk(tree):
+        if isinstance(owner, ast.ClassDef):
+            scopes.append(([node for node in owner.body
+                            if isinstance(node, FUNCTIONS) and node.name.startswith('test_')],
+                           'test method'))
+    for definitions, kind in scopes:
+        seen = set()
+        for node in definitions:
+            if node.name in seen:
+                yield node.lineno, node.name, f'duplicate {kind} definition'
+            seen.add(node.name)
+
+
 def problems(source, filename):
     tree = ast.parse(source, filename=filename)
     helpers = {node.name for node in ast.walk(tree)
                if isinstance(node, FUNCTIONS)
                and node.name.startswith(HELPER_PREFIXES)}
-    findings = []
+    findings = list(redefinitions(tree))
     for function in ast.walk(tree):
         if not isinstance(function, FUNCTIONS) or not function.name.startswith('test_'):
             continue
@@ -119,4 +135,31 @@ class SuiteHygieneTests(unittest.TestCase):
             with self.subTest(body=body):
                 source = ('def check_result(): pass\ndef _assert_result(): pass\n'
                           'def test_example(self):\n    ' + body)
+                self.assertEqual([], problems(source, 'sample.py'))
+
+    def test_detector_rejects_duplicate_definitions(self):
+        method = '    def test_same(self):\n        assert value\n'
+        samples = [
+            ('class Same:\n    pass\nclass Same:\n    pass\n',
+             'sample.py:3 Same: duplicate class definition'),
+            ('class Example:\n' + method + method,
+             'sample.py:4 test_same: duplicate test method definition'),
+            ('class Example:\n' + method + method.replace('def ', 'async def '),
+             'sample.py:4 test_same: duplicate test method definition'),
+        ]
+        for source, expected in samples:
+            with self.subTest(source=source):
+                self.assertEqual([expected], problems(source, 'sample.py'))
+
+    def test_detector_accepts_distinct_definitions(self):
+        method = '    def test_same(self):\n        assert value\n'
+        samples = [
+            'class First:\n' + method + 'class Second:\n' + method,
+            'def one():\n    class Local:\n        pass\n'
+            'def two():\n    class Local:\n        pass\n',
+            'class Example:\n    def helper(self):\n        pass\n'
+            '    def helper(self):\n        pass\n',
+        ]
+        for source in samples:
+            with self.subTest(source=source):
                 self.assertEqual([], problems(source, 'sample.py'))

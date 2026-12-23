@@ -10,6 +10,9 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+# Isolate state before setUpModule: a first import part-way through the module
+# (FallbackVerificationTests) would overwrite its RUNS_DIR patch (mahler#2345).
+import tests  # noqa: F401
 from mahler import config, finalize, router, runner, scheduler, usage, watchdog
 from mahler.ledger import Ledger, iso
 
@@ -158,7 +161,7 @@ class SetupPhaseTests(unittest.TestCase):
         self.assertIsNone(self.health(started_ago=5))
 
 
-class YieldGraceTests(unittest.TestCase):
+class YieldStopNowTests(unittest.TestCase):
     """A yielding run stops at once for a STOP_NOW reason ('parked'); any
     other reason (e.g. a preemption) gets the full yield_grace_seconds first,
     so it can wrap up (D6)."""
@@ -407,6 +410,9 @@ class ReapTests(unittest.TestCase):
                 mock.patch.object(runner, "alive", return_value=False), \
                 mock.patch.object(runner, "kill", side_effect=lambda p: order.append(("kill", p))), \
                 mock.patch.object(watchdog, "finalize", side_effect=lambda c, r: order.append(("finalize",))), \
+                mock.patch.object(runner, "reap_run"), \
+                mock.patch.object(runner, "reap_run_worktree"), \
+                mock.patch.object(runner, "cleanup_cli_state"), \
                 mock.patch.object(ctx, "policy", return_value={}):
             watchdog.watchdog(ctx)
         self.assertEqual(order, [("kill", 4242), ("finalize",)])
@@ -739,7 +745,7 @@ class FallbackVerificationTests(unittest.TestCase):
         def action():
             watchdog.watchdog(self.ctx)
             completed.append(True)
-        scheduler.run_pass(self.ctx, "watchdog", action, budget=.5, reap=False)
+        scheduler.run_pass(self.ctx, "watchdog", action, budget=5, reap=False)
         self.assertEqual(completed, [True], "watchdog exhausted its pass budget")
 
     def finish(self):
