@@ -434,6 +434,8 @@ def _recover_rejected_parent_verify(ctx, project):
                     or led.get_kv(marker)
                     or any(run["number"] == n for run in led.active_runs(project))):
                 continue
+            sync._require_parent_evidence_review(
+                led, project, n, current_record.get("claim_run"))
             led.set_kv(key(project, n), None)
             led.set_kv(marker, "1")
             sync.resume_item(led, project, n,

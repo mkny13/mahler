@@ -1228,7 +1228,8 @@ def _parent_evidence_recorded(e):
     key = sync.evidence_key(e.project, e.number, e.run["id"])
     if not e.led.get_kv(key):
         e.led.set_kv(key, json.dumps({"parent": parent, "verify": e.number, "run": e.run["id"],
-                                      "entries": entries, "done": False}))
+                                      "entries": entries, "done": False,
+                                      "claim_review_required": bool(e.no_work_base)}))
     return True
 
 

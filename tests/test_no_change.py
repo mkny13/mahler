@@ -702,21 +702,46 @@ class ClaimTests(unittest.TestCase):
     def test_go_clears_only_a_rejected_no_change_claim(self):
         from mahler import sync
 
-        self.led.upsert_item("x", 5, state="parked")
-        no_change.save(self.led, "x", 5, {"phase": "rejected", "base_sha": "base"})
+        parent_body = "## Done when\n- [ ] Rejected evidence stays unapplied\n"
+        self.gh.issue_body.return_value = parent_body
+        self.gh.edit_issue_body.side_effect = lambda n, body: self.led.upsert_item(
+            "x", n, issue_body=body)
+        self.led.upsert_item("x", 653, issue_body=parent_body)
+        self.led.upsert_item("x", 5, state="parked",
+                             issue_body="<!-- mahler:parent-verify:653:abc -->")
+        no_change.save(self.led, "x", 5, {
+            "phase": "rejected", "base_sha": "base", "claim_run": 60})
+        self.led.set_kv(sync.evidence_key("x", 5, 60), json.dumps({
+            "parent": 653, "verify": 5, "run": 60, "done": False,
+            "entries": [{"met": True, "criterion": "Rejected evidence stays unapplied",
+                         "evidence": "rejected run"}]}))
         sync._apply_instruction(self.ctx, "x", self.led.item("x", 5), "go", None)
         self.assertEqual(no_change.read(self.led, "x", 5), {})
+        sync.post_parent_evidence(self.ctx, [{"name": "x"}])
+        self.assertIn("[ ] Rejected evidence stays unapplied",
+                      self.led.item("x", 653)["issue_body"])
 
         no_change.save(self.led, "x", 5, {"phase": "waiting", "base_sha": "base"})
         sync._apply_instruction(self.ctx, "x", self.led.item("x", 5), "go", None)
         self.assertEqual(no_change.read(self.led, "x", 5)["phase"], "waiting")
 
     def test_parked_rejected_parent_verify_recovers_once_after_base_moves(self):
+        from mahler import sync
+
+        parent_body = "## Done when\n- [ ] Rejected evidence stays unapplied\n"
+        self.gh.issue_body.return_value = parent_body
+        self.gh.edit_issue_body.side_effect = lambda n, body: self.led.upsert_item(
+            "x", n, issue_body=body)
+        self.led.upsert_item("x", 653, issue_body=parent_body)
         self.led.upsert_item("x", 5, state="parked",
                              issue_body="<!-- mahler:parent-verify:653:abc -->")
         no_change.save(self.led, "x", 5, {
             "mode": "claim", "claim_run": 50, "base_sha": "base-a", "phase": "rejected",
             "refusals": [{"run": 48}, {"run": 49}]})
+        self.led.set_kv(sync.evidence_key("x", 5, 50), json.dumps({
+            "parent": 653, "verify": 5, "run": 50, "done": False,
+            "entries": [{"met": True, "criterion": "Rejected evidence stays unapplied",
+                         "evidence": "rejected run"}]}))
         recovery_key = "no_change_recovered:x#5"
 
         self.ctx.dry_run = True
@@ -737,6 +762,9 @@ class ClaimTests(unittest.TestCase):
         self.assertEqual(self.led.item("x", 5)["state"], "ready")
         self.assertEqual(no_change.read(self.led, "x", 5), {})
         self.assertEqual(self.led.get_kv(recovery_key), "1")
+        sync.post_parent_evidence(self.ctx, [{"name": "x"}])
+        self.assertIn("[ ] Rejected evidence stays unapplied",
+                      self.led.item("x", 653)["issue_body"])
 
         self.led.set_state("x", 5, "parked", "parked again")
         no_change.save(self.led, "x", 5, {

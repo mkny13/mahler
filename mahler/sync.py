@@ -1283,7 +1283,9 @@ def _apply_instruction(ctx, project, item, verb, arg, *, is_owner=False):
     if verb == "stop":
         verb = "park"
     if verb == "go":
-        if no_change.read(led, project, n).get("phase") == "rejected":
+        rejected = no_change.read(led, project, n)
+        if rejected.get("phase") == "rejected":
+            _require_parent_evidence_review(led, project, n, rejected.get("claim_run"))
             led.set_kv(no_change.key(project, n), None)
         resume_item(led, project, n)
     elif verb == "park":
@@ -1561,6 +1563,24 @@ def evidence_key(project, verify_number, run_id):
     return f"parent_evidence:{project}#{verify_number}:{run_id}"
 
 
+def _require_parent_evidence_review(led, project, verify_number, run_id):
+    """Keep a cleared rejected claim's evidence gated on its own accepted review."""
+    if run_id is None:
+        return
+    key = evidence_key(project, verify_number, run_id)
+    raw = led.get_kv(key)
+    if not raw:
+        return
+    try:
+        record = json.loads(raw)
+    except (TypeError, ValueError):
+        return
+    if (record.get("verify"), record.get("run")) != (verify_number, run_id):
+        return
+    record["claim_review_required"] = True
+    led.set_kv(key, json.dumps(record))
+
+
 def _criterion_norm(text):
     text = re.sub(r"^(?:unchecked criterion:\s*)", "", text.strip(), flags=re.I)
     text = text.replace("`", "")
@@ -1610,8 +1630,9 @@ def post_parent_evidence(ctx, projects):
                     review = no_change.read(ctx.led, project, record["verify"])
                     # Only the run whose claim the review accepted may apply: evidence
                     # from an earlier, rejected run stays unapplied.
-                    if review and (review.get("phase") != "done"
-                                   or review.get("claim_run") != record["run"]):
+                    if ((record.get("claim_review_required") or review)
+                            and (review.get("phase") != "done"
+                                 or review.get("claim_run") != record["run"])):
                         continue
                     unmatched = _apply_parent_evidence(ctx, project, record)
                     record["done"] = not unmatched
