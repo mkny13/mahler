@@ -1603,9 +1603,59 @@ class ActionTests(unittest.TestCase):
 
     def test_digest_seen_never_goes_backwards(self):
         cfg, led = make_cfg(), make_led()
+        for _ in range(9):
+            led.event("pause")
         actions.run(cfg, led, "digest_seen", {"upto": 9})
         actions.run(cfg, led, "digest_seen", {"upto": 3})
         self.assertEqual(led.get_kv(state.SEEN_KEY), "9")
+
+    def test_digest_seen_refuses_an_event_that_does_not_exist(self):
+        cfg, led = make_cfg(), make_led()
+        self.addCleanup(led.close)
+        with self.assertRaises(actions.ActionError):
+            actions.run(cfg, led, "digest_seen", {"upto": 1})     # no events yet
+        actions.run(cfg, led, "digest_seen", {"upto": 0})
+        led.event("pause")
+        newest = led.q1("SELECT MAX(id) AS id FROM events")["id"]
+        with self.assertRaises(actions.ActionError):
+            actions.run(cfg, led, "digest_seen", {"upto": newest + 1})
+        self.assertIsNone(led.get_kv(state.SEEN_KEY))
+        actions.run(cfg, led, "digest_seen", {"upto": newest})
+        self.assertEqual(led.get_kv(state.SEEN_KEY), str(newest))
+
+
+BAD_ATTACHMENTS = (
+    "../../.ssh/id_rsa) [click](http://evil.example",
+    "0123456789abcdef0123456789abcdef.png\n",
+    "some-uuid.png", 7, 0, False, ["x"], {"a": 1},
+)
+
+
+class AttachmentInputTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg, self.led = make_cfg(), make_led()
+        self.addCleanup(self.led.close)
+        self.led.add_uat('mahler', 9, 88, '4c1f0ab', 'Wired the exporter', '- check')
+        self.bodies = {'capture': {'text': 'Idea', 'project': 'mahler'},
+                       'uat_fail': {'project': 'mahler', 'number': 9, 'note': 'broken'}}
+
+    def queued(self):
+        return self.led.q('SELECT payload FROM console_actions')
+
+    def test_anything_but_an_upload_name_is_refused_and_queues_nothing(self):
+        for name, body in self.bodies.items():
+            for bad in BAD_ATTACHMENTS:
+                with self.subTest(action=name, attachment=bad):
+                    with self.assertRaises(actions.ActionError):
+                        actions.run(self.cfg, self.led, name, dict(body, attachment=bad))
+                    self.assertEqual(self.queued(), [])
+
+    def test_no_attachment_is_still_accepted(self):
+        for value in (None, ""):
+            actions.run(self.cfg, self.led, 'capture',
+                        dict(self.bodies['capture'], attachment=value))
+        for row in self.queued():
+            self.assertNotIn('attachment', json.loads(row['payload']))
 
 
 class StopRunTests(unittest.TestCase):
@@ -2666,10 +2716,10 @@ class CaptureOutboxTests(unittest.TestCase):
     def test_attachment_is_linked(self):
         self.gh.create_issue.return_value = 'https://github.com/mkny13/mahler/issues/43'
         self.ctx.cfg['serve']['public_url'] = 'https://console.example.com/'
-        id = actions.run(self.cfg, self.led, 'capture', {'text': 'Idea', 'project': 'mahler', 'attachment': 'some-uuid.png'})['id']
+        id = actions.run(self.cfg, self.led, 'capture', {'text': 'Idea', 'project': 'mahler', 'attachment': '0123456789abcdef0123456789abcdef.png'})['id']
         self.outbox.drain(self.ctx)
         body = self.gh.create_issue.call_args[0][1]
-        self.assertIn('\n\nAttachment: [some-uuid.png](https://console.example.com/attachments/some-uuid.png) (`~/.mahler/attachments/some-uuid.png`)', body)
+        self.assertIn('\n\nAttachment: [0123456789abcdef0123456789abcdef.png](https://console.example.com/attachments/0123456789abcdef0123456789abcdef.png) (`~/.mahler/attachments/0123456789abcdef0123456789abcdef.png`)', body)
 
 
 class UatActionTests(unittest.TestCase):
@@ -2896,10 +2946,10 @@ class UatOutboxTests(unittest.TestCase):
     def test_attachment_is_linked(self):
         self.gh.create_issue.return_value = 'https://github.com/mkny13/mahler/issues/43'
         self.ctx.cfg['serve']['public_url'] = 'https://console.example.com/'
-        id = self.queue('uat_fail', note='Idea', attachment='some-uuid.png')
+        id = self.queue('uat_fail', note='Idea', attachment='0123456789abcdef0123456789abcdef.png')
         self.drain()
         body = self.gh.create_issue.call_args[0][1]
-        self.assertIn('\n\nAttachment: [some-uuid.png](https://console.example.com/attachments/some-uuid.png) (`~/.mahler/attachments/some-uuid.png`)', body)
+        self.assertIn('\n\nAttachment: [0123456789abcdef0123456789abcdef.png](https://console.example.com/attachments/0123456789abcdef0123456789abcdef.png) (`~/.mahler/attachments/0123456789abcdef0123456789abcdef.png`)', body)
 
 
 class UatBugShapeTests(unittest.TestCase):
@@ -3387,6 +3437,30 @@ class CutReleaseActionTests(unittest.TestCase):
             actions.run(self.cfg, self.led, "cut_release", {
                 "project": "mahler", "version": "0.1.0", "checkpoint_sha": "sha_a", "item_numbers": [101, 102]
             })
+
+    def cut(self, **over):
+        body = {"project": "mahler", "version": "0.1.0", "checkpoint_sha": "sha_a",
+                "item_numbers": [101]}
+        return actions.run(self.cfg, self.led, "cut_release", dict(body, **over))
+
+    def test_item_numbers_must_all_be_integers(self):
+        for bad in (["x", 5], [101.0], [True], ["101"], [None], "101", 101):
+            with self.subTest(item_numbers=bad):
+                with self.assertRaises(actions.ActionError):
+                    self.cut(item_numbers=bad)
+        self.assertEqual(self.led.pending_actions("cut_release"), [])
+
+    def test_notes_must_be_bounded_text(self):
+        for bad in ({"a": [1]}, ["a"], 7, False, "x" * 65537):
+            with self.subTest(notes=str(bad)[:20]):
+                with self.assertRaises(actions.ActionError):
+                    self.cut(notes=bad)
+        self.assertEqual(self.led.pending_actions("cut_release"), [])
+
+    def test_notes_at_the_limit_are_queued_whole(self):
+        self.cut(notes="x" * 65536)
+        payload = json.loads(self.led.pending_actions("cut_release")[0]["payload"])
+        self.assertEqual(payload["notes"], "x" * 65536)
 
     def test_successful_queuing_and_deduplication(self):
         res1 = actions.run(self.cfg, self.led, "cut_release", {
