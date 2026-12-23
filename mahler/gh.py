@@ -977,11 +977,15 @@ class GH:
         return sha
 
     def pr_for_head(self, head):
-        """An open PR already made from `head`, or None (idempotent PR opening)."""
+        """An open PR already made from `head` in this repo, or None (idempotent PR opening).
+
+        `--head` also matches fork PRs using the same branch name, which are
+        never returned (nor is a PR whose origin is unreported). The high limit
+        stops newer fork PRs from crowding ours out of the result."""
         out = self._gh("pr", "list", "-R", self.repo, "--head", head, "--state", "open",
-                       "--limit", "1", "--json", "number")
-        prs = json.loads(out)
-        return prs[0]["number"] if prs else None
+                       "--limit", "1000", "--json", "number,isCrossRepository")
+        return next((pr["number"] for pr in json.loads(out)
+                     if pr.get("isCrossRepository") is False), None)
 
     def pr_create(self, head, base, title, body):
         out = self._gh("pr", "create", "-R", self.repo, "--head", head, "--base", base,
