@@ -190,10 +190,10 @@ class _Handler(BaseHTTPRequestHandler):
                 
             from .console import logtail
             run_dict = dict(row)
-            lines = logtail.tail(run_dict)
-            status_obj = logtail.live_status(run_dict)
+            lines = logtail.tail(run_dict, lines=200, cfg=self.load_cfg())
+            status_obj = logtail.live_status(run_dict, lines=lines)
             
-            self._json(200, {"lines": lines, "status": status_obj})
+            self._json(200, {"lines": lines[:40], "status": status_obj})
             return
 
         if path.startswith("/screenshots/"):

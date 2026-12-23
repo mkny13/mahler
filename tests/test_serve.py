@@ -806,12 +806,14 @@ class TestRunLog(_Served):
         with tempfile.TemporaryDirectory() as tmp:
             log = os.path.join(tmp, "run.log")
             with open(log, "w") as f:
-                f.write('{"type":"tool_use","event":{"type":"tool_use","toolName":"Bash",'
-                        '"input":{"command":"git push origin HEAD"}}}\n')
+                f.write('{"type":"assistant","message":{"content":[{"type":"tool_use",'
+                        '"name":"Bash","input":{"command":"git push origin HEAD"}}]}}\n')
                 f.write("plain line\n" * 45)
+            self.cfg["platforms"]["custom"] = {"kind": "claude"}
             run_id = self.led.create_run(project="mahler", number=5, role="build",
-                                         platform="cline-free", epoch=2, log_path=log)
-            with mock.patch.object(config, "STATE", tmp):
+                                         platform="custom", epoch=2, log_path=log)
+            with (mock.patch.object(config, "STATE", tmp),
+                  mock.patch.object(config, "load", side_effect=AssertionError("unexpected reload"))):
                 status, _, body = self.request(f"/api/run/{run_id}/log")
             self.assertEqual(status, 200)
             obj = json.loads(body)
