@@ -8,6 +8,7 @@ This module is the entry only: each pass it calls lives in its own module
 (mahler#70) — watchdog.py, sync.py, finalize.py, ship.py, tick.py, usage.py.
 """
 
+import contextlib
 import errno
 import json
 import fcntl
@@ -198,15 +199,43 @@ def _skip_over_budget(ctx, name):
     return True
 
 
+@contextlib.contextmanager
+def _timed(ctx, name):
+    """Charge the block's wall-clock seconds to `name`, even when it raises."""
+    health = getattr(ctx, "tick_health", None)
+    if not isinstance(health, tick_health.TickHealth):
+        yield
+        return
+    started = tick_health.pass_now()
+    try:
+        yield
+    finally:
+        try:
+            health.timed(name, tick_health.pass_now() - started)
+        except Exception as exc:        # noqa: BLE001 — telemetry must not break a tick
+            tick_health.log_failure(exc)
+
+
 def run_pass(ctx, name, action, *, budget=300, reap=True, propagate=False):
+    """Run one conductor pass under its budget and record how long it took.
+
+    Seconds are summed by pass name, failed and timed-out calls included.
+    A nested watchdog call counts under `watchdog` and also inside its caller,
+    so the per-pass figures can add up to more than the tick total.
+    """
+    if _skip_over_budget(ctx, name):
+        return SKIPPED
+    with _timed(ctx, name):
+        return _bounded_pass(ctx, name, action, budget, reap, propagate)
+
+
+def _bounded_pass(ctx, name, action, budget, reap, propagate):
     """Bound a main-thread conductor pass without a competing ledger thread.
 
     SIGALRM unwinds the pass (including subprocess.run's child cleanup), then
     restores the caller's timer. The handler reports stack locations only,
     never argv, frame locals or credentials.
     """
-    if _skip_over_budget(ctx, name):
-        return SKIPPED
     started = time.monotonic()
     if reap and started - getattr(ctx, '_last_watchdog', started) >= 60:
         run_pass(ctx, 'watchdog', lambda: watchdog(ctx), reap=False)
@@ -218,7 +247,7 @@ def run_pass(ctx, name, action, *, budget=300, reap=True, propagate=False):
             if caller.f_globals.get('__name__', '').startswith('mahler.'):
                 operation += f" via {caller.f_globals['__name__']}.{caller.f_code.co_name}:{caller.f_lineno}"
             caller = caller.f_back
-            if caller and caller.f_code.co_name == 'run_pass':
+            if caller and caller.f_code.co_name == '_bounded_pass':
                 break
         msg = f"tick stalled: pass={name} elapsed={time.monotonic() - started:.1f}s operation={operation}"
         ctx.say(msg)
@@ -299,7 +328,8 @@ def _tick(ctx):
     ctx._scorecard_rows = None
     ctx._volume_probe_seconds = 0
     ctx._volume_failed = False
-    projects = [p for p in config.enabled_projects(ctx.cfg) if _project_ok(ctx, p)]
+    with _timed(ctx, "project_access"):
+        projects = [p for p in config.enabled_projects(ctx.cfg) if _project_ok(ctx, p)]
     run_pass(ctx, "host_pressure", lambda: host_pressure.evaluate(
         ctx, ctx._volume_probe_seconds, ctx._volume_failed))
     run_pass(ctx, "reconcile_priority_boost", lambda: reconcile_priority_boost(ctx))
@@ -349,7 +379,8 @@ def _tick(ctx):
         run_pass(ctx, "ci_duration.check", lambda: ci_duration.check(ctx, projects))
         run_pass(ctx, "retry_unpushed_work", lambda: retry_unpushed_work(ctx, projects))
         run_pass(ctx, "schedule", lambda: schedule(ctx, projects))
-    record_holds(ctx)
+    with _timed(ctx, "record_holds"):
+        record_holds(ctx)
     # The durable timer represents a continuous scheduler stall.  Shipping also
     # refreshes it after creating a new capacity wait, but paused ticks skip
     # shipping and must still clear an episode once their non-slot hold is
@@ -362,7 +393,8 @@ def _tick(ctx):
         run_pass(ctx, "ship", lambda: ship(ctx, projects))
         run_pass(ctx, "post_merge.advance", lambda: post_merge.advance(ctx, projects))
     run_pass(ctx, "handoff.reconcile", lambda: handoff.reconcile(ctx, projects))
-    capacity.of(ctx).flush()
+    with _timed(ctx, "capacity.flush"):
+        capacity.of(ctx).flush()
     from . import github_wait_status
     for p in projects:
         run_pass(ctx, f"github_wait_status:{p['name']}",

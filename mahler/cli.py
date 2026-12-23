@@ -355,6 +355,7 @@ def cmd_status(a, cfg, led):
     lock_holder = desktop.stray_lock_escalation(now)
     pressure = host_pressure.state(led)
     tick_status = tick_health.last_completed(led)
+    tick_status["slowest_passes"] = tick_health.slowest_passes(led)
     if not a.json:
         for warning in platforms.effort_warnings(cfg) + config.routing_warnings(cfg):
             print(warning)
@@ -422,6 +423,7 @@ def cmd_status(a, cfg, led):
 
     print("PAUSED — nothing new will start (mahler resume)\n" if led.paused() else "", end="")
     print(tick_health.duration_text(tick_status))
+    print(tick_health.slowest_text(tick_status["slowest_passes"]))
     if pressure.get("engaged"):
         print(f"Host pressure: cap {host_pressure.effective_cap(cfg, led)}/"
               f"{cfg.get('concurrency', {}).get('total', 2)}; {pressure.get('measured', {})}")
