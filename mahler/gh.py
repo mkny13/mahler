@@ -41,6 +41,7 @@ AREA_COLOR = "0052cc"       # area:* labels, created on the fly (mahler#197)
 AGENT_MARK = "<!-- mahler"          # every Mahler/agent comment starts with this
 AGENT_NOTE = "<!-- mahler:agent -->"  # the line Mahler's own comments start with
 HELP_FOOTER = "\n\n<sub>[Mahler commands](https://github.com/mkny13/mahler/blob/main/docs/commands.md)</sub>"
+CI_WORKFLOW_FALLBACKS = ("verify", "test")   # tried in order when no `ci` workflow has runs
 _CI_TOOLCHAIN_FILES = {
     ".java-version", ".mise.toml", ".node-version", ".nvmrc", ".python-version",
     ".ruby-version", ".sdkmanrc", ".swift-version", ".tool-versions", ".xcode-version",
@@ -223,6 +224,15 @@ def classify_deployment_lookup_error(exc):
     if isinstance(exc, (json.JSONDecodeError, ValueError)):
         return "deployment lookup failed (malformed response)"
     return "deployment lookup failed (provider/auth/response error)"
+
+
+class WorkflowRuns(list):
+    """One workflow's runs; `workflow` is the name that matched, which differs
+    from the one asked for when `workflow_runs_since` fell back."""
+
+    def __init__(self, workflow, runs=()):
+        super().__init__(runs)
+        self.workflow = workflow
 
 
 class GH:
@@ -713,16 +723,22 @@ class GH:
         self.ensure_label(f"area:{area_name}", AREA_COLOR)
 
     def workflow_runs_since(self, workflow, since_iso):
-        """Page actions/runs?status=success&created=>={since}&per_page=100,
-        keep runs whose workflow name equals *workflow*, return (created_at, updated_at)
-        pairs (or durations in seconds from run_started_at to updated_at).
+        """Successful runs of *workflow* created on or after *since_iso*.
 
-        Raises GHError if the result is incomplete.
+        Names match case-insensitively. Repos also call their CI workflow
+        `verify` or `test`, so when *workflow* is `ci` and has no runs, the
+        first of those with runs is used instead; two workflows are never mixed.
+
+        Returns WorkflowRuns of (created_at, updated_at, seconds from
+        run_started_at to updated_at). Raises GHError if the result is incomplete.
         """
         all_runs = []
         page = 1
         while True:
-            out = self._gh('api', f"repos/{self.repo}/actions/runs?status=success&created>={since_iso}&per_page=100&page={page}")
+            # The value is `>=DATE`. Unescaped `created>=DATE` names a parameter
+            # `created>`, which GitHub ignores, returning the whole run history.
+            out = self._gh('api', f"repos/{self.repo}/actions/runs?status=success"
+                           f"&created={quote('>=' + since_iso, safe='')}&per_page=100&page={page}")
             data = json.loads(out)
             if not isinstance(data, dict):
                 raise GHError('actions/runs response not JSON')
@@ -734,13 +750,22 @@ class GH:
                 break
             page += 1
         # Filter by workflow name
-        runs = [r for r in all_runs if r.get('name') == workflow]
+        names = [workflow]
+        if workflow.casefold() == 'ci':
+            names += CI_WORKFLOW_FALLBACKS
+        for matched in names:
+            runs = [r for r in all_runs
+                    if (r.get('name') or '').casefold() == matched.casefold()]
+            if runs:
+                break
+        else:
+            matched = workflow
         # Raise if incomplete
         if data.get('total_count', len(all_runs)) > len(all_runs):
             raise GHError('actions/runs: incomplete result')
         # Build (created_at, updated_at, duration) entries
         from datetime import datetime, timezone
-        result = []
+        result = WorkflowRuns(matched)
         for run in runs:
             created = run.get('created_at')
             updated = run.get('updated_at')
