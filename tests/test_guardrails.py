@@ -8,6 +8,7 @@ their argv builders and in DESIGN.md D12.
 """
 import unittest
 
+import tests
 from mahler import platforms
 
 REQUIRED_STEMS = [

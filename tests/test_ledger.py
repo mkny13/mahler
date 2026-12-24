@@ -12,6 +12,7 @@ import tomllib
 import unittest
 from datetime import datetime, timedelta, timezone
 
+import tests
 from mahler import config, router
 from mahler.ledger import (ESTIMATE_SAMPLE_SQL, Ledger, RoutedLedger, SCHEMA, iso,
                            outcome_not_started, remote_lease_operation)

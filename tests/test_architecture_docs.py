@@ -9,6 +9,8 @@ import re
 import unittest
 from urllib.parse import unquote, urlsplit
 
+import tests
+
 ROOT = Path(__file__).resolve().parents[1]
 DOCUMENTS = ('ARCHITECTURE.md', 'ROADMAP.md', 'README.md', 'DESIGN.md')
 

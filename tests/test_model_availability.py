@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import tests
 from mahler import cli, config, finalize, holds, model_availability as models, platforms, router
 from mahler.ledger import Ledger, iso
 

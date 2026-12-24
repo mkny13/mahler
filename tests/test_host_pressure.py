@@ -7,6 +7,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import tests
 from mahler import config, scheduler, tick
 from mahler.ledger import Ledger
 

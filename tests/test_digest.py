@@ -4,6 +4,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
+import tests
 from mahler import digest
 from mahler.ledger import Ledger, iso
 
