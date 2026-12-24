@@ -16,11 +16,12 @@ import time
 import unittest
 from unittest import mock
 
-import tests
-from mahler import api_credits, config, finalize
-from mahler.ledger import Ledger
+import tests  # noqa: F401 — points config at throwaway state before anything reads it
+from mahler import api_credits, config, finalize, runner, scheduler
+from mahler.ledger import Ledger, iso
 
 from test_api_credits import BASE_TOML, Ctx, load
+from test_verify_fallback import FakeGH
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -250,10 +251,61 @@ class GatewayFailureEndingTest(unittest.TestCase):
         self.assertFalse(log.get("gateway_failed"))
         self.assertEqual(self.ctx.pings, [])
 
-    def test_the_verify_green_fallback_is_skipped_for_a_gateway_failure(self):
-        with open(finalize.__file__) as fh:
-            source = fh.read()
-        self.assertIn('handler is _ended_unconfirmed and not log.get("gateway_failed")', source)
+
+class GatewayFailureFinalizeTest(unittest.TestCase):
+    """A build run that ends in an error with no STATUS line normally gets the
+    verify-green fallback (D18). One that lost its gateway must not: its
+    half-done work can pass verify without being finished (mahler#951)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.cfg = load()
+        self.cfg["projects"]["work-only"].update(path=self.tmp, repo="x/y", verify="true")
+        self.led = Ledger(":memory:")
+        self.addCleanup(self.led.close)
+        self.ctx = scheduler.Ctx(self.cfg, self.led, dry_run=False)
+
+    def finalize_run(self, error):
+        """Finalize a build run that died on `error`, with one saved commit and a
+        green verify on offer. -> the mocks for _try_verify_fallback and ping."""
+        self.led.upsert_item("work-only", 1, state="working", sorted_at=iso(self.led.now()))
+        run_id = self.led.create_run(project="work-only", number=1, role="build",
+                                     platform="work-claude-api", status="running", epoch=1)
+        lease, _ = self.led.claim("work-only", 1, f"run:{run_id}", "auto", 30, run_id=run_id)
+        log, exit_path = os.path.join(self.tmp, "agent.log"), os.path.join(self.tmp, "exit")
+        with open(log, "w") as fh:
+            fh.write(json.dumps({"type": "result", "is_error": True, "errors": [error]}) + "\n")
+        with open(exit_path, "w") as fh:
+            fh.write("1\n")
+        self.led.update_run(run_id, epoch=lease["epoch"], worktree=os.path.join(self.tmp, "wt"),
+                            branch="mahler/1-x", log_path=log, status_path=exit_path)
+        saved = {"ref": "mahler/snapshot/1-run", "sha": "abc", "ahead": 1, "stat": None}
+        with mock.patch.object(self.ctx, "gh", return_value=FakeGH()), \
+                mock.patch.object(self.ctx, "ping") as ping, \
+                mock.patch.object(runner, "snapshot", return_value=saved), \
+                mock.patch.object(runner, "commits_ahead", return_value=1), \
+                mock.patch.object(runner, "reap_run_worktree"), \
+                mock.patch.object(runner, "remove_worktree"), \
+                mock.patch.object(finalize, "_try_verify_fallback", return_value=True) as fallback:
+            finalize.finalize(self.ctx, self.led.run(run_id))
+        self.assertEqual(self.led.run(run_id)["status"], "ended")
+        return fallback, ping
+
+    def test_a_gateway_failure_is_retried_without_the_verify_green_fallback(self):
+        fallback, ping = self.finalize_run("API Error: Connection refused (ECONNREFUSED)")
+        self.assertIn("gateway unreachable", ping.call_args_list[0].args[0])
+        fallback.assert_not_called()
+        item = self.led.item("work-only", 1)
+        self.assertEqual((item["state"], item["attempts"]), ("ready", 1))
+
+    def test_the_same_run_without_a_gateway_failure_gets_the_fallback(self):
+        fallback, ping = self.finalize_run("the agent process crashed")
+        self.assertNotIn("gateway unreachable", str(ping.call_args_list))
+        fallback.assert_called_once()
+        item = self.led.item("work-only", 1)
+        self.assertEqual((item["state"], item["attempts"]), ("verifying", 0))
 
 
 if __name__ == "__main__":

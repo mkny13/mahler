@@ -1542,6 +1542,7 @@ A newer `origin/main` remains eligible for the normal update checks. The launche
 is still hand-installed: re-run `launcher/install.sh` to activate these changes.
 
 ### D18 — Agents build; the conductor ships
+**Status:** Amended (2026-12-23, mahler#2348): a confirmed CI-RETRY whose rerun GitHub refuses (403) is not charged; one empty commit per head starts fresh CI, or the item waits.
 **Status:** Amended (2026-12-23, mahler#2329): parent-verification no-change claims get fresh review on a changed base, `/mahler go` clears rejected claims, and parked verification claims recover once after a base move.
 
 This amends D9's universal handoff model.
@@ -1579,6 +1580,19 @@ on mahler#8 (run 23) pushed working commits, then ended on "Now opening the PR:"
   attempt, bounded by the existing CI timeout. Green retains all review/merge gates.
   Terminal red after the rerun starts a `fix` run. `max_attempts` caps build and fix runs together, and escalation
   (D8) applies as before.
+- **A refused rerun is not a failed rerun** (mahler#2348). When GitHub answers the rerun of a
+  confirmed `CI-RETRY` with 403 (the project's identity lacks `Actions: write`), CI never ran
+  again, so nothing is charged and no fix run starts on that head. The conductor pushes one
+  empty commit per head to start fresh CI (`ship._push_empty_commit_for_rerun`). Before the
+  push it records the new head's rerun allowance as spent, so red CI there is the real second
+  failure: a normal, charged fix run whose own `CI-RETRY` is rejected. The checks that were red
+  must report on the new head before it is judged, and review runs again. If the commit can't be
+  pushed, or was already used for this head, the item waits (D52, cause `ci_rerun_refused`).
+  Each resume, by backoff or by the owner, repeats the request once, and the wait keeps its
+  original `since`. If someone reruns the jobs by hand, that result counts as usual. A
+  rate-limit refusal is asked again later, without the empty commit or the wait. The first,
+  unconfirmed rerun is unchanged: 403 there still starts a fix run, whose `CI-RETRY` is then
+  covered by this rule.
 - **Cancelled is not red** (mahler#1530). When every relevant bad check is `CANCELLED`
   (a retired `runs-on` image such as macos-14 after 2026-11-02, a runner that never came, an Actions outage or billing stop), there is no code to fix,
   so no fix run starts and no attempt is charged. The conductor reruns those Actions runs
