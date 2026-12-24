@@ -11,7 +11,7 @@ import re
 import uuid
 from datetime import timedelta
 
-from . import ci_blockers, config, no_change, plan_check, releases, waits
+from . import ci_blockers, config, issue_drafts, no_change, plan_check, releases, waits
 from .gh import (GHError, is_missing_issue_error, AGENT_MARK, AGENT_NOTE, LABEL_STATES, STATE_LABELS, depends_of,
                  dependency_ref, dependency_target, files_of, has_sections,
                  label_names, parse_command, part_of, pin_of, priority_of, trusted_actor,
@@ -1899,6 +1899,7 @@ def _parent_verify(ctx, project, number, blockers, fingerprint, inventory, comme
 def close_finished_parents(ctx, projects):
     """Reconcile tracking parents, independently of child verification clocks."""
     post_parent_evidence(ctx, projects)   # ticks first, so this pass sees them
+    issue_drafts.file_drafts(ctx, projects)
     due = set() if ctx.dry_run else _due_parent_rechecks(ctx, projects)
     for p in projects:
         try:

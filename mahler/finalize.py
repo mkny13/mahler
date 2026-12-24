@@ -13,7 +13,7 @@ import time
 import tomllib
 from datetime import datetime, timedelta, timezone
 
-from . import ci_blockers, cline_free, config, desktop, failures, handoff, no_change, plan_check, platforms, prompt, review, router, runner, waits
+from . import ci_blockers, cline_free, config, desktop, failures, handoff, issue_drafts, no_change, plan_check, platforms, prompt, review, router, runner, waits
 from .redact import redact
 from .gh import GHError, checks_state
 from .ledger import CONDUCTOR, iso, parse, row_get
@@ -244,6 +244,7 @@ class Ending:
         self.stale = False          # lease revoked or replaced: leave the item alone
         self.after_commit = []
         self.pr_body = _read_pr_body_content(ctx, run)
+        self.issue_drafts = issue_drafts.read(ctx, run) if verb in ("DONE", "BLOCKED") else None
         self.verify_green = False
         self.verify_wait = False
         self.blocked_external = False   # prepared before the write lock
@@ -702,6 +703,30 @@ def _ended_gui_deferred(e):
         e.ping(f"GUI run deferred — {e.project} #{e.number}",
                f"{e.rest} (retries when the mini is idle, unlocked and inside gui_window; "
                "/mahler go resumes now)", priority="low", card=True)
+    return True
+
+
+# ---------- BLOCKED on issues the run cannot file (Decision 2350) ----------
+
+def _blocked_on_unfiled_issues(e):
+    return (e.verb == "BLOCKED" and e.run["role"] in ("build", "fix")
+            and issue_drafts.needs_filing(e.rest))
+
+
+def _ended_unfiled_issues(e):
+    """The conductor files a run's drafts, so waiting for that charges no attempt.
+    With nothing to file, the item parks. Once every draft has its issue, the same
+    reason is an ordinary, charged BLOCKED: it must not loop for free."""
+    pending = issue_drafts.unfiled(e.led, e.project, e.number)
+    if not pending and issue_drafts.links(e.led, e.project, e.number):
+        return _retry(e)
+    refund = _fix_charge_refund(e)
+    if refund:
+        e.led.upsert_item(e.project, e.number, **refund)
+    if not pending:
+        return _ended_blocked_external(e)
+    waits.hold(e.led, e.project, e.number, "issue_drafts", e.rest,
+               resume="verifying" if e.run["role"] == "fix" and e.item["pr"] else "ready")
     return True
 
 
@@ -1400,6 +1425,7 @@ ENDINGS = (
     (lambda e: e.reason == "parked", _ended_parked),
     (lambda e: e.reason == "preempted", _ended_preempted),
     (lambda e: e.reason in (*CAPACITY_STOPS, "lost-lease", "handoff"), _ended_out_of_reach),
+    (_blocked_on_unfiled_issues, _ended_unfiled_issues),
     (lambda e: e.verb == "BLOCKED" and e.run["role"] in ("build", "fix")
      and _GUI_DEFERRED.search(e.rest or ""), _ended_gui_deferred),
     (lambda e: e.verb == "BLOCKED" and e.run["role"] in ("build", "fix")
@@ -1982,6 +2008,7 @@ def finalize(ctx, run):
             prepared_review = _prepare_review(ending, "pass" if verb == "REVIEW-PASS" else "fail")
         elif run["role"] not in ("sort", "review", "design", "plan-check"):
             if (verb == "BLOCKED" and run["role"] in ("build", "fix") and rest
+                    and not _blocked_on_unfiled_issues(ending)
                     and not _ACCESS_BLOCKER.search(rest) and not _GUI_DEFERRED.search(rest)):
                 ending.blocked_external = _blocked_is_external(ending)
                 if ending.blocked_external and not _blocked_dependencies(ending):
@@ -2007,6 +2034,7 @@ def finalize(ctx, run):
             led.reset_setup_fails(project, n)
             if ending.pr_body:
                 led.set_kv(f"pr-body:{project}#{n}", ending.pr_body)
+            issue_drafts.record(ctx, run, item, ending.issue_drafts)
             if ending.saved:
                 led.set_kv(_no_work_key(ending), None)
                 led.set_kv(no_change.key(project, n), None)
