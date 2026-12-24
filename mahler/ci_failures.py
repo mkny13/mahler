@@ -10,7 +10,7 @@ using ship.*.
 import hashlib
 import json
 import re
-from datetime import timedelta
+from datetime import timedelta, timezone
 
 from . import ci_blockers, ci_infra, failures, host_pressure, redact, router, waits
 from . import gh as gh_module
@@ -676,6 +676,124 @@ def _ci_infra_rerun(ctx, project, item, pr, view, required=None):
                           f"infra rerun {count}/{ci_infra.INFRA_MAX_RERUNS}")
 
 
+_BILLING_NOTE = re.compile(
+    r"job was not started because\b.*(?:payments have failed|spending limit)", re.I | re.S)
+
+
+def is_billing_stop(gh, url):
+    """True when the Actions job behind a failed check never started because the
+    repo's allowance or spending limit is used up (mahler#2411).
+
+    GitHub reports that as an ordinary ``failure``, but with no runner, no steps,
+    no log, and an annotation saying so. All of these must hold. A lookup GitHub
+    refuses for good is not proof; a transient one raises GHError."""
+    match = gh_module._JOB_URL.search(url or "")
+    if not match or not hasattr(gh, "actions_job"):
+        return False
+    try:
+        job = gh.actions_job(match[1])
+        if job.get("conclusion") != "failure" or job.get("runner_id") or job.get("steps"):
+            return False
+        return any(_BILLING_NOTE.search(note.get("message") or "")
+                   for note in gh.check_run_annotations(match[1]))
+    except GHError as exc:
+        if _PERMANENT_RERUN_ERRORS.search(str(exc)):
+            return False
+        raise
+
+
+def _month(when):
+    """The UTC month an Actions allowance belongs to, e.g. "2026-12"."""
+    return when.astimezone(timezone.utc).strftime("%Y-%m")
+
+
+def billing_stop(gh, rollup, required=None):
+    """``{"runs", "month"}`` when CI is red only because of billing stops, else None.
+
+    ``month`` is when GitHub last refused, not when Mahler noticed. A job that was
+    cancelled alongside (matrix fail-fast) has no code cause either, so it does not
+    make this a real failure; any other bad check does."""
+    runs, times, refused = set(), [], False
+    for check in gh_module._effective_checks(rollup):
+        if required and not (check.get("name") in required
+                             or check.get("context") in required):
+            continue
+        if checks_state([check]) != "red":
+            continue
+        url = check.get("detailsUrl") or check.get("targetUrl") or ""
+        if (check.get("conclusion") or check.get("state") or "").upper() != "CANCELLED":
+            if not is_billing_stop(gh, url):
+                return None
+            refused = True
+            times.append(_check_time(check))
+        run = gh_module._RUN_URL.search(url)
+        if run:
+            runs.add(int(run[1]))
+    if not refused:
+        return None
+    times = [t for t in times if t]
+    return {"runs": sorted(runs), "month": _month(max(times)) if times else None}
+
+
+def billing_rerun_key(project, n, pr, sha):
+    return f"ci-billing-rerun:{project}#{n}:{pr}:{sha}"
+
+
+def _ci_billing(ctx, project, item, pr, view, required=None):
+    """Red CI that GitHub refused to start for billing reasons (mahler#2411).
+
+    No code change can fix it, so it charges no attempt, starts no fix run and is not
+    rerun here: the item waits (D52, cause ``ci_billing``) and `waits._wake_ci_billing`
+    reruns it once the allowance is back. The project keeps one record per blocked
+    spell, so the owner hears about it once, not once per PR. True when handled."""
+    if ctx.dry_run or checks_state(view.get("statusCheckRollup"), required=required) != "red":
+        return False
+    led, n, sha = ctx.led, item["number"], view.get("headRefOid") or ""
+    try:
+        stop = billing_stop(ctx.gh(project), view.get("statusCheckRollup"), required)
+    except (GHError, ValueError, TypeError) as exc:
+        _ship()._ci_pending(ctx, project, item, pr, view,
+                            reason=f"Actions billing lookup uncertain: {exc}")
+        return True
+    if not stop:
+        return False
+    now = led.now()
+    requested = _ship()._kv_json(led, billing_rerun_key(project, n, pr, sha)).get("at")
+    if requested and now - parse(requested) < timedelta(minutes=RERUN_ATTEMPT_GRACE_MINUTES):
+        _ship()._ci_pending(ctx, project, item, pr, view,
+                            reason="waiting for the rerun of CI that billing had blocked")
+        return True
+    if not _ship()._ship_lease(ctx, project, item):
+        return True
+    month = stop["month"] or _month(now)
+    wake = {"pr": pr, "sha": sha, "run_ids": stop["runs"], "month": month}
+    ping = False
+    # A refusal from before the latest reset is already due a rerun: nothing to tell.
+    if month >= _month(now):
+        key = f"ci-billing:{project}"
+        spell = _ship()._kv_json(led, key)
+        if not spell or month > spell["month"]:
+            spell = {"since": iso(now), "month": month, "pinged": False}
+        ping, spell["pinged"] = not spell["pinged"], True
+        led.set_kv(key, json.dumps(spell))
+        wake["spell"] = spell["since"]
+    reason = (f"PR #{pr}: GitHub did not start CI because the repo's Actions allowance or "
+              "spending limit is used up. This is not a code failure. Mahler reruns it after "
+              "the monthly reset (the 1st, UTC) or once the repo is public")
+    waits.hold(led, project, n, "ci_billing", reason, resume="verifying", wake=wake)
+    led.release(project, n, holder=CONDUCTOR)
+    ctx.say(f"{project}#{n}: PR #{pr} — Actions billing blocked CI; waiting without "
+            "charging an attempt")
+    if ping:
+        ctx.ping(f"Actions allowance used up — {project}",
+                 "GitHub is not starting this repo's CI: its Actions allowance or spending "
+                 "limit is used up. Mahler holds the affected PRs and retries after the "
+                 "monthly reset (the 1st, UTC) or once the repo is public. To go sooner, "
+                 "raise the limit and re-run the failed checks on GitHub.",
+                 project=project, priority="high", tags="warning", card=False)
+    return True
+
+
 def _ci_cancelled(ctx, project, item, pr, view, required=None):
     """Red CI whose only bad checks were cancelled (mahler#1530).
 
@@ -1139,8 +1257,12 @@ def repo_wide_red(ctx, project, view):
         if not hasattr(gh, "base_checks"):
             return False
         required = _ship()._required_checks(ctx, project, base)
-        return bool(_ship().shared_failures(gh, view.get("statusCheckRollup"),
-                                    gh.base_checks(base), required))
+        base_rollup = gh.base_checks(base)
+        base_urls = gh_module.failing_check_urls(base_rollup, required)
+        # A base job that billing never started says nothing about this PR's failure.
+        return any(not is_billing_stop(gh, base_urls.get(name))
+                   for name in _ship().shared_failures(
+                       gh, view.get("statusCheckRollup"), base_rollup, required))
     except (GHError, ValueError, TypeError, AttributeError) as exc:
         ctx.say(f"{project}: repo-wide CI check failed — {exc}")
         return False

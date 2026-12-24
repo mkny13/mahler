@@ -1085,6 +1085,19 @@ class GH:
                 }
         return enriched
 
+    def actions_job(self, job_id):
+        """One Actions job: its conclusion, runner and steps."""
+        return self._api_json("GET", f"actions/jobs/{int(job_id)}")
+
+    def check_run_annotations(self, check_run_id):
+        """Annotations of a check run (an Actions job's check run has the job's id)."""
+        return self._api_json(
+            "GET", f"check-runs/{int(check_run_id)}/annotations?per_page=100")
+
+    def repo_is_private(self):
+        """False only when GitHub says the repo is public; None when it says nothing."""
+        return self.default_branch_settings().get("private")
+
     def actions_run(self, run_id):
         return self._api_json("GET", f"actions/runs/{int(run_id)}")
 
@@ -1594,7 +1607,7 @@ class GH:
         m = _JOB_URL.search(details_url or "")
         if not m:
             return None
-        job = self._api_json("GET", f"actions/jobs/{int(m[1])}")
+        job = self.actions_job(m[1])
         for step in job.get("steps") or []:
             if (step.get("conclusion") or "").lower() in _BAD_STEPS:
                 return step.get("name") or None

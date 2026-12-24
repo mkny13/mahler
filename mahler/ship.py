@@ -54,6 +54,8 @@ from .ci_failures import (  # noqa: F401 — re-exported (mahler#1924)
     _ci_rerun,
     _ci_infra_rerun,
     _ci_cancelled,
+    _ci_billing,
+    is_billing_stop,
     _red_ci,
     repo_wide_red,
     _failed_step,
@@ -640,6 +642,9 @@ def _watch_pr(ctx, project, item, pr):
         base = view.get("baseRefName") or ctx.policy(project).get("base", "main")
         if not _update_reviewed_pr(ctx, project, item, pr, view):
             _rebuild_on_base(ctx, project, item, pr, base)
+        return
+    # Before anything that reruns or pushes: billing would refuse that CI as well.
+    if _ci_billing(ctx, project, item, pr, view, req):
         return
     if _stale_red_behind_base(ctx, project, item, pr, view, req):
         return
