@@ -771,7 +771,7 @@ class RepositoryAccessAlertTests(unittest.TestCase):
         # Exercise the real tick sync boundary and real sync (including 304),
         # isolating every unrelated pass from machine state and external services.
         for target in (
-            "outbox.drain", "compute_burst", "watchdog", "failures.backfill",
+            "host_pressure.evaluate", "outbox.drain", "compute_burst", "watchdog", "failures.backfill",
             "expire", "close_finished_parents", "refresh_usage", "resets.spend_banked",
             "relearn", "warmup_pass", "queue_maintenance", "platform_audit.queue",
             "practices_audit.queue", "schedule", "record_holds", "ship",
