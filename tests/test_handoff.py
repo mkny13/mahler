@@ -636,7 +636,20 @@ class StepClassification(unittest.TestCase):
                      "Open the app and in Settings enable sync, then confirm it runs",
                      "Open the page and manually enter your name, then check it saves",
                      "Open Settings \u2192 turn on Volume Leveling and check playback",
-                     "Open the app after merge, enable sync, and check it runs"):
+                     "Open the app after merge, enable sync, and check it runs",
+                     # Beyond the plan, decided in review: the guard covers all four forms.
+                     "Play a song, turn on Volume Leveling in Settings, and confirm it evens out",
+                     "Repeat on the tablet, enter your name, and check it saves",
+                     "Rerun `npm test`, confirm it passes, then delete the folder",
+                     "Open the app, toggle sync, and check it",
+                     "Open the app, type your name, and check it",
+                     "Open the app, tap Delete, and check the show is gone",
+                     'Open the app, tap "Remove", and check the show is gone',
+                     # verbs nobody listed: an unrecognised clause stays required
+                     "Open the app, frobnicate the cache, and check it loads",
+                     "Play a song and recalibrate the speaker, then confirm it sounds right",
+                     "Repeat on the tablet, check it loads, then decommission the old one",
+                     "Rerun `npm test` and check it passes. Archive the log."):
             with self.subTest(text=text):
                 self.assertEqual(handoff.classify_step(text), (False, text))
         for text in ("Open the page in Chrome, scroll down, and confirm the footer shows",

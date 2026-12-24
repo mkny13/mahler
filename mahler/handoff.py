@@ -91,12 +91,30 @@ _REPEAT = re.compile(r"repeat\b", re.I)
 _OPEN = re.compile(r"open\b", re.I)
 _CHANGE_VERBS = (r"(?:enter|save|set|add|remove|delete|enable|disable|install|paste|copy|"
                  r"create|choose|pick|select|submit|change|update|replace|restart|"
+                 r"toggle|type|fill|reset|rename|move|run|uninstall|upgrade|connect|disconnect|"
+                 r"unlink|authori[sz]e|accept|invite|assign|configure|edit|write|import|export|"
+                 r"download|reboot|rotate|send|post|reply|register|subscribe|cancel|clear|"
                  r"turn\s+(?:[^\s,.;:]+\s+){0,6}?(?:on|off))\b")
 # An instruction starts a clause, perhaps after a place: "and in Settings enable ...".
 _CHANGE = re.compile(
     r"(?:^|[.,;:!?()&\u2013\u2014\u2192>]|\s-\s|\b(?:and|then|or|to)\b)[\s*_]*"
     r"(?:(?:on|in|from|with|using|under|at)\s+(?:[^\s,.;:]+\s+){1,6}?)?"
-    r"(?:(?:then|also|please|now|just|first|\w+ly)\s+)*[*_]*" + _CHANGE_VERBS, re.I)
+    r"(?:(?:then|also|please|now|just|first|\w+ly)\s+)*[*_]*"
+    r"(?:(?:tap|click|press|hit)\s+(?:on\s+)?(?:the\s+)?[*_]*)?" + _CHANGE_VERBS, re.I)
+# The verb list can't be complete, so a clause must also open with a word known to be
+# looking around or describing. Any other opening may be an owner action: stay required.
+_CLAUSE = re.compile(
+    r"(?P<sep>^(?:then,?\s+)?|[,:]\s+(?:and\s+)?(?:then,?\s+)?|\s+and\s+(?:then\s+)?|"
+    r"\s+then\s+|\s+[-\u2013\u2014]\s+)[*_]*(?P<rest>\w.*)", re.I)
+_HARMLESS = re.compile(
+    r"(?:open|reopen|play|replay|repeat|re-?run|pause|resume|close|skip|seek|wait|scroll|swipe|"
+    r"zoom|hover|browse|go|navigate|return|back|visit|view|inspect|step|look|watch|listen|"
+    r"observe|read|note|compare|see|confirm|check|verify|make\s+sure|long-press|"
+    r"(?:tap|click|press)(?!\s+(?:on\s+)?QUOTED)|"
+    r"whether|if|that|when|while|the|an?|this|these|each|every|all|it|its|they|there|you|your|"
+    r"QUOTED|\d+)\b", re.I)
+_EXPECTS = re.compile(_CHECK_WORD.pattern + r"|\bshould\b", re.I)
+_RELATIVE = re.compile(r"\b(?:that|which|who)\b", re.I)
 # What is rerun: everything up to the next clause or preposition, commands kept whole.
 _RERUN = re.compile(
     r"re-?run\s+((?:`[^`]*`|[^`])*?)"
@@ -106,6 +124,26 @@ _TEST_RUN = re.compile(             # `npm test`, "the smoke run"; not `launcher
     r"(?<![\w.-])(?:unit|py)?tests?(?![\w-])[^`]*`(?:\s+(?:command|run|suite))?$|"
     r"(?<![\w.-])(?:suite|smoke)(?![\w-])[^`]*`(?:\s+(?:command|run|suite))?$|"
     r"\b(?:(?:unit)?tests?|suite|smoke|(?:test|suite|smoke)\s+runs?)[*_]*$", re.I)
+
+
+def _may_instruct(prose):
+    """Whether a check, already free of quoted text, may also ask the owner to act."""
+    if len(prose) > 2000 or _CHANGE.search(prose):   # nobody writes a check that long
+        return True
+    for sentence in re.split(r"(?<=[.;!?])\s+", re.sub(r"\b(?:e\.g|i\.e)\.", "", prose, flags=re.I)):
+        at = 0
+        while m := _CLAUSE.search(sentence, at):
+            at = m.start("rest") + 1
+            if _HARMLESS.match(m["rest"]):
+                continue
+            before, then = sentence[:m.start()], "then" in m["sep"].lower()
+            # "confirm the cards and table render": what to expect, not what to do.
+            if _EXPECTS.search(before) and not then:
+                continue
+            if _RELATIVE.search(before) and m["sep"].strip().lower() == "and":
+                continue                        # "that mixes quiet and loud tracks"
+            return True
+    return False
 
 
 def _matching_copy(text):
@@ -124,18 +162,18 @@ def _is_check(text):
     if _VERIFY_START.match(text):
         return True
     prose = _QUOTED.sub("QUOTED", text)
+    if _may_instruct(prose):
+        return False
     checks = bool(_CHECK_WORD.search(prose))
     if _PLAY.match(text):
         return checks or bool(_SHOULD.search(prose))
     if not checks:
         return False
-    if _REPEAT.match(text):
+    if _REPEAT.match(text) or _OPEN.match(text):
         return True
-    if _OPEN.match(text):
-        return not _CHANGE.search(prose)
     rerun = _RERUN.match(text)
     return bool(rerun and _TEST_RUN.search(rerun[1])
-                and not re.search(r"\b" + _CHANGE_VERBS, rerun[1], re.I))
+                and not re.search(r"\b(?!run\b)" + _CHANGE_VERBS, rerun[1], re.I))
 
 
 def _follows_previous(text):
@@ -146,7 +184,7 @@ def _follows_previous(text):
     if text is None or not _REPEAT.match(text):
         return False
     prose = _QUOTED.sub("QUOTED", text)
-    return not _CHECK_WORD.search(prose) and not _CHANGE.search(prose)
+    return not _CHECK_WORD.search(prose) and not _may_instruct(prose)
 
 
 def classify_step(text):

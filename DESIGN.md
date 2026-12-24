@@ -3585,8 +3585,12 @@ included). Merge timing such as "after merge" isn't a marker, and one leading pl
 - `Play …` with a check word (confirm, check, verify, make sure, see whether) or "should".
 - `Rerun …` of a test, suite or smoke run, with a check word.
 - `Repeat …` with a check word. Without one it takes the class of the step before it.
-- `Open …` with a check word and no instruction to change something (enter, save, choose,
-  install and similar).
+- `Open …` with a check word.
+
+None of these four may also ask the owner to act. A known change verb (enter, save, toggle,
+install and similar) at the start of a clause makes the step required. So does a clause that
+opens with any word not known to be looking around or describing, because the verb list can't
+be complete and a hidden owner step costs more than an extra card.
 
 Check words and change verbs inside backticks or quotation marks don't count. An
 unparseable-section placeholder is also optional. Only required steps put a finished card in Your move and fill
