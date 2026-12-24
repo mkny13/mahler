@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 from datetime import datetime, timezone
 
+import tests
 from mahler import config, scheduler
 from mahler.ledger import Ledger
 from tests.test_trello import settings

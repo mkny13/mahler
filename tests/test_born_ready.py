@@ -6,6 +6,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest import mock
 
+import tests
 from mahler import config, finalize, scheduler, sync, tick
 from mahler.gh import GH, LABEL_STATES, STATE_LABELS
 from mahler.ledger import Ledger, iso

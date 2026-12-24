@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import unittest
 
+import tests
 from mahler.finalize import OWNER_CATEGORIES
 from mahler.gh import parse_command
 

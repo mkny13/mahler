@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import unittest
 
+import tests
 from mahler.ledger import Ledger, iso
 from mahler.scorecard import attempts, table
 

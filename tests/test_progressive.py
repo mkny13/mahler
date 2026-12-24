@@ -5,6 +5,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 from unittest import mock
 
+import tests
 from mahler import config, presence, router, usage
 from mahler.ledger import Ledger, iso
 from test_accounts import NOW, work_cfg

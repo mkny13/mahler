@@ -4,6 +4,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+import tests
 from mahler import config, model_availability, platforms, resets, router, usage
 from mahler.ledger import Ledger, iso
 

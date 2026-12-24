@@ -5,6 +5,7 @@ import json
 import unittest
 from unittest.mock import patch
 
+import tests
 from mahler import config, handoff, redact, scheduler, trello
 from mahler.ledger import Ledger
 
