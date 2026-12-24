@@ -3,6 +3,7 @@
 No real keychain, network or ~/.mahler: subprocess and urllib are faked, the
 ledger is in memory and config comes from a temporary TOML file.
 """
+import functools
 import http.client
 import io
 import json
@@ -22,7 +23,7 @@ UTC = timezone.utc
 
 
 def _no_real_calls(*a, **k):
-    raise AssertionError("tests must never read the real keychain or network")
+    raise AssertionError("tests must never use the real keychain, network or gateway")
 
 
 _GUARDS = []
@@ -30,8 +31,9 @@ _GUARDS = []
 
 def setUpModule():
     # Belt and braces: anything not explicitly faked fails instead of reaching
-    # the real login keychain or api.anthropic.com.
+    # the real login keychain or api.anthropic.com, or starting a real gateway.
     for target in (mock.patch.object(api_credits.subprocess, "run", _no_real_calls),
+                   mock.patch.object(api_credits, "_spawn_gateway", _no_real_calls),
                    mock.patch.object(api_credits.urllib.request, "urlopen", _no_real_calls)):
         target.start()
         _GUARDS.append(target)
@@ -187,7 +189,6 @@ class Base(unittest.TestCase):
         self.clock = Clock(self.NOW)
         self.led = Ledger(":memory:", clock=self.clock)
         self.addCleanup(self.led.close)
-        self.addCleanup(api_credits.shutdown_gateways)   # never leak a gateway thread/port
         self.ctx = Ctx(self.cfg, self.led)
         self.name = "work-claude-api"
         self.pconf = self.cfg["platforms"][self.name]
@@ -1019,14 +1020,6 @@ class LineTests(Base):
                 self.assertEqual(self.state()[0], "hard")     # allowance only
                 self.assertIn("no burst", self.state()[1])
 
-    def test_burst_promotes_the_pool_in_build_routes(self):
-        self.clock.now = datetime(2026, 11, 14, 6, tzinfo=UTC)
-        self.key_ok()
-        order = ["work-cline", self.name]
-        self.assertEqual(api_credits.promote(self.cfg, self.led, order), order)   # no reading
-        self.org(50.0)
-        self.assertEqual(api_credits.promote(self.cfg, self.led, order), [self.name, "work-cline"])
-
     def test_cycle_rollover_resets_the_allowance(self):
         self.key_ok()
         self.spent(20.0)
@@ -1134,46 +1127,90 @@ class KeychainTests(Base):
         # one key check per 15 minutes plus one admin read per minute at most
         self.assertLessEqual(len(locked.calls), 4)
 
-    def test_run_env_injects_only_a_local_token_never_the_real_key(self):
+    def launch_boundary(self, child):
+        """Replace only the detached process: `child(name, state_path)` runs where
+        `mahler gateway` would start. The launch's state file, health check and
+        token registration stay real, in a throwaway state directory."""
         self.ctx.cfg["projects"]["work-only"]["path"] = "/tmp/x"
+        state = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.object(config, "STATE", state))
+        self.enterContext(mock.patch.object(runner, "fence_hooks", return_value="/tmp/hooks"))
+        state_path, _ = api_credits._gateway_files(self.group)
+        self.enterContext(mock.patch.object(api_credits, "_spawn_gateway",
+                                            lambda name, _log: child(name, state_path)))
+        return state_path
+
+    def own_gateway(self):
+        """The Gateways a launch started; this test owns and stops them."""
+        started = []
+
+        def child(name, state_path):
+            gw = api_credits._build_gateway(self.led, name, self.pconf, self.ctx.ping)
+            self.addCleanup(gw.stop)
+            port = gw.start(self.pconf["credit_pool"]["gateway_host"])
+            started.append(gw)
+            with open(state_path, "w") as fh:
+                json.dump({"port": port, "started": f"test-{len(started)}"}, fh)
+        self.launch_boundary(child)
+        return started
+
+    def test_run_env_injects_only_a_local_token_never_the_real_key(self):
+        started = self.own_gateway()
         reader = keys()
-        with mock.patch.object(runner, "fence_hooks", return_value="/tmp/hooks"), \
-                mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-ant-api03-DAEMONLEAKxxxxxxxx"}), \
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-ant-api03-DAEMONLEAKxxxxxxxx"}), \
                 mock.patch.object(api_credits.subprocess, "run", reader):
             env = runner.run_env(self.ctx, "work-only", 1, self.name, 7, 1)
             other = runner.run_env(self.ctx, "work-only", 1, "work-cline", 8, 1)
         # D41 step 2: the real workspace key never reaches a run's environment
         # — only the gateway holds it. The run gets a fresh local token good
         # only for the gateway, plus its base URL.
-        self.assertNotEqual(env["ANTHROPIC_API_KEY"], "sk-ant-api03-WORKSPACEKEYxxxxxxxxxxxx")
-        self.assertRegex(env["ANTHROPIC_BASE_URL"], r"^http://127\.0\.0\.1:\d+$")
+        [gw] = started
+        self.assertEqual(gw.real_key, "sk-ant-api03-WORKSPACEKEYxxxxxxxxxxxx")
+        self.assertNotEqual(env["ANTHROPIC_API_KEY"], gw.real_key)
+        self.assertEqual(gw._run_for_token(env["ANTHROPIC_API_KEY"]), 7)
+        self.assertEqual(env["ANTHROPIC_BASE_URL"], f"http://127.0.0.1:{gw.port}")
         self.assertNotIn("ANTHROPIC_API_KEY", other)
         self.assertNotIn("ANTHROPIC_BASE_URL", other)
-        self.assertNotIn("WORKSPACEKEY", json.dumps(env))
-        self.assertNotIn("ADMINKEY", json.dumps(env))
+        for leak in ("WORKSPACEKEY", "ADMINKEY", "DAEMONLEAK"):
+            self.assertNotIn(leak, json.dumps(env))
         self.assertTrue(all("mahler-anthropic-admin" not in c for c in reader.calls))
 
     def test_run_env_each_run_gets_a_distinct_token_and_gateway_knows_the_run_id(self):
-        self.ctx.cfg["projects"]["work-only"]["path"] = "/tmp/x"
-        with mock.patch.object(runner, "fence_hooks", return_value="/tmp/hooks"), \
-                mock.patch.object(api_credits.subprocess, "run", keys()):
+        started = self.own_gateway()
+        with mock.patch.object(api_credits.subprocess, "run", keys()):
             env1 = runner.run_env(self.ctx, "work-only", 1, self.name, 7, 1)
             env2 = runner.run_env(self.ctx, "work-only", 1, self.name, 8, 1)
         self.assertNotEqual(env1["ANTHROPIC_API_KEY"], env2["ANTHROPIC_API_KEY"])
-        gw = api_credits._GATEWAYS[self.pconf["credit_pool"]["group"]]
+        [gw] = started                     # the second launch reused the running gateway
+        self.assertEqual(env1["ANTHROPIC_BASE_URL"], env2["ANTHROPIC_BASE_URL"])
         self.assertEqual(gw._run_for_token(env1["ANTHROPIC_API_KEY"]), 7)
         self.assertEqual(gw._run_for_token(env2["ANTHROPIC_API_KEY"]), 8)
-        api_credits.revoke_run_token(self.pconf, 7)
+        api_credits.revoke_run_token(self.pconf, 7, self.led)
         self.assertIsNone(gw._run_for_token(env1["ANTHROPIC_API_KEY"]))
         self.assertEqual(gw._run_for_token(env2["ANTHROPIC_API_KEY"]), 8)
 
     def test_run_env_fails_closed_when_the_key_is_unreadable(self):
-        self.ctx.cfg["projects"]["work-only"]["path"] = "/tmp/x"
-        with mock.patch.object(runner, "fence_hooks", return_value="/tmp/hooks"), \
+        failures = []
+
+        def child(name, _state_path):
+            # The real process body: it reads the key first, so it dies before
+            # it publishes a port, and the launch never finds a gateway.
+            try:
+                api_credits.run_gateway_process(self.cfg, name, open_ledger=lambda: self.led)
+            except RuntimeError as e:
+                failures.append(str(e))
+        state_path = self.launch_boundary(child)
+        impatient = functools.partial(api_credits.ensure_gateway_process, timeout=0.01,
+                                      sleep=lambda _s: None)
+        with mock.patch.object(api_credits, "ensure_gateway_process", impatient), \
                 mock.patch.object(api_credits.subprocess, "run",
                                   security(stderr="User interaction is not allowed.", code=36)):
-            with self.assertRaisesRegex(RuntimeError, "keychain is locked"):
+            with self.assertRaisesRegex(RuntimeError, "did not start"):
                 runner.run_env(self.ctx, "work-only", 1, self.name, 7, 1)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("keychain is locked", failures[0])
+        self.assertFalse(os.path.exists(state_path))
+        self.assertEqual(self.led.q("SELECT key FROM kv WHERE key LIKE 'api_credits:gw-%'"), [])
 
     def test_agent_sdk_argv_never_carries_the_key(self):
         with mock.patch.object(platforms, "sdk_run_exe", return_value="/x/mahler-sdk-run"):
@@ -1441,7 +1478,6 @@ class AutoBase(unittest.TestCase):
         self.clock = Clock(self.NOW)
         self.led = Ledger(":memory:", clock=self.clock)
         self.addCleanup(self.led.close)
-        self.addCleanup(api_credits.shutdown_gateways)
         self.name = "work-claude-api"
         self.pconf = self.cfg["platforms"][self.name]
         self.group = self.pconf["credit_pool"]["group"]
@@ -1464,6 +1500,15 @@ class AutoBase(unittest.TestCase):
         with mock.patch.object(api_credits.subprocess, "run", keys()):
             return api_credits._build_gateway(self.led, self.name, self.pconf,
                                               lambda *a, **k: None)
+
+
+class GrantSourceTextTests(unittest.TestCase):
+    def test_only_the_two_known_sources_are_named(self):
+        for source in ("synthesized", "hand-entered"):
+            self.assertEqual(api_credits.grant_source_text({"grant_source": source}), source)
+        for snap in (None, {}, {"grant_source": None}, {"grant_source": "guessed"}):
+            with self.subTest(snap=snap):
+                self.assertIsNone(api_credits.grant_source_text(snap))
 
 
 class AutomaticGrantLineTests(AutoBase):
@@ -1592,7 +1637,6 @@ class PlanModelTests(AutoBase):
         self.assertEqual(rates[OPUS_56], {"input": 4.0, "output": 20.0,
                                           "cache_write": 5.0, "cache_read": 0.20})
         self.assertIn("claude-sonnet-5-5", rates)
-        self.assertEqual(api_credits.DEFAULT_PRICING, rates[SONNET_56])
 
     def test_argv_uses_opus_for_plan_and_design_only(self):
         self.build()

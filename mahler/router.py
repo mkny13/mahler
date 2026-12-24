@@ -575,18 +575,6 @@ def _quota_usage_state(led, name, pconf, burst_lines=None, role=None):
     return worst, ", ".join(detail) + (" · " + extra if extra else "")
 
 
-def burst_build_order(cfg):
-    """routing.build with Claude platforms moved ahead of the free tiers (D23).
-
-    During a burst, Claude quota is the one expiring, so Claude platforms go
-    first; the free tiers remain as fallback behind them.
-    """
-    order = expand_route(cfg, cfg["routing"]["build"])
-    claude = [n for n in order if cfg["platforms"].get(n, {}).get("kind") == "claude"]
-    rest = [n for n in order if cfg["platforms"].get(n, {}).get("kind") != "claude"]
-    return claude + rest
-
-
 def routing_for(cfg, account):
     """The per-role routing table for `account` (DESIGN D25): this machine's own
     account uses the top-level [routing]; another account uses only its own."""

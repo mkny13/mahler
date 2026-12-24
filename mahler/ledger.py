@@ -1605,17 +1605,6 @@ class Ledger:
             state["in_progress"] = started_at
             self.set_kv("tick_health", json.dumps(state))
 
-    def tick_health_records(self):
-        rows = self.con.execute("SELECT * FROM tick_health ORDER BY id").fetchall()
-        result = []
-        for row in rows:
-            record = dict(row)
-            for key in ("stalls", "skipped_passes"):
-                record[key] = json.loads(record[key])
-            record["passes"] = json.loads(record["passes"] or "{}")
-            result.append(record)
-        return result
-
     def tick_pass_history(self, limit):
         """Raw `passes` JSON of the newest `limit` completed ticks that have data."""
         rows = self.con.execute(

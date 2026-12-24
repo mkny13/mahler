@@ -533,7 +533,8 @@ class RoutingGroupsTests(unittest.TestCase):
         expected = ['agy-claude', 'agy-gemini', 'claude']
         self.assertEqual(config.expand_route(cfg, cfg['routing']['build']), expected)
         self.assertEqual(router.candidates(cfg, 'build'), expected)
-        self.assertEqual(router.burst_build_order(cfg), ['claude', 'agy-claude', 'agy-gemini'])
+        self.assertEqual(router.candidates(cfg, 'build', burst_lines={'5h': (90, 97)}),
+                         ['claude', 'agy-claude', 'agy-gemini'])
         self.assertEqual(state._routed(cfg, ('build',)), expected)
         self.assertEqual(cfg['routing']['build'], ['@build', 'claude'])
 
