@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
+import tests
 from mahler import cli, config, runner, scheduler, ship
 from mahler.ledger import Ledger
 

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
+import tests
 from mahler import cli, config, scheduler
 from mahler.ledger import Ledger
 

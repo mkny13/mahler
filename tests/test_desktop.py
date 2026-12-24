@@ -16,6 +16,7 @@ from datetime import datetime, time as dtime
 from pathlib import Path
 from unittest.mock import patch
 
+import tests
 from mahler import cli, config, desktop
 
 REPO = str(Path(__file__).resolve().parents[1])

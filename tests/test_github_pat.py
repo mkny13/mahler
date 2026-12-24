@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import tests
 from mahler import config, github_pat, redact, runner
 from mahler.github_pat import PatError
 

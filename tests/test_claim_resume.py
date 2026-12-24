@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import tests
 from mahler import cli, config, presence, scheduler, sync, tick, waits
 from mahler.ledger import Ledger
 from mahler.mcp import serve

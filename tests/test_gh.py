@@ -4,6 +4,7 @@ from contextlib import closing
 from pathlib import Path
 import unittest
 from unittest.mock import patch, MagicMock
+import tests
 from mahler import gh as gh_module
 from mahler.gh import GH, GHError, GHRateLimit, is_missing_issue_error, project_client, pr_body, HELP_FOOTER, AGENT_NOTE
 

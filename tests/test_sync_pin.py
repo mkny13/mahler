@@ -15,6 +15,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+import tests
 from mahler import config, releases, scheduler, sync, tick
 from mahler.gh import GHError, has_sections
 from mahler.ledger import Ledger, iso

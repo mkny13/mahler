@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import patch
 from contextlib import ExitStack
 
+import tests
 from mahler import config, router, scorecard, tick
 from mahler.ledger import Ledger
 from mahler.scheduler import Ctx

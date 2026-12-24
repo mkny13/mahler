@@ -5,6 +5,7 @@ import sqlite3
 import unittest
 from datetime import datetime, timedelta, timezone
 
+import tests
 from mahler.ledger import Ledger, iso
 from mahler.finalize import _check_estimate_calibration
 

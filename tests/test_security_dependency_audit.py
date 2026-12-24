@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from unittest import mock
 from urllib.error import HTTPError, URLError
 
+import tests
 from mahler import config, dependency_vetting, platforms, scheduler, ship, waits
 from mahler.ledger import Ledger, iso
 from tests.test_dependency_vetting import NOW, Response

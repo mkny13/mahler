@@ -10,6 +10,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+import tests
 from mahler import cli, config, github_app, mcp, scheduler, sync
 from mahler.gh import GHError
 from mahler.ledger import Ledger

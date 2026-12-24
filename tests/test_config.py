@@ -12,6 +12,7 @@ from contextlib import closing, redirect_stdout
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import tests
 from mahler import cli, config, platforms, router
 from mahler.console import actions, page, state
 from mahler.ledger import Ledger

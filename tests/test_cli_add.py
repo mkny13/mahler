@@ -6,6 +6,7 @@ import io
 import unittest
 from unittest import mock
 
+import tests
 from mahler import cli, config
 
 

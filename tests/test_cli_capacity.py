@@ -6,6 +6,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
+import tests
 from mahler import cli
 from mahler.ledger import Ledger, iso
 
