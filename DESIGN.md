@@ -1542,6 +1542,7 @@ A newer `origin/main` remains eligible for the normal update checks. The launche
 is still hand-installed: re-run `launcher/install.sh` to activate these changes.
 
 ### D18 — Agents build; the conductor ships
+**Status:** Amended (2026-12-23, mahler#2348): a confirmed CI-RETRY whose rerun GitHub refuses (403) is not charged; one empty commit per head starts fresh CI, or the item waits.
 **Status:** Amended (2026-12-23, mahler#2329): parent-verification no-change claims get fresh review on a changed base, `/mahler go` clears rejected claims, and parked verification claims recover once after a base move.
 
 This amends D9's universal handoff model.
@@ -1579,6 +1580,19 @@ on mahler#8 (run 23) pushed working commits, then ended on "Now opening the PR:"
   attempt, bounded by the existing CI timeout. Green retains all review/merge gates.
   Terminal red after the rerun starts a `fix` run. `max_attempts` caps build and fix runs together, and escalation
   (D8) applies as before.
+- **A refused rerun is not a failed rerun** (mahler#2348). When GitHub answers the rerun of a
+  confirmed `CI-RETRY` with 403 (the project's identity lacks `Actions: write`), CI never ran
+  again, so nothing is charged and no fix run starts on that head. The conductor pushes one
+  empty commit per head to start fresh CI (`ship._push_empty_commit_for_rerun`). Before the
+  push it records the new head's rerun allowance as spent, so red CI there is the real second
+  failure: a normal, charged fix run whose own `CI-RETRY` is rejected. The checks that were red
+  must report on the new head before it is judged, and review runs again. If the commit can't be
+  pushed, or was already used for this head, the item waits (D52, cause `ci_rerun_refused`).
+  Each resume, by backoff or by the owner, repeats the request once, and the wait keeps its
+  original `since`. If someone reruns the jobs by hand, that result counts as usual. A
+  rate-limit refusal is asked again later, without the empty commit or the wait. The first,
+  unconfirmed rerun is unchanged: 403 there still starts a fix run, whose `CI-RETRY` is then
+  covered by this rule.
 - **Cancelled is not red** (mahler#1530). When every relevant bad check is `CANCELLED`
   (a retired `runs-on` image such as macos-14 after 2026-11-02, a runner that never came, an Actions outage or billing stop), there is no code to fix,
   so no fix run starts and no attempt is charged. The conductor reruns those Actions runs
@@ -2593,6 +2607,7 @@ Both Claude accounts were already active: the personal reset remained at
 check. These CLI contexts make the nudges larger than the two-word prompt.
 
 ### D35 — Spend banked Codex resets before they expire (mahler#557)
+**Status:** Amended (2026-12-24, mahler#2368): a credit about to expire is also pinged when a rule fired but the credit could not be spent.
 
 Decided 2026-09-27 (mahler#557). Codex grants rate-limit reset credits that
 bank up and expire if unused; nothing in the loop spends them, so free weekly
@@ -2622,9 +2637,10 @@ consumes a banked credit through the app-server RPC
 - After a spend, a free reading refreshes the login's new window state and is
   fanned out within its quota group, so routing sees the fresh week at once.
   Every spend pings ntfy with the login and the new weekly reset time, and
-  emits a `reset_spent` event. A credit about to expire unspent (rule not
-  fired, week under 60%) pings once per expiry (`reset_expiring` event) so
-  Mike can still spend it in ChatGPT.
+  emits a `reset_spent` event. A credit about to expire unspent (no rule
+  fired, or a rule fired but the credit could not be spent, such as when the
+  login is signed out) pings once per expiry (`reset_expiring` event) so Mike
+  can still spend it in ChatGPT.
 - D25 applies unchanged: per-account env via `usage.codex_env` (the env
   construction shared with the Codex probe), work logins with their own CLI
   home, personal means the default login, API billing keys stripped.
@@ -3277,6 +3293,7 @@ minus closed, so no separate cumulative counters are kept.
 - A snapshot failure is logged and never breaks sync.
 
 ### D46 — Trust-gated public issue intake (mahler#1126, #1134)
+**Status:** Amended (2026-12-23, mahler#2356): Hidden-marker lookups count only a trusted actor's or Mahler's own configured account's or App's marker.
 **Status:** Amended (2026-12-23, mahler#2355): The configured App's `<slug>[bot]` comment login is trusted for D10 completion evidence, not for agent comment context.
 
 An issue is admitted when its GitHub `authorAssociation` is `OWNER`, `MEMBER`,
@@ -3290,7 +3307,15 @@ configured identity cannot turn an unknown author into a trusted one, and other
 Apps and bots (including repository Actions identities) remain untrusted. The
 App identity is not added to comment trust: Mahler-authored agent notes remain
 outputs rather than instructions in later agent context. It is trusted, as
-`<slug>[bot]`, only as an author of D10 completion evidence.
+`<slug>[bot]`, only as an author of D10 completion evidence and of hidden markers.
+
+Hidden markers (`<!-- mahler:... -->`) are how Mahler finds the issue or comment it
+already wrote, and some are predictable. `issue_by_marker` and `find_comment`
+therefore skip a match unless a trusted actor, or the project's own account or App
+(`<slug>[bot]`, never the bare slug), wrote it. When an identity lookup fails and
+the only matches are unattributed, the lookup raises instead of reporting "not
+found", which would make the caller file a duplicate. A marker found this way is
+still not agent context.
 
 An otherwise-untrusted issue is admitted only when it carries the project's
 configured `scope_label`, a collaborator-controlled GitHub action. Mahler state
