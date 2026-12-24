@@ -352,6 +352,22 @@ class ClaudeResetSpendTests(unittest.TestCase):
         self.assertEqual(len(self.events("reset_expiring")), 1)
         self.run_pass()[2].assert_not_called()
 
+    def test_rule_fired_but_unusable_login_pings_once(self):
+        # mahler#2368: rule (b) fires, but the login can't be used to spend.
+        g = [grant("grant_1", 1, (self.now + timedelta(hours=24)).isoformat())]
+        self.seed(self.banked(70, self.now + timedelta(hours=72), g))
+        pings = []
+        with mock.patch.object(usage, "claude_oauth_source", return_value=None):
+            for _ in range(3):
+                consume, _, ping = self.run_pass()
+                consume.assert_not_called()
+                pings += ping.call_args_list
+                self.now += timedelta(minutes=1)
+        self.assertEqual(len(pings), 1)
+        self.assertEqual(pings[0].args[1], "Claude (work): banked reset expiring unused")
+        self.assertIn("could not", pings[0].args[2])
+        self.assertEqual(len(self.events("reset_expiring")), 1)
+
     def test_paused_unusable_empty_or_undated_grants_are_never_spent(self):
         later = (self.now + timedelta(days=3)).isoformat()
         for g in (grant(ends=later, paused=True), grant(ends=later, usable=False),

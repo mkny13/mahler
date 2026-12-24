@@ -506,7 +506,9 @@ def refresh_usage(ctx, projects):
             note_auth(cfg, led, name, "claude", account, False,
                       _claude_fix(cfg, account))
             record_claude_usage(ctx, free, check_human=True, platform=name)
-            led.set_kv(f"probe:oauth:{name}", iso(led.now()))
+            # The reading covers the whole login, so its other names skip theirs.
+            for cname in quota_peers(cfg, name):
+                led.set_kv(f"probe:oauth:{cname}", iso(led.now()))
             continue
         if peak_active:
             continue

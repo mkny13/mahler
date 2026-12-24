@@ -69,6 +69,9 @@ ESTIMATE_SAMPLE_SQL = (
     "OR substr(outcome, 1, 14) = 'launch failed:', 0)"
 )
 
+# A console action without an outcome: queued, or claimed by a drain (D27).
+OPEN_ACTION_STATUSES = ("pending", "sending")
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS chat_sessions (
     id TEXT PRIMARY KEY, project TEXT NOT NULL, repo TEXT NOT NULL,
@@ -870,20 +873,41 @@ class Ledger:
             "UPDATE console_actions SET status='cancelled',done_at=? "
             "WHERE id=? AND status='pending'", (iso(self.now()), id)).rowcount)
 
+    def claim_action(self, id):
+        """Take a pending row for sending. From here Undo is refused, and only
+        finish_action moves the row on."""
+        return bool(self.con.execute(
+            "UPDATE console_actions SET status='sending' "
+            "WHERE id=? AND status='pending'", (id,)).rowcount)
+
     def due_actions(self, limit=20):
         return self.q("SELECT * FROM console_actions WHERE status='pending' AND due_at<=? "
                       "ORDER BY due_at,id LIMIT ?", (iso(self.now()), limit))
 
-    def pending_actions(self, kind=None):
-        return self.q("SELECT * FROM console_actions WHERE status='pending'" +
+    def _actions(self, statuses, kind):
+        marks = ",".join("?" * len(statuses))
+        return self.q(f"SELECT * FROM console_actions WHERE status IN ({marks})" +
                       (" AND kind=?" if kind is not None else "") + " ORDER BY created_at,id",
-                      (kind,) if kind is not None else ())
+                      (*statuses, kind) if kind is not None else statuses)
+
+    def pending_actions(self, kind=None):
+        """Rows Undo can still cancel."""
+        return self._actions(("pending",), kind)
+
+    def sending_actions(self, kind=None):
+        """Rows a drain has claimed and not recorded yet."""
+        return self._actions(("sending",), kind)
+
+    def open_actions(self, kind=None):
+        """Every request without an outcome: what a duplicate check or the console
+        must still count, whether or not a drain is sending it right now."""
+        return self._actions(OPEN_ACTION_STATUSES, kind)
 
     def finish_action(self, id, status, result=None):
         if status not in ("done", "failed", "cancelled", "skipped"):
             raise ValueError("invalid action status")
         self.con.execute("UPDATE console_actions SET status=?,done_at=?,result=? "
-                         "WHERE id=? AND status='pending'",
+                         "WHERE id=? AND status IN ('pending','sending')",
                          (status, iso(self.now()), result, id))
 
     # ---------- the UAT queue (D10, D27) ----------

@@ -8,7 +8,7 @@ import os
 from urllib.parse import quote
 
 from .state import MODELS_LABEL, _clock12, STALE_NOTE, STATS_RANGES, _hhmm, _uat_sessions
-from ..ledger import parse
+from ..ledger import OPEN_ACTION_STATUSES, parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(HERE, "console.css"), encoding="utf-8") as _fh:
@@ -381,7 +381,7 @@ def _capture_opts(cap):
 def _capture_notes(s):
     out = []
     for r in s["capture"]["recent"]:
-        if r["status"] not in ("pending", "done"):
+        if r["status"] not in (*OPEN_ACTION_STATUSES, "done"):
             continue
         out.append(f'<div class="capnote t-good">Saved to {e(r["repo"] or r["project"])} as a new '
                    f'issue · sorting run queued. It settles 10 minutes before anything picks it up.'
@@ -1826,7 +1826,7 @@ def _project_releases_card(r, brief, phone=False):
     out.append('<div class="grp-h-row">')
     out.append(f'<div class="rel-proj-h"><span class="name">{e(proj)}</span></div>')
 
-    if action.get("status") == "pending":
+    if action.get("status") in OPEN_ACTION_STATUSES:
         out.append(f'<span class="rel-status rel-queued mono t-acc">Release v{e(action.get("version"))} queued…</span>')
     elif draft["count"] > 0:
         out.append(f'<button class="btn btn-acc" data-open-release="{e(proj)}">Cut release…</button>')
@@ -1836,7 +1836,7 @@ def _project_releases_card(r, brief, phone=False):
 
     out.append(_project_brief(brief))
 
-    if action.get("status") == "pending":
+    if action.get("status") in OPEN_ACTION_STATUSES:
         out.append(f'<div class="bn bn-warn rel-banner">'
                    f'<span class="kind mono">QUEUED</span>'
                    f'<span class="txt">Release v{e(action.get("version"))} queued for publication on next tick.</span>'
