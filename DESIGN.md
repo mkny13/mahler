@@ -724,6 +724,7 @@ MCP tool named `mahler_handoff` (the local MCP tool is `handoff`).
   and they record `#N` in TASKS.md Now items.
 
 ### D10 — How you talk to Mahler
+**Status:** Amended (2026-12-23, mahler#2355): Completion evidence counts only from a trusted actor or Mahler's own configured account or App.
 **Status:** Amended (2026-10-06, mahler#741): Manual shipment UAT and verdict panels give way to automated evidence and failure reports.
 
 - **Console** (web, on the Mac mini, reached at `https://mac-mini.<tailnet>.ts.net` via
@@ -790,6 +791,14 @@ merge (or first confirmed observation if its time is unavailable). Evidence and
 completion are atomic; label updates retry separately. Existing legacy console and
 owner evidence remain compatible in storage/ingestion, but are not requested and
 manual passes are not scorecard success signals.
+
+**Trusted authors only** (mahler#2355). Anyone can comment on a public repo, so
+every evidence form, automated or legacy, counts only when D46's shared actor
+predicate admits its author: an `OWNER`, `MEMBER` or `COLLABORATOR` association, the
+repository owner, the authenticated account configured for the project, or the
+configured App's comment login `<slug>[bot]` (never the bare slug). `Verified:`
+still requires `OWNER`. A failed identity lookup adds no trust and does not stop the
+pass. Evidence already stored is not re-judged.
 
 A linked bug, completed revert, source reopening, or console failure recorded inside
 [merge, merge + 14 days] prevents quiet completion. Such evidence reopens an early
@@ -3268,6 +3277,7 @@ minus closed, so no separate cumulative counters are kept.
 - A snapshot failure is logged and never breaks sync.
 
 ### D46 — Trust-gated public issue intake (mahler#1126, #1134)
+**Status:** Amended (2026-12-23, mahler#2355): The configured App's `<slug>[bot]` comment login is trusted for D10 completion evidence, not for agent comment context.
 
 An issue is admitted when its GitHub `authorAssociation` is `OWNER`, `MEMBER`,
 or `COLLABORATOR`, or its author login matches the repository owner or the
@@ -3279,7 +3289,8 @@ matching use one shared deterministic actor predicate. Failure to resolve either
 configured identity cannot turn an unknown author into a trusted one, and other
 Apps and bots (including repository Actions identities) remain untrusted. The
 App identity is not added to comment trust: Mahler-authored agent notes remain
-outputs rather than instructions in later agent context.
+outputs rather than instructions in later agent context. It is trusted, as
+`<slug>[bot]`, only as an author of D10 completion evidence.
 
 An otherwise-untrusted issue is admitted only when it carries the project's
 configured `scope_label`, a collaborator-controlled GitHub action. Mahler state

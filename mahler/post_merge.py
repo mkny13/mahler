@@ -543,7 +543,7 @@ def _deliver(ctx, row):
 
     D10's normal sync pass alone accepts the attributed GitHub comment.
     """
-    from .gh import completion_evidence
+    from .gh import completion_evidence, evidence_logins
     key = "post-merge-evidence:" + str(_directory(row))
     uat = ctx.led.uat(row["project"], row["number"])
     latest = ctx.led.q1("SELECT merge_sha FROM post_merge_checks WHERE project=? AND number=? "
@@ -555,8 +555,9 @@ def _deliver(ctx, row):
     if not ctx.led.get_kv(key):
         body = "Smoke: PASS report=" + Path(row["evidence_ref"]).as_uri()
         gh = ctx.gh(row["project"])
+        logins = evidence_logins(gh, ctx.policy(row["project"])["repo"])
         if not any(comment.get("body", "").strip() == body
-                   and completion_evidence(comment, uat["shipped_at"])
+                   and completion_evidence(comment, uat["shipped_at"], logins)
                    for comment in gh.issue_comments(row["number"])):
             gh.comment_create(row["number"], body)
         ctx.led.set_kv(key, "posted")

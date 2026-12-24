@@ -2169,8 +2169,33 @@ def non_required_failures(rollup, required=None):
 UAT_PASS_COMMENT = "✅ **UAT passed** (from the console)."
 
 
-def completion_evidence(comment, shipped_at):
-    """D10's explicit, attributable evidence grammar; ordinary prose is inert."""
+def evidence_logins(client, repo):
+    """Logins that may complete a shipment besides trusted associations (D10).
+
+    The repo owner, the configured account and the App's comment login. REST
+    comments name an App `<slug>[bot]`, not app_login()'s `app/<slug>`; the bare
+    slug is never trusted, since a human account could hold it. A failed lookup
+    adds nothing (fail closed)."""
+    logins = (repo.split("/", 1)[0],)
+    try:
+        account = client.authenticated_login()
+        if isinstance(account, str):
+            logins += (account,)
+    except (GHError, ValueError):
+        pass
+    try:
+        app = client.app_login()
+        if isinstance(app, str) and app.startswith("app/") and app[4:]:
+            logins += (f"{app[4:]}[bot]",)
+    except (GHError, ValueError):
+        pass
+    return logins
+
+
+def completion_evidence(comment, shipped_at, trusted_logins=()):
+    """D10's explicit, attributable evidence grammar; ordinary prose is inert.
+
+    Only a trusted actor's comment counts, in every form."""
     from .ledger import parse
 
     author = (comment.get("author") or {}).get("login")
@@ -2183,6 +2208,8 @@ def completion_evidence(comment, shipped_at):
     except (ValueError, TypeError):
         return None
     if not author or not source:
+        return None
+    if not trusted_actor(author, comment.get("authorAssociation"), trusted_logins):
         return None
     body = (comment.get("body") or "").strip()
     if body == UAT_PASS_COMMENT:
