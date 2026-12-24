@@ -5743,7 +5743,8 @@ class ShipTests(unittest.TestCase):
     def test_uncertain_issue_create_invalidates_github_marker_cache(self):
         client = gh_module.GH("x/y")
         marker = "<!-- mahler:ship-pr:88 -->"
-        issue = {"body": marker, "html_url": "https://github.com/x/y/issues/42"}
+        issue = {"body": marker, "html_url": "https://github.com/x/y/issues/42",
+                 "author_association": "OWNER"}
         with mock.patch.object(client, "_gh", side_effect=[
                 '{"items":[]}', '[]', gh_module.GHError("response lost"),
                 '{"items":[]}', json.dumps([issue])]):
