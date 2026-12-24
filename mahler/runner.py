@@ -16,6 +16,7 @@ import stat
 import uuid
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -2046,13 +2047,13 @@ def _verified_exact_commit(record):
     Anything that can't be compared is not evidence, so it counts as changed."""
     if not record.get("checkout") or not record.get("head_sha"):
         return False                # started by a version that verified the run's worktree
-    index = record["status_path"] + ".index"
     try:
-        changes = _verify_checkout_changes(record["checkout"], record["head_sha"], index)
+        # A new directory each time: an interrupted git leaves an index lock behind.
+        with tempfile.TemporaryDirectory(prefix="mahler-verify-") as tmp:
+            changes = _verify_checkout_changes(record["checkout"], record["head_sha"],
+                                               os.path.join(tmp, "index"))
     except (GitError, OSError) as err:
         changes = f"comparison failed: {err}"
-    finally:
-        Path(index).unlink(missing_ok=True)
     if changes:
         try:
             with open(record["output_path"], "a") as output:

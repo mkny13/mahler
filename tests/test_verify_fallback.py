@@ -917,6 +917,26 @@ class SavedCommitVerifyTests(unittest.TestCase):
         watchdog.watchdog(self.ctx)
         self.assert_promoted()
 
+    def test_interrupted_comparison_is_repeated_on_the_next_tick(self):
+        """git killed while writing an index leaves its lock file behind; that
+        must not turn the next comparison of a green result into a failure."""
+        self.project["verify"] = "true"
+        self.finalize()
+        self.wait_for_verifier()
+        real = runner.git
+
+        def killed_midway(repo, *args, env=None, **kw):
+            if args[0] == "read-tree":
+                self.write("/", env["GIT_INDEX_FILE"] + ".lock", "")
+                raise scheduler.PassBudgetExceeded
+            return real(repo, *args, env=env, **kw)
+        with mock.patch.object(runner, "git", side_effect=killed_midway), \
+                self.assertRaises(scheduler.PassBudgetExceeded):
+            self.finalize()
+        self.assertEqual(self.led.item("x", 5)["state"], "working")
+        self.finalize()
+        self.assert_promoted()
+
     def test_checkout_is_prepared_like_a_new_worktree(self):
         self.write(self.repo, "local.txt", "from the primary checkout\n")
         self.verify("test -L local.txt && grep -qx installed deps.txt",
