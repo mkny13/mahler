@@ -16,7 +16,7 @@ from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from .. import api_credits, atlas, ci_blockers, config, desktop, digest as daily_digest, failures, host_pressure, model_availability, no_change, presence, review, router, screenshots, tick_health, waits, warmup
-from ..gh import dependency_ref, dependency_target
+from ..gh import close_words, dependency_ref, dependency_target
 from ..ledger import OPEN_ACTION_STATUSES, iso, parse, row_get
 from . import live_text, outbox
 
@@ -2472,10 +2472,8 @@ def _project_hold_reason(cfg, h, pending, hot, led):
         if not blocker:
             return None
         number = blocker.get("number") or blocker.get("parked_number")
-        item = led.item(project, number) if number else None
-        parked = (f" ({item['state']})" if item is not None
-                  and item['state'] in ci_blockers.PARKED_STATES else "")
-        ref = f" #{number}{parked}" if number else ""
+        stalled = ci_blockers.stalled(led, project, number) if number else ""
+        ref = (f" #{number}" + (f" ({stalled})" if stalled else "")) if number else ""
         return {"text": f"{project} waits for CI blocker{ref}: "
                         f"{blocker.get('reason') or blocker.get('check') or 'repo-wide CI failure'}.",
                 "items": _reason_items(cfg, pending, [(project, i["number"])
@@ -2564,6 +2562,14 @@ def _vetting_upstream(cfg, led, project, n):
     return text
 
 
+def _unbuilt_deps(cfg, unbuilt, project, deps):
+    """[(dep, close reason)] for the dependencies that waiting can't satisfy: their
+    issue was closed as not planned or duplicate. `unbuilt` is `led.closed_unbuilt()`."""
+    enabled = config.enabled_projects(cfg)
+    return [(d, unbuilt[target]) for d in deps
+            if (target := dependency_target(d, project, enabled)) in unbuilt]
+
+
 def _dependency_hold_reasons(cfg, deps, pending, led=None):
     def label(dep, project):
         ref = dependency_ref(dep, project)
@@ -2575,7 +2581,35 @@ def _dependency_hold_reasons(cfg, deps, pending, led=None):
             ref += f" (waiting on dependency vetting: {why})"
         return ref
 
-    out = []
+    out, waiting = [], []
+    unbuilt = led.closed_unbuilt() if led else {}
+    for h in deps:
+        project = h["project"]
+        shut = _unbuilt_deps(cfg, unbuilt, project, h["on"])
+        if not shut:
+            waiting.append(h)
+            continue
+        # Waiting won't clear this one, so it is never folded into the summary below.
+        closed = [d for d, _why in shut]
+        ref, enabled = _ref(project, h["number"]), config.enabled_projects(cfg)
+        reported = [d for d in closed if ci_blockers.only_run_reported(
+            cfg, led, project, h["number"], dependency_target(d, project, enabled))]
+        declared = [d for d in closed if d not in reported]
+        remedies = []
+        if declared:
+            remedies.append("remove the dependency" + (
+                f" on {_join(dependency_ref(d, project) for d in declared)}" if reported else ""))
+        if reported:
+            remedies.append(f"comment /mahler go on {ref} to stop waiting for " + (
+                _join(dependency_ref(d, project) for d in reported) if declared else "it"))
+        remedy = ", ".join(remedies)
+        text = (f"{ref} is held: " + _join(
+            f"{dependency_ref(d, project)} was closed as {close_words(why)}" for d, why in shut)
+            + f". {remedy[0].upper()}{remedy[1:]}, or reopen and finish it.")
+        if still_open := [d for d in h["on"] if d not in closed]:
+            text += f" It also waits for {_join(label(d, project) for d in still_open)} to close."
+        out.append({"text": text, "items": _reason_items(cfg, pending, [(project, h["number"])])})
+    deps = waiting
     parked = any(" (" in label(d, h['project']) for h in deps for d in h['on'])
     if len(deps) > 3 and not parked:
         reason = {"text": f"{len(deps)} items wait for other issues to close.",
@@ -2597,6 +2631,7 @@ def _hold_reasons(cfg, holds, pending, hot, now, led=None):
     """Immediate holds first, then routes, settling and dependencies in encounter order."""
     out, routes, settling, deps = [], {}, {}, []
     seen = set()
+    unbuilt = led.closed_unbuilt() if led else {}
     for h in _current_schedule_holds(holds, pending):
         kind, project = h.get("kind"), h.get("project")
         if kind == "no_platform":
@@ -2606,7 +2641,8 @@ def _hold_reasons(cfg, holds, pending, hot, now, led=None):
             if until and until > now:
                 minutes = config.project_policy(cfg, project)["settle_minutes"]
                 settling.setdefault(minutes, []).append(until)
-        elif kind == "deps":
+        elif kind == "deps" or (kind == "upstream_cause"
+                                and _unbuilt_deps(cfg, unbuilt, project, h.get("on") or [])):
             deps.append(h)
         elif kind == "background_yield":
             ref = _ref(project, h.get("number"))
@@ -3317,26 +3353,34 @@ def _blocked_overview_rows(cfg, led, project, items, s, now):
 
     # 2. Dependency blocked
     open_numbers = {it["number"] for it in items}
+    unbuilt = led.closed_unbuilt()
     for it in items:
         n = it["number"]
         if n in seen:
             continue
-        deps = []
+        deps, shut = [], []
         raw_deps = row_get(it, "depends")
         if raw_deps:
             try:
                 parsed_deps = json.loads(raw_deps)
                 deps = [d for d in parsed_deps if isinstance(d, int) and d in open_numbers]
+                if it["state"] in ("ready", "inbox"):
+                    shut = _unbuilt_deps(cfg, unbuilt, project, parsed_deps)
             except Exception:
                 deps = []
         parent = row_get(it, "parent")
-        if it["state"] == "parent" or deps:
+        if it["state"] == "parent" or deps or shut:
             seen.add(n)
-            dep_ref = deps[0] if deps else parent
-            reason = f"waits on #{dep_ref}" if dep_ref else "waits on dependency"
-            why = _vetting_upstream(cfg, led, project, dep_ref) if dep_ref else ""
-            if why:
-                reason += f" (dependency vetting: {why})"
+            if shut:
+                dep, why = shut[0]
+                ref = f"#{dep}" if isinstance(dep, int) else dependency_ref(dep, project)
+                reason = f"waits on {ref}, which was closed as {close_words(why)}"
+            else:
+                dep_ref = deps[0] if deps else parent
+                reason = f"waits on #{dep_ref}" if dep_ref else "waits on dependency"
+                why = _vetting_upstream(cfg, led, project, dep_ref) if dep_ref else ""
+                if why:
+                    reason += f" (dependency vetting: {why})"
             rows.append({
                 "ref": _ref(project, n),
                 "number": n,
