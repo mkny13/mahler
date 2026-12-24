@@ -1052,14 +1052,15 @@ class ProjectOverviewStateTests(unittest.TestCase):
         self.led.upsert_item("groundwork", 9, state="ready", issue_body="Depends on: #2")
         self.led.set_kv("blocked-deps:groundwork#9", "[1, 2]")
         go = "omment /mahler go on groundwork#9 to stop waiting for "
-        for on, remedy in (
-                ([1], f" C{go}it, or reopen and finish it."),
-                ([1, 2], f" Remove the dependency on groundwork#2, c{go}groundwork#1, "
-                         "or reopen and finish it.")):
+        held = "groundwork#9 is held: groundwork#1 was closed as not planned"
+        for on, text in (
+                ([1], f"{held}. C{go}it, or reopen and finish it."),
+                ([1, 2], f"{held} and groundwork#2 was closed as duplicate. Remove the "
+                         f"dependency on groundwork#2, c{go}groundwork#1, or reopen and finish it.")):
             with self.subTest(on=on):
                 out, = state._dependency_hold_reasons(
                     self.cfg, [{"project": "groundwork", "number": 9, "on": on}], {}, self.led)
-                self.assertTrue(out["text"].endswith(remedy), out["text"])
+                self.assertEqual(out["text"], text)
 
     def test_closed_dependency_is_not_folded_into_the_waiting_summary(self):
         self._closed("groundwork", 1, "not_planned")
