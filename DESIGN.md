@@ -2177,6 +2177,7 @@ crossed" rule, declared per project in `~/.mahler/config.toml`, not a loophole o
   exact behaviour, unchanged.
 
 ### D27 — The operator console: server-rendered, standard library, writes through the tick
+**Status:** Amended (2026-12-23, mahler#2367): A queued write is claimed as `sending`, sent outside any ledger transaction, then recorded; an interrupted send is failed, never repeated.
 **Status:** Amended (2026-12-22, mahler#2295): The phone Needs you tab carries only needs-you items; shipment history is on Built.
 **Status:** Amended by D43 (2026-10-10): Supervised discussion workers may write project-bound issues.
 **Status:** Amended by D10 (2026-10-06): The console no longer requests manual shipment verdicts.
@@ -2204,6 +2205,11 @@ is [docs/console/design.md](docs/console/design.md): desktop `3a`, phone `2a`, c
   - Writes that reach GitHub or a running agent (answering a needs-you item, failure reports,
     capture, stop-and-hand-off, a revert) are queued in the ledger and applied by the
     tick. A standalone Trello poll can also drain queued answers without running the tick.
+    A drain claims a row as `sending` (Undo is refused from then on), calls GitHub with no
+    ledger transaction open, then records the outcome, so a slow call never blocks other
+    writers. `outbox.lock` admits one drain at a time, which is how the next one knows that a
+    row still in `sending` was interrupted: it fails it with "interrupted, check GitHub",
+    because the write may have landed and sending it again could duplicate it.
     Every GitHub call keeps the project's own login (D25), and only the tick touches
     runs and leases. D43 adds a narrow exception: operator-started discussion
     workers may write project-bound issues directly through restricted tools, never

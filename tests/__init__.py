@@ -58,6 +58,7 @@ def isolate_state():
     config.ATTACHMENTS_DIR = os.path.join(home, "attachments")
     config.LOCK_PATH = os.path.join(home, "tick.lock")
     config.TRELLO_POLL_LOCK_PATH = os.path.join(home, "trello-poll.lock")
+    config.OUTBOX_LOCK_PATH = os.path.join(home, "outbox.lock")
     return home
 
 
