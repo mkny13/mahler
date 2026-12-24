@@ -14,7 +14,8 @@ from types import SimpleNamespace
 from . import ci_blockers, host_pressure, issue_drafts, no_change
 from .ledger import iso, parse
 
-CAUSES = ("ci_repo_wide", "ci_stalled", "ci_missing", "ci_cancelled", "merge_queue", "capacity", "github", "setup",
+CAUSES = ("ci_repo_wide", "ci_stalled", "ci_missing", "ci_cancelled", "ci_rerun_refused",
+          "merge_queue", "capacity", "github", "setup",
           "worktree_conflict", "review_inconclusive", "review_nonconvergent", "launch",
           "dependency_vetting", "conductor_gap", "conductor_check", "issue_drafts", "other")
 RESUMES = ("verifying", "ready", "inbox", "plan-check")
@@ -134,6 +135,13 @@ def _wake_ci_cancelled(ctx, project, item, record):
             rec["limit"] = len(rec.get("reruns") or []) + 1
             ctx.led.set_kv(ckey, json.dumps(rec))
     return True, "retrying the cancelled CI once more"
+
+
+def _wake_ci_rerun_refused(ctx, project, item, record):
+    """Always resume: shipping re-reads the PR anyway. If it is still open and red on
+    the same head, ``ci_failures._ci_rerun`` asks GitHub for the refused rerun once
+    more, also when the owner ends the wait (mahler#2348)."""
+    return True, "asking GitHub once more for the refused CI rerun"
 
 
 def _wake_merge_queue(ctx, project, item, record):
@@ -530,6 +538,7 @@ WAKES["ci_repo_wide"] = _wake_ci_repo_wide
 WAKES["ci_stalled"] = _wake_ci_stalled
 WAKES["ci_missing"] = _wake_ci_missing
 WAKES["ci_cancelled"] = _wake_ci_cancelled
+WAKES["ci_rerun_refused"] = _wake_ci_rerun_refused
 WAKES["merge_queue"] = _wake_merge_queue
 WAKES["capacity"] = _wake_capacity
 WAKES["worktree_conflict"] = _wake_worktree_conflict

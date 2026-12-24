@@ -133,6 +133,12 @@ def take_trello_poll_lock():
     return take_lock(config.TRELLO_POLL_LOCK_PATH)
 
 
+def take_outbox_lock():
+    """Held for one outbox drain. The kernel drops it when the process dies, so
+    whoever holds it knows a row still marked `sending` was interrupted."""
+    return take_lock(config.OUTBOX_LOCK_PATH)
+
+
 class PassBudgetExceeded(BaseException):
     """Escape per-item Exception handlers so an exhausted pass really yields."""
 
