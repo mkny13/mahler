@@ -185,7 +185,7 @@ def _wake_capacity(ctx, project, item, record):
             if waiting and route["pin"] and not router.preferred_for_project(
                     cfg, led, pol, "review", route["pin"], busy=busy,
                     size=route["size"], exclude=route["exclude"],
-                    burst_lines=ctx.burst_lines):
+                    burst_lines=ctx.burst_lines, item=item):
                 return False, "preferred reviewer still unavailable"
     elif role == "design":
         route = dict(size=size)

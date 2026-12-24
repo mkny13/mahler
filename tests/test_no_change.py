@@ -548,6 +548,7 @@ class ClaimTests(unittest.TestCase):
                 self.assertEqual(pick.call_args.kwargs['exclude'], {f'reviewer-{i}' for i in range(index + 1)})
                 self.assertEqual(pick.call_args.kwargs['min_tier'], 2 if index == 2 else 0)
                 self.assertEqual(capacity.call_args.kwargs['min_tier'], 2 if index == 2 else 0)
+                self.assertEqual(capacity.call_args.kwargs['item']['number'], 5)
                 start.assert_called_once()
             else:
                 start.assert_not_called()
