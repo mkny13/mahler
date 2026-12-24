@@ -219,7 +219,7 @@ DEFAULTS = {
         "capacity_wait_max_hours": 24,  # unknown recovery backstop for review/fix capacity
         "wait_escalate_hours": 72,     # conductor-side wait -> needs-you backstop (D52)
         "verify_timeout_minutes": 60,  # CI pending longer than this -> needs-you (mahler#18)
-        "verify_timeout": 300,         # seconds; verify-command timeout in worktree (mahler#1282)
+        "verify_timeout": 300,         # seconds; verify-command timeout in its checkout (mahler#1282)
         "run_timeout_minutes": 60,
         "progress_timeout_minutes": 20,
         "startup_timeout_minutes": 10,  # agent started but printed nothing (mahler#12)
@@ -245,7 +245,8 @@ DEFAULTS = {
         "scope_label": "mahler",
         "worktree_root": "",           # default: ~/.mahler/worktrees
         "link": [],                    # untracked files to symlink from the primary checkout
-        "setup": "",                   # shell run in a new worktree before the agent starts
+        "setup": "",                   # shell run in a new worktree before the agent starts, and
+                                       # before the fallback verify in its own clean checkout
         "rules": "",                   # extra project rules appended to build/sort prompts
         "size_target": None,           # "" (no preference) or "s" (decompose to small PRs); default depends on accounts
         "maintenance": DEFAULT_MAINTENANCE,
