@@ -637,6 +637,11 @@ def _merge(base, over):
     return out
 
 
+def is_enabled(conf):
+    """A platform runs only when it says so: a missing `enabled` means off."""
+    return bool(conf.get("enabled"))
+
+
 def resolve_platforms(cfg):
     """`from = "<base>"` makes a platform inherit a base platform's settings
     (DESIGN D25). A platform on another account gets its own quota group, so

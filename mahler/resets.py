@@ -50,7 +50,7 @@ def _codex_logins(cfg):
     """
     seen, order = {}, []
     for name, pc in cfg["platforms"].items():
-        if pc.get("kind") != "codex" or not pc.get("enabled", True):
+        if pc.get("kind") != "codex" or not config.is_enabled(pc):
             continue
         key = (config.account_of(pc), pc.get("quota_group", name))
         if key not in seen:
@@ -187,7 +187,7 @@ def _claude_logins(cfg):
     (account, quota_group). API-credit platforms (D41) bank no resets."""
     seen, order = set(), []
     for name, pc in cfg["platforms"].items():
-        if (pc.get("kind") != "claude" or not pc.get("enabled", True)
+        if (pc.get("kind") != "claude" or not config.is_enabled(pc)
                 or pc.get("api_credits")):
             continue
         key = (config.account_of(pc), pc.get("quota_group", name))

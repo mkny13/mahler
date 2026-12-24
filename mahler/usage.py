@@ -316,7 +316,7 @@ def refresh_agy(cfg, led, accounts, wanted):
     """Check each active account at most every 15 minutes, or when quota is stale."""
     for account in sorted(accounts):
         names = [name for name, pc in cfg["platforms"].items()
-                 if pc.get("kind") == "agy" and pc.get("enabled", True)
+                 if pc.get("kind") == "agy" and config.is_enabled(pc)
                  and config.account_of(pc) == account]
         if not names:
             continue
@@ -571,7 +571,7 @@ def discussion_capacity(cfg, led):
     import math
     candidates = [(name, pc) for name, pc in cfg['platforms'].items()
                   if pc.get('kind') == 'claude' and config.account_of(pc) == config.DEFAULT_ACCOUNT
-                  and not pc.get('api_credits') and pc.get('enabled', True)]
+                  and not pc.get('api_credits') and config.is_enabled(pc)]
     if not candidates:
         return None, None
     name, pc = candidates[0]

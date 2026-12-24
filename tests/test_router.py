@@ -4,7 +4,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
-from mahler import config, platforms, router
+from mahler import config, model_availability, platforms, resets, router, usage
 from mahler.ledger import Ledger, iso
 
 
@@ -639,6 +639,68 @@ class PickReasonCreditsFirstTests(unittest.TestCase):
     def test_non_credit_platform_unchanged(self):
         self.assertEqual(router.pick_reason(self.cfg, [], 'build', 'm', 'claude'),
                          'claude: unproven (no matching measurements)')
+
+
+class ModelBlockUsageStateTests(unittest.TestCase):
+    """A model block must not mask a signed-out or out-of-credits login."""
+
+    def setUp(self):
+        self.now = datetime(2026, 9, 12, 12, tzinfo=timezone.utc)
+        self.led = Ledger(":memory:", clock=lambda: self.now)
+        self.addCleanup(self.led.close)
+        self.pconf = config.DEFAULTS["platforms"]["claude"]
+        self.record(10)
+        model_availability.reject(self.led, "claude", self.pconf, {"role": "build"}, {})
+
+    def record(self, pct):
+        for window in ("5h", "weekly"):
+            self.led.record_usage("claude", window, pct,
+                                  iso(self.now + timedelta(hours=2)))
+
+    def state(self):
+        return router.usage_state(self.led, "claude", self.pconf)
+
+    def test_signed_out_stays_blocked(self):
+        self.led.set_kv("auth:signed_out:claude", "1")
+        self.assertEqual(self.state()[0], "blocked")
+
+    def test_no_credit_hold_stays_no_credit(self):
+        self.led.record_usage("claude", router.HOLD, 100,
+                              iso(self.now + timedelta(hours=1)))
+        self.led.set_kv("hold_reason:claude", "no_credit")
+        self.assertEqual(self.state()[0], "no_credit")
+
+    def test_ok_quota_stays_soft_so_siblings_keep_running(self):
+        self.assertEqual(self.state(), ("soft", model_availability.GUIDANCE))
+
+    def test_hard_quota_stays_hard(self):
+        self.record(100)
+        self.assertEqual(self.state()[0], "hard")
+
+
+class IsEnabledTests(unittest.TestCase):
+    def test_missing_means_off(self):
+        self.assertFalse(config.is_enabled({}))
+        self.assertFalse(config.is_enabled({"enabled": False}))
+        self.assertTrue(config.is_enabled({"enabled": True}))
+
+    def test_logins_skip_platforms_without_enabled(self):
+        for kind, logins in (("codex", resets._codex_logins),
+                             ("claude", resets._claude_logins)):
+            with self.subTest(kind=kind):
+                cfg = {"platforms": {"off": {"kind": kind},
+                                     "on": {"kind": kind, "enabled": True,
+                                            "quota_group": "other"}}}
+                self.assertEqual([name for name, _ in logins(cfg)], ["on"])
+
+    def test_agy_without_enabled_is_not_probed(self):
+        led = Ledger(":memory:")
+        self.addCleanup(led.close)
+        cfg = {"platforms": {"agy-gemini": {"kind": "agy"}}}
+        with mock.patch("mahler.platforms.probe_agy", return_value={}) as probe:
+            usage.refresh_agy(cfg, led, {config.DEFAULT_ACCOUNT},
+                              {"agy-gemini"})
+        probe.assert_not_called()
 
 
 class RejectedNoChangeRouteTests(unittest.TestCase):
