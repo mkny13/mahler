@@ -1714,12 +1714,15 @@ Throughput counts merged changes, not finished runs. So:
   fresh CI: no rebuild, no run, no attempt. If the base moves again meanwhile, the next green
   head is updated again, so there is at most one update per finished CI run. The update never
   grants a review and never makes a low-risk PR need one; a reviewed PR keeps its pass only if
-  its patch is unchanged. A conflict found while updating takes the conflict path above, and a
+  its patch is unchanged. If the old head had checks, the new one must report some before it
+  can merge: an empty list right after the push means CI has not registered, not that there is
+  none, and it ends in the normal CI timeout. A conflict found while updating takes the conflict path above, and a
   failed update waits on the same PR. Before this, a PR with no review pass was rebuilt every
   time main moved.
 - **A replaced PR is closed.** A rebuild records the PR it leaves behind. Once a different PR
   has merged for that item, the conductor closes the old one with a link to the new one, unless
-  another item now tracks it. A GitHub error there is logged and never affects the shipment.
+  another item now tracks it. A GitHub error there is logged and never affects the shipment;
+  the 15-minute unowned-PR scan retries it.
 - Changed head/target/check observations wait for the next tick's state machine.
   Missing metadata, fetch/API errors, shallow history and indeterminate ancestry wait with
   an actionable reason and the existing verification timeout, without consuming attempts.

@@ -338,6 +338,12 @@ def _unowned_prs(ctx, project):
                if it["pr"] and it["state"] not in ("done", "shipped")}
     done = {it["pr"]: it for it in items
             if it["pr"] and it["state"] in ("done", "shipped")}
+    # A replaced PR whose close failed at shipping time. Its rebuild marker hides
+    # it from the scan below, so nothing else would close it (mahler#2437).
+    for it in items:
+        if (it["pr"] and it["state"] == "shipped"
+                and led.get_kv(f"replaced-prs:{project}#{it['number']}")):
+            _close_replaced_prs(ctx, project, it["number"], it["pr"])
     gh = ctx.gh(project)
     # A rebuild marker lingers once the rebuild re-adopts its PR; a done item
     # still recording the PR is no rebuild window, so the marker doesn't shield it.
@@ -465,7 +471,8 @@ def _rebuild_on_base(ctx, project, item, pr, base):
 def _close_replaced_prs(ctx, project, n, shipped_pr):
     """Close the PRs a rebuild of this item left open, now that another PR has
     shipped it (mahler#2437). Best effort: the shipment is already recorded, so
-    nothing here may raise. An unanswered close keeps its record."""
+    nothing here may raise. A failed close keeps its record, and `_unowned_prs`
+    retries it."""
     led, key = ctx.led, f"replaced-prs:{project}#{n}"
     try:
         prs = _kv_json(led, key).get("prs", [])
@@ -502,6 +509,24 @@ def _branch_update_guard(ctx, project, item, pr, view):
     return authorize
 
 
+def _expect_ci(ctx, project, item, pr, view):
+    """before_push() for a branch update: when the old head had checks, remember
+    that the new one must report some too. GitHub lists none until CI registers,
+    which looks the same as a repo without CI. Saved before the push, so a push
+    whose answer is lost is covered as well."""
+    def before_push(sha, _unchanged=None):
+        if view.get("statusCheckRollup"):
+            ctx.led.set_kv(f"awaiting-ci:{project}#{item['number']}:{pr}", sha)
+    return before_push
+
+
+def _awaiting_ci(led, project, n, pr, view):
+    """True while an updated head that must report checks still lists none."""
+    sha = view.get("headRefOid")
+    return bool(sha and not view.get("statusCheckRollup")
+                and led.get_kv(f"awaiting-ci:{project}#{n}:{pr}") == sha)
+
+
 def _update_unreviewed_pr(ctx, project, item, pr, view):
     """A PR the review gate let through without a pass is only behind its base:
     merge the base in and wait for fresh CI (mahler#2437). Touches no review
@@ -511,7 +536,8 @@ def _update_unreviewed_pr(ctx, project, item, pr, view):
     try:
         result = ctx.gh(project).update_reviewed_branch(
             ctx.policy(project)["path"], view.get("headRefName"),
-            view.get("baseRefName"), view["headRefOid"], authorize)
+            view.get("baseRefName"), view["headRefOid"], authorize,
+            before_push=_expect_ci(ctx, project, item, pr, view))
         if not _ship_lease(ctx, project, item):
             return
         if result is None:
@@ -540,7 +566,8 @@ def _update_reviewed_pr(ctx, project, item, pr, view):
     try:
         result = gh.update_reviewed_branch(
             ctx.policy(project)["path"], view.get("headRefName"),
-            view.get("baseRefName"), view["headRefOid"], authorize)
+            view.get("baseRefName"), view["headRefOid"], authorize,
+            before_push=_expect_ci(ctx, project, item, pr, view))
         if not _ship_lease(ctx, project, item):
             return True
         if result is None:
@@ -702,6 +729,10 @@ def _watch_pr(ctx, project, item, pr):
         base = view.get("baseRefName") or ctx.policy(project).get("base", "main")
         if not _update_reviewed_pr(ctx, project, item, pr, view):
             _rebuild_on_base(ctx, project, item, pr, base)
+        return
+    if _awaiting_ci(led, project, n, pr, view):
+        _ci_pending(ctx, project, item, pr, view,
+                    reason="PR branch updated; its CI has not started")
         return
     if _stale_red_behind_base(ctx, project, item, pr, view, req):
         return
@@ -941,6 +972,7 @@ def _merge_queued(ctx, project, item, pr, view, required=None):
                     fresh.get("baseRefName") != view.get("baseRefName") or
                     fresh.get("state") != "OPEN" or
                     fresh.get("mergeable") != "MERGEABLE" or
+                    _awaiting_ci(led, project, n, pr, fresh) or
                     checks_state(fresh.get("statusCheckRollup"), required=required) not in ("green", "none")):
                 _ci_pending(ctx, project, item, pr, fresh,
                             reason="PR changed or metadata incomplete; retrying verification")

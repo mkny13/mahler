@@ -4202,7 +4202,7 @@ class ShipTests(unittest.TestCase):
     def test_reviewed_conflict_rechecks_head_before_starting_fix(self):
         self.reviewed_pr()
         self.gh.mergeable = "CONFLICTING"
-        def changed_head(*args):
+        def changed_head(*args, **kwargs):
             self.gh.head_sha = "new-head"
             return None
         with mock.patch.object(self.gh, "update_reviewed_branch", create=True,
@@ -5747,7 +5747,7 @@ class ShipTests(unittest.TestCase):
         or an exception."""
         results = list(results)
 
-        def update(path, branch, base, head, authorize):
+        def update(path, branch, base, head, authorize, *, before_push):
             self.assertEqual((path, branch, base, head),
                              (self.tmp, "mahler/5-x", "main", self.gh.head_sha))
             self.assertTrue(authorize())
@@ -5755,6 +5755,7 @@ class ShipTests(unittest.TestCase):
             if isinstance(result, Exception):
                 raise result
             if result:
+                before_push(*result)
                 self.gh.head_sha = result[0]
             return result
         self.enterContext(mock.patch.object(self.gh, "base_in_head", return_value=False))
@@ -5846,7 +5847,7 @@ class ShipTests(unittest.TestCase):
     def test_conflict_after_the_head_moved_does_not_rebuild(self):
         self.led.upsert_item("x", 5, pr=88)
 
-        def moved(*args):
+        def moved(*args, **kwargs):
             self.gh.head_sha = "someone-elses-push"
             return None
         with mock.patch.object(self.gh, "base_in_head", return_value=False), \
@@ -5863,15 +5864,78 @@ class ShipTests(unittest.TestCase):
         update.assert_not_called()
         self.assertEqual((self.item()["state"], self.item()["pr"]), ("ready", None))
 
-    def test_update_does_not_waive_a_required_review(self):
-        self.led.upsert_item("x", 5, pr=88, labels=json.dumps(["size:m"]))
+    def assert_updated_head_waits_for_its_checks(self):
+        """The head was just updated from one that had checks, and GitHub lists
+        none for it yet: no merge, no review, one update, until CI reports."""
+        self.gh.rollup = []                   # registered nothing yet
+        with mock.patch.object(self.gh, "base_in_head", return_value=True), \
+                mock.patch("mahler.ship.start") as start:
+            for _ in range(3):
+                self.ship()
+                self.assertEqual((self.gh.merged, self.item()["state"], self.item()["pr"]),
+                                 ([], "verifying", 88))
+            start.assert_not_called()
+            self.gh.rollup = [{"state": "SUCCESS"}]
+            self.ship()
+        self.assertEqual((self.gh.merged, self.item()["state"]), ([88], "shipped"))
+
+    def test_updated_pr_without_registered_checks_does_not_merge(self):
+        self.led.upsert_item("x", 5, pr=88, labels=json.dumps(["size:s"]))
         update = self.behind(("updated", True))
-        calls = []
-        self.patch_review_start(calls)
         self.ship()
-        update.assert_not_called()            # the review gate comes first
-        self.assertEqual(calls[0][0], "review")
-        self.assertEqual(self.gh.merged, [])
+        self.assert_updated_head_waits_for_its_checks()
+        update.assert_called_once()
+
+    def test_updated_reviewed_pr_without_registered_checks_does_not_merge(self):
+        self.reviewed_pr()
+        update = self.behind(("updated", True))
+        self.ship()
+        self.assert_updated_head_waits_for_its_checks()
+        update.assert_called_once()
+
+    def test_update_whose_push_answer_was_lost_still_waits_for_checks(self):
+        self.led.upsert_item("x", 5, pr=88)
+
+        def lost(*args, before_push):
+            before_push("updated", True)
+            self.gh.head_sha = "updated"
+            raise gh_module.GHError("response lost")
+        with mock.patch.object(self.gh, "base_in_head", return_value=False), \
+                mock.patch.object(self.gh, "update_reviewed_branch", create=True,
+                                  side_effect=lost):
+            self.ship()
+        self.assert_updated_head_waits_for_its_checks()
+
+    def test_checks_that_never_appear_end_in_waiting_and_stay_required(self):
+        self.led.upsert_item("x", 5, pr=88)
+        update = self.behind(("updated", True))
+        self.ship()
+        self.gh.rollup = []
+        minutes = self.ctx.policy("x")["verify_timeout_minutes"] + 1
+        with mock.patch.object(self.gh, "base_in_head", return_value=True):
+            self.led.clock = lambda: NOW + timedelta(minutes=minutes)
+            self.ship()
+            self.assertEqual((self.item()["state"], self.item()["pr"], self.item()["attempts"]),
+                             ("waiting", 88, 0))
+            self.assertEqual(self.wait_record()["cause"], "ci_stalled")
+            self.assertIn("CI has not started", self.wait_record()["reason"])
+            # The retry clears the CI timer, never the requirement itself.
+            expire_waits(self.led)
+            with mock.patch.object(self.ctx, "gh", return_value=self.gh):
+                waits.recheck(self.ctx, "x")
+            self.assertEqual(self.item()["state"], "verifying")
+            self.ship()
+        self.assertEqual((self.gh.merged, self.item()["state"]), ([], "verifying"))
+        update.assert_called_once()
+
+    def test_repo_without_ci_still_merges_after_an_update(self):
+        self.led.upsert_item("x", 5, pr=88)
+        self.gh.rollup = []
+        self.behind(("updated", True))
+        self.ship()
+        with mock.patch.object(self.gh, "base_in_head", return_value=True):
+            self.ship()
+        self.assertEqual((self.gh.merged, self.item()["state"]), ([88], "shipped"))
 
     def rebuilt_through_a_new_pr(self, **states):
         """PR 88 was replaced by a rebuild; the item now ships as PR 90."""
@@ -5925,6 +5989,30 @@ class ShipTests(unittest.TestCase):
 
     def test_unexpected_error_closing_a_replaced_pr_never_fails_the_shipment(self):
         self.assert_shipped_despite_cleanup_error(RuntimeError("unexpected"))
+
+    def test_failed_close_of_a_replaced_pr_is_retried_by_the_orphan_scan(self):
+        close = self.rebuilt_through_a_new_pr()
+        close.side_effect = gh_module.GHError("github down")
+        self.ship()
+        self.assertEqual(self.item()["state"], "shipped")
+        close.reset_mock(side_effect=True)
+        self.ship()                           # the 15-minute scan is not due
+        close.assert_not_called()
+        self.led.clock = lambda: NOW + timedelta(minutes=16)
+        self.ship()
+        close.assert_called_once_with(88, "Superseded by #90, which shipped x#5.")
+        self.assertFalse(self.led.get_kv("replaced-prs:x#5"))
+        self.led.clock = lambda: NOW + timedelta(minutes=32)
+        self.ship()
+        close.assert_called_once()
+
+    def test_orphan_scan_leaves_a_replaced_pr_open_while_its_item_is_unshipped(self):
+        close = self.rebuilt_through_a_new_pr()
+        self.gh.rollup = [{"state": "PENDING"}]
+        self.led.clock = lambda: NOW + timedelta(minutes=16)
+        self.ship()
+        close.assert_not_called()
+        self.assertEqual(json.loads(self.led.get_kv("replaced-prs:x#5")), {"prs": [88]})
 
     def test_rebuild_that_ships_the_same_pr_closes_nothing(self):
         self.led.upsert_item("x", 5, pr=88)
@@ -8099,6 +8187,36 @@ class TestGreenReviewRounds(unittest.TestCase):
         merge.assert_called_once()
         fix.assert_not_called()
         self.assertEqual(self.gh.create_issue.call_count, 2)
+
+    def test_owner_approved_followups_behind_base_need_a_review_of_the_new_head(self):
+        """A failed review the owner let through reaches the merge step without
+        a pass. Updating its branch must not carry that approval to the new head."""
+        self.complete_head("head-1", [self.finding("blocking")], 1)
+        self.led.set_kv("owner-followups:x#5", "88")
+        self.gh.issue_by_marker = mock.Mock(return_value=None)
+        self.gh.create_issue = mock.Mock(return_value="https://github.com/x/y/issues/101")
+
+        def update(path, branch, base, head, authorize, *, before_push):
+            self.assertTrue(authorize())
+            before_push("updated", True)
+            self.gh.head_sha = "updated"
+            return "updated", True
+        with mock.patch.object(self.gh, "base_in_head", return_value=False), \
+                mock.patch.object(self.gh, "update_reviewed_branch", create=True,
+                                  side_effect=update) as updated, \
+                mock.patch.object(ship, "_review_triggered_fix") as fix, \
+                mock.patch.object(ship, "_start_review_run") as review:
+            ShipTests.ship(self)
+            updated.assert_called_once()
+            review.assert_not_called()
+            self.assertEqual((self.item()["state"], self.item()["pr"]), ("verifying", 88))
+            self.assertFalse(self.led.get_kv("reviewed-pr:x#5"))
+            with mock.patch.object(self.gh, "base_in_head", return_value=True):
+                ShipTests.ship(self)
+        review.assert_called_once()
+        self.assertEqual(review.call_args.args[-1], "updated")
+        fix.assert_not_called()
+        self.assertEqual(self.gh.merged, [])
 
     def test_design_followups_merge_runs_real_merge_guards(self):
         self.followups_record()
