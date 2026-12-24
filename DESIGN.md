@@ -686,6 +686,7 @@ service and account sends one high-priority alert naming only those two. `ok` re
 and `unavailable` changes nothing. Antigravity and Codex keep their own checks.
 
 ### D9 — Handoff protocol
+**Status:** Amended (2026-12-24, mahler#2361): A handoff saves staged changes that differ from the working files on a ref of their own, and the next build or fix run gets both versions back.
 **Status:** Amended by D18 (2026-09-12): The conductor ships build snapshots and handles role-specific finalization.
 
 **Current state (2026-11-27):** D18 and `mahler/finalize.py` specialize this
@@ -717,6 +718,19 @@ MCP tool named `mahler_handoff` (the local MCP tool is `handoff`).
   snapshots the worktree (the same non-destructive commit as D6), pushes it, and writes an
   automatic handoff note. The note contains the branch and diffstat, the last verify result,
   and the tail of the run transcript.
+- **Staged and working versions are both saved** (mahler#2361). When the index holds changes
+  that differ from the working files, it goes to `mahler/snapshot/<n>-run<id>-index` beside the
+  snapshot of the files, and `kv: handoff_index:<project>#<n>` names that ref and the commit it
+  was staged against. The next build or fix run that starts from that commit (or, for staged
+  changes alone, from a newer base) gets the staged version back in its index and the working
+  version in its files, and its prompt says so. Other roles, a different starting point, or a
+  staged version that no longer applies leave the index at HEAD and the ref and record in place.
+  Only a later snapshot replaces the record.
+  - Staged changes alone are not finished work: they never ship and never trigger D18's
+    fallback. A DONE run that leaves nothing else is retried.
+  - Lessons suppressed under D44 stay intact in both versions.
+  - The worktree is kept when the index can't be saved (an unresolved merge, for example), or
+    when an unfinished run saved nothing and its worktree isn't proved clean.
 - **Successor prompt** = the item + project goals + the latest handoff note +
   `git log main..branch` + the verify contract. The successor starts from the branch, replayed
   onto current `main` first (D19).

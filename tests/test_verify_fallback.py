@@ -446,6 +446,8 @@ class ClineNudgeTests(unittest.TestCase):
         self.cfg["projects"]["x"] = {"path": self.tmp, "repo": "x/y"}
         self.cfg["projects"]["x"]["worktree_root"] = self.tmp
         self.enterContext(mock.patch.object(config, "RUNS_DIR", os.path.join(self.tmp, "runs")))
+        # These tests count subprocesses; the worktree here is a bare directory, not a repo.
+        self.enterContext(mock.patch.object(runner, "no_work_base", return_value="base"))
         self.led = Ledger(":memory:", clock=lambda: NOW)
         self.addCleanup(self.led.close)
         self.led.upsert_item("x", 5, state="working", priority=2, sorted_at=iso(NOW))

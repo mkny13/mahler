@@ -87,6 +87,7 @@ and evidence (DESIGN D4, D5, D43).
   `worktree_root` can move it.
 - **`~/.mahler/app`**, plus the launcher's `known_good`, `launch_ok` and `bad_sha` files.
 - **Snapshot refs** `mahler/snapshot/*` on the remote, for work saved at the end of a run.
+  A `-index` ref holds staged changes that differ from the files (D9).
 
 These are default paths; `MAHLER_HOME` relocates the state root. Private GitHub
 credential caches and per-run credential/config directories also live under that root

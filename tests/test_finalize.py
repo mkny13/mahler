@@ -2,13 +2,15 @@
 
 DESIGN D18: the agent's job ends at commit+push+DONE; the conductor (code)
 opens the PR and ships. Everything here runs against an in-memory Ledger with
-gh, snapshot and worktree removal mocked: no GitHub, no subprocesses.
+gh, snapshot and worktree removal mocked: no GitHub, no subprocesses. The exception
+is StagedHandoffTests, which uses real Git on repositories in a temp directory.
 """
 
 import copy
 import io
 import json
 import os
+import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -21,6 +23,7 @@ from mahler import platforms, model_availability, config, desktop, failures, fin
 from mahler import gh as gh_module
 from mahler.ledger import Ledger, RoutedLedger, iso, remote_lease_operation
 from tests.test_platforms import provider_error_events
+from tests.test_runner import sh
 
 NOW = datetime(2026, 9, 12, 12, 0, tzinfo=timezone.utc)
 
@@ -3105,6 +3108,87 @@ class RunTests(unittest.TestCase):
         self.assertIsNone(self.led.get_kv("unpushed_worktree:x#5"))
         self.assertEqual(self.led.item("x", 5)["state"], "ready")
 
+    def test_retry_records_or_clears_the_staged_version(self):
+        for index, expected in (
+                ({"index_ref": "mahler/snapshot/5-run9-index", "index_sha": "b" * 40},
+                 {"ref": "mahler/snapshot/5-run9-index", "work_sha": "a" * 40}),
+                ({}, None)):
+            with self.subTest(index=index):
+                self.unpushed()
+                self.led.set_kv("handoff_index:x#5", '{"ref": "old", "work_sha": "old"}')
+                saved = {"ref": "mahler/snapshot/5-run9", "sha": "abc", "head_sha": "a" * 40,
+                         "ahead": 1, "stat": None, **index}
+                with mock.patch.object(runner, "snapshot", return_value=saved), \
+                        mock.patch.object(runner, "remove_worktree") as rm, \
+                        mock.patch.object(self.ctx, "ping"):
+                    finalize.retry_unpushed(self.ctx, "x", self.led.item("x", 5))
+                self.assertEqual(json.loads(self.led.get_kv("handoff_index:x#5") or "null"),
+                                 expected)
+                self.assertEqual(self.led.item("x", 5)["branch"], "mahler/snapshot/5-run9")
+                rm.assert_called_once()
+
+    def test_retry_with_only_staged_work_does_not_ship(self):
+        self.unpushed()
+        self.led.upsert_item("x", 5, branch=None)
+        saved = {"ref": None, "sha": "abc", "head_sha": "a" * 40, "ahead": 0, "stat": "",
+                 "index_ref": "mahler/snapshot/5-run9-index", "index_sha": "b" * 40}
+        with mock.patch.object(runner, "snapshot", return_value=saved), \
+                mock.patch.object(runner, "remove_worktree") as rm, \
+                mock.patch.object(self.ctx, "ping") as ping:
+            finalize.retry_unpushed(self.ctx, "x", self.led.item("x", 5))
+        item = self.led.item("x", 5)
+        self.assertEqual((item["state"], item["branch"]), ("ready", None))
+        self.assertEqual(json.loads(self.led.get_kv("handoff_index:x#5"))["ref"],
+                         saved["index_ref"])
+        self.assertIsNone(self.led.get_kv("unpushed_worktree:x#5"))
+        ping.assert_not_called()
+        rm.assert_called_once()
+
+    def test_retry_keeps_a_worktree_whose_index_could_not_be_saved(self):
+        self.unpushed()
+        self.led.set_kv("handoff_index:x#5", "earlier")
+        saved = {"ref": "mahler/snapshot/5-run9", "sha": "abc", "head_sha": "a" * 40,
+                 "ahead": 1, "stat": None, "index_failed": True}
+        with mock.patch.object(runner, "snapshot", return_value=saved), \
+                mock.patch.object(runner, "remove_worktree") as rm, \
+                mock.patch.object(self.ctx, "ping"):
+            finalize.retry_unpushed(self.ctx, "x", self.led.item("x", 5))
+        rm.assert_not_called()
+        self.assertEqual(self.led.item("x", 5)["state"], "verifying")
+        self.assertEqual(self.led.get_kv("handoff_index:x#5"), "earlier")
+
+    def test_write_access_question_with_only_staged_work_is_not_shipped(self):
+        Path(self.log).write_text("STATUS: NEEDS-YOU [credentials] Grant GitHub write access\n")
+        saved = {"ref": None, "sha": "abc", "head_sha": "a" * 40, "ahead": 0, "stat": "",
+                 "index_ref": "mahler/snapshot/5-run1-index", "index_sha": "b" * 40}
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                mock.patch.object(runner, "snapshot", return_value=saved), \
+                mock.patch.object(runner, "remove_worktree"), \
+                mock.patch.object(self.ctx, "ping"):
+            finalize.finalize(self.ctx, self.run)
+        item = self.led.item("x", 5)
+        self.assertEqual((item["state"], item["branch"]), ("ready", None))
+
+    def test_unfinished_run_keeps_its_worktree_unless_it_is_proved_clean(self):
+        for probe, removed in (({"return_value": "base-sha"}, True), ({"return_value": None}, False),
+                               ({"side_effect": runner.GitError("fetch failed")}, False)):
+            for stop, stale in (("quota", False), (None, False), ("preempted", True)):
+                with self.subTest(probe=probe, stop=stop, stale=stale):
+                    self.setUp()
+                    Path(self.log).write_text("STATUS: BLOCKED cannot go on\n" if stop is None else "")
+                    self.run["stop_reason"] = stop
+                    if stale:
+                        self.led.claim("x", 5, "session:abc", "interactive", 30)
+                    with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                            mock.patch.object(runner, "snapshot", return_value=None), \
+                            mock.patch.object(runner, "no_work_base", **probe) as clean, \
+                            mock.patch.object(runner, "remove_worktree", return_value=[]) as rm, \
+                            mock.patch.object(self.ctx, "ping"):
+                        finalize.finalize(self.ctx, self.run)
+                    clean.assert_called_once()
+                    self.assertEqual(rm.called, removed)
+                    self.assertIsNone(self.led.get_kv("no_work_done:x#5"))
+
     def test_snapshot_failure_keeps_the_worktree_and_still_ends_the_run(self):
         with open(self.log, "w") as fh:
             fh.write("## Manual steps for the owner\nNone\nSTATUS: DONE wired the exporter\n")
@@ -3911,6 +3995,252 @@ class FinalizeConductorPushTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StagedHandoffTests(unittest.TestCase):
+    """mahler#2361, end to end on isolated repositories: a run leaves one version staged
+    and another in its files, ends without shipping, its worktree is removed, and the
+    next run gets both back."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        t = self.tmp = tmp.name
+        self.remote, self.repo = os.path.join(t, "remote.git"), os.path.join(t, "repo")
+        sh(t, "git", "init", "-q", "--bare", "-b", "main", self.remote)
+        sh(t, "git", "clone", "-q", self.remote, self.repo)
+        for k, v in (("user.email", "t@t"), ("user.name", "t")):
+            sh(self.repo, "git", "config", k, v)
+        Path(self.repo, "a.txt").write_text("base\n")
+        self.push_base("init")
+        self.enterContext(mock.patch.object(config, "RUNS_DIR", os.path.join(t, "runs")))
+        self.enterContext(mock.patch.object(finalize, "SNAPSHOT_RETRY_DELAY", 0))
+        self.cfg = copy.deepcopy(config.DEFAULTS)
+        self.cfg["projects"] = {"x": {"repo": "x/y", "path": self.repo, "base": "main",
+                                      "worktree_root": os.path.join(t, "worktrees")}}
+        self.cfg["platforms"] = {"claude": {"kind": "claude", "account": "personal"}}
+        self.led = Ledger(":memory:", clock=lambda: NOW)
+        self.addCleanup(self.led.close)
+        self.led.upsert_item("x", 5, title="Task", state="ready", sorted_at=iso(NOW))
+        self.gh = FakeGH()
+        self.ctx = scheduler.Ctx(self.cfg, self.led, dry_run=False)
+        self.ctx.gh = lambda project: self.gh
+        self.ping = self.enterContext(mock.patch.object(self.ctx, "ping"))
+
+    def push_base(self, message):
+        sh(self.repo, "git", "add", "-A")
+        sh(self.repo, "git", "commit", "-qm", message)
+        sh(self.repo, "git", "push", "-q", "origin", "main")
+
+    def launch(self, role="build"):
+        """A run that got as far as a prepared worktree. -> its row, as finalize gets it."""
+        run_id = self.led.create_run(project="x", number=5, role=role, platform="claude",
+                                     epoch=0, status="running")
+        lease, info = self.led.claim("x", 5, f"run:{run_id}", "auto", 10, platform="claude",
+                                     run_id=run_id)
+        self.assertIsNotNone(lease, info)
+        prep = runner.prepare(self.ctx, "x", self.led.item("x", 5), role, "claude", run_id)
+        self.led.set_kv(f"launch_head:{run_id}", prep["head_sha"])
+        self.led.update_run(run_id, epoch=lease["epoch"], worktree=prep["worktree"],
+                            branch=prep["branch"], started_at=iso(NOW),
+                            log_path=os.path.join(prep["run_dir"], "agent.log"),
+                            status_path=os.path.join(prep["run_dir"], "exit"))
+        self.led.set_state("x", 5, "working", "test run")
+        return self.led.run(run_id)
+
+    def leave(self, run, staged, working):
+        path = Path(run["worktree"], "a.txt")
+        path.write_text(staged)
+        sh(run["worktree"], "git", "add", "a.txt")
+        path.write_text(working)
+
+    def end(self, run, text="STATUS: BLOCKED cannot go on\n", stop=None, code="0"):
+        Path(run["log_path"]).write_text(text)
+        Path(run["status_path"]).write_text(code)
+        if stop:
+            self.led.update_run(run["id"], stop_reason=stop)
+        finalize.finalize(self.ctx, self.led.run(run["id"]))
+        self.assertEqual(self.led.run(run["id"])["status"], "ended")
+
+    def record(self):
+        return json.loads(self.led.get_kv("handoff_index:x#5") or "null")
+
+    def branches(self):
+        return sh(self.remote, "git", "for-each-ref", "--format=%(refname:short)",
+                  "refs/heads/mahler/snapshot/").split()
+
+    def assert_versions(self, run, staged, working):
+        self.assertEqual(sh(run["worktree"], "git", "show", ":a.txt"), staged.strip())
+        self.assertEqual(Path(run["worktree"], "a.txt").read_text(), working)
+
+    def test_staged_only_work_survives_every_unfinished_ending(self):
+        for text, stop in (("STATUS: BLOCKED cannot go on\n", None), ("", "quota"),
+                           ("STATUS: YIELDED handing over\n", "preempted")):
+            with self.subTest(text=text, stop=stop):
+                self.setUp()
+                run = self.launch()
+                self.leave(run, "staged\n", "base\n")
+                self.end(run, text, stop)
+                self.assertFalse(os.path.exists(run["worktree"]))
+                item = self.led.item("x", 5)
+                self.assertEqual((item["state"], item["branch"]), ("ready", None))
+                ref = f"mahler/snapshot/5-run{run['id']}-index"
+                self.assertEqual(self.record(), {
+                    "ref": ref, "work_sha": sh(self.repo, "git", "rev-parse", "origin/main")})
+                self.assertEqual(self.branches(), [ref])
+                self.assertIn(ref, self.gh.comments[-1])
+                self.assertNotIn("Work saved", self.gh.comments[-1])
+                self.assertIsNone(self.led.get_kv(f"quota-head:{run['id']}"))
+                if stop == "preempted":
+                    self.assertIn(ref, self.ping.call_args.args[1])
+                self.assert_versions(self.launch(), "staged\n", "base\n")
+
+    def test_both_versions_survive_cleanup_and_a_moved_base(self):
+        run = self.launch()
+        self.leave(run, "staged\n", "working\n")
+        self.end(run)
+        self.assertFalse(os.path.exists(run["worktree"]))
+        ref = f"mahler/snapshot/5-run{run['id']}"
+        self.assertEqual(self.led.item("x", 5)["branch"], ref)
+        self.assertEqual(self.record()["ref"], f"{ref}-index")
+        self.assertEqual(self.record()["work_sha"], sh(self.remote, "git", "rev-parse", ref))
+        for part in (f"Work saved: `{ref}`", f"Staged changes saved: `{ref}-index`"):
+            self.assertIn(part, self.gh.comments[-1])
+        Path(self.repo, "b.txt").write_text("someone else\n")
+        self.push_base("base moves")
+        following = self.launch()
+        self.assert_versions(following, "staged\n", "working\n")
+        # It settles on one version, so there is no staged version left to hand on.
+        sh(following["worktree"], "git", "add", "-A")
+        self.end(following)
+        self.assertIsNone(self.record())
+        self.assert_versions(self.launch(), "working\n", "working\n")
+
+    def test_done_with_only_staged_work_retries_instead_of_shipping(self):
+        run = self.launch()
+        self.leave(run, "staged\n", "base\n")
+        self.end(run, "## Manual steps for the owner\nNone\nSTATUS: DONE finished\n")
+        item = self.led.item("x", 5)
+        self.assertEqual((item["state"], item["branch"], item["attempts"]), ("ready", None, 1))
+        self.assertEqual(no_change.read(self.led, "x", 5), {})
+        self.assertIsNone(self.led.get_kv("no_work_done:x#5"))
+        self.assertFalse(os.path.exists(run["worktree"]))
+        self.assert_versions(self.launch(), "staged\n", "base\n")
+
+    def test_staged_only_work_never_starts_the_verify_fallback(self):
+        self.cfg["projects"]["x"]["verify"] = "true"
+        run = self.launch()
+        self.leave(run, "staged\n", "base\n")
+        with mock.patch.object(runner, "start_verify_in_worktree") as verify:
+            self.end(run, "no status line\n")
+        verify.assert_not_called()
+        self.assertEqual(self.led.item("x", 5)["state"], "ready")
+        self.assertIsNotNone(self.record())
+
+    def test_errored_run_does_not_pass_off_a_recovered_index_as_its_work(self):
+        """mahler#1485: the index it was given makes the worktree dirty from the start."""
+        for change in (None, "index", "files"):
+            with self.subTest(change=change):
+                self.setUp()
+                first = self.launch()
+                self.leave(first, "staged\n", "working\n")
+                self.end(first)
+                self.cfg["projects"]["x"]["verify"] = "true"
+                run = self.launch()
+                self.assert_versions(run, "staged\n", "working\n")
+                if change == "index":
+                    self.leave(run, "staged again\n", "working\n")
+                elif change == "files":
+                    Path(run["worktree"], "new.txt").write_text("new\n")
+                Path(run["log_path"]).write_text("boom\n")
+                Path(run["status_path"]).write_text("1")
+                with mock.patch.object(runner, "start_verify_in_worktree",
+                                       return_value={"pid": None}) as verify:
+                    finalize.finalize(self.ctx, self.led.run(run["id"]))
+                self.assertEqual(verify.called, change is not None)
+
+    def conflict(self, run):
+        wt = run["worktree"]
+        Path(wt, "a.txt").write_text("ours\n")
+        sh(wt, "git", "commit", "-qam", "ours")
+        sh(wt, "git", "checkout", "-q", "--detach", "origin/main")
+        Path(wt, "a.txt").write_text("theirs\n")
+        sh(wt, "git", "commit", "-qam", "theirs")
+        theirs = sh(wt, "git", "rev-parse", "HEAD")
+        sh(wt, "git", "checkout", "-q", run["branch"])
+        with self.assertRaises(subprocess.CalledProcessError):
+            sh(wt, "git", "merge", theirs)
+        return sh(wt, "git", "ls-files", "-u")
+
+    def test_unresolved_conflict_keeps_the_worktree_and_saves_the_files(self):
+        run = self.launch()
+        unmerged = self.conflict(run)
+        self.assertTrue(unmerged)
+        self.end(run)
+        self.assertEqual(sh(run["worktree"], "git", "ls-files", "-u"), unmerged)
+        ref = f"mahler/snapshot/5-run{run['id']}"
+        self.assertEqual((self.led.item("x", 5)["branch"], self.branches()), (ref, [ref]))
+        self.assertIsNone(self.record())
+        self.assertIn(run["worktree"], self.gh.comments[-1])
+
+    def test_conflict_survives_the_verify_fallback_too(self):
+        """The fallback finalizes the run again on a later tick, without a new snapshot."""
+        self.cfg["projects"]["x"]["verify"] = "true"
+        run = self.launch()
+        unmerged = self.conflict(run)
+        with mock.patch.object(runner, "start_verify_in_worktree", return_value={"pid": None}), \
+                mock.patch.object(runner, "poll_verify_in_worktree", return_value=False):
+            Path(run["log_path"]).write_text("no status line\n")
+            Path(run["status_path"]).write_text("0")
+            finalize.finalize(self.ctx, self.led.run(run["id"]))
+            self.assertIsNotNone(self.led.get_kv(f"fallback_verify:{run['id']}"))
+            self.end(run, "no status line\n")
+        self.assertEqual(sh(run["worktree"], "git", "ls-files", "-u"), unmerged)
+
+    def test_work_a_snapshot_missed_keeps_the_worktree(self):
+        run = self.launch()
+        self.leave(run, "staged\n", "base\n")
+        with mock.patch.object(runner, "snapshot", return_value=None):
+            self.end(run)
+        self.assertEqual(sh(run["worktree"], "git", "show", ":a.txt"), "staged")
+
+    def test_clean_unfinished_run_leaves_nothing_behind(self):
+        run = self.launch()
+        self.end(run)
+        self.assertFalse(os.path.exists(run["worktree"]))
+        self.assertEqual((self.branches(), self.record()), ([], None))
+        self.assertIn("Nothing new to save.", self.gh.comments[-1])
+
+    def test_stale_run_saves_its_versions_without_touching_the_record(self):
+        run = self.launch()
+        self.leave(run, "staged\n", "working\n")
+        self.led.release("x", 5, holder=f"run:{run['id']}")
+        self.led.claim("x", 5, "session:abc", "interactive", 30)
+        self.led.set_kv("handoff_index:x#5", '{"ref": "theirs"}')
+        self.end(run)
+        self.assertEqual(self.record(), {"ref": "theirs"})
+        self.assertIsNone(self.led.item("x", 5)["branch"])
+        ref = f"mahler/snapshot/5-run{run['id']}"
+        self.assertEqual(self.branches(), [ref, f"{ref}-index"])
+
+    def test_failed_launch_keeps_what_the_next_one_needs(self):
+        run = self.launch()
+        self.leave(run, "staged\n", "working\n")
+        self.end(run)
+        saved, branches = self.record(), self.branches()
+        with mock.patch.object(tick.prompt, "build", side_effect=RuntimeError("no prompt")), \
+                mock.patch.object(tick.launch_health, "allowed", return_value=True), \
+                mock.patch.object(runner, "launch") as launch:
+            self.assertFalse(tick.start(self.ctx, "x", self.led.item("x", 5), "build", "claude"))
+        launch.assert_not_called()
+        failed = self.led.last_run("x", 5, roles=("build",))
+        self.assertGreater(failed["id"], run["id"])
+        self.assertFalse(os.path.exists(os.path.join(
+            self.tmp, "worktrees", "x", f"5-run{failed['id']}")))
+        self.assertEqual((self.record(), self.branches()), (saved, branches))
+        self.led.set_kv("wait:x#5", None)
+        self.led.set_state("x", 5, "ready", "test")
+        self.assert_versions(self.launch(), "staged\n", "working\n")
 
 
 class ReviewInconclusiveTests(unittest.TestCase):

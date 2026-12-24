@@ -192,6 +192,167 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(push.kwargs["env"]["GH_CONFIG_DIR"],
                          os.path.expanduser("~/.config/gh-work"))
 
+    # ---- staged and working versions that differ (mahler#2361) ----
+
+    def _index(self, wt=None):
+        return Path(sh(wt or self.repo, "git", "rev-parse", "--absolute-git-dir")) / "index"
+
+    def _blob(self, ref, rel):
+        """The exact bytes of `rel` on the remote, or None when it isn't there."""
+        r = subprocess.run(["git", "-C", self.remote, "cat-file", "blob", f"{ref}:{rel}"],
+                           capture_output=True)
+        return r.stdout if r.returncode == 0 else None
+
+    def _remote_refs(self):
+        return sh(self.remote, "git", "for-each-ref", "--format=%(refname:short)",
+                  "refs/heads/mahler/").split()
+
+    def test_staged_only_work_is_saved_but_is_not_a_commit_to_ship(self):
+        write(os.path.join(self.repo, "a.txt"), "staged\n")
+        sh(self.repo, "git", "add", "a.txt")
+        write(os.path.join(self.repo, "a.txt"), "one\n")
+        before = self._index().read_bytes()
+        saved = runner.snapshot(self.repo, self.repo, 5, 12, "main")
+        self.assertEqual((saved["ahead"], saved["ref"]), (0, None))
+        self.assertEqual(saved["head_sha"], sh(self.repo, "git", "rev-parse", "HEAD"))
+        self.assertEqual(saved["index_ref"], "mahler/snapshot/12-run5-index")
+        self.assertEqual(self._remote_refs(), [saved["index_ref"]])
+        self.assertEqual(sh(self.remote, "git", "rev-parse", saved["index_ref"]),
+                         saved["index_sha"])
+        self.assertEqual(self._blob(saved["index_ref"], "a.txt"), b"staged\n")
+        self.assertNotIn("index_failed", saved)
+        # The worktree and its index are as the run left them, and no copy stays behind.
+        self.assertEqual(self._index().read_bytes(), before)
+        self.assertEqual(sh(self.repo, "git", "show", ":a.txt"), "staged")
+        self.assertEqual(Path(self.repo, "a.txt").read_text(), "one\n")
+        self.assertEqual(os.listdir(os.path.join(self.runs, "5")), [])
+
+    def test_staged_and_working_versions_are_both_saved_exactly(self):
+        versions = {"a.txt": (b"staged\r\n  \n", b"working\n\n"),
+                    "blob.bin": (bytes(range(256)), bytes(reversed(range(256)))),
+                    "gone.txt": (b"staged, then deleted\n", None),
+                    "only-files.txt": (None, b"never staged\n")}
+        for rel, (staged, _) in versions.items():
+            if staged is not None:
+                Path(self.repo, rel).write_bytes(staged)
+        sh(self.repo, "git", "add", "-A")
+        for rel, (_, working) in versions.items():
+            if working is None:
+                os.remove(os.path.join(self.repo, rel))
+            else:
+                Path(self.repo, rel).write_bytes(working)
+        before = self._index().read_bytes()
+        saved = runner.snapshot(self.repo, self.repo, 5, 12, "main")
+        self.assertEqual((saved["ref"], saved["ahead"]), ("mahler/snapshot/12-run5", 1))
+        for rel, (staged, working) in versions.items():
+            with self.subTest(rel=rel):
+                self.assertEqual(self._blob(saved["index_ref"], rel), staged)
+                self.assertEqual(self._blob(saved["ref"], rel), working)
+        self.assertEqual(sh(self.remote, "git", "rev-parse", saved["ref"]), saved["head_sha"])
+        self.assertEqual(self._index().read_bytes(), before)
+
+    def test_index_ref_is_only_for_staged_changes_of_their_own(self):
+        """Nothing staged, or the same thing staged as in the files, is one version."""
+        write(os.path.join(self.repo, "a.txt"), "two\n")
+        write(os.path.join(self.repo, "new.txt"), "new\n")
+        for stage in (("status",), ("add", "-N", "new.txt"), ("add", "-A")):
+            with self.subTest(stage=stage):
+                sh(self.repo, "git", *stage)
+                saved = runner.snapshot(self.repo, self.repo, 5, 12, "main")
+                self.assertNotIn("index_ref", saved)
+                self.assertEqual(self._remote_refs(), [saved["ref"]])
+                self.assertEqual(self._blob(saved["ref"], "new.txt"), b"new\n")
+                # HEAD, the staged version when nothing is staged, came along as the parent.
+                self.assertEqual(sh(self.remote, "git", "show", f"{saved['ref']}^:a.txt"), "one")
+
+    def test_both_versions_keep_suppressed_lessons(self):
+        rel = self._load_snapshot_lesson()
+        (Path(self.runs) / "5" / "lessons-suppressed").write_text(".agents/skills/lesson-a\n")
+        lesson = self._blob("main", rel)
+        for drop_entry in (False, True):
+            with self.subTest(drop_entry=drop_entry):
+                if drop_entry:          # the run staged the deletion D44 hides
+                    sh(self.repo, "git", "update-index", "--force-remove", rel)
+                write(os.path.join(self.repo, "a.txt"), "staged\n")
+                sh(self.repo, "git", "add", "a.txt")
+                write(os.path.join(self.repo, "a.txt"), "working\n")
+                before = self._index().read_bytes()
+                saved = runner.snapshot(self.repo, self.repo, 5, 12, "main")
+                self.assertEqual(self._blob(saved["index_ref"], "a.txt"), b"staged\n")
+                self.assertEqual(self._blob(saved["ref"], "a.txt"), b"working\n")
+                for ref in (saved["ref"], saved["index_ref"]):
+                    self.assertEqual(self._blob(ref, rel), lesson)
+                self.assertEqual(self._index().read_bytes(), before)
+                self.assertFalse((Path(self.repo) / rel).exists())
+
+    def test_force_added_ignored_file_keeps_both_versions(self):
+        write(os.path.join(self.repo, ".gitignore"), "*.out\n")
+        sh(self.repo, "git", "add", ".")
+        sh(self.repo, "git", "commit", "-qm", "ignore")
+        write(os.path.join(self.repo, "kept.out"), "staged\n")
+        write(os.path.join(self.repo, "junk.out"), "ignored\n")
+        sh(self.repo, "git", "add", "-f", "kept.out")
+        write(os.path.join(self.repo, "kept.out"), "working\n")
+        saved = runner.snapshot(self.repo, self.repo, 5, 12, "main")
+        self.assertEqual(self._blob(saved["index_ref"], "kept.out"), b"staged\n")
+        self.assertEqual(self._blob(saved["ref"], "kept.out"), b"working\n")
+        self.assertIsNone(self._blob(saved["ref"], "junk.out"))
+
+    def _conflict(self):
+        sh(self.repo, "git", "checkout", "-qb", "other")
+        write(os.path.join(self.repo, "a.txt"), "theirs\n")
+        sh(self.repo, "git", "commit", "-qam", "theirs")
+        sh(self.repo, "git", "checkout", "-q", "main")
+        write(os.path.join(self.repo, "a.txt"), "ours\n")
+        sh(self.repo, "git", "commit", "-qam", "ours")
+        sh(self.repo, "git", "push", "-q", "origin", "main")
+        with self.assertRaises(subprocess.CalledProcessError):
+            sh(self.repo, "git", "merge", "other")
+        return sh(self.repo, "git", "ls-files", "-u")
+
+    def test_unresolved_conflict_still_saves_the_files_and_reports_the_index(self):
+        unmerged = self._conflict()
+        self.assertTrue(unmerged)
+        before = self._index().read_bytes()
+        saved = runner.snapshot(self.repo, self.repo, 5, 12, "main")
+        self.assertIs(saved["index_failed"], True)
+        self.assertNotIn("index_ref", saved)
+        self.assertEqual((saved["ahead"], self._remote_refs()), (1, [saved["ref"]]))
+        self.assertIn(b"<<<<<<<", self._blob(saved["ref"], "a.txt"))
+        self.assertEqual(self._index().read_bytes(), before)
+        self.assertEqual(sh(self.repo, "git", "ls-files", "-u"), unmerged)
+
+    def test_conflict_with_restored_files_is_not_mistaken_for_nothing_new(self):
+        self._conflict()
+        write(os.path.join(self.repo, "a.txt"), "ours\n")
+        saved = runner.snapshot(self.repo, self.repo, 5, 12, "main")
+        self.assertEqual((saved["ahead"], saved["ref"], saved["index_failed"]), (0, None, True))
+        self.assertEqual(self._remote_refs(), [])
+
+    def test_unreadable_index_copy_still_saves_the_files(self):
+        write(os.path.join(self.repo, "a.txt"), "working\n")
+        with mock.patch.object(runner, "_copy_regular", side_effect=PermissionError("denied")):
+            saved = runner.snapshot(self.repo, self.repo, 5, 12, "main")
+        self.assertIs(saved["index_failed"], True)
+        self.assertEqual(self._blob(saved["ref"], "a.txt"), b"working\n")
+
+    def test_stall_while_reading_the_index_is_a_stalled_snapshot(self):
+        """The shared deadline covers the index too, and a killed git's lock is cleared."""
+        write(os.path.join(self.repo, "a.txt"), "working\n")
+        real = runner.git
+
+        def stall(repo, *args, **kw):
+            if args[0] == "write-tree":
+                for name in ("snapshot.index.lock", "staged.index.lock"):
+                    write(os.path.join(self.runs, "5", name), "")
+                raise runner._FsTimeout("write-tree", repo, 1)
+            return real(repo, *args, **kw)
+        with mock.patch.object(runner, "git", side_effect=stall), \
+                self.assertRaises(runner._FsTimeout):
+            runner.snapshot(self.repo, self.repo, 5, 12, "main")
+        self.assertEqual(os.listdir(os.path.join(self.runs, "5")), [])
+        self.assertEqual(runner.snapshot(self.repo, self.repo, 5, 12, "main")["ahead"], 1)
+
 
 class CatchUpTests(unittest.TestCase):
     """Resumed work starts on current base (DESIGN D19, mahler#27)."""
@@ -270,6 +431,230 @@ class CatchUpTests(unittest.TestCase):
         for push in pushes:
             self.assertEqual(push.kwargs["env"]["GH_CONFIG_DIR"],
                              os.path.expanduser("~/.config/gh-work"))
+
+
+class StagedRecoveryTests(unittest.TestCase):
+    """A build or fix run gets back both versions an earlier run left: the staged one
+    in its index, the working one in its files (DESIGN D9, mahler#2361)."""
+
+    BINARY = bytes(range(256))
+    TEXT = "".join(f"line {n}\n" for n in range(20))
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        t = self.tmp = tmp.name
+        self.remote, self.repo = os.path.join(t, "remote.git"), os.path.join(t, "repo")
+        sh(t, "git", "init", "-q", "--bare", "-b", "main", self.remote)
+        sh(t, "git", "clone", "-q", self.remote, self.repo)
+        for k, v in (("user.email", "t@t"), ("user.name", "t")):
+            sh(self.repo, "git", "config", k, v)
+        write(os.path.join(self.repo, "a.txt"), self.TEXT)
+        Path(self.repo, "blob.bin").write_bytes(self.BINARY)
+        self.base_commit("init")
+        self.enterContext(mock.patch.object(config, "RUNS_DIR", os.path.join(t, "runs")))
+        self.led = Ledger(":memory:")
+        self.addCleanup(self.led.close)
+        self.lines = []
+        policy = {"path": self.repo, "repo": "acme/x", "base": "main", "link": [],
+                  "account": "work", "worktree_root": os.path.join(t, "worktrees"), "rules": "",
+                  "run_timeout_minutes": 60}
+        self.ctx = SimpleNamespace(
+            cfg={"platforms": {"p": {"account": "work", "kind": "claude"}},
+                 "accounts": {"work": {"env": {}}}},
+            policy=lambda project: policy, led=self.led, say=self.lines.append)
+        self.item = {"number": 3, "title": "t", "branch": None}
+
+    def base_commit(self, msg):
+        sh(self.repo, "git", "add", "-A")
+        sh(self.repo, "git", "commit", "-qm", msg)
+        sh(self.repo, "git", "push", "-q", "origin", "main")
+
+    def prepare(self, run_id, role="build"):
+        return runner.prepare(self.ctx, "acme", self.item, role, "p", run_id)
+
+    def edit(self, old, new):
+        return self.TEXT.replace(old + "\n", new + "\n").encode()
+
+    def leave(self, prep, run_id, staged, working):
+        """The run stages one version, leaves another in its files, is saved, and its
+        worktree goes. -> what snapshot returned."""
+        wt = prep["worktree"]
+        for version, stage in ((staged, True), (working, False)):
+            for rel, data in version.items():
+                path = Path(wt, rel)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+                if stage:
+                    sh(wt, "git", "add", "-f", rel)
+        saved = runner.snapshot(self.repo, wt, run_id, 3, "main")
+        runner.remove_worktree(self.repo, wt, prep["branch"],
+                               self.ctx.policy("acme")["worktree_root"])
+        self.assertFalse(os.path.exists(wt))
+        self.item["branch"] = saved["ref"]
+        self.record = json.dumps({"ref": saved["index_ref"], "work_sha": saved["head_sha"]})
+        self.led.set_kv("handoff_index:acme#3", self.record)
+        return saved
+
+    def staged(self, wt, rel):
+        return subprocess.run(["git", "-C", wt, "cat-file", "blob", f":{rel}"],
+                              check=True, capture_output=True).stdout
+
+    def assert_skipped(self, prep, why):
+        """The index is HEAD's, and everything needed to recover later is still there."""
+        self.assertIsNone(prep["index_ref"])
+        self.assertEqual(sh(prep["worktree"], "git", "status", "--porcelain"), "")
+        self.assertEqual(self.led.get_kv("handoff_index:acme#3"), self.record)
+        sh(self.remote, "git", "rev-parse", "--verify", json.loads(self.record)["ref"])
+        self.assertIn(why, "\n".join(self.lines))
+
+    def test_build_recovers_both_versions_on_a_moved_base(self):
+        staged = {"a.txt": self.edit("line 3", "staged \t"), "blob.bin": self.BINARY[::-1],
+                  "crlf.txt": b"one\r\ntwo\r\n\r\n"}
+        working = {"a.txt": self.edit("line 3", "working"), "blob.bin": b"\0working\0",
+                   "crlf.txt": b"one\ntwo"}
+        self.leave(self.prepare(1), 1, staged, working)
+        write(os.path.join(self.repo, "b.txt"), "someone else\n")
+        self.base_commit("base moves")
+        # Whatever this machine's git prints or repairs must not change the patch.
+        for key, value in (("diff.noprefix", "true"), ("diff.external", "false"),
+                           ("diff.renames", "copies"), ("color.ui", "always"),
+                           ("apply.whitespace", "fix")):
+            sh(self.repo, "git", "config", key, value)
+        prep = self.prepare(2)
+        wt = prep["worktree"]
+        self.assertTrue(prep["replayed"])
+        self.assertIsNone(prep["kept"])
+        self.assertEqual(prep["index_ref"], "mahler/snapshot/3-run1-index")
+        for rel in staged:
+            with self.subTest(rel=rel):
+                self.assertEqual(self.staged(wt, rel), staged[rel])
+                self.assertEqual(Path(wt, rel).read_bytes(), working[rel])
+        self.assertEqual(Path(wt, "b.txt").read_text(), "someone else\n")
+        self.assertEqual(self.led.get_kv("launch_index:2"), sh(wt, "git", "write-tree"))
+        self.assertEqual(self.led.get_kv("handoff_index:acme#3"), self.record)
+        self.assertEqual(sorted(os.listdir(prep["run_dir"])), ["lessons-suppressed"])
+
+    def test_staged_only_work_is_recovered_onto_a_moved_base(self):
+        staged = self.edit("line 3", "staged")
+        saved = self.leave(self.prepare(1), 1, {"a.txt": staged}, {"a.txt": self.TEXT.encode()})
+        self.assertEqual((saved["ahead"], self.item["branch"]), (0, None))
+        write(os.path.join(self.repo, "b.txt"), "someone else\n")
+        self.base_commit("base moves")
+        prep = self.prepare(2)
+        self.assertFalse(prep["replayed"])
+        self.assertEqual(prep["index_ref"], saved["index_ref"])
+        self.assertEqual(self.staged(prep["worktree"], "a.txt"), staged)
+        self.assertEqual(Path(prep["worktree"], "a.txt").read_text(), self.TEXT)
+        self.assertEqual(sh(prep["worktree"], "git", "status", "--porcelain"), "MM a.txt")
+
+    def test_fix_recovers_both_versions_on_its_pr_head(self):
+        self.leave(self.prepare(1), 1, {"a.txt": self.edit("line 3", "staged")},
+                   {"a.txt": self.edit("line 3", "working")})
+        prep = self.prepare(2, role="fix")
+        self.assertEqual(self.staged(prep["worktree"], "a.txt"), self.edit("line 3", "staged"))
+        self.assertEqual(Path(prep["worktree"], "a.txt").read_bytes(),
+                         self.edit("line 3", "working"))
+
+    def test_prompt_tells_build_and_fix_what_their_index_holds(self):
+        self.leave(self.prepare(1), 1, {"a.txt": b"staged\n"}, {"a.txt": b"working\n"})
+        prep = self.prepare(2)
+        self.ctx.gh = mock.Mock(side_effect=RuntimeError("no GitHub in tests"))
+        with mock.patch.object(prompt, "issue_context", return_value=""), \
+                mock.patch.object(prompt, "ci_handoff", return_value=""):
+            for role in ("build", "fix"):
+                text = prompt.build(self.ctx, "acme", self.item, role, "p", prep)
+                self.assertIn("mahler/snapshot/3-run1-index", text)
+                self.assertIn("git diff --cached", text)
+            text = prompt.build(self.ctx, "acme", self.item, "build", "p",
+                                {**prep, "index_ref": None})
+            self.assertNotIn("Your index holds", text)
+
+    def test_other_roles_never_get_the_staged_version(self):
+        self.leave(self.prepare(1), 1, {"a.txt": b"staged\n"}, {"a.txt": b"working\n"})
+        self.item["pr"] = 8
+        for run_id, role in enumerate(("sort", "review", "plan-check", "design"), 2):
+            with self.subTest(role=role):
+                self.assert_skipped(self.prepare(run_id, role=role), "")
+
+    def test_diverged_branch_skips_recovery(self):
+        self.leave(self.prepare(1), 1, {"a.txt": b"staged\n"}, {"a.txt": b"working\n"})
+        sh(self.repo, "git", "checkout", "-qb", "mahler/3-t")
+        write(os.path.join(self.repo, "c.txt"), "other work\n")
+        sh(self.repo, "git", "add", ".")
+        sh(self.repo, "git", "commit", "-qm", "other work")
+        sh(self.repo, "git", "push", "-q", "origin", "mahler/3-t")
+        sh(self.repo, "git", "checkout", "-q", "main")
+        sh(self.repo, "git", "branch", "-qD", "mahler/3-t")
+        prep = self.prepare(2)
+        self.assertTrue(Path(prep["worktree"], "c.txt").exists())
+        self.assert_skipped(prep, "starts from other work")
+
+    def test_saved_work_dropped_for_base_skips_recovery(self):
+        self.leave(self.prepare(1), 1, {"a.txt": self.edit("line 3", "staged")},
+                   {"a.txt": self.edit("line 3", "working")})
+        Path(self.repo, "a.txt").write_bytes(self.edit("line 3", "base rewrote it"))
+        self.base_commit("base conflicts")
+        prep = self.prepare(2)
+        self.assertEqual(prep["kept"], "mahler/snapshot/3-stale-run2")
+        self.assert_skipped(prep, "no longer applies to base")
+
+    def test_staged_version_that_no_longer_applies_leaves_the_index_alone(self):
+        """All or nothing: the file that would still apply isn't staged either."""
+        self.leave(self.prepare(1), 1,
+                   {"a.txt": self.edit("line 3", "staged"), "blob.bin": b"\0staged\0"},
+                   {"a.txt": self.TEXT.encode(), "blob.bin": self.BINARY})
+        Path(self.repo, "a.txt").write_bytes(self.edit("line 3", "base rewrote it"))
+        self.base_commit("base conflicts")
+        self.assert_skipped(self.prepare(2), "patch does not apply")
+
+    def test_unusable_record_or_missing_ref_does_not_stop_the_launch(self):
+        self.leave(self.prepare(1), 1, {"a.txt": b"staged\n"}, {"a.txt": b"working\n"})
+        good = json.loads(self.record)
+        for run_id, raw in enumerate(("not json", "[]", json.dumps({**good, "ref": "main"}),
+                                      json.dumps({**good, "work_sha": "--output=x"}),
+                                      json.dumps({**good, "work_sha": "0" * 40})), 2):
+            with self.subTest(raw=raw):
+                self.led.set_kv("handoff_index:acme#3", raw)
+                self.assertIsNone(self.prepare(run_id)["index_ref"])
+                self.assertEqual(self.led.get_kv("handoff_index:acme#3"), raw)
+        self.led.set_kv("handoff_index:acme#3", self.record)
+        sh(self.remote, "git", "update-ref", "-d", f"refs/heads/{good['ref']}")
+        prep = self.prepare(9)
+        self.assertIsNone(prep["index_ref"])
+        self.assertEqual(sh(prep["worktree"], "git", "status", "--porcelain"), "")
+        self.assertEqual(self.led.get_kv("handoff_index:acme#3"), self.record)
+
+    def test_stalled_recovery_fails_the_launch_and_keeps_the_record(self):
+        self.leave(self.prepare(1), 1, {"a.txt": b"staged\n"}, {"a.txt": b"working\n"})
+        real = runner.git
+
+        def stall(repo, *args, **kw):
+            if args[0] == "apply":
+                raise runner._FsTimeout("apply", repo, 120)
+            return real(repo, *args, **kw)
+        with mock.patch.object(runner, "git", side_effect=stall), \
+                self.assertRaises(runner._FsTimeout):
+            self.prepare(2)
+        self.assertEqual(self.led.get_kv("handoff_index:acme#3"), self.record)
+
+    def test_suppressed_lesson_survives_recovery_and_the_next_snapshot(self):
+        """The staged version predates a new lesson the files have. Putting it back must
+        not turn D44's hidden removal of that lesson into a staged deletion."""
+        rel = ".agents/skills/lesson-new/SKILL.md"
+        self.leave(self.prepare(1), 1, {"a.txt": self.edit("line 3", "staged")},
+                   {"a.txt": self.edit("line 3", "working"), rel: b"branch-local\n"})
+        prep = self.prepare(2)
+        wt = prep["worktree"]
+        self.assertEqual(prep["lessons"]["suppressed"], [".agents/skills/lesson-new"])
+        self.assertEqual(self.staged(wt, "a.txt"), self.edit("line 3", "staged"))
+        self.assertFalse(Path(wt, rel).exists())
+        self.assertEqual(self.staged(wt, rel), b"branch-local\n")
+        self.assertEqual(sh(wt, "git", "ls-files", "-v", "--", rel), f"S {rel}")
+        self.assertEqual(sh(wt, "git", "status", "--porcelain"), "MM a.txt")
+        saved = runner.snapshot(self.repo, wt, 2, 3, "main")
+        for ref in (saved["ref"], saved["index_ref"]):
+            self.assertEqual(sh(self.remote, "git", "show", f"{ref}:{rel}"), "branch-local")
 
 
 class ParsingTests(unittest.TestCase):
