@@ -1545,6 +1545,7 @@ A newer `origin/main` remains eligible for the normal update checks. The launche
 is still hand-installed: re-run `launcher/install.sh` to activate these changes.
 
 ### D18 — Agents build; the conductor ships
+**Status:** Amended (2026-12-23, mahler#2348): a confirmed CI-RETRY whose rerun GitHub refuses (403) is not charged; one empty commit per head starts fresh CI, or the item waits.
 **Status:** Amended (2026-12-23, mahler#2329): parent-verification no-change claims get fresh review on a changed base, `/mahler go` clears rejected claims, and parked verification claims recover once after a base move.
 
 This amends D9's universal handoff model.
@@ -1582,6 +1583,19 @@ on mahler#8 (run 23) pushed working commits, then ended on "Now opening the PR:"
   attempt, bounded by the existing CI timeout. Green retains all review/merge gates.
   Terminal red after the rerun starts a `fix` run. `max_attempts` caps build and fix runs together, and escalation
   (D8) applies as before.
+- **A refused rerun is not a failed rerun** (mahler#2348). When GitHub answers the rerun of a
+  confirmed `CI-RETRY` with 403 (the project's identity lacks `Actions: write`), CI never ran
+  again, so nothing is charged and no fix run starts on that head. The conductor pushes one
+  empty commit per head to start fresh CI (`ship._push_empty_commit_for_rerun`). Before the
+  push it records the new head's rerun allowance as spent, so red CI there is the real second
+  failure: a normal, charged fix run whose own `CI-RETRY` is rejected. The checks that were red
+  must report on the new head before it is judged, and review runs again. If the commit can't be
+  pushed, or was already used for this head, the item waits (D52, cause `ci_rerun_refused`).
+  Each resume, by backoff or by the owner, repeats the request once, and the wait keeps its
+  original `since`. If someone reruns the jobs by hand, that result counts as usual. A
+  rate-limit refusal is asked again later, without the empty commit or the wait. The first,
+  unconfirmed rerun is unchanged: 403 there still starts a fix run, whose `CI-RETRY` is then
+  covered by this rule.
 - **Cancelled is not red** (mahler#1530). When every relevant bad check is `CANCELLED`
   (a retired `runs-on` image such as macos-14 after 2026-11-02, a runner that never came, an Actions outage or billing stop), there is no code to fix,
   so no fix run starts and no attempt is charged. The conductor reruns those Actions runs
@@ -1654,6 +1668,7 @@ interruption rolls back to the pending marker and tracked PR and the next tick r
 
 
 ### D19 — A change is in flight until it merges
+**Status:** Amended (2026-12-24, mahler#2437): A mergeable PR that is only behind its base is updated in place whether or not it has a review pass, and a PR replaced by a rebuild is closed once its successor merges.
 **Status:** Amended by D63 (2026-12-23): A fix or review that could launch now reserves a run slot ahead of new sorts and plan-checks.
 **Status:** Amended (2026-12-20, mahler#2253): A verifying item waiting on its CI-blocker dependency no longer holds the in-flight gate against that dependency.
 
@@ -1695,12 +1710,23 @@ Throughput counts merged changes, not finished runs. So:
   Require `git merge-base --is-ancestor <base-tip> <checked-head>` to succeed. This is a
   conservative proof that the inspected head contains current base, not an inference about
   historical CI from today's `baseRefOid`, synthetic merge ref, or a first-seen KV value.
-  Even successful synthetic-merge checks trigger a rebuild if the head lacks current base.
+  Even successful synthetic-merge checks don't allow a merge if the head lacks current base.
   No configured checks remains acceptable, but still requires ancestry; it isn't green CI.
-- Proven stale ancestry uses the same rebuild path as a textual conflict: clear the PR link,
-  keep saved work and attempts, return to ready and release the conductor lease. The later
-  builder replays the work onto current configured base; the guard itself doesn't rebase or
-  repush. Changed head/target/check observations wait for the next tick's state machine.
+- **Behind is not a conflict** (mahler#2437). When a mergeable PR reaches the merge step
+  without current base, the conductor merges the base into the PR's own branch and waits for
+  fresh CI: no rebuild, no run, no attempt. If the base moves again meanwhile, the next green
+  head is updated again, so there is at most one update per finished CI run. The update never
+  grants a review and never makes a low-risk PR need one; a reviewed PR keeps its pass only if
+  its patch is unchanged. If the old head had checks, the new one must report some before it
+  can merge: an empty list right after the push means CI has not registered, not that there is
+  none, and it ends in the normal CI timeout. A conflict found while updating takes the conflict path above, and a
+  failed update waits on the same PR. Before this, a PR with no review pass was rebuilt every
+  time main moved.
+- **A replaced PR is closed.** A rebuild records the PR it leaves behind. Once a different PR
+  has merged for that item, the conductor closes the old one with a link to the new one, unless
+  another item now tracks it. A GitHub error there is logged and never affects the shipment;
+  the 15-minute unowned-PR scan retries it.
+- Changed head/target/check observations wait for the next tick's state machine.
   Missing metadata, fetch/API errors, shallow history and indeterminate ancestry wait with
   an actionable reason and the existing verification timeout, without consuming attempts.
 - Re-check the lease after network work and pin each merge request with
@@ -2596,6 +2622,7 @@ Both Claude accounts were already active: the personal reset remained at
 check. These CLI contexts make the nudges larger than the two-word prompt.
 
 ### D35 — Spend banked Codex resets before they expire (mahler#557)
+**Status:** Amended (2026-12-24, mahler#2368): a credit about to expire is also pinged when a rule fired but the credit could not be spent.
 
 Decided 2026-09-27 (mahler#557). Codex grants rate-limit reset credits that
 bank up and expire if unused; nothing in the loop spends them, so free weekly
@@ -2625,9 +2652,10 @@ consumes a banked credit through the app-server RPC
 - After a spend, a free reading refreshes the login's new window state and is
   fanned out within its quota group, so routing sees the fresh week at once.
   Every spend pings ntfy with the login and the new weekly reset time, and
-  emits a `reset_spent` event. A credit about to expire unspent (rule not
-  fired, week under 60%) pings once per expiry (`reset_expiring` event) so
-  Mike can still spend it in ChatGPT.
+  emits a `reset_spent` event. A credit about to expire unspent (no rule
+  fired, or a rule fired but the credit could not be spent, such as when the
+  login is signed out) pings once per expiry (`reset_expiring` event) so Mike
+  can still spend it in ChatGPT.
 - D25 applies unchanged: per-account env via `usage.codex_env` (the env
   construction shared with the Codex probe), work logins with their own CLI
   home, personal means the default login, API billing keys stripped.
@@ -3280,6 +3308,7 @@ minus closed, so no separate cumulative counters are kept.
 - A snapshot failure is logged and never breaks sync.
 
 ### D46 — Trust-gated public issue intake (mahler#1126, #1134)
+**Status:** Amended (2026-12-23, mahler#2356): Hidden-marker lookups count only a trusted actor's or Mahler's own configured account's or App's marker.
 **Status:** Amended (2026-12-23, mahler#2355): The configured App's `<slug>[bot]` comment login is trusted for D10 completion evidence, not for agent comment context.
 
 An issue is admitted when its GitHub `authorAssociation` is `OWNER`, `MEMBER`,
@@ -3293,7 +3322,15 @@ configured identity cannot turn an unknown author into a trusted one, and other
 Apps and bots (including repository Actions identities) remain untrusted. The
 App identity is not added to comment trust: Mahler-authored agent notes remain
 outputs rather than instructions in later agent context. It is trusted, as
-`<slug>[bot]`, only as an author of D10 completion evidence.
+`<slug>[bot]`, only as an author of D10 completion evidence and of hidden markers.
+
+Hidden markers (`<!-- mahler:... -->`) are how Mahler finds the issue or comment it
+already wrote, and some are predictable. `issue_by_marker` and `find_comment`
+therefore skip a match unless a trusted actor, or the project's own account or App
+(`<slug>[bot]`, never the bare slug), wrote it. When an identity lookup fails and
+the only matches are unattributed, the lookup raises instead of reporting "not
+found", which would make the caller file a duplicate. A marker found this way is
+still not agent context.
 
 An otherwise-untrusted issue is admitted only when it carries the project's
 configured `scope_label`, a collaborator-controlled GitHub action. Mahler state
