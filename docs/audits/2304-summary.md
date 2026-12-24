@@ -85,13 +85,15 @@ Rows marked **text only** change no behaviour. Rows marked **owner** need your d
 
 ## Issues to file
 
-The verification of #2304 files these. Each draft stands alone. Line numbers are as audited, and each area report holds the full reproduction.
+All 22 drafts were filed on 2026-12-23 and are linked below. Each draft stands alone. Line numbers are as audited, and each area report holds the full reproduction.
 
 Do not file again: lifecycle-sync-10 (#2354), lifecycle-sync-11 (#2355), lifecycle-sync-12 (#2356), #2322 (ending a claim always makes the item `ready`) and #2323 (fixed by #2341).
 
 Priority follows the ranked table. S03, S20 and S21 depend on an owner answer (see Owner recommendations). S22 is the only draft about the design record.
 
 ### S01: Preserve both staged and working versions on handoff
+
+**Filed:** #2361
 
 - **Type and size:** `type:bug`, `size:m`
 - **Findings:** execution-finalize-1
@@ -101,6 +103,8 @@ Priority follows the ranked table. S03, S20 and S21 depend on an owner answer (s
 
 ### S02: Bind fallback verification to the snapshot being shipped
 
+**Filed:** #2362
+
 - **Type and size:** `type:bug`, `size:m`
 - **Findings:** execution-finalize-2
 - **Evidence:** `finalize.py:1855-1863` saves the snapshot, then `finalize.py:2157-2192` runs verify in the original worktree and treats success as confirming the saved ref. A verify command that rewrites a tracked file before checking it passes while the saved ref still holds the bad file, and `finalize.py:2212-2224` advances that ref to shipping. Reproduced (`verified: fixed saved: broken`), and still reproduces after #2323 and #2353.
@@ -108,6 +112,8 @@ Priority follows the ranked table. S03, S20 and S21 depend on an owner answer (s
 - **Acceptance check:** A verifier that edits a tracked file before passing does not promote the snapshot. A non-mutating green verifier promotes the exact saved SHA. A failed verifier or lost lease promotes nothing.
 
 ### S03: An issue closed as "not planned" must not release its dependents
+
+**Filed:** #2363
 
 - **Type and size:** `type:bug`, `size:m`
 - **Findings:** lifecycle-sync-2, lifecycle-sync-2b
@@ -117,6 +123,8 @@ Priority follows the ranked table. S03, S20 and S21 depend on an owner answer (s
 
 ### S04: Sorts must not use a project's build slot
 
+**Filed:** #2364
+
 - **Type and size:** `type:bug`, `size:m`
 - **Findings:** lifecycle-sync-1, lifecycle-sync-7
 - **Evidence:** `tick._init_schedule_state` counts every active run, sorts included, in `in_project`, and `_check_eligible` refuses candidates at `max_parallel`. D19 and `Ledger.claim` say sorts take no slot. Reproduced with `max_parallel=1`: a live sort blocks a ready build, and a running build blocks the next sort.
@@ -124,6 +132,8 @@ Priority follows the ranked table. S03, S20 and S21 depend on an owner answer (s
 - **Acceptance check:** New `tests/test_schedule.py` cases for a live sort with a planned build, and the reverse, fail before and pass after. Existing capacity tests pass.
 
 ### S05: Notice closed issues on a 304 probe, and keep cross-repo blockers qualified
+
+**Filed:** #2365
 
 - **Type and size:** `type:bug`, `size:s`
 - **Findings:** lifecycle-sync-3, lifecycle-sync-4 (both reasoned from reading; confirm first)
@@ -133,6 +143,8 @@ Priority follows the ranked table. S03, S20 and S21 depend on an owner answer (s
 
 ### S06: Heartbeat and renewal must respect expiry and capacity
 
+**Filed:** #2366
+
 - **Type and size:** `type:bug`, `size:s`
 - **Findings:** lifecycle-sync-5
 - **Evidence:** `Ledger.heartbeat` (`ledger.py:2045-2051`) matches holder and epoch only. Reproduced: A expires, B claims, A's heartbeat revives its lease, leaving two live claims at `max_parallel=1`. Renewal also skips the capacity check when `capacity` goes from 0 to 1.
@@ -140,6 +152,8 @@ Priority follows the ranked table. S03, S20 and S21 depend on an owner answer (s
 - **Acceptance check:** `tests/test_ledger.py` gains the expired-heartbeat and renewal-capacity cases; existing lease and handoff tests pass.
 
 ### S07: Do not hold the ledger write lock while the outbox talks to GitHub
+
+**Filed:** #2367
 
 - **Type and size:** `type:bug`, `size:m`
 - **Findings:** console-6, console-D1 (drain design)
@@ -149,6 +163,8 @@ Priority follows the ranked table. S03, S20 and S21 depend on an owner answer (s
 
 ### S08: Ping when a banked reset rule fires but the credit cannot be spent
 
+**Filed:** #2368
+
 - **Type and size:** `type:bug`, `size:s`
 - **Findings:** routing-quota-2
 - **Evidence:** `resets.py:324-328` sends the expiring-credit ping only when neither spend rule fires. When a rule fires but the spend returns early (signed out, no dated credit, unusable grant, outcome other than `reset`), nothing is sent. Reproduced: week at 70%, login unusable, 0 pings.
@@ -156,6 +172,8 @@ Priority follows the ranked table. S03, S20 and S21 depend on an owner answer (s
 - **Acceptance check:** Codex and Claude tests with a credit expiring in 24 hours and an unusable login give exactly one ping over 3 ticks.
 
 ### S09: Honour the 30-minute back-off for a failing Codex reset spend
+
+**Filed:** #2369
 
 - **Type and size:** `type:bug`, `size:s`
 - **Findings:** routing-quota-1
@@ -165,6 +183,8 @@ Priority follows the ranked table. S03, S20 and S21 depend on an owner answer (s
 
 ### S10: Keep the API-credits safety margin when the org cost reading lags
 
+**Filed:** #2370
+
 - **Type and size:** `type:bug`, `size:s`
 - **Findings:** routing-quota-3
 - **Evidence:** `api_credits.py:602-612` subtracts the margin only from the pool term, using the org reading when present. Reproduced: pool 300, margin 10, exposure 295, org 0 gives `remaining 5.0, ok`; with no reading it gives `-5.0, hard`.
@@ -172,6 +192,8 @@ Priority follows the ranked table. S03, S20 and S21 depend on an owner answer (s
 - **Acceptance check:** A snapshot test with those figures expects `hard`; existing gateway ceiling tests pass.
 
 ### S11: Reject an allowed but unpriced credits model when settings load
+
+**Filed:** #2371
 
 - **Type and size:** `type:bug`, `size:s`
 - **Findings:** routing-quota-4 (the part left after #2339)
@@ -181,6 +203,8 @@ Priority follows the ranked table. S03, S20 and S21 depend on an owner answer (s
 
 ### S12: Read Claude OAuth usage once per login
 
+**Filed:** #2372
+
 - **Type and size:** `type:bug`, `size:s`
 - **Findings:** routing-quota-5
 - **Evidence:** `usage.py:120-123` and `:483-484` record `probe:oauth:<name>` only for the triggering platform, so each name sharing a login reads again. Reproduced: 2 reads per refresh with default settings, where 1 is enough.
@@ -188,6 +212,8 @@ Priority follows the ranked table. S03, S20 and S21 depend on an owner answer (s
 - **Acceptance check:** `test_refresh_usage_mirrors_oauth_to_claude_and_opus` asserts one read per login per 5 minutes.
 
 ### S13: Apply the `needs:gh-read` gate to preferred-reviewer and recovery checks
+
+**Filed:** #2373
 
 - **Type and size:** `type:bug`, `size:m`
 - **Findings:** routing-quota-6, routing-quota-9
@@ -197,6 +223,8 @@ Priority follows the ranked table. S03, S20 and S21 depend on an owner answer (s
 
 ### S14: Validate console inputs, and keep issue numbers out of live sentences
 
+**Filed:** #2374
+
 - **Type and size:** `type:bug`, `size:s`
 - **Findings:** console-2, console-3, console-4, console-5
 - **Evidence:** `console/actions.py` copies `attachment` unchecked into the issue body (`capture`, `uat_fail`; reproduced link injection), accepts any future `digest_seen` id, returns 500 for `item_numbers=["x",5]` and stores non-text `notes`. `console/live_text.py:119-120` rejects `#`, but its facts contain `mahler#N`, so faithful answers are thrown away after a paid call.
@@ -204,6 +232,8 @@ Priority follows the ranked table. S03, S20 and S21 depend on an owner answer (s
 - **Acceptance check:** One test for each input above, plus a prompt test showing no `#` in the facts.
 
 ### S15: A non-object run-log line must not break the Running view
+
+**Filed:** #2375
 
 - **Type and size:** `type:bug`, `size:s`
 - **Findings:** console-1, console-8
@@ -213,6 +243,8 @@ Priority follows the ranked table. S03, S20 and S21 depend on an owner answer (s
 
 ### S16: Show the silent-run warning for shared capability pools
 
+**Filed:** #2376
+
 - **Type and size:** `type:bug`, `size:s`
 - **Findings:** console-10
 - **Evidence:** `console/state.py:765-772` replaces a pool's platform name with a display name, and `_silent_runs` (`state.py:2307-2315`) queries `runs.platform` with it. Reproduced: two aliases in one quota group and a silent run give no `RUN SAT SILENT` banner.
@@ -220,6 +252,8 @@ Priority follows the ranked table. S03, S20 and S21 depend on an owner answer (s
 - **Acceptance check:** A test with two suffixed aliases and a silent run on the non-display one shows exactly one banner; the single-platform test still passes.
 
 ### S17: Fix small routing and usage inconsistencies
+
+**Filed:** #2377
 
 - **Type and size:** `type:chore`, `size:s`
 - **Findings:** routing-quota-7, routing-quota-11
@@ -229,6 +263,8 @@ Priority follows the ranked table. S03, S20 and S21 depend on an owner answer (s
 
 ### S18: Remove unused code and the test-only gateway path
 
+**Filed:** #2378
+
 - **Type and size:** `type:chore`, `size:m`
 - **Findings:** lifecycle-sync-8, lifecycle-sync-9, routing-quota-10, routing-quota-12, execution-finalize-3, execution-finalize-4, console-D1 (dead CSS)
 - **Evidence:** No production caller for `GH.blocking_of`, `GH.ensure_area_label`, `Ledger.tick_health_records`, `burst_build_order`, `bursting`, `promote`, `DEFAULT_PRICING`, `shutdown_gateways`, `codex_models`, `_try_nudge`. Needless indirection: `signed_out_peers`, `GRANT_SOURCE_TEXT`, `_bounds`. `api_credits.gateway_for_run` has an in-process route that only a `:memory:` ledger reaches. Unused CSS selectors: `.cap-group`, `.capline`, `.dg`, `.dhead-overview`, `.drun`, `.prun`, `.runhead`, `.spark`, `.sproj`, `.sq`, `.sq-row`, `.tabv-now`, `.project-overview`, `.project-overview-links`.
@@ -236,6 +272,8 @@ Priority follows the ranked table. S03, S20 and S21 depend on an owner answer (s
 - **Acceptance check:** Repository search outside `docs/` finds none of the removed names; the full suite passes.
 
 ### S19: Stop the console walkthrough importing the test suite
+
+**Filed:** #2379
 
 - **Type and size:** `type:chore`, `size:s`
 - **Findings:** console-7
@@ -245,6 +283,8 @@ Priority follows the ranked table. S03, S20 and S21 depend on an owner answer (s
 
 ### S20: Use one dependency-cycle detector
 
+**Filed:** #2380
+
 - **Type and size:** `type:chore`, `size:m`
 - **Findings:** lifecycle-sync-6
 - **Evidence:** `tick._detect_cycle` (`tick.py:405`), `sync.inspect_dependency_cycles` (`sync.py:178`) and `sync._reaches_in_depends_graph` (`sync.py:143`) walk the graph differently. The first writes `needs_you` from inside candidate collection and misses cycles through `inbox` items.
@@ -252,6 +292,8 @@ Priority follows the ranked table. S03, S20 and S21 depend on an owner answer (s
 - **Acceptance check:** Cycle tests pass against the shared helper, including a cycle through an `inbox` item.
 
 ### S21: Remove the API-credits burst
+
+**Filed:** #2393
 
 File only if the owner agrees to Owner recommendation 3.
 
@@ -262,6 +304,8 @@ File only if the owner agrees to Owner recommendation 3.
 - **Acceptance check:** No burst wording or gauge remains for API credits; a settings file with the old key still loads; spending tests are unchanged.
 
 ### S22: Consolidate the design record
+
+**Filed:** #2381
 
 - **Type and size:** `type:goal`, `size:l`
 - **Findings:** Design simplification rows 1-17
