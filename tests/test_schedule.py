@@ -21,7 +21,7 @@ from unittest import mock
 from mahler import (config, no_change, platforms, presence, router, scheduler, ship,
                     ship_reserve, tick, usage, waits)
 from mahler.ledger import Ledger, RoutedLedger, iso, remote_lease_operation
-from mahler.gh import depends_of
+from mahler.gh import GH, depends_of
 from tests.test_ship import FakeGH
 
 NOW = datetime(2026, 9, 12, 12, 0, tzinfo=timezone.utc)
@@ -262,6 +262,9 @@ class QueueOrderTests(unittest.TestCase):
         body = {"project": "a", "number": 1, "op": "park", "expect": "ready"}
         action_id = actions.run(ctx.cfg, led, "attention", body)["id"]
         self.assertEqual(plan(ctx, led), [])
+        led.claim_action(action_id)             # an interrupted park still holds the item
+        self.assertEqual(plan(ctx, led), [])
+        led.con.execute("UPDATE console_actions SET status='pending'")
         from mahler.console import page, state
         snapshot = state.build(ctx.cfg, led, section="backlog")
         self.assertIn(f'data-id="{action_id}"', page._d_backlog(snapshot))
@@ -324,6 +327,20 @@ class DependencyTests(unittest.TestCase):
         item(led, "ground", 125, state="verifying")
         self.assertEqual(plan(ctx, led), [])
         led.set_state("ground", 125, "shipped", "test")
+        self.assertEqual(plan(ctx, led), ["a#292: would build on agy-claude"])
+
+    def test_native_cross_repo_blocker_stays_blocked_until_target_done(self):
+        """A native other/repo#12 blocker is not local #12 (mahler#2365)."""
+        ctx, led = self.setup_dependencies("", {"other": proj(repo="other/repo")})
+        client = GH("mkny13/mahler")
+        with mock.patch.object(client, "_gh", return_value=json.dumps({"blockedBy": {"nodes": [
+                {"number": 12, "url": "https://github.com/other/repo/issues/12"}]}})):
+            led.upsert_item("a", 292, depends=json.dumps(client.blocked_by_of(292)))
+        item(led, "a", 12, state="done")
+        item(led, "other", 12, state="parked")
+        self.assertEqual(plan(ctx, led), [])
+        self.assertEqual(ctx.holds[0]["on"], [{"repo": "other/repo", "number": 12}])
+        led.set_state("other", 12, "done", "test")
         self.assertEqual(plan(ctx, led), ["a#292: would build on agy-claude"])
 
     def test_unknown_disabled_and_ambiguous_refs_remain_blocked(self):

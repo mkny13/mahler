@@ -338,6 +338,12 @@ def _unowned_prs(ctx, project):
                if it["pr"] and it["state"] not in ("done", "shipped")}
     done = {it["pr"]: it for it in items
             if it["pr"] and it["state"] in ("done", "shipped")}
+    # A replaced PR whose close failed at shipping time. Its rebuild marker hides
+    # it from the scan below, so nothing else would close it (mahler#2437).
+    for it in items:
+        if (it["pr"] and it["state"] == "shipped"
+                and led.get_kv(f"replaced-prs:{project}#{it['number']}")):
+            _close_replaced_prs(ctx, project, it["number"], it["pr"])
     gh = ctx.gh(project)
     # A rebuild marker lingers once the rebuild re-adopts its PR; a done item
     # still recording the PR is no rebuild window, so the marker doesn't shield it.
@@ -441,21 +447,108 @@ def _ship_lease(ctx, project, item):
     return False
 
 
-def _rebuild_on_base(ctx, project, item, pr, base, *, stale=False):
-    """The base moved under the PR: drop it and build again on current base
-    (D19). No attempt is counted — the work was fine, the ground moved."""
+def _rebuild_on_base(ctx, project, item, pr, base):
+    """The base moved into conflict with the PR: drop it and build again on
+    current base (D19). No attempt is counted — the work was fine, the ground
+    moved. A PR that is only behind is updated in place instead."""
     led, n = ctx.led, item["number"]
-    reason = f"does not contain current {base}" if stale else f"conflicts with {base}"
+    reason = f"conflicts with {base}"
     # The PR stays open while the item briefly has no PR link.  Remember that
     # this is a conductor-owned transition so the unowned-PR backstop does not
     # mistake the rebuild window for an abandoned interactive session.
     led.set_kv(f"unowned-rebuild:{project}#{pr}", iso(led.now()))
+    key = f"replaced-prs:{project}#{n}"
+    led.set_kv(key, json.dumps(
+        {"prs": sorted({*_kv_json(led, key).get("prs", []), pr})}))
     led.upsert_item(project, n, pr=None)
     led.set_state(project, n, "ready", f"PR #{pr} {reason} — rebuilding on it")
     led.release(project, n, holder=CONDUCTOR)
     ctx.ping(f"Rebuilding — {project} #{n}",
              f"PR #{pr} {reason}; the next build starts on current {base}",
              project, n, priority="low", card=True)
+
+
+def _close_replaced_prs(ctx, project, n, shipped_pr):
+    """Close the PRs a rebuild of this item left open, now that another PR has
+    shipped it (mahler#2437). Best effort: the shipment is already recorded, so
+    nothing here may raise. A failed close keeps its record, and `_unowned_prs`
+    retries it."""
+    led, key = ctx.led, f"replaced-prs:{project}#{n}"
+    try:
+        prs = _kv_json(led, key).get("prs", [])
+        if not prs:
+            return
+        others = {it["pr"] for it in led.items(project)
+                  if it["number"] != n and it["pr"]}
+        gh, left = ctx.gh(project), []
+        for old in prs:
+            if old == shipped_pr or old in others:
+                continue                 # shipped after all, or another item's now
+            try:
+                if gh.pr_view(old)["state"] == "OPEN":
+                    gh.pr_close(old, f"Superseded by #{shipped_pr}, which shipped "
+                                     f"{project}#{n}.")
+                    ctx.say(f"{project}#{n}: closed replaced PR #{old}")
+            except Exception as exc:     # noqa: BLE001 — never fail the shipment
+                left.append(old)
+                ctx.say(f"{project}#{n}: couldn't close replaced PR #{old} — {exc}")
+        led.set_kv(key, json.dumps({"prs": left}) if left else "")
+    except Exception as exc:             # noqa: BLE001 — never fail the shipment
+        ctx.say(f"{project}#{n}: replaced PR clean-up failed — {exc}")
+
+
+def _branch_update_guard(ctx, project, item, pr, view):
+    """authorize() for a branch update: the PR is still open on the inspected
+    head and target, and the conductor still holds the item."""
+    def authorize():
+        fresh = ctx.gh(project).pr_view(pr)
+        return (fresh.get("state") == "OPEN"
+                and all(fresh.get(k) == view.get(k) for k in
+                        ("headRefOid", "headRefName", "baseRefName"))
+                and _ship_lease(ctx, project, item))
+    return authorize
+
+
+def _expect_ci(ctx, project, item, pr, view):
+    """before_push() for a branch update: when the old head had checks, remember
+    that the new one must report some too. GitHub lists none until CI registers,
+    which looks the same as a repo without CI. Saved before the push, so a push
+    whose answer is lost is covered as well."""
+    def before_push(sha, _unchanged=None):
+        if view.get("statusCheckRollup"):
+            ctx.led.set_kv(f"awaiting-ci:{project}#{item['number']}:{pr}", sha)
+    return before_push
+
+
+def _awaiting_ci(led, project, n, pr, view):
+    """True while an updated head that must report checks still lists none."""
+    sha = view.get("headRefOid")
+    return bool(sha and not view.get("statusCheckRollup")
+                and led.get_kv(f"awaiting-ci:{project}#{n}:{pr}") == sha)
+
+
+def _update_unreviewed_pr(ctx, project, item, pr, view):
+    """A PR the review gate let through without a pass is only behind its base:
+    merge the base in and wait for fresh CI (mahler#2437). Touches no review
+    record, so it neither grants a review nor starts requiring one. Each update
+    needs a new green head first, so a moving base can't repeat it every tick."""
+    authorize = _branch_update_guard(ctx, project, item, pr, view)
+    try:
+        result = ctx.gh(project).update_reviewed_branch(
+            ctx.policy(project)["path"], view.get("headRefName"),
+            view.get("baseRefName"), view["headRefOid"], authorize,
+            before_push=_expect_ci(ctx, project, item, pr, view))
+        if not _ship_lease(ctx, project, item):
+            return
+        if result is None:
+            if not authorize():
+                raise GHError("update: PR or lease changed before the rebuild")
+            _rebuild_on_base(ctx, project, item, pr, view["baseRefName"])
+            return
+        _ci_pending(ctx, project, item, pr, {**view, "headRefOid": result[0]},
+                    reason="PR branch updated; waiting for fresh CI and base verification")
+    except (GHError, ValueError) as exc:
+        _ci_pending(ctx, project, item, pr, view, reason=f"PR update failed: {exc}")
 
 
 def _update_reviewed_pr(ctx, project, item, pr, view):
@@ -469,16 +562,12 @@ def _update_reviewed_pr(ctx, project, item, pr, view):
         return False
     led.set_kv(retained_key, str(pr))
     gh = ctx.gh(project)
-    def authorize():
-        fresh = gh.pr_view(pr)
-        return (fresh.get("state") == "OPEN"
-                and all(fresh.get(k) == view.get(k) for k in
-                        ("headRefOid", "headRefName", "baseRefName"))
-                and _ship_lease(ctx, project, item))
+    authorize = _branch_update_guard(ctx, project, item, pr, view)
     try:
         result = gh.update_reviewed_branch(
             ctx.policy(project)["path"], view.get("headRefName"),
-            view.get("baseRefName"), view["headRefOid"], authorize)
+            view.get("baseRefName"), view["headRefOid"], authorize,
+            before_push=_expect_ci(ctx, project, item, pr, view))
         if not _ship_lease(ctx, project, item):
             return True
         if result is None:
@@ -640,6 +729,10 @@ def _watch_pr(ctx, project, item, pr):
         base = view.get("baseRefName") or ctx.policy(project).get("base", "main")
         if not _update_reviewed_pr(ctx, project, item, pr, view):
             _rebuild_on_base(ctx, project, item, pr, base)
+        return
+    if _awaiting_ci(led, project, n, pr, view):
+        _ci_pending(ctx, project, item, pr, view,
+                    reason="PR branch updated; its CI has not started")
         return
     if _stale_red_behind_base(ctx, project, item, pr, view, req):
         return
@@ -879,6 +972,7 @@ def _merge_queued(ctx, project, item, pr, view, required=None):
                     fresh.get("baseRefName") != view.get("baseRefName") or
                     fresh.get("state") != "OPEN" or
                     fresh.get("mergeable") != "MERGEABLE" or
+                    _awaiting_ci(led, project, n, pr, fresh) or
                     checks_state(fresh.get("statusCheckRollup"), required=required) not in ("green", "none")):
                 _ci_pending(ctx, project, item, pr, fresh,
                             reason="PR changed or metadata incomplete; retrying verification")
@@ -894,7 +988,7 @@ def _merge_queued(ctx, project, item, pr, view, required=None):
             return
         if not contains:
             if not _update_reviewed_pr(ctx, project, item, pr, fresh):
-                _rebuild_on_base(ctx, project, item, pr, fresh["baseRefName"], stale=True)
+                _update_unreviewed_pr(ctx, project, item, pr, fresh)
             return
         if not _vet_pr_dependencies(ctx, project, item, pr, gh, fresh):
             return
@@ -1115,6 +1209,7 @@ def _shipped(ctx, project, n, pr, item, view, merged=True):
     post_merge.register(ctx, project, n, view)
     if not parent:
         mirror_shipped(ctx, project, led.item(project, n))
+    _close_replaced_prs(ctx, project, n, pr)
 
 
 def mirror_shipped(ctx, project, item):
