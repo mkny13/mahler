@@ -3577,22 +3577,23 @@ mutate Trello nor advance the key. Setup is in docs/trello-handoff.md.
 
 Required versus optional steps (mahler#2065): explicit tags determine whether a step is
 required or optional (`Optional UAT:`, `Optional check:` and `Optional test:` count as
-tags). An untagged step is optional only when it checks shipped work and contains no
-keep-required marker (a secret, deploy, approval, decision, merge and so on, quoted text
-included). Merge timing such as "after merge" isn't a marker, and one leading place phrase
-("On the phone, …") is skipped. What remains must start with a check verb, or be one of:
+tags). An untagged step is optional only when it contains no keep-required marker (a secret,
+deploy, approval, decision, merge and so on, quoted text included), it opens in one of these
+ways, and every clause of it is recognised as looking at something or describing what to
+expect (mahler#2452):
 
+- A check verb (check, confirm, verify, try, test and similar).
 - `Play …` with a check word (confirm, check, verify, make sure, see whether) or "should".
 - `Rerun …` of a test, suite or smoke run, with a check word.
-- `Repeat …` with a check word. Without one it takes the class of the step before it.
-- `Open …` with a check word.
+- `Open …` or `Repeat …` with a check word. A bare `Repeat …` is optional only when every
+  step before it is, and never when it names steps by number.
 
-None of these four may also ask the owner to act. A known change verb (enter, save, toggle,
-install and similar) at the start of a clause makes the step required. So does a clause that
-opens with any word not known to be looking around or describing, because the verb list can't
-be complete and a hidden owner step costs more than an extra card.
-
-Check words and change verbs inside backticks or quotation marks don't count. An
+One leading place phrase ("On the phone, …") made only of known place words is skipped, and
+merge timing such as "after merge" isn't a marker. The rule lists what is accepted, not what
+is refused, so an action nobody thought of keeps its step required. That is deliberate: a
+step kept by mistake costs one tick, and one hidden by mistake is never seen. An instruction
+that reads exactly like a description can still slip through, so builders should tag steps.
+An
 unparseable-section placeholder is also optional. Only required steps put a finished card in Your move and fill
 its `Your steps` checklist; a finished item with only optional checks goes straight to Done
 with those checks listed in the description, so Your move holds only what blocks an

@@ -657,6 +657,68 @@ class StepClassification(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(handoff.classify_step(text), (True, text))
 
+    def test_hidden_owner_steps_from_review_stay_required(self):
+        # mahler#2452: each of these was optional before its step had to be recognised whole.
+        for text in ("On the phone install the new beta, open it and check the icon",
+                     "In Settings turn on Volume Leveling, play a show and check the loudness",
+                     "Confirm CI passes and after this merge the PR",
+                     "Check CI is green, then after this merge the PR to main",
+                     "Open the app, check it loads, and archive the old playlist",
+                     "Open the page that lists your devices and unpair the old phone, then "
+                     "check it is gone",
+                     "Open the app and check it loads. You must install the beta first.",
+                     'Open the app, tap the "Remove" button, and check the show is gone',
+                     "Open the app, click Allow when macOS asks, and confirm it starts",
+                     "Check it works, then toggle sync",
+                     "Try to unpair the phone",
+                     "Verify it works before you archive the list"):
+            with self.subTest(text=text):
+                self.assertEqual(handoff.classify_step(text), (False, text))
+
+    def test_an_unknown_action_in_any_clause_keeps_the_step_required(self):
+        templates = (
+            "Open the app and {}, then check it loads", "Open the app, {}, and check it loads",
+            "Open the app, check it loads, and {}", "Open the app and check it loads and {}",
+            "Open the app and check it loads. {}.", "Open the app; {}; check it loads",
+            "Open the app ({}) and check it", "Open the app to {} and check it",
+            "Open the app and check it loads, next {}", "Open the app and quickly {}, then check it",
+            "Open the app and check it. If it fails, {}.", "Open the app, **{}**, and check it",
+            "Open the page that lists shows and {}, then check it",
+            "Open Settings \u2192 {} and check it", "On the phone {}, open it and check the icon",
+            "Play a show. It should even out, and {}.", "Play a show, {}, and confirm it plays",
+            "Repeat on the tablet, {}, and check it", "Rerun `npm test`, check it passes, then {}",
+            "Check it works, then {}", "Check it works and {}", "Check it works. Please {}.",
+            "Confirm it works; {}", "Try the app and {}", "On the Mac, {} and check it")
+        actions = ("archive the old list", "unpair the phone", "rotate keys", "email Sam",
+                   "plug it in", "switch to beta", "empty trash", "frobnicate the cache",
+                   "tap Allow", 'tap the "Remove" button', "process refunds", "say yes")
+        for template in templates:
+            for action in actions:
+                with self.subTest(template=template, action=action):
+                    self.assertFalse(handoff.classify_step(template.format(action))[0])
+
+    def test_real_checks_in_plain_wording_are_optional(self):
+        for text in (
+                "On the Android beta, play a show to its last track. Confirm the prompt appears, "
+                "Play starts the next show, Not now dismisses it, and a show with no later date "
+                "shows no prompt.",
+                "On macOS, play a liked Relisten track from Library and confirm it appears in "
+                "Listening/History. Open its History row and resume it; confirm it resolves to "
+                "the liked track and resumes from its stored position.",
+                "Open the Library on cellular with a weak signal and confirm the local items "
+                "still render."):
+            with self.subTest(text=text):
+                self.assertTrue(handoff.classify_step(text)[0])
+
+    def test_repeat_never_hides_an_earlier_required_step(self):
+        install, check = "Install the beta on the iPhone", "Open the app and check it loads"
+        for repeat in ("Repeat steps 1 and 2 on the iPad", "Repeat on the iPad"):
+            text = f"1. {install}\n2. {check}\n3. {repeat}"
+            self.assertEqual([o for o, _ in handoff._classified({"manual_steps": text})],
+                             [False, True, False])
+        text = f"1. {check}\n2. {check}\n3. Repeat steps 1 and 2 on the iPad"
+        self.assertFalse(handoff._classified({"manual_steps": text})[2][0])
+
     def test_bare_repeat_takes_the_class_of_the_step_before_it(self):
         def classes(*steps):
             text = "\n".join(f"{i}. {s}" for i, s in enumerate(steps, 1))

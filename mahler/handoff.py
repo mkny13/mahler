@@ -74,13 +74,17 @@ _KEEP_REQUIRED = re.compile(
     r"credential|secret|token|password|api[\s_-]?key|\b2fa\b|payment|\bpay\b|billing|deploy|"
     r"release|publish|push|permission|full disk access|\bgrant|approv|decid|decision|"
     r"sign[\s-]?in|log[\s-]?in|\.env\b|\bdns\b|upload|merge", re.I)
-# The rest recognise a check worded another way (mahler#2397). They only ever read a
-# stripped copy of the step; anything they don't recognise stays required.
+# The rest recognise a check of shipped work, however it is worded (mahler#2397, #2452).
+# A step is optional only when every clause is positively recognised as looking at
+# something or describing what to expect. Anything else stays required: a step kept by
+# mistake costs one tick, and one hidden by mistake is never seen. To accept a new
+# wording, add to what is recognised; never guess at a list of what isn't.
+_MERGE_OBJECT = r"(?!\s+(?:the|this|that|it|an?|my|your|both|pr|prs|pull|branch|conflicts?)\b)(?!\s*#)"
 _AFTER_MERGE = re.compile(          # when to look, not an instruction to merge
-    r"\b(?:after|once)\s+(?:(?:it|(?:this|the)(?:\s+(?:pr|pull\s+request|change|branch))?)\s+)?"
-    r"(?:(?:is|has\s+been)\s+)?(?:merge[sd]?|merging)\b(?!\s+conflict)"
+    r"\b(?:after|once)\s+(?:(?:the\s+)?(?:merge|merging|merged)|"
+    r"(?:it|(?:this|the)(?:\s+(?:pr|pull\s+request|change|branch))?)\s+"
+    r"(?:merges|(?:(?:is|has\s+been)\s+)?merged))\b" + _MERGE_OBJECT +
     r"(?:\s+(?:in)?to\s+(?:`main`|main\b))?", re.I)
-_PLACE = re.compile(r"^(?=[^,]{1,80},)(?:on|in|from|with|using)\s[^,.;:]+,\s*", re.I)
 _QUOTED = re.compile(r"`[^`]*`|\"[^\"]*\"|\u201c[^\u201d]*\u201d|\u2018[^\u2019]*\u2019|"
                      r"(?<!\w)'[^']*'(?!\w)")
 _CHECK_WORD = re.compile(
@@ -89,81 +93,116 @@ _SHOULD = re.compile(r"\bshould\b", re.I)
 _PLAY = re.compile(r"play\b(?!\s+(?:store|console)\b)", re.I)       # not Google Play
 _REPEAT = re.compile(r"repeat\b", re.I)
 _OPEN = re.compile(r"open\b", re.I)
-_CHANGE_VERBS = (r"(?:enter|save|set|add|remove|delete|enable|disable|install|paste|copy|"
-                 r"create|choose|pick|select|submit|change|update|replace|restart|"
-                 r"toggle|type|fill|reset|rename|move|run|uninstall|upgrade|connect|disconnect|"
-                 r"unlink|authori[sz]e|accept|invite|assign|configure|edit|write|import|export|"
-                 r"download|reboot|rotate|send|post|reply|register|subscribe|cancel|clear|"
-                 r"turn\s+(?:[^\s,.;:]+\s+){0,6}?(?:on|off))\b")
-# An instruction starts a clause, perhaps after a place: "and in Settings enable ...".
-_CHANGE = re.compile(
-    r"(?:^|[.,;:!?()&\u2013\u2014\u2192>]|\s-\s|\b(?:and|then|or|to)\b)[\s*_]*"
-    r"(?:(?:on|in|from|with|using|under|at)\s+(?:[^\s,.;:]+\s+){1,6}?)?"
-    r"(?:(?:then|also|please|now|just|first|\w+ly)\s+)*[*_]*"
-    r"(?:(?:tap|click|press|hit)\s+(?:on\s+)?(?:the\s+)?[*_]*)?" + _CHANGE_VERBS, re.I)
-# The verb list can't be complete, so a clause must also open with a word known to be
-# looking around or describing. Any other opening may be an owner action: stay required.
-_CLAUSE = re.compile(
-    r"(?P<sep>^(?:then,?\s+)?|[,:]\s+(?:and\s+)?(?:then,?\s+)?|\s+and\s+(?:then\s+)?|"
-    r"\s+then\s+|\s+[-\u2013\u2014]\s+)[*_]*(?P<rest>\w.*)", re.I)
-_HARMLESS = re.compile(
-    r"(?:open|reopen|play|replay|repeat|re-?run|pause|resume|close|skip|seek|wait|scroll|swipe|"
-    r"zoom|hover|browse|go|navigate|return|back|visit|view|inspect|step|look|watch|listen|"
-    r"observe|read|note|compare|see|confirm|check|verify|make\s+sure|long-press|"
-    r"(?:tap|click|press)(?!\s+(?:on\s+)?QUOTED)|"
-    r"whether|if|that|when|while|the|an?|this|these|each|every|all|it|its|they|there|you|your|"
-    r"QUOTED|\d+)\b", re.I)
-_EXPECTS = re.compile(_CHECK_WORD.pattern + r"|\bshould\b", re.I)
-_RELATIVE = re.compile(r"\b(?:that|which|who)\b", re.I)
 # What is rerun: everything up to the next clause or preposition, commands kept whole.
 _RERUN = re.compile(
     r"re-?run\s+((?:`[^`]*`|[^`])*?)"
     r"(?=\s+(?:and|then|or|to|on|in|from|with|against|for|after|until)\b|[,.;:](?:\s|$)|$)",
     re.I)
 _TEST_RUN = re.compile(             # `npm test`, "the smoke run"; not `launcher/install.sh`
-    r"(?<![\w.-])(?:unit|py)?tests?(?![\w-])[^`]*`(?:\s+(?:command|run|suite))?$|"
-    r"(?<![\w.-])(?:suite|smoke)(?![\w-])[^`]*`(?:\s+(?:command|run|suite))?$|"
-    r"\b(?:(?:unit)?tests?|suite|smoke|(?:test|suite|smoke)\s+runs?)[*_]*$", re.I)
+    r"(?:^|\s)(?:the\s+)?`(?:(?:npm|pnpm|yarn)\s+(?:run\s+)?test[\w:]*|(?:python3?\s+-m\s+)?"
+    r"(?:pytest|unittest)|python3?\s+tests/)[^`&;|]*`(?:\s+(?:command|run|suite))?$|"
+    r"^(?:the\s+|all\s+(?:the\s+)?)?(?:(?:unit|smoke|full|whole|test)\s+)*"
+    r"(?:tests?|suite|smoke|(?:test|suite|smoke)\s+runs?)$", re.I)
+
+_DET = r"(?:the|an?|this|that|these|those|each|every|all|both|any|its|their|your|my|QUOTED|#?\d+)"
+# Names of things and qualities. None is a likely instruction, and none counts as
+# recognised with an object after it ("sound the alarm").
+_THING = (
+    r"(?:player|city|venue|title|subtitle|artist|album|song|playlist|library|settings|colou?r|"
+    r"icon|button|row|column|header|footer|caption|heart|menu|tab|window|artwork|video|audio|"
+    r"loudness|playback|loud|quiet|dark|left|right|top|bottom|phone|iphone|"
+    r"ipad|android|ios|ipados|mac|macos|windows|web|desktop|tablet|browser|chrome|safari|"
+    r"firefox|app|shows|tracks)s?")
+# A place: where to look from. Every word must be a known one or a capitalised name.
+_PLACE = re.compile(
+    r"^(?i:on|in|from|with|using)\s+(?:(?:(?i:the|an?|your|either|both|new|latest|same|main|real|"
+    r"physical|watch|page|screen|and|or|of|on|in|with|mode|beta|build|version|device|simulator|emulator|site|"
+    r"console|home|turned|enabled|" + _THING + r")|(?:[A-Z][\w+&-]*|\d[\w.]*|QUOTED))(?=[\s,])\s*){1,10},\s*")
+_LOOK = (
+    r"(?:open|reopen|play|replay|pause|resume|repeat|scroll|swipe|zoom|hover|browse|go\s+(?:to|back|through|into)|navigate|"
+    r"visit|view|inspect|step\s+through|look|watch|listen|observe|read|note|compare|see|confirm|"
+    r"check|verify|make\s+sure|test|try|wait)")
+_LOOKING = (
+    r"(?:opening|reopening|playing|replaying|pausing|resuming|repeating|scrolling|swiping|zooming|"
+    r"browsing|going|navigating|visiting|viewing|looking|watching|listening|checking|waiting)")
+# Tapping counts as looking only for something that shows more, never a button's name.
+_TAP = (
+    r"(?:(?:tap|click|press|long-press)\s+(?:on\s+)?(?:(?:it|them|one)\b|"
+    r"(?:(?:the|an?|any|first|second|next|previous|same|now|playing)\s+)*"
+    r"(?:play|heart|tab|row|card|show|track|song|album|artist|title|artwork|image|link|header)s?"
+    r"(?=\s*(?:$|[,.;:)]|(?:and|then|to|in|on|from|at)\b))))")
+_EXPECTED = (       # after "should": what the app does, not the owner
+    r"(?:survive|appear|disappear|stay|remain|persist|match|work|succeed|return|play|pause|"
+    r"resume|render)")
+_DESCRIBES = (
+    r"(?:(?:it|they|there|he|she|nothing|none|no|not|whether|which|who|so\s+that|"
+    r"with\s+(?:no|the|its|their)|without\s+(?:an?|any)|is|are|was|were|has|can|will|does|"
+    r"doesn't|isn't|aren't|should|" + _DET + r")\b(?!\s*$)|"
+    r"(?!(?:need|proceed|succeed|speed|feed|seed|weed|embed|shed|shred|exceed)\b)\w{2,}ed\b|"
+    # "grows and changes": an instruction never ends in a single s
+    r"(?!\w*(?:ss|us)\b)\w{2,}s\b)")
+_CLAUSE = re.compile(
+    r"(?P<sep>[,:;(]\s*|\s+[-\u2013\u2014+&/|]\s+|\s*(?:\u2192|->|>)\s*|"
+    r"\b(?:and|or|then|but|so(?!\s+that)|plus|afterwards)\b,?\s*)"
+    r"(?=(?P<rest>\S.*))", re.I)
+_ACTS = re.compile(                 # an instruction no clause boundary gives away
+    r"\b(?:must|needs?|needed|have\s+to|has\s+to|having\s+to|remember|forget|ensure|requires?|"
+    r"required|please|otherwise|unless|if\s+(?:not|so|it|they|that|this|there)|let|ask|tell)\b(?!\s+when)|"
+    r"\b(?:once|after|when|until|before|while|as|and)\s+you\b|"
+    r"\byou(?!r|(?:\s+can|'ll|\s+will)?\s+(?:also\s+|still\s+)?(?:see|tell|hear|notice|feel|like)\b|"
+    r"(?:'ve|\s+have|\s+had)?\s+(?:also\s+)?(?!need)\w+ed\b)|"
+    r"\b(?:by|before|after|without|while|upon|try|via)\s+(?!" + _LOOKING + r"\b)\w+ing\b|"
+    r"\bto\s+(?!" + _LOOK + r"\b|" + _DET + r"\b|" + _THING + r"\b|normal\b|be\b|(?-i:[A-Z])|\d)\w|"
+    # Said without the comma that would mark it: "Open Settings turn on ...".
+    r"\b(?:turn|(?:un|re)?install|enable|disable|delete|remove|paste|enter)\b|"
+    r"\b(?:open|reopen|go\s+to|visit)\s+(?:\w+\s+){0,3}?(?:account|ticket|issue|pr|pull\s+request|port|case)\b|"
+    r"\bcheck\s+(?:in|out|off|with)\b|\bcheck\b[^,.;:]*?\b(?:box|checkbox)\b|"
+    r"\b(?:confirm|verify)\s+your\b|\bgo\s+(?:ahead|and)\b|\bplay\s+(?:store|console)\b|"
+    r"\bQUOTED\s+(?:the|an?|your|it)\b", re.I)
 
 
-def _may_instruct(prose):
-    """Whether a check, already free of quoted text, may also ask the owner to act."""
-    if len(prose) > 2000 or _CHANGE.search(prose):   # nobody writes a check that long
-        return True
-    for sentence in re.split(r"(?<=[.;!?])\s+", re.sub(r"\b(?:e\.g|i\.e)\.", "", prose, flags=re.I)):
-        at = 0
-        while m := _CLAUSE.search(sentence, at):
-            at = m.start("rest") + 1
-            if _HARMLESS.match(m["rest"]):
+def _only_looks(prose):
+    """Whether every clause of a step, free of quoted text, looks or describes."""
+    prose = re.sub(r"\b(?:e\.g|i\.e)\.,?", "", prose, flags=re.I)
+    prose = re.sub(r"\*+|(?<!\w)_+|_+(?!\w)", "", prose).replace("\u2019", "'")
+    if len(prose) > 2000 or _ACTS.search(prose):       # nobody writes a check that long
+        return False
+    for index, sentence in enumerate(re.split(r"(?<=[.;!?])\s+", prose.strip())):
+        ordered = False
+        # The caller recognised how the step itself opens; every later sentence must too.
+        clauses = [("", 0, sentence)] if index else []
+        clauses += [(m["sep"], m.start(), m["rest"]) for m in _CLAUSE.finditer(sentence)]
+        for sep, start, rest in clauses:
+            sep = sep.strip(" ,").lower()
+            if not re.match(r"\w|#", rest):
+                continue                                # punctuation, or another separator
+            ordered = ordered or sep in ("then", "afterwards")
+            if _CLAUSE.match(rest):                     # "and then ...": judge what comes last
                 continue
-            before, then = sentence[:m.start()], "then" in m["sep"].lower()
-            # "confirm the cards and table render": what to expect, not what to do.
-            if _EXPECTS.search(before) and not then:
-                continue
-            if _RELATIVE.search(before) and m["sep"].strip().lower() == "and":
-                continue                        # "that mixes quiet and loud tracks"
-            return True
-    return False
-
-
-def _matching_copy(text):
-    """The step without merge timing or a leading place, or None if it must stay required."""
-    text = _AFTER_MERGE.sub("", text)
-    if _KEEP_REQUIRED.search(text):
-        return None
-    return _PLACE.sub("", text.lstrip(" ,"), count=1)
+            known = [_LOOK, _TAP, _DESCRIBES]
+            if not ordered:
+                known.append(_THING + r"(?!\s+" + _DET + r"\b)")
+                if _SHOULD.search(sentence[:start]):
+                    known.append(_EXPECTED)
+            if sep in ("\u2192", "->", ">"):
+                known = [_THING]
+            ordered = False
+            if not re.match(r"(?:also\s+|still\s+)?(?:" + "|".join(known) + r")(?![\w-])", rest, re.I):
+                return False
+    return True
 
 
 def _is_check(text):
     """Whether an untagged step only checks shipped work (D10, D57)."""
-    text = _matching_copy(text)
-    if text is None:
+    text = _AFTER_MERGE.sub("", text)
+    if _KEEP_REQUIRED.search(text):
+        return False
+    text = _PLACE.sub("", _bare(text), count=1)
+    prose = _QUOTED.sub("QUOTED", text)
+    if not _only_looks(prose):
         return False
     if _VERIFY_START.match(text):
         return True
-    prose = _QUOTED.sub("QUOTED", text)
-    if _may_instruct(prose):
-        return False
     checks = bool(_CHECK_WORD.search(prose))
     if _PLAY.match(text):
         return checks or bool(_SHOULD.search(prose))
@@ -172,19 +211,21 @@ def _is_check(text):
     if _REPEAT.match(text) or _OPEN.match(text):
         return True
     rerun = _RERUN.match(text)
-    return bool(rerun and _TEST_RUN.search(rerun[1])
-                and not re.search(r"\b(?!run\b)" + _CHANGE_VERBS, rerun[1], re.I))
+    return bool(rerun and _TEST_RUN.search(rerun[1]))
+
+
+def _bare(text):
+    return text.lstrip(" ,")
 
 
 def _follows_previous(text):
     """A bare "Repeat with ..." says nothing itself: it is whatever the step before it is."""
-    if _OPTIONAL.match(text) or _REQUIRED.match(text):
+    if _OPTIONAL.match(text) or _REQUIRED.match(text) or _KEEP_REQUIRED.search(text):
         return False
-    text = _matching_copy(text)
-    if text is None or not _REPEAT.match(text):
-        return False
-    prose = _QUOTED.sub("QUOTED", text)
-    return not _CHECK_WORD.search(prose) and not _may_instruct(prose)
+    prose = _QUOTED.sub("QUOTED", _PLACE.sub("", _bare(text), count=1))
+    return bool(_REPEAT.match(prose) and not _CHECK_WORD.search(prose) and _only_looks(prose)
+                # "Repeat steps 1 and 2" points further back than one step.
+                and not re.search(r"\b(?:steps?|above|all|both|everything|earlier)\b|\b\d+\b", prose, re.I))
 
 
 def classify_step(text):
@@ -231,7 +272,8 @@ def _classified(item):
     for step in steps:
         optional, body = classify_step(step)
         if not optional and out and _follows_previous(step):
-            optional = out[-1][0]
+            # An earlier required step (an install, say) may need repeating too.
+            optional = all(earlier for earlier, _ in out)
         out.append((optional, body))
     return out
 
