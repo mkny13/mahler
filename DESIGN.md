@@ -1449,7 +1449,8 @@ Source checkout paths are examples, not requirements.
   - code: `~/Mahler`
   - state: `~/.mahler/` (db, `runs/<id>/`, usage sidecars, logs)
   - worktrees: `~/.mahler/worktrees/<project>/<issue>-run<id>` by default, or the project's
-    `worktree_root`. The original plan put them at
+    `worktree_root`; fallback verification (D18) adds a temporary `<issue>-run<id>-verify`.
+    The original plan put them at
     `/Volumes/ExtSSD160/.mahler-worktrees/<project>/<issue>-<run>` (same volume as the
     repos, excluded from Backblaze); use `worktree_root` for that layout.
   - config: `~/.mahler/config.toml` (platforms, thresholds, caps) and per-repo
@@ -1542,6 +1543,7 @@ A newer `origin/main` remains eligible for the normal update checks. The launche
 is still hand-installed: re-run `launcher/install.sh` to activate these changes.
 
 ### D18 — Agents build; the conductor ships
+**Status:** Amended (2026-12-23, mahler#2362): the missing-STATUS fallback verifies a clean checkout of the saved commit, and a verify command that changes tracked files doesn't count as green.
 **Status:** Amended (2026-12-23, mahler#2329): parent-verification no-change claims get fresh review on a changed base, `/mahler go` clears rejected claims, and parked verification claims recover once after a base move.
 
 This amends D9's universal handoff model.
@@ -1564,10 +1566,15 @@ on mahler#8 (run 23) pushed working commits, then ended on "Now opening the PR:"
 - **A missing STATUS line isn't the end of the story.** If the branch has commits ahead of
   base and the project's `verify` passes when Mahler runs it, the build counts as done. The PR
   goes up with a note that the agent didn't confirm it had finished; CI and review decide
-  from there. Saved work plus final words about verification in progress also permits
-  fallback for an unchanged replayed HEAD. If verification cannot confirm green, that
-  missing-STATUS run waits without an attempt charge (D52), preserving the work for
-  retry; ordinary dead runs without verification evidence still fail (mahler#1754).
+  from there. Mahler verifies the exact commit it saved, in a throwaway checkout beside the
+  run's worktree, prepared with the project's `link` files and `setup` command like any new
+  worktree. A pass there counts only if the tracked files still match that commit afterwards:
+  a command that fixes its own input would vouch for a commit that lacks the fix
+  (mahler#2362). Work that never reached a saved ref can't be verified this way. Saved work
+  plus final words about verification in progress also permits fallback for an unchanged
+  replayed HEAD. If verification cannot confirm green, that missing-STATUS run waits without
+  an attempt charge (D52), preserving the work for retry; ordinary dead runs without
+  verification evidence still fail (mahler#1754).
 - Red CI first gets one durable failed-job rerun allowance per project/issue/PR/head
   when the exact Actions workflow/job succeeded at the actual target tip, or a current
   CI-triggered fix reports `STATUS: BLOCKED CI-RETRY <evidence>` with a clean,
