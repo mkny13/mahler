@@ -30,7 +30,7 @@ from datetime import timedelta
 from .finalize import ensure_needs_you_comments, recheck_blocked
 from .ship import ship
 from .sync import close_finished_parents, inspect_dependency_cycles, mirror_labels, sync
-from .tick import expire, notice_burst_override_expiry, queue_maintenance, retry_unpushed_work, reconcile_priority_boost, schedule
+from .tick import expire, notice_burst_override_expiry, notify_closed_blockers, queue_maintenance, retry_unpushed_work, reconcile_priority_boost, schedule
 from .usage import compute_burst, refresh_usage
 from .watchdog import watchdog
 from .warmup import relearn, relearn_due, warmup_pass
@@ -361,6 +361,7 @@ def _tick(ctx):
     run_pass(ctx, "close_finished_parents", lambda: close_finished_parents(ctx, projects))
     run_pass(ctx, "dependency_cycles",
              lambda: inspect_dependency_cycles(ctx, config.enabled_projects(ctx.cfg)))
+    run_pass(ctx, "closed_blockers", lambda: notify_closed_blockers(ctx))
     if ctx.led.paused():
         ctx.say("paused — not starting anything (mahler resume)")
         ctx.hold("paused")

@@ -1026,6 +1026,62 @@ class ProjectOverviewStateTests(unittest.TestCase):
         self.assertNotIn("Escalates to Retry now / park", blocked[2]["reason"])
 
 
+    def _closed(self, project, n, reason):
+        self.led.upsert_item(project, n, title="Closed", state="done")
+        self.led.record_close_reason(project, n, reason)
+
+    def test_dependency_hold_text_names_the_close_reason(self):
+        self._closed("groundwork", 1, "not_planned")
+        self._closed("groundwork", 2, "duplicate")
+        self.led.upsert_item("groundwork", 3, state="working")
+        remedy = "Remove the dependency, or reopen and finish it."
+        for on, text in (
+                ([1], "groundwork#9 is held: groundwork#1 was closed as not planned. " + remedy),
+                ([1, 2], "groundwork#9 is held: groundwork#1 was closed as not planned and "
+                         "groundwork#2 was closed as duplicate. " + remedy),
+                ([3, 2], "groundwork#9 is held: groundwork#2 was closed as duplicate. " + remedy
+                         + " It also waits for groundwork#3 to close.")):
+            with self.subTest(on=on):
+                out, = state._dependency_hold_reasons(
+                    self.cfg, [{"project": "groundwork", "number": 9, "on": on}], {}, self.led)
+                self.assertEqual(out["text"], text)
+
+    def test_closed_dependency_is_not_folded_into_the_waiting_summary(self):
+        self._closed("groundwork", 1, "not_planned")
+        self.led.upsert_item("groundwork", 3, state="working")
+        deps = [{"project": "groundwork", "number": n, "on": [1 if n == 12 else 3]}
+                for n in range(10, 15)]
+        out = state._dependency_hold_reasons(self.cfg, deps, {}, self.led)
+        self.assertEqual([r["text"].split(".")[0] for r in out],
+                         ["groundwork#12 is held: groundwork#1 was closed as not planned",
+                          "4 items wait for other issues to close"])
+
+    def test_raw_failure_held_on_a_closed_cause_is_shown(self):
+        self._closed("groundwork", 1, "not_planned")
+        self.led.upsert_item("groundwork", 3, state="working")
+        pending = {"groundwork": [self.led.upsert_item("groundwork", n, state="inbox")
+                                  for n in (8, 9)]}
+        holds = [{"kind": "upstream_cause", "project": "groundwork", "number": n, "on": [on]}
+                 for n, on in ((8, 1), (9, 3))]
+        out = state._hold_reasons(self.cfg, holds, pending, [], self.now, self.led)
+        self.assertEqual([r["text"].split(".")[0] for r in out],
+                         ["groundwork#8 is held: groundwork#1 was closed as not planned"])
+
+    def test_blocked_row_names_a_closed_dependency(self):
+        self._closed("groundwork", 1, "not_planned")
+        other = next(p for p in self.cfg["projects"] if p != "groundwork")
+        self._closed(other, 7, "duplicate")
+        repo = self.cfg["projects"][other]["repo"]
+        for n, state_, deps in ((2, "ready", [1]), (3, "ready", [{"repo": repo, "number": 7}]),
+                                (4, "working", [1])):
+            self.led.upsert_item("groundwork", n, title="Dependent", state=state_,
+                                 depends=json.dumps(deps))
+        s = state.build(self.cfg, self.led, project_scope="groundwork")
+        blocked = {r["number"]: r["reason"] for r in s["overview"]["blocked_rows"]}
+        self.assertEqual(blocked, {
+            2: "waits on #1, which was closed as not planned",
+            3: f"waits on {repo}#7, which was closed as duplicate"})
+
     def test_dependency_hold_text_names_upstream_cause_same_and_cross_project(self):
         self._vetting_wait("groundwork", 1)
         names = [p for p in self.cfg["projects"] if p != "groundwork"]

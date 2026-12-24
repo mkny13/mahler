@@ -108,7 +108,8 @@ passes in order, each exception-safe per project:
    replies, labels, dependencies and parents (D46). One project's failure is isolated.
 4. Run the watchdog again, backfill failure links and needs-you comments, flush pending
    plan-check comments (D59), expire leases, recheck blocked work and external waits
-   (D52), close finished parents, then check dependency cycles.
+   (D52), close finished parents, check dependency cycles, then report issues closed
+   as not planned or duplicate that others still depend on (D4).
 5. Unless paused: refresh usage, spend banked resets, learn warm-up times (report-only),
    run warm-ups, queue maintenance, platform and practices audits, the CI-duration check,
    then schedule.

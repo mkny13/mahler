@@ -11,8 +11,8 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 from . import capacity, ci_blockers, cline_free, config, host_pressure, model_availability, launch_health, platforms, presence, prompt, review_stall, router, runner, ship_reserve, waits
-from .gh import GHError, dependency_target
-from .ledger import CONDUCTOR, iso, parse, resume_state, row_get
+from .gh import GHError, close_words, dependency_target
+from .ledger import CONDUCTOR, FINISHED_STATES, iso, parse, resume_state, row_get
 from .usage import compute_burst
 
 
@@ -399,12 +399,41 @@ def _raw_post_merge_blocked(ctx, project, item, enabled, done):
     return True
 
 
-def _parked_ping(ctx, key, title, message, project, number):
+def _parked_ping(ctx, key, title, message, project, number, card=True):
     if not ctx.dry_run and not ctx.led.get_kv(key):
-        ctx.ping(title, message, project=project, number=number, tags="warning", card=True)
+        ctx.ping(title, message, project=project, number=number, tags="warning", card=card)
         ctx.led.set_kv(key, iso(ctx.led.now()))
 
 
+def notify_closed_blockers(ctx):
+    """Ping once per issue closed as not planned or duplicate that other items still
+    depend on, naming all of them (D4, mahler#2363).
+
+    `_candidates` holds those items; this reads the ledger directly, so items it
+    passes over (still settling, or in a paused project) are named too. The board
+    has no card move for this, so the ping is sent with a board configured as well."""
+    led = ctx.led
+    unbuilt = led.closed_unbuilt()
+    if not unbuilt:
+        return
+    enabled = config.enabled_projects(ctx.cfg)
+    dependents = defaultdict(list)
+    for p in enabled:
+        for it in led.items(p["name"]):
+            if it["state"] in FINISHED_STATES:
+                continue
+            for target in {dependency_target(d, p["name"], enabled)
+                           for d in json.loads(it["depends"] or "[]")}:
+                if target in unbuilt:
+                    dependents[target].append(f"{p['name']}#{it['number']}")
+    for (project, number), waiting in dependents.items():
+        blocker = f"{project}#{number}"
+        _parked_ping(ctx, f"dep_closed_ping:{project}:{number}",
+                     f"{blocker} closed as {close_words(unbuilt[project, number])}, "
+                     "but others depend on it",
+                     f"Waiting on it: {', '.join(waiting)}. No build that depends on it will "
+                     f"start until you remove the dependency, or reopen {blocker} and finish it.",
+                     project, number, card=False)
 
 
 def _detect_cycle(led, project, enabled):
@@ -474,8 +503,9 @@ def _candidates(ctx, projects):
     work = []
     enabled = config.enabled_projects(ctx.cfg)
     # Merged is enough to build on: UAT catches up after the fact (mahler#683).
+    # Closed as not planned or duplicate is not: nothing was built (mahler#2363).
     done = {(p["name"], i["number"]) for p in enabled
-            for i in led.items(p["name"], ["shipped", "done"])}
+            for i in led.items(p["name"], ["shipped", "done"])} - led.closed_unbuilt().keys()
     planning = {(r["project"], r["number"]) for r in led.active_runs()
                 if r["role"] == "sort"}
     pending_parks = {}

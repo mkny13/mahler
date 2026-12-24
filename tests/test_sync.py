@@ -6,7 +6,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
-from mahler import config, scheduler, sync
+from mahler import config, scheduler, sync, tick
 from mahler.gh import GHError, depends_of, parse_command
 from mahler.ledger import Ledger, iso
 
@@ -945,6 +945,204 @@ class OpenCompletionTests(unittest.TestCase):
         sync.sync(self.ctx, 'x')
         self.assertEqual(self.led.item('x', 1)['state'], 'ready')
         self.gh.comment.assert_not_called()
+
+
+class UnbuiltCloseTests(unittest.TestCase):
+    """Closing #1 as not planned or duplicate must not release #2 and #3 (mahler#2363)."""
+
+    KEYS = ("closed_reason:x:1", "closed_open_pr:x:1", "dep_closed_ping:x:1")
+
+    def setUp(self):
+        CapacityMigrationTests.setUp(self)
+        self.ctx.cfg["projects"]["x"].update(scope="all", enabled=True)
+        self.ctx.ping = mock.Mock(return_value=True)
+        self.closed = {}                 # number -> GitHub close reason
+        self.listed = {1, 2, 3}          # what the open-issue listing returns
+        body = {1: "", 2: "Depends on: #1", 3: "Depends on: #1"}
+        gh = self.gh
+        gh.issues_changed.return_value = (True, "new-etag")
+        gh.open_issues.side_effect = lambda: [
+            {"number": n, "title": f"Issue {n}", "body": body[n], "labels": [], "comments": [],
+             "createdAt": iso(self.led.now()), "authorAssociation": "OWNER"}
+            for n in sorted(self.listed)]
+        gh.issue_state.side_effect = lambda n: "CLOSED" if n in self.closed else "OPEN"
+        gh.issue_close_reason.side_effect = lambda n: self.closed[n]
+        gh.blocked_by_of.return_value = []
+        gh.closing_prs.return_value = []
+        gh.issue_comments.return_value = []
+        for n in body:
+            self.led.upsert_item("x", n, state="ready",
+                                 sorted_at=iso(self.led.now() - timedelta(days=1)))
+
+    def close(self, reason):
+        self.closed[1] = reason
+        self.listed.discard(1)
+
+    def reopen(self):
+        del self.closed[1]
+        self.listed.add(1)
+
+    def tick(self):
+        """One sync and blocker pass; returns the issues free to build."""
+        self.ctx.holds = []
+        sync.sync(self.ctx, "x")
+        tick.notify_closed_blockers(self.ctx)
+        return [it["number"] for _p, role, it in tick._candidates(
+            self.ctx, config.enabled_projects(self.ctx.cfg)) if role == "build"]
+
+    def state(self, n=1):
+        return self.led.item("x", n)["state"]
+
+    def last_change(self):
+        return self.led.q("SELECT detail FROM events WHERE kind='state' AND number=1 "
+                          "ORDER BY id DESC LIMIT 1")[0]["detail"]
+
+    def held(self):
+        return [(h["number"], h["on"]) for h in self.ctx.holds if h["kind"] == "deps"]
+
+    def titles(self):
+        return [c.args[0] for c in self.ctx.ping.call_args_list]
+
+    def test_unbuilt_close_holds_dependents_and_pings_once(self):
+        for reason, words in (("not_planned", "not planned"), ("duplicate", "duplicate")):
+            with self.subTest(reason=reason):
+                self.setUp()
+                self.assertEqual(self.tick(), [1])
+                self.close(reason)
+                for _ in range(3):
+                    self.assertEqual(self.tick(), [])
+                    self.assertEqual(self.held(), [(2, [1]), (3, [1])])
+                self.assertEqual(self.state(), "done")
+                self.assertEqual(self.last_change(), f"ready -> done (closed on GitHub as {words})")
+                self.assertEqual(self.led.get_kv("closed_reason:x:1"), reason)
+                call, = self.ctx.ping.call_args_list
+                self.assertIn(f"x#1 closed as {words}", call.args[0])
+                self.assertIn("x#2, x#3", call.args[1])
+
+    def test_completed_close_releases_dependents(self):
+        for reason in ("completed", None):       # None: closed before GitHub kept a reason
+            with self.subTest(reason=reason):
+                self.setUp()
+                self.close(reason)
+                self.assertEqual(self.tick(), [2, 3])
+                self.assertEqual(self.last_change(), "ready -> done (closed on GitHub)")
+                self.assertFalse(self.led.get_kv("closed_reason:x:1"))
+                self.gh.closing_prs.assert_not_called()
+                self.ctx.ping.assert_not_called()
+
+    def test_merged_linked_pr_counts_as_built_whatever_the_reason(self):
+        self.gh.closing_prs.return_value = [{"number": 99, "state": "MERGED"},
+                                            {"number": 98, "state": "OPEN"}]
+        self.close("not_planned")
+        self.assertEqual(self.tick(), [2, 3])
+        self.assertFalse(self.led.get_kv("closed_reason:x:1"))
+        self.ctx.ping.assert_not_called()
+
+    def test_open_prs_are_reported_once(self):
+        self.led.upsert_item("x", 1, state="verifying", pr=88)
+        self.gh.pr_view.return_value = {"state": "OPEN"}
+        self.gh.closing_prs.return_value = [
+            {"number": 90, "state": "OPEN"}, {"number": 88, "state": "OPEN"},
+            {"number": 91, "state": "CLOSED", "mergedAt": None}]
+        self.close("not_planned")
+        self.tick()
+        self.tick()
+        event, = self.led.q("SELECT number, detail FROM events WHERE kind='closed_open_pr'")
+        self.assertEqual((event["number"], json.loads(event["detail"])),
+                         (1, {"reason": "not_planned", "prs": [88, 90]}))
+        title, = [t for t in self.titles() if "PR #" in t]
+        self.assertEqual(title, "x #1 closed, but PR #88, PR #90 still open")
+        self.gh.pr_close.assert_not_called()
+        # A linked PR in another repository must not block the close for good.
+        self.gh.closing_prs.assert_called_once_with(1, local_only=True)
+
+    def test_failed_close_lookup_leaves_the_item_and_retries(self):
+        for name in ("issue_close_reason", "closing_prs"):
+            with self.subTest(method=name):
+                self.setUp()
+                failing = getattr(self.gh, name)
+                works, failing.side_effect = failing.side_effect, GHError("offline")
+                self.close("not_planned")
+                self.assertEqual(self.tick(), [1])
+                self.assertEqual(self.state(), "ready")
+                self.assertEqual(self.led.get_kv("etag:x"), "")
+                self.assertFalse(self.led.get_kv("closed_reason:x:1"))
+                failing.side_effect = works
+                self.assertEqual(self.tick(), [])
+                self.assertEqual(self.state(), "done")
+                self.assertEqual(self.led.get_kv("etag:x"), "new-etag")
+
+    def test_reopened_blocker_goes_back_to_work_and_releases_on_completion(self):
+        for sorted_at, back in ((iso(datetime(2026, 9, 1, tzinfo=timezone.utc)), "ready"),
+                                (None, "inbox")):
+            with self.subTest(back=back):
+                self.setUp()
+                self.led.upsert_item("x", 1, sorted_at=sorted_at, branch="abandoned", attempts=3)
+                self.close("not_planned")
+                self.tick()
+                self.reopen()
+                self.assertEqual(self.tick(), [1] if back == "ready" else [])
+                self.assertEqual(self.held(), [(2, [1]), (3, [1])])
+                item = self.led.item("x", 1)
+                self.assertEqual((item["state"], item["branch"]), (back, None))
+                self.assertEqual([self.led.get_kv(k) for k in self.KEYS], [None] * 3)
+                self.close("completed")
+                self.assertEqual(self.tick(), [2, 3])
+                self.assertEqual(len(self.ctx.ping.call_args_list), 1)
+
+    def test_closing_again_after_a_reopen_is_reported_again(self):
+        self.close("not_planned")
+        self.tick()
+        self.reopen()
+        self.tick()
+        self.close("duplicate")
+        self.assertEqual(self.tick(), [])
+        self.assertEqual(self.titles(), ["x#1 closed as not planned, but others depend on it",
+                                         "x#1 closed as duplicate, but others depend on it"])
+
+    def test_reopen_keeps_a_live_or_merged_pr_and_drops_an_abandoned_one(self):
+        for view, state, pr in (({"state": "OPEN"}, "verifying", 88),
+                                ({"state": "MERGED"}, "verifying", 88),
+                                ({"state": "CLOSED", "mergedAt": None}, "ready", None)):
+            with self.subTest(view=view):
+                self.setUp()
+                self.led.upsert_item("x", 1, state="verifying", pr=88, branch="work")
+                self.gh.pr_view.return_value = {"state": "OPEN"}
+                self.close("not_planned")
+                self.tick()
+                self.gh.pr_view.return_value = view
+                self.reopen()
+                self.tick()
+                item = self.led.item("x", 1)
+                self.assertEqual((item["state"], item["pr"], item["branch"]),
+                                 (state, pr, "work" if pr else None))
+                self.assertEqual(self.held(), [(2, [1]), (3, [1])])
+                self.assertFalse(self.led.get_kv("closed_reason:x:1"))
+                self.gh.comment.assert_not_called()
+
+    def test_unconfirmed_reopen_changes_nothing_and_is_asked_again(self):
+        self.led.upsert_item("x", 1, pr=88)
+        self.gh.pr_view.return_value = {"state": "CLOSED", "mergedAt": None}
+        self.close("not_planned")
+        self.tick()
+        self.listed.add(1)                       # a listing from before the close
+        kept = [self.led.get_kv(k) for k in self.KEYS]
+        self.assertEqual(self.tick(), [])
+        self.assertEqual((self.state(), self.led.get_kv("etag:x")), ("done", ""))
+        self.reopen()
+        for method in (self.gh.issue_state, self.gh.pr_view):
+            with self.subTest(method=method):
+                works, method.side_effect = method.side_effect, GHError("offline")
+                self.assertEqual(self.tick(), [])
+                self.assertEqual((self.state(), self.led.get_kv("etag:x")), ("done", ""))
+                method.side_effect = works
+        self.ctx.dry_run = True
+        self.tick()
+        self.assertEqual(self.state(), "done")
+        self.assertEqual([self.led.get_kv(k) for k in self.KEYS], kept)
+        self.ctx.dry_run = False
+        self.assertEqual(self.tick(), [1])
+        self.assertEqual(self.led.get_kv("etag:x"), "new-etag")
 
 
 class SelfFiledRejectionSyncTests(unittest.TestCase):

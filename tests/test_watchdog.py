@@ -502,9 +502,13 @@ class EscalationTests(unittest.TestCase):
 class FakeGH:
     def __init__(self, state="OPEN"):
         self.state, self.comments = state, []
+        self.close_reason = "completed"
 
     def issue_state(self, number):
         return self.state
+
+    def issue_close_reason(self, number):
+        return self.close_reason
 
     def comment(self, number, body):
         self.comments.append(body)

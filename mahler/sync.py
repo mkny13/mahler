@@ -12,11 +12,11 @@ import uuid
 from datetime import timedelta
 
 from . import ci_blockers, config, no_change, plan_check, releases, waits
-from .gh import (GHError, is_missing_issue_error, AGENT_MARK, AGENT_NOTE, LABEL_STATES, STATE_LABELS, depends_of,
+from .gh import (GHError, is_missing_issue_error, AGENT_MARK, AGENT_NOTE, LABEL_STATES, STATE_LABELS, close_words, depends_of,
                  dependency_ref, dependency_target, files_of, has_sections,
                  label_names, parse_command, part_of, pin_of, priority_of, trusted_actor,
                  completion_evidence, evidence_logins)
-from .ledger import QUIET_DAYS, iso, parse, row_get
+from .ledger import QUIET_DAYS, UNBUILT_CLOSES, iso, parse, row_get
 from .scorecard import DEFECT_WINDOW, linked_bug
 from .ship import (_shipped, mirror_shipped, pr_merged, record_uat_if_needed,
                    migrate_capacity_waits, reset_review_cycle)
@@ -607,6 +607,7 @@ def sync(ctx, project):
     # Prefer this poll over cached ancestry, regardless of GitHub issue ordering.
     parents = {iss["number"]: body_parent(iss.get("body")) for iss in admitted_issues}
     plan_failed = False
+    unbuilt = led.closed_unbuilt()
     for iss in admitted_issues:
         n = iss["number"]
         labels = label_names(iss)
@@ -693,6 +694,12 @@ def sync(ctx, project):
                     and planned_child(iss, labels, led, project)):
                 _born_ready(ctx, project, n, iss)
                 item = led.item(project, n)
+            if (item["state"] == "done" and (project, n) in unbuilt and not ctx.dry_run):
+                if not _reopen_unbuilt(ctx, project, item):
+                    led.set_kv(etag_key, "")
+                    poll_etag = None
+                    continue              # its comments wait for the confirmed reopen too
+                item = led.item(project, n)
             try:
                 _reconcile_open_completion(ctx, project, item, iss)
             except (GHError, ValueError):
@@ -733,6 +740,7 @@ def sync(ctx, project):
                 # closed issue before ship() gets to it. Either way, the
                 # merged PR's 'Needs a human to check' list must still reach
                 # the UAT queue, or it's lost for good (mahler#285).
+                view = None
                 if item["pr"]:
                     try:
                         view = gh.pr_view(item["pr"])
@@ -745,8 +753,20 @@ def sync(ctx, project):
                             _shipped(ctx, project, item["number"], item["pr"], item, view, merged=False)
                             led.release(project, item["number"])
                             continue
+                try:
+                    close = read_close(ctx, project, item, view)
+                except (GHError, ValueError) as exc:
+                    ctx.say(f"{project}#{item['number']}: close reason lookup failed — {exc}")
+                    led.set_kv(etag_key, "")
+                    poll_etag = None
+                    continue              # Unread is not completed: ask again next tick.
                 led.release(project, item["number"])
-                led.set_state(project, item["number"], "done", "closed on GitHub")
+                why = "closed on GitHub" + (f" as {close_words(close[0])}" if close[0] else "")
+                with led._tx():
+                    left_open = record_close(led, project, item["number"], close)
+                    led.set_state(project, item["number"], "done", why)
+                if left_open:
+                    ctx.ping(*left_open, project, item["number"], tags="warning")
 
     # Ingest this poll's linked bugs and reopen signals before evaluating the
     # quiet window. A failed fetch must never complete from stale evidence.
@@ -761,6 +781,71 @@ def sync(ctx, project):
             led.set_kv(intake_trust_key, "1")
         if not plan_failed:
             led.set_kv(plan_key, "1")
+
+
+def read_close(ctx, project, item, view=None):
+    """(reason, open PR numbers) of an issue GitHub has just confirmed closed.
+
+    `reason` is one of UNBUILT_CLOSES, or None when the close counts as built:
+    completed, or with a merged PR whatever GitHub's reason says. Only an unbuilt
+    close lists the PRs it leaves open. GitHub reads only, so finalize can call it
+    before taking the write lock. `view` is the item's own PR, if already read."""
+    gh, n = ctx.gh(project), item["number"]
+    reason = gh.issue_close_reason(n)
+    if reason not in UNBUILT_CLOSES:
+        return None, []
+    prs = {row["number"]: row for row in gh.closing_prs(n, local_only=True)}
+    if item["pr"]:
+        prs[item["pr"]] = view or gh.pr_view(item["pr"])
+    if any(pr_merged(pr) for pr in prs.values()):
+        return None, []
+    return reason, sorted(number for number, pr in prs.items() if pr.get("state") == "OPEN")
+
+
+def record_close(led, project, number, close):
+    """Store a `read_close` result; ledger writes only. Returns the (title, message)
+    to send once committed when the close leaves a PR open, or None."""
+    reason, open_prs = close
+    led.record_close_reason(project, number, reason)
+    key = f"closed_open_pr:{project}:{number}"
+    if not open_prs or led.get_kv(key):
+        return None
+    led.event("closed_open_pr", project, number, {"reason": reason, "prs": open_prs})
+    led.set_kv(key, json.dumps(open_prs))
+    refs = ", ".join(f"PR #{pr}" for pr in open_prs)
+    return (f"{project} #{number} closed, but {refs} still open",
+            f"{project}#{number} was closed as {close_words(reason)}, so nothing will ship {refs}. "
+            "Close it, or reopen the issue to finish the work.")
+
+
+def _reopen_unbuilt(ctx, project, item):
+    """Take an item closed as not planned or duplicate back out of `done` once its
+    issue is open again. Its dependents stay held until it really finishes.
+
+    False means GitHub did not confirm the reopen (a stale listing or a failed
+    read): the item stays `done` and keeps its reason, and the next tick asks
+    again. Leaving `done` is what drops the reason (`Ledger.set_state`)."""
+    led, gh, n = ctx.led, ctx.gh(project), item["number"]
+    try:
+        if gh.issue_state(n) != "OPEN":
+            return False
+        view = gh.pr_view(item["pr"]) if item["pr"] else {}
+    except (GHError, ValueError) as exc:
+        ctx.say(f"{project}#{n}: reopen check failed — {exc}")
+        return False
+    why = "issue reopened"
+    with led._tx():
+        if view.get("state") == "OPEN" or pr_merged(view):
+            resume_item(led, project, n, why=why)      # verifying: shipping takes the PR from here
+        else:
+            # Rebuilding must not reuse the abandoned PR branch.
+            led.upsert_item(project, n, pr=None, branch=None, mirror=None)
+            if item["sorted_at"]:
+                resume_item(led, project, n, why=why)
+            else:
+                led.set_state(project, n, "inbox", why, sorted_at=None)
+    ctx.say(f"{project}#{n}: {why} — {led.item(project, n)['state']}")
+    return True
 
 
 def _reconcile_open_completion(ctx, project, item, issue):
@@ -800,13 +885,15 @@ def _resume_dependency_waits(ctx, project):
     enabled = config.enabled_projects(ctx.cfg)
     if not any(p["name"] == "mahler" for p in enabled):
         return
+    unbuilt = ctx.led.closed_unbuilt()
     for item in ctx.led.items(project, ["needs_you"]):
         for dep in json.loads(item["depends"] or "[]"):
             target = dependency_target(dep, project, enabled)
             if not target or target[0] != "mahler":
                 continue
             blocker = ctx.led.item(*target)
-            if blocker is None or blocker["state"] not in ("shipped", "done"):
+            if (blocker is None or blocker["state"] not in ("shipped", "done")
+                    or target in unbuilt):
                 continue
             wait_started = parse(item["state_changed_at"])
             completed_at = _completion_started_at(ctx.led, *target, blocker)
