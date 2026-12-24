@@ -2230,7 +2230,8 @@ class TestPracticesGHReads(unittest.TestCase):
     def test_bounded_search_closed_reuse_and_lookup_error(self):
         self.gh._gh.return_value = json.dumps({'items': [
             {"number": 1, "body": "marker", "pull_request": {}, "html_url": "pr"},
-            {"number": 2, "body": "marker", "state": "closed", "html_url": "issue"}]})
+            {"number": 2, "body": "marker", "state": "closed", "html_url": "issue",
+             "author_association": "OWNER"}]})
         self.assertEqual(self.gh.issue_by_marker("marker"), "issue")
         self.assertEqual(self.gh.issue_by_marker("marker"), "issue")
         self.gh._gh.assert_called_once()
@@ -2282,7 +2283,7 @@ class FilingIdentityTests(unittest.TestCase):
                 if argv[1:3] == ["issue", "create"]:
                     output = f"https://github.com/{repo}/issues/{len(issues[repo]) + 1}"
                     issues[repo].append({"html_url": output, "body": kwargs["input"],
-                                         "state": "closed"})
+                                         "state": "closed", "author_association": "OWNER"})
             env = kwargs["env"]
             if repo == "work/app":
                 self.assertEqual(env["GH_CONFIG_DIR"], "/fake/work-gh")
