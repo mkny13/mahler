@@ -320,6 +320,24 @@ class CiDurationTests(unittest.TestCase):
         self.assertIn("workflow: `verify`", body)
         self.assertEqual(len(self._created_issues()), 1)
 
+    def test_alert_reaches_ntfy_and_files_an_issue_under_an_existing_label(self):
+        """The real ping and create_issue: a header must be text, a label must exist."""
+        self.cfg["ntfy"] = {"topic": "t", "server": "https://ntfy.invalid"}
+        ctx = self._real_ctx([("ci", 1, 200)] * 10 + [("ci", 20, 100)] * 20)
+        del ctx.ping
+        with patch("mahler.notify.urllib.request.urlopen") as urlopen:
+            ci_duration.check(ctx, [self._make_project()])
+
+        self.assertEqual(ctx.lines, [])
+        urlopen.assert_called_once()
+        self.assertEqual(urlopen.call_args.args[0].get_header("Tags"), "ci-slowdown")
+        writes = [c[:2] for c in self.commands if c[0] != "api"]
+        self.assertEqual(writes, [("label", "create"), ("issue", "create")])
+        label = next(c for c in self.commands if c[0] == "label")
+        self.assertEqual(label[2], "ci-slowdown")
+        created = self._created_issues()[0]
+        self.assertEqual(created[created.index("--label") + 1], "ci-slowdown")
+
     def test_windows_that_fall_back_to_different_workflows_are_not_compared(self):
         """`ci` last ran 20 days ago, so only the 7-day window falls back to `verify`."""
         ctx = self._real_ctx([("verify", 1, 900)] * 10 + [("ci", 20, 100)] * 20)

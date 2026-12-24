@@ -152,11 +152,12 @@ def _check(ctx: scheduler.Ctx, project: Dict[str, Any]) -> None:
                 title=f"CI slowdown: {project['name']}",
                 message=body,
                 priority="default",
-                tags=["ci-slowdown"],
+                tags="ci-slowdown",
             )
             # Create the CI slowdown issue
             issue_body = body.strip() + "\n\n"
             try:
+                client.ensure_label("ci-slowdown")   # no other step creates it
                 client.create_issue(
                     title="CI slowdown",
                     body=issue_body,
