@@ -86,7 +86,8 @@ class RunTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = tmp.name
-        # The snapshot retry count is still exercised; only the real wait goes.
+        # No real wait between snapshot tries. The number of tries is unchanged, and
+        # test_snapshot_failure_keeps_the_worktree_and_still_ends_the_run asserts it.
         self.enterContext(mock.patch.object(finalize, "SNAPSHOT_RETRY_DELAY", 0))
         self.cfg = copy.deepcopy(config.DEFAULTS)
         self.cfg["projects"]["x"] = {"path": self.tmp, "repo": "x/y"}
@@ -3168,16 +3169,23 @@ class RunTests(unittest.TestCase):
         self.assertIsNone(self.led.get_kv("unpushed_worktree:x#5"))
         self.assertEqual(self.led.item("x", 5)["state"], "ready")
 
-    def test_snapshot_failure_keeps_the_worktree_and_still_ends_the_run(self):
+    def finalize_with_failing_snapshot(self, error):
+        """Finalize a DONE run whose every snapshot try raises `error`.
+        -> the snapshot, sleep and remove_worktree mocks."""
         with open(self.log, "w") as fh:
             fh.write("## Manual steps for the owner\nNone\nSTATUS: DONE wired the exporter\n")
         with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
-                mock.patch.object(runner, "snapshot",
-                                  side_effect=runner.GitError("no space left on device")) as snap, \
+                mock.patch.object(runner, "snapshot", side_effect=error) as snap, \
                 mock.patch.object(runner, "remove_worktree") as rm, \
                 mock.patch.object(finalize.time, "sleep") as sleep, \
                 mock.patch.object(self.ctx, "ping"):
             finalize.finalize(self.ctx, self.run)
+        return snap, sleep, rm
+
+    def test_snapshot_failure_keeps_the_worktree_and_still_ends_the_run(self):
+        snap, sleep, rm = self.finalize_with_failing_snapshot(
+            runner.GitError("no space left on device"))
+        # A literal, not SNAPSHOT_TRIES: changing the count must fail here (mahler#2345).
         self.assertEqual(snap.call_count, 3)
         self.assertEqual(sleep.call_args_list, [mock.call(0), mock.call(0)])
         rm.assert_not_called()               # the worktree is kept, not removed
@@ -3186,20 +3194,19 @@ class RunTests(unittest.TestCase):
         self.assertIn("snapshot failed, keeping worktree", "\n".join(self.ctx.lines))
         self.assertIn("Couldn't push a snapshot", self.gh.comments[-1])
 
-    def test_snapshot_timeout_keeps_worktree_without_retrying_this_tick(self):
-        with open(self.log, "w") as fh:
-            fh.write("## Manual steps for the owner\nNone\nSTATUS: DONE wired the exporter\n")
-        stalled = runner._FsTimeout("snapshot", "/wt", 180)
-        with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
-                mock.patch.object(runner, "snapshot", side_effect=stalled) as snap, \
-                mock.patch.object(runner, "remove_worktree") as rm, \
-                mock.patch.object(finalize.time, "sleep") as sleep, \
-                mock.patch.object(self.ctx, "ping"):
-            finalize.finalize(self.ctx, self.run)
+    def check_snapshot_timeout_is_not_retried(self, error):
+        snap, sleep, rm = self.finalize_with_failing_snapshot(error)
         snap.assert_called_once()            # mahler#2073: no in-tick retry of a hang
         sleep.assert_not_called()
         rm.assert_not_called()
         self.assertIn("snapshot failed, keeping worktree", "\n".join(self.ctx.lines))
+
+    def test_snapshot_timeout_keeps_worktree_without_retrying_this_tick(self):
+        self.check_snapshot_timeout_is_not_retried(runner._FsTimeout("snapshot", "/wt", 180))
+
+    def test_snapshot_os_timeout_keeps_worktree_without_retrying_this_tick(self):
+        # The builtin the OS raises for ETIMEDOUT, not only the runner's own subclass.
+        self.check_snapshot_timeout_is_not_retried(TimeoutError("operation timed out"))
 
     def test_handoff_comment_failure_does_not_break_finalize(self):
         with open(self.log, "w") as fh:
