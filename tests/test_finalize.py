@@ -349,6 +349,87 @@ class RunTests(unittest.TestCase):
                     self.assertEqual(item["attempts"], 0)
                     self.assertEqual(item["manual_steps"], finalize.MANUAL_STEPS_UNREADABLE)
 
+    OWNER = "## Manual steps for the owner\n"
+    AGENT = "## Post-merge steps for an agent\n"
+
+    def _agent_steps(self):
+        return finalize.stored_agent_steps(self.led, "x", 5)
+
+    def test_agent_steps_are_stored_apart_from_owner_steps(self):
+        report = (self.OWNER + "1. Set the API_KEY secret\n\n"
+                  + self.AGENT + "1. Copy `a.js` to the themes folder.\n"
+                  "   Then run `spicetify apply`.\n2. Load the LaunchAgent (10 minutes)\n")
+        for text in (report, self.AGENT + "1. Restart it\n" + self.OWNER + "None"):
+            finalize._ended_done(self._done_ending(text))
+            if text is report:
+                self.assertEqual(self.led.item("x", 5)["manual_steps"],
+                                 "1. Set the API_KEY secret")
+                self.assertEqual(self._agent_steps(), [
+                    "Copy `a.js` to the themes folder. Then run `spicetify apply`.",
+                    "Load the LaunchAgent (10 minutes)"])
+        self.assertEqual(self.led.item("x", 5)["manual_steps"], "None")
+        self.assertEqual(self._agent_steps(), ["Restart it"])
+
+    def test_unusable_agent_section_stores_nothing_and_costs_nothing(self):
+        cases = {"missing": ("", False), "none": (self.AGENT + "None", False),
+                 "bullets": (self.AGENT + "- Restart it", True),
+                 "misnumbered": (self.AGENT + "1. Restart it\n3. Check it", True),
+                 "empty": (self.AGENT, True),
+                 "fenced": ("```\n" + self.AGENT + "1. Restart it\n```", True),
+                 "duplicate": (self.AGENT + "1. Restart it\n\n" + self.AGENT + "1. Copy it", True)}
+        for name, (section, logged) in cases.items():
+            with self.subTest(case=name):
+                self.led.upsert_item("x", 5, attempts=0)
+                self.ctx.lines.clear()
+                finalize._ended_done(self._done_ending(self.OWNER + "None\n\n" + section))
+                item = self.led.item("x", 5)
+                self.assertEqual((item["state"], item["attempts"], item["manual_steps"]),
+                                 ("verifying", 0, "None"))
+                self.assertIsNone(self.led.get_kv("agent_steps:x#5"))
+                self.assertIsNone(self.led.get_kv("pr-body:x#5"))
+                self.assertEqual(any("agent steps ignored" in line for line in self.ctx.lines),
+                                 logged)
+                self.assertEqual(finalize.parse_agent_steps(section), [])
+
+    def test_fix_run_keeps_or_replaces_the_builds_agent_steps(self):
+        finalize._ended_done(self._done_ending(self.OWNER + "None\n" + self.AGENT + "1. Restart it"))
+        for section, want in (("", ["Restart it"]), (self.AGENT + "- broken", ["Restart it"]),
+                              (self.AGENT + "1. Copy it", ["Copy it"]),
+                              (self.AGENT + "None", [])):
+            with self.subTest(section=section):
+                # a later run's own PR text replaces the stored text before this point
+                self.led.set_kv("pr-body:x#5", "## Evidence\nran it")
+                finalize._ended_done(self._done_ending(
+                    self.OWNER + "None\n" + section, role="fix"))
+                self.assertEqual(self._agent_steps(), want)
+                body = self.led.get_kv("pr-body:x#5")
+                self.assertIn("## Evidence\nran it", body)
+                self.assertIn(self.AGENT + (f"1. {want[0]}" if want else "None"), body)
+
+    def test_verify_green_fallback_records_agent_steps(self):
+        ending = self._done_ending(self.AGENT + "1. Restart it", reason="timeout")
+        ending.verify_green = True
+        finalize._ended_unconfirmed(ending)
+        self.assertEqual(self.led.item("x", 5)["state"], "verifying")
+        self.assertEqual(self._agent_steps(), ["Restart it"])
+
+    def test_agent_steps_are_redacted_before_storage(self):
+        from mahler import redact
+        ghp = "ghp_" + "a" * 36
+        finalize._ended_done(self._done_ending(
+            self.OWNER + "None\n" + self.AGENT + f"1. Run it with {ghp}"))
+        for key in ("agent_steps:x#5", "pr-body:x#5"):
+            self.assertNotIn(ghp, self.led.get_kv(key))
+            self.assertIn(redact.MARK, self.led.get_kv(key))
+
+    def test_item_with_only_agent_steps_gets_no_your_move_card(self):
+        from mahler import handoff
+        finalize._ended_done(self._done_ending(self.OWNER + "None\n" + self.AGENT + "1. Restart it"))
+        self.led.upsert_item("x", 5, state="shipped")
+        item = self.led.item("x", 5)
+        self.assertEqual(handoff.desired(self.led, item, []), ("Done", None, []))
+        self.assertEqual(handoff.combined_optional(item, []), [])
+
     def test_manual_steps_timeout_done_ships_with_sentinel(self):
         ending = self._done_ending("", reason="timeout")
         ending.verify_green = True
@@ -3863,6 +3944,31 @@ class FinalizeConductorPushTests(unittest.TestCase):
             finalize.finalize(self.ctx, self.run)
 
         self.assertEqual(self.led.get_kv("pr-body:x#5"), body_section)
+
+    def test_agent_steps_reach_the_pr_with_and_without_a_body_file(self):
+        from mahler import ship
+        saved = {"ref": "mahler/snapshot/5-run1", "sha": "abc123456", "ahead": 2, "stat": "2 files"}
+        for body in ("## Evidence\nran it", None):
+            with self.subTest(body=body):
+                self.setUp()
+                Path(self.log_path).write_text(
+                    "## Manual steps for the owner\nNone\n\n"
+                    "## Post-merge steps for an agent\n1. Restart the job\n\n"
+                    "STATUS: DONE all done\n")
+                if body:
+                    Path(self.tmp, "pr-body.md").write_text(body)
+                with mock.patch.object(runner, "snapshot", return_value=saved), \
+                        mock.patch.object(runner, "remove_worktree"):
+                    finalize.finalize(self.ctx, self.run)
+                with mock.patch.object(self.gh, "push_branch", return_value="abc123456"), \
+                        mock.patch.object(self.gh, "pr_create", return_value=12) as create:
+                    ship._ship_item(self.ctx, "x", self.led.item("x", 5))
+                opened = create.call_args.args[3]
+                self.assertIn("## Post-merge steps for an agent\n1. Restart the job", opened)
+                self.assertEqual(opened.count("## Post-merge steps for an agent"), 1)
+                self.assertIn("## Manual steps for the owner\nNone", opened)
+                if body:
+                    self.assertIn(body, opened)
 
     def test_pr_body_content_is_redacted(self):
         from mahler import redact
