@@ -42,7 +42,6 @@ ROOT = "/Volumes/ExtSSD160/mahler-backups"
 STAMP = "%Y%m%d-%H%M%S"
 FILE_RE = re.compile(r"^(?P<name>.+)-(?P<stamp>\d{8}-\d{6})\.dump$")
 
-LEDGER_ROOT = os.path.join(config.STATE, "backups", "mahler")
 LEDGER_FILE_RE = re.compile(r"^mahler-(?P<stamp>\d{8}-\d{6})\.db$")
 LEDGER_STRAY_RE = re.compile(r"^mahler-\d{8}-\d{6}\.db\.partial(-wal|-shm)?$")
 LEDGER_POLICY = {"daily": 5, "weekly": 4, "monthly": 0}
@@ -248,6 +247,12 @@ def integrity_check(path):
         con.close()
 
 
+def default_ledger_root():
+    """~/.mahler/backups/mahler, looked up at call time: a constant would keep
+    pointing at the live state root after a test moves it (mahler#2343)."""
+    return os.path.join(config.STATE, "backups", "mahler")
+
+
 def backup_ledger(led_path, root=None, now=None):
     """Online copy of the live ledger via sqlite3.Connection.backup() (safe
     while the daemon writes it), verified with integrity_check() on the copy.
@@ -255,7 +260,7 @@ def backup_ledger(led_path, root=None, now=None):
     if led_path == ":memory:" or not os.path.isfile(led_path):
         raise BackupError(f"no ledger file at {led_path!r}")
     now = now or datetime.now()
-    root = root or LEDGER_ROOT
+    root = root or default_ledger_root()
     os.makedirs(root, mode=0o700, exist_ok=True)
     # makedirs won't tighten a directory that already exists too loose (D12).
     os.chmod(root, 0o700)
@@ -290,7 +295,7 @@ def prune_ledger(root=None, legacy=None, **policy):
     """Apply the keep policy to the copies in `root` and, when given, the old
     `legacy` folder together; kept legacy copies move into `root`. Leftover
     `.partial` files from interrupted runs go too. -> removed paths."""
-    root = root or LEDGER_ROOT
+    root = root or default_ledger_root()
     policy = {**LEDGER_POLICY, **policy}
     dirs = [d for d in (root, legacy) if d and os.path.isdir(d)]
     if legacy and os.path.realpath(legacy) == os.path.realpath(root):
@@ -335,7 +340,7 @@ def maintain_ledger(led, gap_seconds=None):
 def ledger_root(cfg):
     """Where ledger copies live: `[backup] dir`, else ~/.mahler/backups/mahler."""
     configured = ((cfg or {}).get("backup") or {}).get("dir")
-    return os.path.expanduser(configured) if configured else LEDGER_ROOT
+    return os.path.expanduser(configured) if configured else default_ledger_root()
 
 
 def optimize_and_checkpoint(led):
@@ -364,7 +369,7 @@ def run_ledger(ctx, led_path=None, root=None, force=False):
     pol = ctx.cfg.get("backup") or {}
     # Only a configured folder migrates the default one; an explicit root
     # (tests, one-off calls) never touches ~/.mahler.
-    legacy = None if root or led_path != config.DB_PATH else LEDGER_ROOT
+    legacy = None if root or led_path != config.DB_PATH else default_ledger_root()
     root = root or ledger_root(ctx.cfg)
     policy = {k: int(pol[f"keep_{k}"]) for k in LEDGER_POLICY if pol.get(f"keep_{k}") is not None}
     spec = {"name": "ledger", "hour": pol.get("hour", 3)}

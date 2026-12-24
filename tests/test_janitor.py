@@ -343,6 +343,34 @@ class WorktreeTests(Base):
             "SELECT * FROM events WHERE kind='reaped_worktree_process'")
         self.assertEqual(json.loads(event["detail"])["run_id"], run_id)
 
+    def leaked_verify_checkout(self, number, **run):
+        """A run whose fallback-verify checkout outlived it. -> (run worktree, checkout)"""
+        run_id = self.make_run(number, **run)
+        wt = os.path.join(self.wtroot, "t", f"{number}-run{run_id}")
+        checkout = runner.verify_checkout_path(wt)
+        sh(self.repo, "git", "worktree", "add", "-q", "--detach", checkout, "main")
+        return wt, checkout
+
+    def test_leaked_verify_checkout_is_removed(self):
+        """Even while the run's own worktree is kept for its unpushed work."""
+        wt, checkout = self.leaked_verify_checkout(33)
+        self.led.upsert_item("t", 33, state="ready")
+        self.led.set_kv("unpushed_worktree:t#33", json.dumps(
+            {"run": self.led.last_run("t", 33)["id"], "worktree": wt}))
+        self.commit_in(wt)
+        self.assertTrue(janitor.sweep(self.ctx, self.ctx.policy("t")))
+        self.assertFalse(os.path.exists(checkout))
+        self.assertNotIn("-verify", " ".join(self.worktrees()))
+        self.assertTrue(os.path.isdir(wt))
+        self.assertIn("mahler/33-slug", sh(self.repo, "git", "branch", "--list", "mahler/33-slug"))
+
+    def test_verify_checkout_of_a_live_or_recent_run_is_kept(self):
+        for number, run in ((34, {"status": "running"}), (35, {"ended_hours_ago": 1})):
+            with self.subTest(run=run):
+                _, checkout = self.leaked_verify_checkout(number, **run)
+                self.assertFalse(janitor.sweep(self.ctx, self.ctx.policy("t")))
+                self.assertTrue(os.path.isdir(checkout))
+
     def test_recently_ended_run_kept(self):          # grace: kept worktrees (needs-you)
         self.make_run(13, ended_hours_ago=1)
         self.assertFalse(janitor.sweep(self.ctx, self.ctx.policy("t")))
@@ -1036,8 +1064,8 @@ class OrphanProcessTests(unittest.TestCase):
 
 
 class StrayWorktreeProcessTests(Base):
-    def stray(self, run_id, number):
-        wt = os.path.join(self.wtroot, "t", f"{number}-run{run_id}")
+    def stray(self, run_id, number, suffix=""):
+        wt = os.path.join(self.wtroot, "t", f"{number}-run{run_id}{suffix}")
         os.makedirs(wt)
         exe = os.path.join(wt, "sleep")
         tests.copy_sleeper(exe)
@@ -1065,9 +1093,17 @@ class StrayWorktreeProcessTests(Base):
 
     def test_running_run_stray_left_alone(self):
         run_id = self.make_run(33, status="running", with_wt=False)
-        wt, proc = self.stray(run_id, 33)
+        for suffix in ("", "-verify"):
+            with self.subTest(suffix=suffix):
+                wt, proc = self.stray(run_id, 33, suffix)
+                janitor.reap_orphan_processes(self.ctx)
+                self.assertIsNone(proc.poll())
+
+    def test_stray_from_an_ended_runs_verify_checkout_is_reaped(self):
+        run_id = self.make_run(34, with_wt=False)
+        wt, proc = self.stray(run_id, 34, "-verify")
         janitor.reap_orphan_processes(self.ctx)
-        self.assertIsNone(proc.poll())
+        self.assertIsNotNone(proc.wait(10))
 
 
 if __name__ == "__main__":

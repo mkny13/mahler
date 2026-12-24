@@ -508,9 +508,13 @@ class EscalationTests(unittest.TestCase):
 class FakeGH:
     def __init__(self, state="OPEN"):
         self.state, self.comments = state, []
+        self.close_reason = "completed"
 
     def issue_state(self, number):
         return self.state
+
+    def issue_close_reason(self, number):
+        return self.close_reason
 
     def comment(self, number, body):
         self.comments.append(body)
@@ -775,10 +779,9 @@ class FallbackVerificationTests(unittest.TestCase):
                             worktree=fixture.run["worktree"], branch=fixture.run["branch"])
         self.enterContext(mock.patch.object(self.ctx, "gh", return_value=fixture.gh))
         self.enterContext(mock.patch.object(self.ctx, "ping"))
-        self.enterContext(mock.patch.object(runner, "snapshot", return_value={
-            "ref": "mahler/5-x", "sha": "abc", "ahead": 1, "stat": None}))
+        self.enterContext(mock.patch.object(runner, "snapshot",
+                                            return_value=fixture.real_snapshot()))
         self.enterContext(mock.patch.object(runner, "commits_ahead", return_value=1))
-        self.enterContext(mock.patch.object(runner, "remove_worktree"))
         self.enterContext(mock.patch.object(runner, "reap_run"))
         self.addCleanup(finalize.cancel_fallback_verify, self.ctx, fixture.run)
 
@@ -790,12 +793,16 @@ class FallbackVerificationTests(unittest.TestCase):
         scheduler.run_pass(self.ctx, "watchdog", action, budget=self.PASS_BUDGET, reap=False)
         self.assertEqual(completed, [True], "watchdog exhausted its pass budget")
 
+    def assert_checkout_removed(self):
+        self.assertFalse(os.path.exists(runner.verify_checkout_path(self.f.run["worktree"])))
+
     def finish(self):
         deadline = time.monotonic() + self.FINISH_WAIT
         while self.led.run(self.f.run_id)["status"] != "ended" and time.monotonic() < deadline:
             time.sleep(.02)
             self.tick()
         self.assertEqual(self.led.run(self.f.run_id)["status"], "ended")
+        self.assert_checkout_removed()
 
     def test_timeout_does_not_block_other_project_and_never_restarts(self):
         self.f.cfg["projects"]["x"].update(verify="sleep 30", verify_timeout=.15)
@@ -861,6 +868,7 @@ class FallbackVerificationTests(unittest.TestCase):
         self.assertFalse(runner.alive(record["pid"]))
         self.assertEqual(self.led.run(self.f.run_id)["status"], "ended")
         self.assertEqual(self.led.item("x", 5)["attempts"], 1)
+        self.assert_checkout_removed()
 
     def test_stop_cleans_verifier(self):
         self.f.cfg["projects"]["x"].update(verify="sleep 30", verify_timeout=60)
@@ -871,6 +879,7 @@ class FallbackVerificationTests(unittest.TestCase):
         self.assertFalse(runner.alive(record["pid"]))
         self.assertEqual(self.led.item("x", 5)["state"], "parked")
         self.assertEqual(self.led.run(self.f.run_id)["status"], "ended")
+        self.assert_checkout_removed()
 
     def test_interrupted_launch_is_failed_once(self):
         self.f.cfg["projects"]["x"].update(verify="sleep 30", verify_timeout=60)

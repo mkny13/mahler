@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 
+import tests
 from mahler import failures, finalize, scheduler, sync
 from mahler.gh import GHError
 from mahler.ledger import Ledger

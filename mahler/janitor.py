@@ -41,7 +41,7 @@ from . import config, history, hooks, runner
 from .ledger import iso, parse
 
 KV_KEY = "last_janitor_date"
-WT_RE = re.compile(r"(\d+)-run(\d+)$")
+WT_RE = re.compile(r"(\d+)-run(\d+)(-verify)?$")   # -verify: runner.verify_checkout_path
 SNAP = "mahler/snapshot/"
 ABAN = "mahler/abandoned/"
 FIX_RE = re.compile(r"mahler/(\d+)-[^/]+-r(\d+)$")
@@ -511,15 +511,18 @@ def _stale_worktrees(ctx, pol):
         if (run is None or run["status"] != "ended" or run["project"] != pol["name"]
                 or wt in busy):
             continue                             # not ours, not over, or still live
+        ended = parse(run["ended_at"])
+        if not ended or now - ended < grace:
+            continue
+        if m.group(3):                           # a verify checkout: never holds work
+            out.append((wt, None, run["id"], run["number"]))
+            continue
         launch_failed_without_path = (
             not run["worktree"] and (run["outcome"] or "").startswith("launch failed")
         )
         if not launch_failed_without_path and (
                 not run["worktree"] or os.path.normpath(run["worktree"]) != wt):
             continue                             # not ours, or not a launch leak
-        ended = parse(run["ended_at"])
-        if not ended or now - ended < grace:
-            continue
         if launch_failed_without_path:
             branch = run["branch"]
             branch = branch if branch and branch.endswith(f"-r{run['id']}") else None
@@ -713,8 +716,9 @@ def _reap_stray_worktree_processes(ctx):
             rel = next((os.path.relpath(p["exe"], b) for b in (pdir, real)
                         if p["exe"].startswith(b + os.sep)), None)
             leaf = rel.split(os.sep)[0] if rel else ""
-            if re.fullmatch(r"[^/]+-run\d+", leaf):
-                groups.setdefault((leaf.rsplit("-run", 1)[1], os.path.join(pdir, leaf)), []).append(p)
+            m = re.fullmatch(r"[^/]+-run(\d+)(?:-verify)?", leaf)
+            if m:
+                groups.setdefault((m.group(1), os.path.join(pdir, leaf)), []).append(p)
         for (rid, wt), procs in groups.items():
             run = ctx.led.run(int(rid))
             if os.path.isdir(wt) and run is not None and run["status"] != "ended":

@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import tests
 from mahler import backup, config, github_app
 from mahler.gh import GHError
 

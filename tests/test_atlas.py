@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import tests
 from mahler import atlas, cli, config, scheduler
 from mahler.ledger import Ledger, iso
 
@@ -37,6 +38,8 @@ class Base(unittest.TestCase):
         env = patch.dict(os.environ, {"HOME": self.home})
         env.start()
         self.addCleanup(env.stop)
+        # The shipped lookup, which finds self.hist under the HOME set above.
+        self.enterContext(patch.object(atlas, "_history_dir", tests.PRODUCTION_ATLAS_HISTORY_DIR))
         tmp = patch.object(atlas, "TEMP_ROOTS", ())
         tmp.start()
         self.addCleanup(tmp.stop)

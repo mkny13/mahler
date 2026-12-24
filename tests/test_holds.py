@@ -8,6 +8,7 @@ from contextlib import closing, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import tests
 from mahler import cli, config, holds, router
 from mahler.ledger import Ledger, iso
 

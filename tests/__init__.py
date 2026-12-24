@@ -1,8 +1,19 @@
-"""Test-only safeguards for process inspection."""
+"""Test-only safeguards: isolated state, no live tools, no process inspection."""
 
+import atexit
 from functools import wraps
+import os
 from pathlib import Path
+import shutil
 import sys
+import tempfile
+
+
+def _temp_folder(prefix):
+    folder = tempfile.mkdtemp(prefix=prefix)
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    return folder
+
 
 def _guard_runs_dir(function):
     @wraps(function)
@@ -29,26 +40,19 @@ def install_runner_guard():
             setattr(runner, name, guarded)
 
 
-if "unittest" in sys.modules:
-    install_runner_guard()
-
-
 def isolate_state():
     """Point MAHLER_HOME and config state paths at a throwaway directory so no
-    test can touch the live ~/.mahler (mahler#2029)."""
-    import atexit
-    import os
-    import shutil
-    import tempfile
-    from mahler import config
-    home = tempfile.mkdtemp(prefix="mahler-tests-home-")
-    atexit.register(shutil.rmtree, home, ignore_errors=True)
+    test can touch the live ~/.mahler (mahler#2029). The environment moves before
+    this imports Mahler, and the config paths are set too for a Mahler that was
+    already loaded: test modules still `import tests` first (mahler#2343)."""
+    home = _temp_folder("mahler-tests-home-")
     os.environ["MAHLER_HOME"] = home
     os.environ.pop("MAHLER_RUNS_DIR", None)
     # A Mahler run's own env must not leak into tests: lease commands refuse
     # or no-op inside a run (mahler#2056).
     for name in ("MAHLER_RUN_ID", "MAHLER_PROJECT", "MAHLER_ISSUE", "MAHLER_EPOCH"):
         os.environ.pop(name, None)
+    from mahler import config
     config.STATE = home
     config.CONFIG_PATH = os.path.join(home, "config.toml")
     config.DB_PATH = os.path.join(home, "mahler.db")
@@ -62,14 +66,44 @@ def isolate_state():
     return home
 
 
+def block_live_commands():
+    """Put stand-ins for the signed-in CLIs and the keychain first on PATH, so no
+    test can start the real ones (mahler#2344). A test that needs one of them
+    prepends a folder with its own fake. Returns the stand-in folder."""
+    folder = _temp_folder("mahler-tests-bin-")
+    for name in ("agy", "claude", "cline", "codex", "copilot", "gh", "kilo", "kiro-cli",
+                 "security", "vibe"):
+        path = os.path.join(folder, name)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(f"#!/bin/sh\necho '{name}: blocked in tests' >&2\nexit 97\n")
+        os.chmod(path, 0o755)
+    os.environ["PATH"] = folder + os.pathsep + os.environ.get("PATH", os.defpath)
+    return folder
+
+
+def isolate_owner_folders():
+    """Keep whole-tick tests out of the owner's script folders and Claude Code
+    sessions (mahler#2344). Returns the shipped Atlas scan roots and history
+    lookup, for the tests that check them."""
+    from mahler import atlas, config, presence
+    history = _temp_folder("mahler-tests-history-")
+    shipped = list(config.DEFAULTS["atlas"]["scan_roots"]), atlas._history_dir
+    config.DEFAULTS["atlas"]["scan_roots"] = []
+    atlas._history_dir = lambda: history
+    presence.CLAUDE_PROJECTS = history
+    return shipped
+
+
 if "unittest" in sys.modules:
     isolate_state()
+    STAND_INS = block_live_commands()
+    PRODUCTION_ATLAS_SCAN_ROOTS, PRODUCTION_ATLAS_HISTORY_DIR = isolate_owner_folders()
+    install_runner_guard()
 
 
 def copy_sleeper(dest):
     """A long-lived executable copied to `dest` (ad-hoc signed on macOS so the
     kernel runs the copy and reports `dest` as its executable path)."""
-    import shutil
     import subprocess
     shutil.copy("/bin/sleep", dest)
     if sys.platform == "darwin":

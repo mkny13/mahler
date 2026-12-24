@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import tests
 from mahler.console import actions, outbox
 from mahler.ledger import Ledger
 

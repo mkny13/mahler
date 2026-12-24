@@ -191,6 +191,7 @@ handoff protocol, the console, the MCP server, the shipment-evidence contract, a
 All of it is glue between adopted parts.
 
 ### D4 — GitHub Issues are the backlog
+**Status:** Amended (2026-12-24, mahler#2363): An issue closed as not planned or duplicate does not satisfy a dependency.
 **Status:** Amended by D39 (2026-10-06): A read-only, redacted secret-candidate check is permitted.
 
 - **One issue = one work item**, in the repo it concerns. Goals are parent issues with
@@ -199,7 +200,15 @@ All of it is glue between adopted parts.
   `owner/repo#12` names that exact repository. `repo#12` is shorthand only when exactly
   one enabled project has that repository basename. Qualified references retain their
   repository in the existing JSON dependency list and hold diagnostics. Builds wait until
-  every target is merged — `shipped` or `done` — in the local ledger. Unknown, disabled, unmanaged or ambiguous
+  every target is merged — `shipped` or `done` — in the local ledger. An issue closed as not
+  planned or duplicate without a merged PR is also `done`, with the reason kept beside it, but
+  satisfies no dependency: its dependents stay held with that reason shown, and one ping names
+  them all. Reopening it takes it out of `done`; they stay held until it finishes. A PR it
+  leaves open is reported once. While anything waits, sync reads the close again every 30
+  minutes, so merging that PR by hand or correcting the reason releases them. A wait that only
+  a run reported is in no issue text, so the owner's `/mahler go` on the dependent drops it. A
+  repo-wide CI hold on such an issue is treated like one on a parked blocker.
+  Unknown, disabled, unmanaged or ambiguous
   repositories remain blocked; the scheduler never falls back to a local issue number or
   queries GitHub to resolve them. Sync drops references to the item itself or its known
   parent/ancestors, logging each correction once: a parent cannot finish until its children
@@ -1469,7 +1478,8 @@ Source checkout paths are examples, not requirements.
   - code: `~/Mahler`
   - state: `~/.mahler/` (db, `runs/<id>/`, usage sidecars, logs)
   - worktrees: `~/.mahler/worktrees/<project>/<issue>-run<id>` by default, or the project's
-    `worktree_root`. The original plan put them at
+    `worktree_root`; fallback verification (D18) adds a temporary `<issue>-run<id>-verify`.
+    The original plan put them at
     `/Volumes/ExtSSD160/.mahler-worktrees/<project>/<issue>-<run>` (same volume as the
     repos, excluded from Backblaze); use `worktree_root` for that layout.
   - config: `~/.mahler/config.toml` (platforms, thresholds, caps) and per-repo
@@ -1562,6 +1572,7 @@ A newer `origin/main` remains eligible for the normal update checks. The launche
 is still hand-installed: re-run `launcher/install.sh` to activate these changes.
 
 ### D18 — Agents build; the conductor ships
+**Status:** Amended (2026-12-23, mahler#2362): the missing-STATUS fallback verifies a clean checkout of the saved commit, and a verify command that changes tracked files doesn't count as green.
 **Status:** Amended (2026-12-23, mahler#2348): a confirmed CI-RETRY whose rerun GitHub refuses (403) is not charged; one empty commit per head starts fresh CI, or the item waits.
 **Status:** Amended (2026-12-23, mahler#2329): parent-verification no-change claims get fresh review on a changed base, `/mahler go` clears rejected claims, and parked verification claims recover once after a base move.
 
@@ -1585,10 +1596,15 @@ on mahler#8 (run 23) pushed working commits, then ended on "Now opening the PR:"
 - **A missing STATUS line isn't the end of the story.** If the branch has commits ahead of
   base and the project's `verify` passes when Mahler runs it, the build counts as done. The PR
   goes up with a note that the agent didn't confirm it had finished; CI and review decide
-  from there. Saved work plus final words about verification in progress also permits
-  fallback for an unchanged replayed HEAD. If verification cannot confirm green, that
-  missing-STATUS run waits without an attempt charge (D52), preserving the work for
-  retry; ordinary dead runs without verification evidence still fail (mahler#1754).
+  from there. Mahler verifies the exact commit it saved, in a throwaway checkout beside the
+  run's worktree, prepared with the project's `link` files and `setup` command like any new
+  worktree. A pass there counts only if the tracked files still match that commit afterwards:
+  a command that fixes its own input would vouch for a commit that lacks the fix
+  (mahler#2362). Work that never reached a saved ref can't be verified this way. Saved work
+  plus final words about verification in progress also permits fallback for an unchanged
+  replayed HEAD. If verification cannot confirm green, that missing-STATUS run waits without
+  an attempt charge (D52), preserving the work for retry; ordinary dead runs without
+  verification evidence still fail (mahler#1754).
 - Red CI first gets one durable failed-job rerun allowance per project/issue/PR/head
   when the exact Actions workflow/job succeeded at the actual target tip, or a current
   CI-triggered fix reports `STATUS: BLOCKED CI-RETRY <evidence>` with a clean,

@@ -5,6 +5,7 @@ import sqlite3
 import tempfile
 import unittest
 
+import tests
 from mahler.gh import LABEL_COLORS, LABEL_STATES, STATE_LABELS
 from mahler.ledger import SCHEMA, STATES, Ledger
 
