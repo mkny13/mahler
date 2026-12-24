@@ -2593,7 +2593,6 @@ Both Claude accounts were already active: the personal reset remained at
 check. These CLI contexts make the nudges larger than the two-word prompt.
 
 ### D35 — Spend banked Codex resets before they expire (mahler#557)
-
 **Status:** Amended (2026-12-24, mahler#2368): a credit about to expire is also pinged when a rule fired but the credit could not be spent.
 
 Decided 2026-09-27 (mahler#557). Codex grants rate-limit reset credits that
