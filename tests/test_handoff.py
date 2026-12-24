@@ -675,6 +675,55 @@ class StepClassification(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(handoff.classify_step(text), (False, text))
 
+    def test_last_review_round_of_hidden_owner_steps_stays_required(self):
+        # mahler#2452: a sentence ending inside a quote, a bare command, work that is repeated,
+        # and words that name both a look and an action.
+        for text in (
+                'Open the console and check the banner says "Paused." Restart the daemon.',
+                'Open the console and check it (it says "Paused.") Restart the daemon.',
+                'Open the console and check it loads (on the phone too.) Restart the daemon.',
+                'Open Terminal: `mahler resume hockey`, then check the lane runs',
+                'Open Terminal: `mahler resume hockey` on the mini, then check the lane runs',
+                'Open Terminal and `mahler resume hockey`, then check the lane runs',
+                'Repeat the migration on the mini and check the row counts',
+                'Repeat the sideload on the iPad',
+                'Repeat this migration on the mini and check the row counts',
+                'Open the app, top up the balance, and check it shows',
+                'Open the app, resume the paused daemon, and check it runs',
+                'Open the app, always allow location, and check the map',
+                'Open the app, left click Allow, and check it starts',
+                'Open the app, reseed the database, and check the rows',
+                'Open the invite email, click the link, and check it opens',
+                'Open the app, go through the setup wizard, and check it loads',
+                'Open the app, go through it, and check it loads',
+                'Open the app, step through every step, and check it loads',
+                'Open the bank page and confirm the transfer',
+                'Open the bank page and confirm the bank transfer, then check the balance',
+                'Open the dialog, confirm it, and check the row',
+                'Open the app, phone Sam, and check it rings',
+                'Open the installer and check it finishes',
+                'Open `Mahler.dmg` and check it launches',
+                'Open the beta to all testers and check it appears',
+                'Open the beta to Sam and check it appears',
+                'Open the beta for testers and check it appears',
+                'Open the console and check the banner says `Paused.` Restart the daemon.',
+                'Open the console and check the banner says “Paused.” Restart the daemon.',
+                'Open the app, tap the link, and check it opens',
+                'Open the app, right-click Allow, and check it starts',
+                'Open the app, embed the player, and check it loads',
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(handoff.classify_step(text), (False, text))
+
+    def test_repeated_work_after_a_check_stays_required(self):
+        check = "Open the app and check it loads"
+        for repeat, optional in (("Repeat the sideload on the iPad", False),
+                                 ("Repeat the migration on the mini", False),
+                                 ("Repeat on the iPad", True), ("Repeat the check on the iPad", True)):
+            with self.subTest(repeat=repeat):
+                steps = handoff._classified({"manual_steps": f"1. {check}\n2. {repeat}"})
+                self.assertEqual([o for o, _ in steps], [True, optional])
+
     def test_an_unknown_action_in_any_clause_keeps_the_step_required(self):
         templates = (
             "Open the app and {}, then check it loads", "Open the app, {}, and check it loads",

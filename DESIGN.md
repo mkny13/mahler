@@ -3611,14 +3611,26 @@ expect (mahler#2452):
 - A check verb (check, confirm, verify, try, test and similar).
 - `Play …` with a check word (confirm, check, verify, make sure, see whether) or "should".
 - `Rerun …` of a test, suite or smoke run, with a check word.
-- `Open …` or `Repeat …` with a check word. A bare `Repeat …` is optional only when every
+- `Open …` or `Repeat …` with a check word. Only a check can be repeated: "Repeat on the
+  iPad", never "Repeat the migration". A bare `Repeat …` is optional only when every
   step before it is, and never when it names steps by number.
 
 One leading place phrase ("On the phone, …") made only of known place words is skipped, and
 merge timing such as "after merge" isn't a marker. The rule lists what is accepted, not what
 is refused, so an action nobody thought of keeps its step required. That is deliberate: a
-step kept by mistake costs one tick, and one hidden by mistake is never seen. An instruction
-that reads exactly like a description can still slip through, so builders should tag steps.
+step kept by mistake costs one tick, and one hidden by mistake is never seen.
+
+What the rule doesn't check, so builders should tag steps:
+
+- It reads grammar, not meaning. An instruction worded exactly like a description, or made
+  only of accepted words, can still slip through.
+- It doesn't know what "it" is: "resume it" passes for a track and for a daemon alike.
+- A command in brackets straight after its noun ("an item (e.g. `…`)") is taken as an example,
+  so "Open Terminal (`…`)" passes with a check. A command anywhere else as its own clause
+  keeps the step required.
+- It never reads what is inside quotes or backticks, except for the marker words above and
+  installer file names.
+
 An
 unparseable-section placeholder is also optional. Only required steps put a finished card in Your move and fill
 its `Your steps` checklist; a finished item with only optional checks goes straight to Done
