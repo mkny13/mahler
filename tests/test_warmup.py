@@ -322,7 +322,7 @@ class HumanRiseTests(unittest.TestCase):
 
     def test_agy_refresh_detects_a_rise(self):
         cfg = copy.deepcopy(config.DEFAULTS)
-        cfg['platforms']['agy-gemini'] = dict(kind='agy', account='personal',
+        cfg['platforms']['agy-gemini'] = dict(kind='agy', account='personal', enabled=True,
                                               quota_group='agy-gemini', pool='gemini')
         led = Ledger(':memory:', clock=lambda: self.now)
         self.addCleanup(led.close)

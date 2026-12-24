@@ -532,6 +532,17 @@ class BurstTests(unittest.TestCase):
         led.record_usage("claude", "weekly", 81, iso(NOW + timedelta(hours=2)), sampled_at=old)
         self.assertIsNone(router.burst_status(self.cfg, led))
 
+    def test_burst_freshness_follows_platform_stale_minutes(self):
+        led = self._led()
+        old = iso(NOW - timedelta(minutes=20))
+        led.record_usage("claude", "5h", 81, iso(NOW + timedelta(minutes=30)), sampled_at=old)
+        led.record_usage("claude", "weekly", 81, iso(NOW + timedelta(hours=2)), sampled_at=old)
+        cfg = copy.deepcopy(self.cfg)
+        cfg["platforms"]["claude"]["stale_minutes"] = 60
+        self.assertIsNotNone(router.burst_status(cfg, led))
+        cfg["platforms"]["claude"]["stale_minutes"] = 15
+        self.assertIsNone(router.burst_status(cfg, led))
+
     def test_burst_needs_known_reset_time(self):
         led = self._led()
         led.record_usage("claude", "5h", 81, None)  # no reset time
