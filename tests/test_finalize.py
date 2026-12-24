@@ -21,6 +21,7 @@ from mahler import platforms, model_availability, config, desktop, failures, fin
 from mahler import gh as gh_module
 from mahler.ledger import Ledger, RoutedLedger, iso, remote_lease_operation
 from tests.test_platforms import provider_error_events
+from tests.test_verify_fallback import init_repo
 
 NOW = datetime(2026, 9, 12, 12, 0, tzinfo=timezone.utc)
 
@@ -971,18 +972,21 @@ class RunTests(unittest.TestCase):
 
     def test_verify_failure_records_actual_output(self):
         self.led.upsert_item("x", 5, attempts=2)
-        self.cfg["projects"]["x"]["verify"] = "printf 'verification assertion failed'; exit 1"
-        self.run["worktree"] = self.tmp
+        repo = os.path.join(self.tmp, "repo")
+        head = init_repo(repo)
+        self.cfg["projects"]["x"].update(
+            path=repo, worktree_root=self.tmp,
+            verify="printf 'verification assertion failed'; exit 1")
         with open(self.log, "w") as stream:
             stream.write("agent stopped")
         with mock.patch.object(runner, "commits_ahead", return_value=1), \
                 mock.patch.object(runner, "exit_code", return_value=1):
             self.addCleanup(finalize.cancel_fallback_verify, self.ctx, self.run)
-            self.finalize()
-            deadline = time.monotonic() + 3
+            self.finalize(head_sha=head)
+            deadline = time.monotonic() + 20
             while self.led.get_kv(f"fallback_verify:{self.run['id']}") and time.monotonic() < deadline:
                 time.sleep(.02)
-                self.finalize()
+                self.finalize(head_sha=head)
         body = self.gh.comments[-1]
         self.assertIn("class=verify_failed", body)
         self.assertIn("verification assertion failed", body)
@@ -1114,8 +1118,9 @@ class RunTests(unittest.TestCase):
                                                             kind="exposed"), {})
         self.assertEqual(self.led.lesson_usage_stats("x", "cline-free", kind="exposed"), {})
 
-    def finalize(self):
-        saved = {"ref": "mahler/snapshot/5-run7", "sha": "abc123", "ahead": 1, "stat": None}
+    def finalize(self, **snapshot):
+        saved = {"ref": "mahler/snapshot/5-run7", "sha": "abc123", "ahead": 1, "stat": None,
+                 **snapshot}
         with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
                 mock.patch.object(runner, "snapshot", return_value=saved) as snap, \
                 mock.patch.object(runner, "remove_worktree") as rm:
