@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import ci_blockers, cline_free, config, desktop, failures, handoff, no_change, plan_check, platforms, prompt, review, router, runner, waits
 from .redact import redact
-from .gh import GHError, checks_state
+from .gh import GHError, checks_state, close_words
 from .ledger import CONDUCTOR, iso, parse, row_get
 from .usage import quota_peers, record_claude_usage
 
@@ -239,6 +239,7 @@ class Ending:
         self.verb, self.rest, self.reason, self.outcome = verb, rest, reason, outcome
         self.project, self.number = run["project"], run["number"]
         self.saved, self.keep_worktree, self.closed = None, False, False
+        self.close = (None, [])     # sync.read_close of a closed issue
         self.no_work_base = None
         self.push_failed = False    # snapshot push failed: the work is only in the kept worktree
         self.stale = False          # lease revoked or replaced: leave the item alone
@@ -1620,6 +1621,16 @@ def _save_work(e):
             e.closed = ctx.gh(e.project).issue_state(e.number) == "CLOSED"
         except GHError:
             pass
+        if e.closed:
+            from . import sync
+            try:
+                e.close = sync.read_close(ctx, e.project, e.item)
+            except (GHError, ValueError) as err:
+                # Without its reason the close is unread, like a failed state
+                # read. The next sync polls in full and settles it.
+                e.closed = False
+                e.led.set_kv(f"etag:{e.project}", "")
+                ctx.say(f"{e.project}#{e.number}: close reason lookup failed — {err}")
         _mark_stale(e)
         if e.closed and not e.stale:
             return
@@ -2031,8 +2042,14 @@ def finalize(ctx, run):
                     # tick.quota_resume_source resumes only while the branch is still this head.
                     led.set_kv(f"quota-head:{run['id']}", ending.saved["head_sha"])
             if ending.closed:
-                ending.set_state("done", outcome)
-                if verb == "MERGED":
+                from . import sync
+                unbuilt = ending.close[0]
+                left_open = sync.record_close(led, project, n, ending.close)
+                ending.set_state("done", outcome + (
+                    f"; closed on GitHub as {close_words(unbuilt)}" if unbuilt else ""))
+                if left_open:
+                    ending.ping(*left_open, tags="warning")
+                if verb == "MERGED" and not unbuilt:
                     ending.ping(f"Shipped — {project} #{n}", item["title"], tags="rocket", card=True)
             elif run["role"] == "sort":
                 if _run_gh_auth_failure(ending):
