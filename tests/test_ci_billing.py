@@ -230,6 +230,13 @@ class BillingTests(unittest.TestCase):
             self.ship()
             red.assert_called_once()
 
+    def test_rate_limited_lookup_is_not_an_ordinary_red(self):
+        self.gh.job_error = gh_module.GHError("gh api: API rate limit exceeded (HTTP 403)")
+        with mock.patch.object(ship, "_red_ci") as red:
+            self.ship()
+        red.assert_not_called()
+        self.assertEqual(self.item()["state"], "verifying")
+
     # -- waiting and recovery -----------------------------------------------------
 
     def test_rechecks_are_at_least_six_hours_apart_and_never_ask_per_pr(self):
@@ -261,6 +268,17 @@ class BillingTests(unittest.TestCase):
             self.ship()
         gate.assert_called_once()
         self.ping.assert_called_once()
+
+    def test_the_wait_does_not_count_as_slow_ci(self):
+        self.gh.rollups[88] = [check(conclusion="")]
+        self.ship()                             # CI was seen pending before the refusal
+        self.gh.rollups[88] = [check()]
+        self.ship()
+        self.assert_held()
+        self.recheck_at(datetime(2027, 1, 1, 6, 0, tzinfo=timezone.utc))
+        self.gh.rollups[88] = [check(conclusion="")]
+        self.ship()
+        self.assertEqual(self.item()["state"], "verifying")
 
     def test_refused_again_after_the_reset_is_a_new_spell_without_a_rerun_loop(self):
         self.ship()
@@ -328,6 +346,19 @@ class BillingTests(unittest.TestCase):
             self.recheck(hours=7)
         self.assertEqual(self.gh.reruns, [42] * waits.BILLING_RERUN_TRIES)
         self.assert_held()
+
+    def test_rate_limited_rerun_spends_no_try_and_is_no_refusal(self):
+        self.ship()
+        self.now = datetime(2027, 1, 1, 6, 0, tzinfo=timezone.utc)
+        for error in (gh_module.GHError("API rate limit exceeded (HTTP 403)"),
+                      gh_module.GHRateLimit(1)) * waits.BILLING_RERUN_TRIES:
+            self.gh.rerun_error = error
+            self.recheck(hours=7)
+            self.assert_held()
+        self.ping.assert_called_once()      # the allowance, not a refused rerun
+        self.gh.rerun_error = None
+        self.recheck(hours=7)
+        self.assertEqual(self.item()["state"], "verifying")
 
     def test_refused_rerun_tells_the_owner_once(self):
         self.add(6, 89)

@@ -17,7 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from mahler import cli, config, finalize, gh as gh_module, platforms, review_stall, router, runner, scheduler, ship, sync, tick, waits
+from mahler import ci_failures, cli, config, finalize, gh as gh_module, platforms, review_stall, router, runner, scheduler, ship, sync, tick, waits
 from mahler.ledger import CONDUCTOR, Ledger, iso, parse
 
 NOW = datetime(2026, 9, 12, 12, 0, tzinfo=timezone.utc)
@@ -2065,6 +2065,446 @@ class ShipTests(unittest.TestCase):
             # Second BLOCKED CI-RETRY on same head is rejected, attempt 2 is charged
             self.assertEqual(self.item()["attempts"], 2)
 
+    # mahler#2348: a confirmed CI-RETRY whose rerun GitHub refuses never costs an attempt.
+    REFUSED = "gh api --method: gh: Resource not accessible by integration (HTTP 403)"
+
+    def red_checks(self, run):
+        return [{"name": "checks", "conclusion": "FAILURE",
+                 "detailsUrl": f"https://github.com/o/r/actions/runs/{run}/job/100"}]
+
+    def refused_setup(self, *runs, **counters):
+        """A PR red only on a flaky check, on a repo where GitHub refuses every rerun.
+        Pushes go through the real empty-commit helper; its commits are push-1, push-2..."""
+        self.led.upsert_item("x", 5, pr=88, **counters)
+        self.gh.required_checks = {"checks"}
+        self.gh.base_checks = lambda b: [{"name": "checks", "conclusion": "SUCCESS"}]
+        self.gh.rollup = [check for run in runs or (10,) for check in self.red_checks(run)]
+        self.runs = {}
+
+        def observed(run_id):
+            return self.runs.setdefault(run_id, {
+                "id": run_id, "head_sha": self.gh.head_sha, "run_attempt": 1,
+                "status": "completed", "conclusion": "failure"})
+
+        def retry_runs(head, base, *, reported=False):
+            ids = [int(gh_module._RUN_URL.search(c["detailsUrl"])[1]) for c in self.gh.rollup]
+            return [{"id": i, "attempt": observed(i)["run_attempt"]} for i in ids]
+
+        self.gh.ci_retry_runs = retry_runs
+        self.gh.actions_run = mock.Mock(side_effect=lambda run_id: dict(observed(run_id)))
+        self.gh.rerun_failed_jobs = mock.Mock(side_effect=gh_module.GHError(self.REFUSED))
+        self.pushes = []
+
+        def git(path, *args):
+            if args[0] == "commit-tree":
+                return f"push-{len(self.pushes) + 1}"
+            return {"FETCH_HEAD": self.gh.head_sha}.get(args[-1], "")
+
+        def push_branch(path, branch, sha, *, expected_head=None):
+            self.assertEqual((branch, expected_head), ("mahler/5-x", self.gh.head_sha))
+            self.pushes.append(sha)
+            self.gh.head_sha, self.gh.rollup = sha, []
+            return sha
+
+        self.gh._git, self.gh.push_branch = git, push_branch
+        self.push = self.enterContext(mock.patch.object(
+            ship, "_push_empty_commit_for_rerun", wraps=ship._push_empty_commit_for_rerun))
+        self.fixes = []
+
+        def launch(ctx, project, item, role, platform, handoff_from=None, **kwargs):
+            self.fixes.append(self.led.create_run(project=project, number=5, role=role,
+                                                  platform=platform, epoch=1, status="running"))
+            lease, _ = self.led.claim(project, 5, f"run:{self.fixes[-1]}", "auto", 30,
+                                      platform=platform, run_id=self.fixes[-1],
+                                      handoff_from=handoff_from)
+            self.led.update_run(self.fixes[-1], epoch=lease["epoch"])
+            self.led.set_state(project, 5, "working")
+            return True
+
+        self.enterContext(mock.patch.object(ship, "start", side_effect=launch))
+
+    def finish_ci_retry(self):
+        """The running fix run ends with a CI-RETRY and an unchanged, clean worktree."""
+        log = Path(self.tmp, f"fix-{self.fixes[-1]}.log")
+        # Two runs with one identical blocker text would park the item instead.
+        log.write_text(f"STATUS: BLOCKED CI-RETRY flake seen by run {self.fixes[-1]}\n")
+        self.led.update_run(self.fixes[-1], log_path=str(log))
+        run = {**dict(self.led.run(self.fixes[-1])), "worktree": self.tmp}
+        head = self.gh.head_sha
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                mock.patch.object(runner, "git", side_effect=lambda wt, *a, **kw:
+                                  "" if a[:1] == ("status",) else head), \
+                mock.patch.object(runner, "snapshot", return_value={
+                    "ref": "mahler/snapshot/5-run1", "sha": head, "ahead": 0, "stat": ""}), \
+                mock.patch.object(runner, "remove_worktree"):
+            finalize.finalize(self.ctx, run)
+
+    def confirm_flake(self, *runs, **counters):
+        """From red CI to the refunded CI-RETRY; the next tick asks GitHub to rerun."""
+        self.refused_setup(*runs, **counters)
+        self.ship()                 # the proactive rerun is refused too
+        self.ship()                 # so a fix run starts, provisionally charged
+        self.assertEqual(len(self.fixes), 1)
+        self.finish_ci_retry()
+        self.assertEqual(self.item()["state"], "verifying")
+        self.gh.rerun_failed_jobs.reset_mock()
+
+    def at(self, **delta):
+        """Move the clock, with fresh usage samples so a fix run could still be routed."""
+        self.led.clock = lambda: NOW + timedelta(**delta)
+        self.fresh_usage()
+
+    def counters(self):
+        return tuple(self.item()[k] for k in ("attempts", "esc_tier", "esc_fails"))
+
+    def restart(self):
+        self.ctx = scheduler.Ctx(self.cfg, self.led, dry_run=False)
+
+    def rerun_record(self, sha="abc123"):
+        return json.loads(self.led.get_kv(f"ci-rerun:x#5:88:{sha}"))
+
+    def hold_refused(self, *runs, **counters):
+        """A confirmed flake whose rerun is refused and whose empty commit can't be pushed."""
+        self.confirm_flake(*runs, **counters)
+        self.gh.push_branch = mock.Mock(side_effect=gh_module.GHError("git push: denied"))
+        self.ship()
+        self.assertEqual(self.item()["state"], "waiting")
+
+    def assert_real_failure_is_charged(self, before):
+        """One more tick starts a fix run, charged, whose own CI-RETRY is rejected."""
+        fixes = len(self.fixes)
+        self.ship()
+        self.assertEqual((self.item()["state"], len(self.fixes)), ("working", fixes + 1))
+        self.assertEqual(self.item()["attempts"], before + 1)
+        self.finish_ci_retry()
+        self.assertEqual(self.item()["attempts"], before + 2)
+        rejected = self.led.q1("SELECT detail FROM events WHERE kind='ci_retry_rejected' "
+                               "ORDER BY id DESC LIMIT 1")
+        self.assertEqual(json.loads(rejected["detail"])["guard"], "spent")
+
+    def test_refused_ci_retry_pushes_one_empty_commit_and_charges_only_a_real_failure(self):
+        self.confirm_flake()
+        self.assertEqual(self.counters(), (0, 0, 0))
+        self.ship()
+        self.gh.rerun_failed_jobs.assert_called_once_with(10)
+        self.assertEqual(self.pushes, ["push-1"])
+        self.assertTrue(self.rerun_record()["refused"])
+        self.assertFalse(self.rerun_record().get("done"))
+        self.assertEqual(self.rerun_record("push-1")["fix_run"], self.fixes[0])
+
+        # Repeated ticks and a restart, through the new head's first checks.
+        self.restart()
+        self.ship()
+        self.gh.rollup = [{"name": "checks", "status": "IN_PROGRESS"}]
+        self.ship()
+        self.assertEqual((self.item()["state"], self.counters()), ("verifying", (0, 0, 0)))
+        self.assertEqual((len(self.fixes), self.push.call_count), (1, 1))
+
+        # Fresh CI is red as well: this one really ran, so it is charged as before.
+        self.gh.rollup = self.red_checks(20)
+        self.assert_real_failure_is_charged(before=0)
+        self.assertEqual((self.push.call_count, self.pushes), (1, ["push-1"]))
+        self.gh.rerun_failed_jobs.assert_called_once_with(10)
+
+    def test_refused_ci_retry_keeps_earlier_attempts_and_escalation(self):
+        self.confirm_flake(attempts=1, esc_fails=1)
+        before = (1, 0, 1)
+        self.assertEqual(self.counters(), before)
+        self.ship()
+        self.gh.rollup = [{"name": "checks", "conclusion": "SUCCESS",
+                           "detailsUrl": "https://github.com/o/r/actions/runs/20/job/100"}]
+        with mock.patch.object(ship, "_review_gate") as gate:
+            self.ship()
+        gate.assert_called_once()
+        self.assertEqual((self.item()["state"], self.counters()), ("verifying", before))
+        self.assertEqual(len(self.fixes), 1)
+
+    def test_refused_ci_retry_waits_for_the_new_heads_own_checks(self):
+        self.confirm_flake()
+        old = self.gh.rollup
+        self.ship()
+        self.gh.required_checks = set()     # nothing else says that a check is missing
+        self.restart()
+        other = {"name": "docs", "conclusion": "SUCCESS",
+                 "detailsUrl": "https://github.com/o/r/actions/runs/21/job/1"}
+        with mock.patch.object(ship, "_review_gate") as gate:
+            for rollup in ([], old, [other]):
+                with self.subTest(rollup=rollup):
+                    self.gh.rollup = rollup
+                    self.ship()
+                    gate.assert_not_called()
+                    self.assertEqual((self.item()["state"], len(self.fixes)), ("verifying", 1))
+            self.gh.rollup = [other, {**self.red_checks(20)[0], "conclusion": "SUCCESS"}]
+            self.ship()
+            gate.assert_called_once()
+
+    def test_pushed_ci_from_another_provider_may_reuse_its_url(self):
+        old = {"context": "deploy", "state": "FAILURE", "targetUrl": "https://ci.example/x"}
+        record = {"awaiting": gh_module.failing_check_urls([old])}
+        self.assertTrue(ci_failures._awaiting_pushed_ci({"statusCheckRollup": []}, record))
+        self.assertFalse(ci_failures._awaiting_pushed_ci({"statusCheckRollup": [old]}, record))
+
+    def test_refused_ci_retry_tolerates_github_still_showing_the_old_head(self):
+        self.confirm_flake()
+        old = self.gh.rollup
+        self.ship()
+        self.gh.head_sha, self.gh.rollup = "abc123", old
+        self.restart()
+        self.ship()
+        self.assertEqual((self.item()["state"], self.push.call_count), ("verifying", 1))
+        # It never shows up: wait instead of pushing again or charging a fix run.
+        self.at(minutes=ship.RERUN_ATTEMPT_GRACE_MINUTES)
+        self.ship()
+        self.assertEqual(self.wait_record()["cause"], "ci_rerun_refused")
+        self.assertIn("already tried", self.wait_record()["reason"])
+        self.assertEqual((self.push.call_count, len(self.fixes)), (1, 1))
+        self.assertEqual(self.counters(), (0, 0, 0))
+
+    def test_refused_ci_retry_push_that_landed_despite_an_error_is_not_repeated(self):
+        self.confirm_flake()
+        landed = self.gh.push_branch
+
+        def lost(*args, **kwargs):
+            landed(*args, **kwargs)
+            raise gh_module.GHError("response lost")
+
+        self.gh.push_branch = lost
+        self.ship()
+        self.assertEqual((self.item()["state"], self.gh.head_sha), ("verifying", "push-1"))
+        self.gh.rollup = self.red_checks(20)
+        self.assert_real_failure_is_charged(before=0)
+        self.assertEqual(self.pushes, ["push-1"])
+
+    def test_refused_ci_retry_resumes_after_an_interruption_before_the_push(self):
+        self.confirm_flake()
+        view = self.gh.pr_view
+
+        def fails_after_the_refusal(number):
+            if self.gh.rerun_failed_jobs.called:
+                raise gh_module.GHError("HTTP 403")
+            return view(number)
+
+        with mock.patch.object(self.gh, "pr_view", side_effect=fails_after_the_refusal):
+            self.ship()
+        self.assertTrue(self.rerun_record()["refused"])
+        self.push.assert_not_called()
+        self.assertEqual(self.item()["state"], "verifying")
+        self.restart()
+        self.ship()
+        self.assertEqual((self.pushes, len(self.fixes)), (["push-1"], 1))
+        self.gh.rerun_failed_jobs.assert_called_once_with(10)
+
+    def test_refused_ci_retry_waits_when_the_push_fails(self):
+        self.hold_refused(attempts=1, esc_fails=1)
+        record = self.wait_record()
+        self.assertEqual((record["cause"], record["resume"], record["checks"]),
+                         ("ci_rerun_refused", "verifying", 0))
+        self.assertEqual(record["wake"], {"pr": 88, "sha": "abc123"})
+        self.assertIn("Actions: write", record["reason"])
+        self.assertIn("git push: denied", record["reason"])
+        self.assertIsNone(self.led.lease("x", 5))
+        self.assertEqual((self.counters(), len(self.fixes)), ((1, 0, 1), 1))
+
+    def test_refused_ci_retry_that_never_reached_the_push_may_push_after_the_wait(self):
+        self.confirm_flake()
+        with mock.patch.object(self.gh, "_git", side_effect=gh_module.GHError("git fetch: timed out")):
+            self.ship()
+        self.assertEqual((self.item()["state"], self.pushes), ("waiting", []))
+        expire_waits(self.led)
+        self.ship()
+        self.assertEqual((self.item()["state"], self.pushes), ("verifying", ["push-1"]))
+        self.assertEqual((self.counters(), len(self.fixes)), ((0, 0, 0), 1))
+
+    def test_refused_ci_retry_without_a_head_branch_waits(self):
+        self.confirm_flake()
+        view = {**self.gh.pr_view(88), "headRefName": ""}
+        with mock.patch.object(self.gh, "pr_view", return_value=view):
+            self.ship()
+        self.push.assert_not_called()
+        self.assertEqual(self.wait_record()["cause"], "ci_rerun_refused")
+
+    def test_refused_ci_retry_wait_asks_once_per_wake_and_keeps_its_backstop(self):
+        self.hold_refused()
+        since = self.wait_record()["since"]
+        for checks in (1, 2):
+            self.gh.rerun_failed_jobs.reset_mock()
+            self.ship()                     # not due yet
+            self.gh.rerun_failed_jobs.assert_not_called()
+            self.at(hours=checks)
+            expire_waits(self.led)
+            self.ship()
+            self.gh.rerun_failed_jobs.assert_called_once_with(10)
+            self.assertEqual((self.item()["state"], self.wait_record()["since"],
+                              self.wait_record()["checks"]), ("waiting", since, checks))
+            self.restart()
+        self.assertEqual((self.push.call_count, len(self.fixes)), (1, 1))
+        self.assertEqual(self.counters(), (0, 0, 0))
+
+        self.at(hours=self.ctx.policy("x")["wait_escalate_hours"])
+        self.ship()
+        self.assertEqual(self.item()["state"], "needs_you")
+        # "Retry now" after granting the permission must ask GitHub, not just wait again.
+        self.gh.rerun_failed_jobs = mock.Mock()
+        sync.resume_item(self.led, "x", 5)
+        self.ship()
+        self.gh.rerun_failed_jobs.assert_called_once_with(10)
+        self.assertEqual(self.item()["state"], "verifying")
+
+    def test_refused_ci_retry_rerun_accepted_after_the_wait_counts_as_usual(self):
+        for conclusion in ("success", "failure"):
+            with self.subTest(conclusion=conclusion):
+                self.setUp()
+                self.hold_refused()
+                self.gh.rerun_failed_jobs = mock.Mock()     # the permission was granted
+                # Longer than the CI timeout: waiting must not count as slow CI.
+                self.at(hours=5)
+                expire_waits(self.led)
+                self.ship()
+                self.ship()
+                self.gh.rerun_failed_jobs.assert_called_once_with(10)
+                self.assertEqual((self.item()["state"], self.counters()),
+                                 ("verifying", (0, 0, 0)))
+                self.runs[10].update(run_attempt=2, conclusion=conclusion)
+                if conclusion == "failure":
+                    self.assert_real_failure_is_charged(before=0)
+                    continue
+                self.gh.rollup = [{"name": "checks", "conclusion": "SUCCESS"}]
+                with mock.patch.object(ship, "_review_gate") as gate:
+                    self.ship()
+                gate.assert_called_once()
+                self.assertEqual((self.counters(), len(self.fixes)), ((0, 0, 0), 1))
+
+    def test_refused_ci_retry_rerun_by_hand_is_followed_and_charged_if_it_fails(self):
+        self.hold_refused()
+        self.gh.rerun_failed_jobs.reset_mock()
+        self.at(hours=5)
+        self.runs[10].update(run_attempt=2, status="in_progress", conclusion=None)
+        red, self.gh.rollup = self.gh.rollup, [{"name": "checks", "status": "IN_PROGRESS"}]
+        expire_waits(self.led)
+        self.ship()
+        self.assertEqual((self.item()["state"], self.counters()), ("verifying", (0, 0, 0)))
+        self.gh.rollup = red        # the rollup can lag behind the run
+        self.ship()
+        self.assertEqual((self.item()["state"], len(self.fixes)), ("verifying", 1))
+        self.runs[10].update(status="completed", conclusion="failure")
+        self.assert_real_failure_is_charged(before=0)
+        self.gh.rerun_failed_jobs.assert_not_called()
+
+    def test_refused_ci_retry_with_two_runs_charges_only_a_run_that_ran(self):
+        for conclusion in ("success", "failure"):
+            with self.subTest(conclusion=conclusion):
+                self.setUp()
+                self.hold_refused(10, 11)
+                self.gh.rerun_failed_jobs.assert_called_once_with(10)   # one 403 is enough
+                self.runs[10].update(run_attempt=2, conclusion=conclusion)   # by hand
+                if conclusion == "failure":
+                    expire_waits(self.led)
+                    self.assert_real_failure_is_charged(before=0)
+                    continue
+                for hours in (1, 2):        # run 11 still never ran
+                    self.at(hours=hours)
+                    self.gh.rerun_failed_jobs.reset_mock()
+                    expire_waits(self.led)
+                    self.ship()
+                    self.gh.rerun_failed_jobs.assert_called_once_with(11)
+                    self.assertEqual((self.item()["state"], self.counters()),
+                                     ("waiting", (0, 0, 0)))
+                    self.assertEqual(len(self.fixes), 1)
+
+    def test_refused_ci_retry_never_waits_over_a_session_that_took_the_item(self):
+        self.confirm_flake()
+
+        def claimed(*args, **kwargs):
+            self.led.claim("x", 5, "session:human", "interactive", 30)
+            raise gh_module.GHError("git push: denied")
+
+        self.gh.push_branch = claimed
+        self.ship()
+        self.assertEqual(self.item()["state"], "working")
+        self.assertEqual(self.led.lease("x", 5)["holder"], "session:human")
+        self.assertFalse(self.led.get_kv("wait:x#5"))
+
+    def test_rate_limited_ci_retry_rerun_is_asked_again_without_the_fallback(self):
+        for error in (gh_module.GHError("gh api: API rate limit exceeded (HTTP 403)"),
+                      gh_module.GHRateLimit(1)):
+            with self.subTest(error=error):
+                self.setUp()
+                self.confirm_flake()
+                self.gh.rerun_failed_jobs.side_effect = error
+                ping = self.ship()
+                self.assertFalse(any("rerun refused" in str(c) for c in ping.call_args_list))
+                self.at(minutes=ship.RERUN_ATTEMPT_GRACE_MINUTES + 1)
+                self.ship()     # nothing ran, so the grace period must not charge a fix run
+                self.assertEqual(self.gh.rerun_failed_jobs.call_count, 2)
+                self.assertEqual((self.item()["state"], self.counters()),
+                                 ("verifying", (0, 0, 0)))
+                self.gh.rerun_failed_jobs.side_effect = None
+                self.ship()
+                self.ship()
+                self.assertEqual(self.gh.rerun_failed_jobs.call_count, 3)
+                self.push.assert_not_called()
+                self.assertEqual(len(self.fixes), 1)
+
+    # mahler#2411 meets mahler#2348: a billing stop looks like red CI, but never ran.
+    def billing_stops(self, run):
+        """GitHub shows ``run`` red without having started it. The item must wait for
+        the allowance: no rerun, no other empty commit, no charge."""
+        self.gh.rollup = self.red_checks(run)
+        self.gh.actions_job = lambda job: {"conclusion": "failure", "runner_id": 0, "steps": []}
+        self.gh.check_run_annotations = lambda job: [{
+            "message": "The job was not started because recent account payments have failed "
+                       "or your spending limit needs to be increased."}]
+        self.gh.repo_is_private = lambda: True
+        self.gh.rerun_run = mock.Mock()
+        before = (self.push.call_count, len(self.fixes), self.gh.rerun_failed_jobs.call_count)
+        self.ship()
+        self.ship()
+        self.assertEqual((self.item()["state"], self.wait_record()["cause"], self.counters()),
+                         ("waiting", "ci_billing", (0, 0, 0)))
+        self.assertEqual((self.push.call_count, len(self.fixes),
+                          self.gh.rerun_failed_jobs.call_count), before)
+
+    def allowance_returns(self, run):
+        """The next month's reset: the refused run is requested again, once."""
+        self.at(days=32)
+        expire_waits(self.led)
+        self.ship()
+        self.gh.rerun_run.assert_called_once_with(run)
+        self.assertEqual((self.item()["state"], self.counters()), ("verifying", (0, 0, 0)))
+        self.gh.actions_job = lambda job: {"conclusion": "failure", "runner_id": 9,
+                                           "steps": [{"name": "t", "conclusion": "failure"}]}
+
+    def test_billing_stop_on_the_empty_commit_is_not_the_second_real_failure(self):
+        self.confirm_flake()
+        self.ship()
+        self.assertEqual(self.pushes, ["push-1"])
+        self.billing_stops(20)
+        self.allowance_returns(20)
+        self.assert_real_failure_is_charged(before=0)
+        self.assertEqual(self.pushes, ["push-1"])
+
+    def test_billing_stop_of_a_confirmed_flakes_rerun_is_not_its_second_failure(self):
+        self.confirm_flake()
+        self.gh.rerun_failed_jobs.side_effect = None    # GitHub accepts the rerun...
+        self.ship()
+        self.runs[10].update(run_attempt=2)             # ...then refuses to start it
+        self.billing_stops(10)
+        self.allowance_returns(10)
+        self.runs[10].update(run_attempt=3)
+        self.assert_real_failure_is_charged(before=0)
+        self.assertEqual(self.pushes, [])
+
+    def test_billing_stop_after_a_refused_rerun_wait_changes_to_the_billing_wait(self):
+        self.hold_refused()
+        self.runs[10].update(run_attempt=2)             # rerun by hand, never started
+        self.gh.rerun_failed_jobs.reset_mock()
+        expire_waits(self.led)
+        self.billing_stops(10)
+        self.allowance_returns(10)
+        self.runs[10].update(run_attempt=3)
+        self.assert_real_failure_is_charged(before=0)
+        self.gh.rerun_failed_jobs.assert_not_called()
+
     def test_unchanged_head_at_attempt_limit_reruns_with_sibling_workflow(self):
         # A no-change build (or /mahler go) returns the same red head to shipping.
         self.led.upsert_item("x", 5, pr=88, attempts=2)
@@ -3190,10 +3630,14 @@ class ShipTests(unittest.TestCase):
                              branch="mahler/6-fix")
         self.gh.queue = True
         self.ship()
-        with mock.patch.object(self.gh, "base_in_head", return_value=False):
+        with mock.patch.object(self.gh, "base_in_head", return_value=False), \
+                mock.patch.object(self.gh, "update_reviewed_branch", create=True,
+                                  return_value=("updated", True)) as update:
             self.ship()
+        update.assert_called_once()
         self.assertEqual(self.gh.merged, [88])
-        self.assertEqual(self.led.item("x", 6)["state"], "ready")
+        self.assertEqual((self.led.item("x", 6)["state"], self.led.item("x", 6)["pr"]),
+                         ("verifying", 89))
 
     def test_failed_review_launch_restores_watch_lease_without_capacity(self):
         from mahler import tick
@@ -3818,7 +4262,7 @@ class ShipTests(unittest.TestCase):
     def test_reviewed_conflict_rechecks_head_before_starting_fix(self):
         self.reviewed_pr()
         self.gh.mergeable = "CONFLICTING"
-        def changed_head(*args):
+        def changed_head(*args, **kwargs):
             self.gh.head_sha = "new-head"
             return None
         with mock.patch.object(self.gh, "update_reviewed_branch", create=True,
@@ -5355,20 +5799,288 @@ class ShipTests(unittest.TestCase):
         self.assertIn("missing or disputed", self.last_event())
         self.assertIsNone(self.led.lease("x", 5))
 
-    def test_stale_base_rebuild_preserves_attempts_and_work(self):
-        self.led.upsert_item("x", 5, pr=88, attempts=2)
-        with mock.patch.object(self.gh, "base_in_head", return_value=False):
+    # ---------- a finished PR that is only behind its base (mahler#2437) ----------
+
+    def behind(self, *results):
+        """The PR lacks current base until each update in `results` is pushed.
+        An update result is a (sha, unchanged) pair, None for a proven conflict,
+        or an exception."""
+        results = list(results)
+
+        def update(path, branch, base, head, authorize, *, before_push):
+            self.assertEqual((path, branch, base, head),
+                             (self.tmp, "mahler/5-x", "main", self.gh.head_sha))
+            self.assertTrue(authorize())
+            result = results.pop(0)
+            if isinstance(result, Exception):
+                raise result
+            if result:
+                before_push(*result)
+                self.gh.head_sha = result[0]
+            return result
+        self.enterContext(mock.patch.object(self.gh, "base_in_head", return_value=False))
+        return self.enterContext(mock.patch.object(
+            self.gh, "update_reviewed_branch", create=True, side_effect=update))
+
+    def assert_kept_on_its_pr(self, attempts=0):
+        self.assertEqual((self.item()["state"], self.item()["pr"], self.item()["attempts"]),
+                         ("verifying", 88, attempts))
+        self.assertEqual(self.gh.merged, [])
+        self.assertFalse(self.led.get_kv("reviewed-pr:x#5"))
+        self.assertFalse(self.led.get_kv("review:x#5"))
+        self.assertFalse(self.led.get_kv("replaced-prs:x#5"))
+
+    def test_small_pr_behind_base_is_updated_then_merged_without_review(self):
+        self.led.upsert_item("x", 5, pr=88, attempts=2, labels=json.dumps(["size:s"]))
+        update = self.behind(("updated", False))
+        with mock.patch("mahler.ship.start") as start:
             self.ship()
+            self.assert_kept_on_its_pr(attempts=2)
+            self.assertEqual(json.loads(self.led.get_kv("ci:x#5:88"))["sha"], "updated")
+            self.gh.rollup = [{"state": "PENDING"}]
+            self.ship()
+            self.assert_kept_on_its_pr(attempts=2)
+            self.gh.rollup = [{"state": "SUCCESS"}]
+            with mock.patch.object(self.gh, "base_in_head", return_value=True):
+                self.ship()
+        update.assert_called_once()
+        start.assert_not_called()
+        self.assertEqual((self.gh.merged, self.item()["state"]), ([88], "shipped"))
+
+    def test_hand_shipped_pr_behind_base_is_updated_without_a_review_pass(self):
+        # Handed over by a person: no run built it and no size label is set.
+        self.led.upsert_item("x", 5, pr=88)
+        self.assertIsNone(self.led.last_run("x", 5))
+        self.behind(("updated", True))
+        self.ship()
+        self.assert_kept_on_its_pr()
+
+    def test_no_checks_still_requires_freshness(self):
+        self.gh.rollup = []
+        self.led.upsert_item("x", 5, pr=88)
+        self.behind(("updated", True))
+        self.ship()
+        self.assert_kept_on_its_pr()
+
+    def test_moving_base_updates_once_per_green_head_and_never_rebuilds(self):
+        self.led.upsert_item("x", 5, pr=88)
+        update = self.behind(("second", True), ("third", True))
+        self.ship()
+        for _ in range(5):                    # main keeps moving while CI runs
+            self.gh.rollup = [{"state": "PENDING"}]
+            self.ship()
+        self.assertEqual(update.call_count, 1)
+        self.gh.rollup = [{"state": "SUCCESS"}]
+        self.ship()                           # green, but behind again
+        self.assertEqual(update.call_count, 2)
+        self.assert_kept_on_its_pr()
+
+    def test_failed_update_waits_on_the_same_pr(self):
+        self.led.upsert_item("x", 5, pr=88)
+        self.behind(gh_module.GHError("push refused"))
+        self.ship()
+        self.assert_kept_on_its_pr()
+        self.assertEqual(self.gh.head_sha, "abc123")
+
+    def test_repeatedly_failing_update_ends_in_a_wait_not_a_rebuild(self):
+        self.led.upsert_item("x", 5, pr=88)
+        self.behind(gh_module.GHError("push refused"), gh_module.GHError("push refused"))
+        self.ship()
+        minutes = self.ctx.policy("x")["verify_timeout_minutes"] + 1
+        self.led.clock = lambda: NOW + timedelta(minutes=minutes)
+        self.ship()
+        self.assertEqual((self.item()["state"], self.item()["pr"], self.item()["attempts"]),
+                         ("waiting", 88, 0))
+        self.assertIn("PR update failed", self.wait_record()["reason"])
+
+    def test_conflict_found_while_updating_takes_the_rebuild_path(self):
+        self.led.upsert_item("x", 5, pr=88, attempts=2)
+        self.behind(None)
+        self.ship()
         self.assertEqual(self.gh.merged, [])
         self.assertEqual((self.item()["state"], self.item()["pr"], self.item()["attempts"]),
                          ("ready", None, 2))
         self.assertEqual(self.item()["branch"], "mahler/5-wired-the-exporter")
         self.assertIsNone(self.led.lease("x", 5))
-        self.assertIn("does not contain current main", self.last_event())
+        self.assertIn("conflicts with main", self.last_event())
 
-    def test_no_checks_still_requires_freshness(self):
+    def test_conflict_after_the_head_moved_does_not_rebuild(self):
+        self.led.upsert_item("x", 5, pr=88)
+
+        def moved(*args, **kwargs):
+            self.gh.head_sha = "someone-elses-push"
+            return None
+        with mock.patch.object(self.gh, "base_in_head", return_value=False), \
+                mock.patch.object(self.gh, "update_reviewed_branch", create=True,
+                                  side_effect=moved):
+            self.ship()
+        self.assert_kept_on_its_pr()
+
+    def test_conflicting_unreviewed_pr_still_rebuilds_without_an_update(self):
+        self.led.upsert_item("x", 5, pr=88, labels=json.dumps(["size:s"]))
+        self.gh.mergeable = "CONFLICTING"
+        update = self.behind()
+        self.ship()
+        update.assert_not_called()
+        self.assertEqual((self.item()["state"], self.item()["pr"]), ("ready", None))
+
+    def assert_updated_head_waits_for_its_checks(self):
+        """The head was just updated from one that had checks, and GitHub lists
+        none for it yet: no merge, no review, one update, until CI reports."""
+        self.gh.rollup = []                   # registered nothing yet
+        with mock.patch.object(self.gh, "base_in_head", return_value=True), \
+                mock.patch("mahler.ship.start") as start:
+            for _ in range(3):
+                self.ship()
+                self.assertEqual((self.gh.merged, self.item()["state"], self.item()["pr"]),
+                                 ([], "verifying", 88))
+            start.assert_not_called()
+            self.gh.rollup = [{"state": "SUCCESS"}]
+            self.ship()
+        self.assertEqual((self.gh.merged, self.item()["state"]), ([88], "shipped"))
+
+    def test_updated_pr_without_registered_checks_does_not_merge(self):
+        self.led.upsert_item("x", 5, pr=88, labels=json.dumps(["size:s"]))
+        update = self.behind(("updated", True))
+        self.ship()
+        self.assert_updated_head_waits_for_its_checks()
+        update.assert_called_once()
+
+    def test_updated_reviewed_pr_without_registered_checks_does_not_merge(self):
+        self.reviewed_pr()
+        update = self.behind(("updated", True))
+        self.ship()
+        self.assert_updated_head_waits_for_its_checks()
+        update.assert_called_once()
+
+    def test_update_whose_push_answer_was_lost_still_waits_for_checks(self):
+        self.led.upsert_item("x", 5, pr=88)
+
+        def lost(*args, before_push):
+            before_push("updated", True)
+            self.gh.head_sha = "updated"
+            raise gh_module.GHError("response lost")
+        with mock.patch.object(self.gh, "base_in_head", return_value=False), \
+                mock.patch.object(self.gh, "update_reviewed_branch", create=True,
+                                  side_effect=lost):
+            self.ship()
+        self.assert_updated_head_waits_for_its_checks()
+
+    def test_checks_that_never_appear_end_in_waiting_and_stay_required(self):
+        self.led.upsert_item("x", 5, pr=88)
+        update = self.behind(("updated", True))
+        self.ship()
         self.gh.rollup = []
-        self.test_stale_base_rebuild_preserves_attempts_and_work()
+        minutes = self.ctx.policy("x")["verify_timeout_minutes"] + 1
+        with mock.patch.object(self.gh, "base_in_head", return_value=True):
+            self.led.clock = lambda: NOW + timedelta(minutes=minutes)
+            self.ship()
+            self.assertEqual((self.item()["state"], self.item()["pr"], self.item()["attempts"]),
+                             ("waiting", 88, 0))
+            self.assertEqual(self.wait_record()["cause"], "ci_stalled")
+            self.assertIn("CI has not started", self.wait_record()["reason"])
+            # The retry clears the CI timer, never the requirement itself.
+            expire_waits(self.led)
+            with mock.patch.object(self.ctx, "gh", return_value=self.gh):
+                waits.recheck(self.ctx, "x")
+            self.assertEqual(self.item()["state"], "verifying")
+            self.ship()
+        self.assertEqual((self.gh.merged, self.item()["state"]), ([], "verifying"))
+        update.assert_called_once()
+
+    def test_repo_without_ci_still_merges_after_an_update(self):
+        self.led.upsert_item("x", 5, pr=88)
+        self.gh.rollup = []
+        self.behind(("updated", True))
+        self.ship()
+        with mock.patch.object(self.gh, "base_in_head", return_value=True):
+            self.ship()
+        self.assertEqual((self.gh.merged, self.item()["state"]), ([88], "shipped"))
+
+    def rebuilt_through_a_new_pr(self, **states):
+        """PR 88 was replaced by a rebuild; the item now ships as PR 90."""
+        self.led.upsert_item("x", 5, pr=88)
+        self.gh.mergeable = "CONFLICTING"
+        self.ship()
+        self.assertEqual(json.loads(self.led.get_kv("replaced-prs:x#5")), {"prs": [88]})
+        self.gh.mergeable = "MERGEABLE"
+        self.led.set_state("x", 5, "verifying", "rebuilt")
+        self.led.upsert_item("x", 5, pr=90)
+        view = self.gh.pr_view
+        old_state = states.get("old", "OPEN")
+        self.enterContext(mock.patch.object(
+            self.gh, "pr_view", side_effect=lambda n: dict(
+                view(n), **({"state": old_state} if n == 88 else {}))))
+        return self.enterContext(mock.patch.object(self.gh, "pr_close"))
+
+    def test_replaced_pr_is_closed_only_once_the_new_one_merged(self):
+        close = self.rebuilt_through_a_new_pr()
+        self.gh.rollup = [{"state": "PENDING"}]
+        self.ship()
+        close.assert_not_called()
+        self.gh.rollup = [{"state": "SUCCESS"}]
+        self.ship()
+        self.assertEqual((self.gh.merged, self.item()["state"]), ([90], "shipped"))
+        close.assert_called_once_with(88, "Superseded by #90, which shipped x#5.")
+        self.assertFalse(self.led.get_kv("replaced-prs:x#5"))
+
+    def test_replaced_pr_already_closed_is_left_alone(self):
+        close = self.rebuilt_through_a_new_pr(old="CLOSED")
+        self.ship()
+        self.assertEqual(self.item()["state"], "shipped")
+        close.assert_not_called()
+
+    def test_replaced_pr_another_item_now_ships_is_left_open(self):
+        close = self.rebuilt_through_a_new_pr()
+        self.led.upsert_item("x", 6, pr=88, state="needs_you", title="other")
+        self.ship()
+        self.assertEqual(self.item()["state"], "shipped")
+        close.assert_not_called()
+
+    def assert_shipped_despite_cleanup_error(self, error):
+        self.rebuilt_through_a_new_pr().side_effect = error
+        self.ship()
+        self.assertEqual(self.item()["state"], "shipped")
+        self.assertIsNone(self.led.lease("x", 5))
+        self.assertEqual(json.loads(self.led.get_kv("replaced-prs:x#5")), {"prs": [88]})
+
+    def test_github_error_closing_a_replaced_pr_never_fails_the_shipment(self):
+        self.assert_shipped_despite_cleanup_error(gh_module.GHError("github down"))
+
+    def test_unexpected_error_closing_a_replaced_pr_never_fails_the_shipment(self):
+        self.assert_shipped_despite_cleanup_error(RuntimeError("unexpected"))
+
+    def test_failed_close_of_a_replaced_pr_is_retried_by_the_orphan_scan(self):
+        close = self.rebuilt_through_a_new_pr()
+        close.side_effect = gh_module.GHError("github down")
+        self.ship()
+        self.assertEqual(self.item()["state"], "shipped")
+        close.reset_mock(side_effect=True)
+        self.ship()                           # the 15-minute scan is not due
+        close.assert_not_called()
+        self.led.clock = lambda: NOW + timedelta(minutes=16)
+        self.ship()
+        close.assert_called_once_with(88, "Superseded by #90, which shipped x#5.")
+        self.assertFalse(self.led.get_kv("replaced-prs:x#5"))
+        self.led.clock = lambda: NOW + timedelta(minutes=32)
+        self.ship()
+        close.assert_called_once()
+
+    def test_orphan_scan_leaves_a_replaced_pr_open_while_its_item_is_unshipped(self):
+        close = self.rebuilt_through_a_new_pr()
+        self.gh.rollup = [{"state": "PENDING"}]
+        self.led.clock = lambda: NOW + timedelta(minutes=16)
+        self.ship()
+        close.assert_not_called()
+        self.assertEqual(json.loads(self.led.get_kv("replaced-prs:x#5")), {"prs": [88]})
+
+    def test_rebuild_that_ships_the_same_pr_closes_nothing(self):
+        self.led.upsert_item("x", 5, pr=88)
+        self.led.set_kv("replaced-prs:x#5", json.dumps({"prs": [88]}))
+        with mock.patch.object(self.gh, "pr_close") as close:
+            self.ship()
+        self.assertEqual(self.item()["state"], "shipped")
+        close.assert_not_called()
 
     def test_changed_pr_observation_never_merges(self):
         self.led.upsert_item("x", 5, pr=88)
@@ -5742,7 +6454,8 @@ class ShipTests(unittest.TestCase):
     def test_uncertain_issue_create_invalidates_github_marker_cache(self):
         client = gh_module.GH("x/y")
         marker = "<!-- mahler:ship-pr:88 -->"
-        issue = {"body": marker, "html_url": "https://github.com/x/y/issues/42"}
+        issue = {"body": marker, "html_url": "https://github.com/x/y/issues/42",
+                 "author_association": "OWNER"}
         with mock.patch.object(client, "_gh", side_effect=[
                 '{"items":[]}', '[]', gh_module.GHError("response lost"),
                 '{"items":[]}', json.dumps([issue])]):
@@ -7534,6 +8247,36 @@ class TestGreenReviewRounds(unittest.TestCase):
         merge.assert_called_once()
         fix.assert_not_called()
         self.assertEqual(self.gh.create_issue.call_count, 2)
+
+    def test_owner_approved_followups_behind_base_need_a_review_of_the_new_head(self):
+        """A failed review the owner let through reaches the merge step without
+        a pass. Updating its branch must not carry that approval to the new head."""
+        self.complete_head("head-1", [self.finding("blocking")], 1)
+        self.led.set_kv("owner-followups:x#5", "88")
+        self.gh.issue_by_marker = mock.Mock(return_value=None)
+        self.gh.create_issue = mock.Mock(return_value="https://github.com/x/y/issues/101")
+
+        def update(path, branch, base, head, authorize, *, before_push):
+            self.assertTrue(authorize())
+            before_push("updated", True)
+            self.gh.head_sha = "updated"
+            return "updated", True
+        with mock.patch.object(self.gh, "base_in_head", return_value=False), \
+                mock.patch.object(self.gh, "update_reviewed_branch", create=True,
+                                  side_effect=update) as updated, \
+                mock.patch.object(ship, "_review_triggered_fix") as fix, \
+                mock.patch.object(ship, "_start_review_run") as review:
+            ShipTests.ship(self)
+            updated.assert_called_once()
+            review.assert_not_called()
+            self.assertEqual((self.item()["state"], self.item()["pr"]), ("verifying", 88))
+            self.assertFalse(self.led.get_kv("reviewed-pr:x#5"))
+            with mock.patch.object(self.gh, "base_in_head", return_value=True):
+                ShipTests.ship(self)
+        review.assert_called_once()
+        self.assertEqual(review.call_args.args[-1], "updated")
+        fix.assert_not_called()
+        self.assertEqual(self.gh.merged, [])
 
     def test_design_followups_merge_runs_real_merge_guards(self):
         self.followups_record()

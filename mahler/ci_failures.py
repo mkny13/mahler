@@ -63,7 +63,8 @@ def _notify_rerun_403(ctx, project):
     ctx.ping(
         f"GitHub Actions rerun refused — {project}",
         "GitHub returned HTTP 403: the conductor needs Actions: write permission "
-        "to rerun failed workflows; falling back to fix runs.",
+        "to rerun failed workflows. Until it has that, a confirmed flake gets fresh CI "
+        "from an empty commit or waits, and other red CI gets a fix run.",
         project=project, priority="high", tags="warning")
 
 
@@ -315,8 +316,113 @@ def _stale_red_behind_base(ctx, project, item, pr, view, required):
     return _ship()._update_reviewed_pr(ctx, project, item, pr, view)
 
 
+def _rate_limited(exc):
+    return (isinstance(exc, gh_module.GHRateLimit)
+            or bool(re.search(r"\brate limit", str(exc), re.I)))
+
+
+def _awaiting_pushed_ci(view, record):
+    """True until every check that was red before the conductor's empty commit has
+    reported on the new head. Without this, no checks yet (or the old head's results,
+    which GitHub can still return briefly) would read as the new head's verdict."""
+    fresh = set()
+    awaited = record.get("awaiting") or {}
+    for check in view.get("statusCheckRollup") or []:
+        name = check.get("name") or check.get("context")
+        url = check.get("detailsUrl") or check.get("targetUrl") or ""
+        # Only an Actions URL names one execution; other providers may reuse theirs.
+        if url != awaited.get(name) or not gh_module._RUN_URL.search(url):
+            fresh.add(name)
+    return not fresh.issuperset(awaited)
+
+
+def _ci_rerun_refused(ctx, project, item, pr, view, required, key, record):
+    """GitHub refused (403) the rerun that a confirmed CI-RETRY earned (mahler#2348).
+
+    CI never ran again, so nothing is charged and no fix run starts. One empty commit
+    per head starts fresh CI instead. Before the push, the new head gets a spent
+    allowance, so red CI there is the real second failure and is charged as usual.
+    When there is no push left to try, the item waits (D52, cause
+    ``ci_rerun_refused``) and ``_ci_rerun`` repeats the request once per resume.
+    Always handles the tick."""
+    led, gh = ctx.led, ctx.gh(project)
+    n, sha, branch = item["number"], view.get("headRefOid"), view.get("headRefName")
+
+    def current():
+        fresh = gh.pr_view(pr)
+        return (fresh.get("state") == "OPEN"
+                and all(fresh.get(k) == view.get(k) for k in
+                        ("headRefOid", "headRefName", "baseRefName"))
+                and _ship()._ship_lease(ctx, project, item))
+
+    if not current():
+        return True
+    prefix = f"{project}#{n}:{pr}"
+    marker = f"ci-rerun-push:{prefix}:{sha}"
+    push = _ship()._kv_json(led, marker)
+    if push.get("pushed") and led.now() - parse(push["since"]) < timedelta(
+            minutes=RERUN_ATTEMPT_GRACE_MINUTES):
+        _ship()._ci_pending(ctx, project, item, pr, {**view, "headRefOid": push["sha"]},
+                            reason="waiting for GitHub to show the empty commit")
+        return True
+    if push:
+        outcome = "an empty commit was already tried for this head"
+    elif not branch:
+        outcome = "the PR has no head branch to push an empty commit to"
+    else:
+        awaiting = gh_module.failing_check_urls(
+            view.get("statusCheckRollup"), required=required or None)
+
+        def before_push(candidate, unchanged):
+            push.update(sha=candidate, since=iso(led.now()))
+            with led._tx():
+                led.set_kv(marker, json.dumps(push))
+                led.set_kv(f"ci-rerun-push:{prefix}:{candidate}", json.dumps(push))
+                led.set_kv(f"ci-rerun:{prefix}:{candidate}", json.dumps({
+                    "done": True, "runs": [], "fix_run": record["fix_run"],
+                    "since": push["since"], "awaiting": awaiting}))
+        try:
+            new_sha = _ship()._push_empty_commit_for_rerun(
+                gh, ctx.policy(project)["path"], branch, sha,
+                authorize=current, before_push=before_push)
+        except (GHError, ValueError) as exc:
+            if not current():       # the PR or lease moved, or the push landed after all
+                return True
+            outcome = f"pushing an empty commit to start fresh CI failed ({exc})"
+        else:
+            push.update(sha=new_sha, since=iso(led.now()), pushed=True)
+            led.set_kv(marker, json.dumps(push))
+            led.event("ci_rerun_pushed", project, n, {"pr": pr, "sha": sha, "new_sha": new_sha})
+            _ship()._ci_pending(ctx, project, item, pr, {**view, "headRefOid": new_sha},
+                                reason="GitHub refused the CI rerun; pushed an empty commit "
+                                       "to start fresh CI (no attempt charged)")
+            return True
+    held = record.get("held") or {}
+    record["held"] = {"since": held.get("since") or iso(led.now()),
+                      "checks": int(held.get("checks") or 0) + (1 if held else 0)}
+    record["waiting"] = True
+    led.set_kv(key, json.dumps(record))
+    led.set_kv(f"ci:{prefix}", "")      # time spent waiting is not time spent on CI
+    waits.hold(led, project, n, "ci_rerun_refused",
+               f"PR #{pr}: GitHub refused (HTTP 403) to rerun CI after a confirmed flake: "
+               "the conductor needs the `Actions: write` permission on this repo. Fresh CI "
+               f"could not be started another way: {outcome}. No attempt was charged. Grant "
+               "the permission or rerun the failed jobs by hand",
+               resume="verifying", wake={"pr": pr, "sha": sha},
+               since=record["held"]["since"], checks=record["held"]["checks"])
+    led.release(project, n, holder=CONDUCTOR)
+    ctx.say(f"{project}#{n}: PR #{pr} — GitHub refused the CI rerun; waiting without "
+            "charging an attempt")
+    return True
+
+
 def _ci_rerun(ctx, project, item, pr, view, required=None):
-    """One durable allowance; uncertain POSTs are reconciled, never replayed."""
+    """One durable allowance; uncertain POSTs are reconciled, never replayed.
+
+    A refused POST (403) for a confirmed CI-RETRY (the record has ``fix_run``) sets
+    ``refused``: until some run shows a new attempt, nothing ran, so the head never
+    falls through to a charged fix run (``_ci_rerun_refused``). Without ``fix_run``
+    a refusal still falls back to a normal fix run."""
     if ctx.dry_run:
         return False
     led, gh = ctx.led, ctx.gh(project)
@@ -324,8 +430,24 @@ def _ci_rerun(ctx, project, item, pr, view, required=None):
     key = f"ci-rerun:{project}#{n}:{pr}:{sha}"
     record = _ship()._kv_json(led, key)
     if record.get("done"):
+        if _awaiting_pushed_ci(view, record):
+            _ship()._ci_pending(ctx, project, item, pr, view,
+                                reason="waiting for fresh CI after the empty commit")
+            return True
         return False
     try:
+        if record.get("refused"):
+            if checks_state(view.get("statusCheckRollup"), required=required) != "red":
+                return False            # CI ran again without us: the normal path decides
+            if record.get("waiting"):
+                # The wait ended (backoff, or the owner said go): ask GitHub once more
+                # for each run that still has no new attempt.
+                for run in record["runs"]:
+                    if (run.get("requested")
+                            and gh.actions_run(run["id"]).get("run_attempt", 0) <= run["attempt"]):
+                        run["requested"] = False
+                del record["waiting"], record["refused"]
+                led.set_kv(key, json.dumps(record))
         if not record:
             if checks_state(view.get("statusCheckRollup"), required=required) != "red":
                 return False
@@ -335,10 +457,13 @@ def _ci_rerun(ctx, project, item, pr, view, required=None):
             record = {"runs": selected, "since": iso(led.now())}
             led.set_kv(key, json.dumps(record))
             led.set_kv(f"ci:{project}#{n}:{pr}", json.dumps({"sha": sha, "since": record["since"]}))
-        pending = False
+        pending = never_ran = False
         conclusions = []
         for run in record["runs"]:
             if not run.get("requested"):
+                if record.get("refused"):   # the permission is missing for every run
+                    never_ran = True
+                    continue
                 fresh = gh.pr_view(pr)
                 if (fresh.get("state") != "OPEN" or fresh.get("headRefOid") != sha
                         or fresh.get("baseRefName") != view.get("baseRefName")
@@ -348,11 +473,28 @@ def _ci_rerun(ctx, project, item, pr, view, required=None):
                 run["requested"] = True
                 run["requested_at"] = iso(led.now())
                 led.set_kv(key, json.dumps(record))
-                gh.rerun_failed_jobs(run["id"])
+                try:
+                    gh.rerun_failed_jobs(run["id"])
+                except GHError as exc:
+                    if not record.get("fix_run"):
+                        raise
+                    if _rate_limited(exc):
+                        run["requested"] = False    # certainly not accepted: ask again later
+                        led.set_kv(key, json.dumps(record))
+                        raise
+                    if not re.search(r"\b403\b", str(exc)):
+                        raise
+                    record["refused"] = never_ran = True
+                    led.set_kv(key, json.dumps(record))
+                    _ship()._notify_rerun_403(ctx, project)
+                    continue
                 pending = True
                 continue
             observed = gh.actions_run(run["id"])
             if observed.get("run_attempt", 0) <= run["attempt"]:
+                if record.get("refused"):
+                    never_ran = True
+                    continue
                 req_str = run.get("requested_at") or record.get("since") or iso(led.now())
                 try:
                     elapsed = led.now() - parse(req_str)
@@ -368,6 +510,8 @@ def _ci_rerun(ctx, project, item, pr, view, required=None):
                     or observed.get("status") != "completed"):
                 pending = True
             conclusions.append(observed.get("conclusion"))
+        if never_ran and not pending and all(c == "success" for c in conclusions):
+            return _ci_rerun_refused(ctx, project, item, pr, view, required, key, record)
         rollup = checks_state(view.get("statusCheckRollup"), required=required)
         selected_ids = {str(run["id"]) for run in record["runs"]}
         unmatched_red = False
@@ -392,10 +536,13 @@ def _ci_rerun(ctx, project, item, pr, view, required=None):
             pending = True
         if not pending:
             record["done"] = True
+            record.pop("refused", None)
             led.set_kv(key, json.dumps(record))
             return False
     except (GHError, ValueError, TypeError) as exc:
-        if isinstance(exc, GHError) and _PERMANENT_RERUN_ERRORS.search(str(exc)):
+        if (isinstance(exc, GHError) and _PERMANENT_RERUN_ERRORS.search(str(exc))
+                and not record.get("refused")
+                and not (record.get("fix_run") and _rate_limited(exc))):
             if re.search(r"\b403\b", str(exc)):
                 _ship()._notify_rerun_403(ctx, project)
             if not record:
@@ -697,7 +844,7 @@ def is_billing_stop(gh, url):
         return any(_BILLING_NOTE.search(note.get("message") or "")
                    for note in gh.check_run_annotations(match[1]))
     except GHError as exc:
-        if _PERMANENT_RERUN_ERRORS.search(str(exc)):
+        if _PERMANENT_RERUN_ERRORS.search(str(exc)) and not _rate_limited(exc):
             return False
         raise
 
@@ -780,6 +927,7 @@ def _ci_billing(ctx, project, item, pr, view, required=None):
     reason = (f"PR #{pr}: GitHub did not start CI because the repo's Actions allowance or "
               "spending limit is used up. This is not a code failure. Mahler reruns it after "
               "the monthly reset (the 1st, UTC) or once the repo is public")
+    led.set_kv(f"ci:{project}#{n}:{pr}", "")    # time spent waiting is not time spent on CI
     waits.hold(led, project, n, "ci_billing", reason, resume="verifying", wake=wake)
     led.release(project, n, holder=CONDUCTOR)
     ctx.say(f"{project}#{n}: PR #{pr} — Actions billing blocked CI; waiting without "
