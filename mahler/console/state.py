@@ -936,7 +936,7 @@ def _runs(cfg, led, now):
             meta.append(f"worktree {wt}")
         meta += [f"epoch {r['epoch']}", "lease held" if held else "no lease"]
         from . import logtail
-        ls = logtail.live_status(dict(r))
+        ls = logtail.live_status(dict(r), cfg=cfg)
         status = (f"stopping · {r['stop_reason']}" if r["status"] == "stopping" and r["stop_reason"]
                   else "stopping" if r["status"] == "stopping" or r["id"] in stop_queued
                   else ls["text"])
