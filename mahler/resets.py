@@ -79,8 +79,21 @@ def _ready_work_routed(ctx, projects, account, group_names):
     return False
 
 
-def _ping_expiring(ctx, account, expiry, weekly_pct, kind="codex"):
-    """A banked reset will expire and the rule did not spend it — say so once."""
+def _spent_since(led, account, kind, when):
+    """True when this login spent a reset at or after `when`. A standing reading
+    older than the spend still lists the spent credit as about to expire."""
+    for row in led.q("SELECT at, detail FROM events WHERE kind='reset_spent' "
+                     "ORDER BY id DESC LIMIT 20"):
+        detail = json.loads(row["detail"] or "{}")
+        if (detail.get("account") == account and detail.get("kind", "codex") == kind
+                and parse(row["at"]) >= when):
+            return True
+    return False
+
+
+def _ping_expiring(ctx, account, expiry, weekly_pct, kind="codex", fired=False):
+    """A banked reset will expire unspent — say so once. `fired`: a spend rule
+    did fire, but the credit could not be spent (mahler#2368)."""
     led = ctx.led
     label, where = ("Codex", "ChatGPT") if kind == "codex" else ("Claude", "Claude")
     # Codex keeps its original flag; Claude's is namespaced so a personal
@@ -97,10 +110,12 @@ def _ping_expiring(ctx, account, expiry, weekly_pct, kind="codex"):
     if kind != "codex":
         detail["kind"] = kind
     led.event("reset_expiring", detail=detail)
+    why = ("Mahler tried to spend it but could not" if fired
+           else "the spend rule did not fire")
     ctx.ping(f"{label} ({account}): banked reset expiring unused",
              f"A banked reset on the {account} {label} login expires "
-             f"{router.fmt_countdown(expiry - led.now())} from now and the spend "
-             f"rule did not fire (weekly at {weekly_pct:.0f}%). Spend it in "
+             f"{router.fmt_countdown(expiry - led.now())} from now and {why} "
+             f"(weekly at {weekly_pct:.0f}%). Spend it in "
              f"{where} if you want it.", priority="default", tags="warning,hourglass")
     ctx.say(f"{kind} ({account}): banked reset expiring {iso(expiry)} — pinged")
 
@@ -120,23 +135,25 @@ def _record_usage(ctx, name, account, samples):
 
 
 def _spend(ctx, name, pconf, account, rule):
-    """Target the earliest-expiring provably-banked credit and consume it."""
+    """Target the earliest-expiring provably-banked credit and consume it.
+
+    -> True when a credit was spent (or a dry run would have), else False."""
     led, cfg = ctx.led, ctx.cfg
     env = usage.codex_env(cfg, account)
     if env is None:
         ctx.say(f"codex ({account}): no usable login — not spending")
-        return
+        return False
     fresh = platforms.probe_codex(env=env, keep_ids=True)
     if not isinstance(fresh, platforms.CodexUsage):
         ctx.say(f"codex ({account}): couldn't read reset credits — not spending")
-        return
+        return False
     rows = [c for c in fresh.metadata.get("credit_rows", [])
             if c.get("status") == "available" and c.get("expires_at")]
     if not rows:
         # availableCount > 0 with no expiring row: the banked kind cannot be
         # proven, so the credit is left alone (never spend a purchased reset).
         ctx.say(f"codex ({account}): no credit with a known expiry — not spending")
-        return
+        return False
     rows.sort(key=lambda c: c["expires_at"])
     credit = rows[0]
     attempt_key = f"reset:attempt:{account}"
@@ -146,14 +163,14 @@ def _spend(ctx, name, pconf, account, rule):
         stored = None
     if (isinstance(stored, dict) and stored.get("credit_id") == credit["id"]
             and (t := parse(stored.get("at"))) and led.now() - t < RETRY_AFTER):
-        return                      # same attempt already in flight or just failed
+        return False                # same attempt already in flight or just failed
     if ctx.dry_run:
         # A dry-run tick is a diagnostic: it must never spend a real reset.
         # Stop here, before attempt state is written or the consume RPC is
         # called, and only describe the spend that would have happened.
         ctx.say(f"codex ({account}): dry-run — would spend banked reset credit "
                 f"{credit['id']} (rule {rule}, expires {credit['expires_at']})")
-        return
+        return True
     if not isinstance(stored, dict) or stored.get("credit_id") != credit["id"]:
         stored = {"credit_id": credit["id"], "key": str(uuid.uuid4()),
                   "at": iso(led.now())}
@@ -166,7 +183,7 @@ def _spend(ctx, name, pconf, account, rule):
         led.set_kv(attempt_key, json.dumps(
             {**stored, "at": iso(led.now()), "outcome": outcome}))
         ctx.say(f"codex ({account}): reset credit not spent ({outcome or 'call failed'})")
-        return
+        return False
     samples = platforms.probe_codex(env=env)   # free read: the new window state
     weekly_reset = next((r for w, _, r in samples if w == "weekly"), None)
     if isinstance(samples, platforms.CodexUsage):
@@ -184,6 +201,7 @@ def _spend(ctx, name, pconf, account, rule):
                  priority="default", tags="hourglass")
     ctx.say(f"codex ({account}): banked reset spent (rule {rule}, outcome {outcome}); "
             f"weekly resets {weekly_reset or 'unknown'}")
+    return True
 
 
 def _claude_logins(cfg):
@@ -209,28 +227,29 @@ def _spend_claude(ctx, name, pconf, account, rule):
     """Target the earliest-expiring usable banked grant and spend one reset.
 
     Fails closed: only a grant this same read shows usable now, not paused,
-    with resets left and a known expiry is ever targeted (mahler#1598)."""
+    with resets left and a known expiry is ever targeted (mahler#1598).
+    -> True when a reset was spent (or a dry run would have), else False."""
     led, cfg = ctx.led, ctx.cfg
     source = usage.claude_oauth_source(cfg, pconf)
     token = platforms.claude_oauth_token(**source) if source else None
     if not token:
         ctx.say(f"claude ({account}): no usable login — not spending")
-        return
+        return False
     org = platforms.claude_organization_uuid(account, cfg)
     if not org:
         ctx.say(f"claude ({account}): no organization id in the login's config — not spending")
-        return
+        return False
     fresh = platforms.oauth_usage(**source, keep_ids=True)
     if not isinstance(fresh, platforms.ClaudeUsage):
         ctx.say(f"claude ({account}): couldn't read banked resets — not spending")
-        return
+        return False
     rows = [g for g in fresh.metadata.get("credit_rows", [])
             if g.get("usable_now") is True and g.get("paused") is not True
             and type(g.get("resets_left")) is int and g["resets_left"] > 0
             and (exp := router._ts(g.get("expires_at"))) and exp > led.now()]
     if not rows:
         ctx.say(f"claude ({account}): no usable banked grant with a known expiry — not spending")
-        return
+        return False
     rows.sort(key=lambda g: router._ts(g["expires_at"]))
     grant = rows[0]
     # Namespaced by kind: a personal login has both a Codex and a Claude
@@ -242,11 +261,11 @@ def _spend_claude(ctx, name, pconf, account, rule):
         stored = None
     if (isinstance(stored, dict) and stored.get("credit_id") == grant["id"]
             and (t := parse(stored.get("at"))) and led.now() - t < RETRY_AFTER):
-        return                      # same attempt already in flight or just ended
+        return False                # same attempt already in flight or just ended
     if ctx.dry_run:
         ctx.say(f"claude ({account}): dry-run — would spend a banked reset from grant "
                 f"{grant['id']} (rule {rule}, expires {grant['expires_at']})")
-        return
+        return True
     # A retry on the same grant reuses its request id, so a call whose answer
     # was lost cannot spend twice; a grant with resets left after a spend
     # gets a fresh id for its next one.
@@ -260,7 +279,7 @@ def _spend_claude(ctx, name, pconf, account, rule):
     led.set_kv(attempt_key, json.dumps(stored))
     if outcome != "reset":
         ctx.say(f"claude ({account}): banked reset not spent ({outcome or 'call failed'})")
-        return
+        return False
     samples = platforms.oauth_usage(**source)      # free read: the new window state
     weekly_reset = next((r for w, _, r in samples if w == "weekly"), None)
     if samples:
@@ -279,6 +298,7 @@ def _spend_claude(ctx, name, pconf, account, rule):
                  priority="default", tags="hourglass")
     ctx.say(f"claude ({account}): banked reset spent (rule {rule}); "
             f"weekly resets {weekly_reset or 'unknown'}")
+    return True
 
 
 def spend_banked(ctx, projects):
@@ -327,6 +347,9 @@ def _handle_login(ctx, projects, name, pconf, kind="codex"):
               and weekly_reset and weekly_reset >= expiry)
     if rule_a or rule_b:
         spend = _spend if kind == "codex" else _spend_claude
-        spend(ctx, name, pconf, account, "a" if rule_a else "b")
+        spent = spend(ctx, name, pconf, account, "a" if rule_a else "b")
+        if (not spent and expiry <= now + EXPIRY_WINDOW
+                and not _spent_since(led, account, kind, sampled)):
+            _ping_expiring(ctx, account, expiry, weekly_pct, kind=kind, fired=True)
     elif expiry <= now + EXPIRY_WINDOW:
         _ping_expiring(ctx, account, expiry, weekly_pct, kind=kind)
