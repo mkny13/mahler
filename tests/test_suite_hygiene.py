@@ -14,8 +14,6 @@ ALLOWED = {
         'Smoke test: SQLite optimization and checkpoint must complete without raising.',
     'test_console_state.py::test_refresh_skips_identical_fragments_but_clears_submitted_drafts':
         'Node executes deepStrictEqual assertions; subprocess check=True propagates failures.',
-    'test_ship.py::test_no_checks_still_requires_freshness':
-        'Delegates to test_stale_base_rebuild_preserves_attempts_and_work and its assertions.',
 }
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 HELPER_PREFIXES = ('assert', 'check', '_assert', '_check')

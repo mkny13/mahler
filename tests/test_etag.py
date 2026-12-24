@@ -8,10 +8,12 @@ and only after a clean pass: a failed tick must re-fetch next time, not
 skip on a stale etag.
 """
 
+import hashlib
 import json
 import unittest
 from datetime import datetime, timezone
 from unittest import mock
+from urllib.parse import parse_qsl
 
 import tests
 from mahler import scheduler, sync
@@ -48,10 +50,10 @@ class IssuesChangedTests(unittest.TestCase):
         (changed, etag), g = self.probe(out=HEADERS_200)
         self.assertTrue(changed)
         self.assertEqual(etag, 'W/"abc123"')
-        # one small conditional GET on the open-issue collection
+        # one small conditional GET on the whole issue collection
         self.assertEqual(g.call_args[0][0], "api")
         self.assertEqual(g.call_args[0][2],
-                         "repos/o/r/issues?state=open&sort=updated&direction=desc&per_page=1")
+                         "repos/o/r/issues?state=all&sort=updated&direction=desc&per_page=1")
         self.assertEqual(g.call_args[0][4], 'If-None-Match: W/"old"')
 
     def test_304_is_not_modified_and_keeps_the_etag(self):
@@ -59,6 +61,31 @@ class IssuesChangedTests(unittest.TestCase):
         (changed, etag), _ = self.probe(side_effect=err)
         self.assertFalse(changed)
         self.assertEqual(etag, 'W/"old"')
+
+    def test_close_of_non_top_issue_changes_etag(self):
+        """mahler#2365: the fake derives its ETag only from the rows it returns."""
+        issues = {1: {"number": 1, "state": "open", "updated_at": "2026-12-22T10:00:00Z"},
+                  2: {"number": 2, "state": "open", "updated_at": "2026-12-21T10:00:00Z"}}
+
+        def github(*args, **_):
+            query = dict(parse_qsl(args[2].partition("?")[2]))
+            rows = sorted((i for i in issues.values()
+                           if query["state"] in ("all", i["state"])),
+                          key=lambda i: i["updated_at"], reverse=True)[:int(query["per_page"])]
+            body = json.dumps(rows)
+            etag = 'W/"%s"' % hashlib.sha256(body.encode()).hexdigest()
+            if f"If-None-Match: {etag}" in args:
+                raise GHError("gh api -i: HTTP 304")
+            return f"HTTP/2.0 200 OK\r\nEtag: {etag}\r\n\r\n{body}"
+
+        with mock.patch.object(self.gh, "_gh", side_effect=github):
+            _, etag = self.gh.issues_changed()
+            self.assertEqual(self.gh.issues_changed(etag), (False, etag))
+            issues[2].update(state="closed", updated_at="2026-12-22T11:00:00Z")
+            changed, new = self.gh.issues_changed(etag)
+            self.assertTrue(changed)
+            self.assertNotEqual(new, etag)
+            self.assertEqual(self.gh.issues_changed(new), (False, new))
 
     def test_other_gh_errors_propagate(self):
         with self.assertRaises(GHError):
