@@ -3190,10 +3190,14 @@ class ShipTests(unittest.TestCase):
                              branch="mahler/6-fix")
         self.gh.queue = True
         self.ship()
-        with mock.patch.object(self.gh, "base_in_head", return_value=False):
+        with mock.patch.object(self.gh, "base_in_head", return_value=False), \
+                mock.patch.object(self.gh, "update_reviewed_branch", create=True,
+                                  return_value=("updated", True)) as update:
             self.ship()
+        update.assert_called_once()
         self.assertEqual(self.gh.merged, [88])
-        self.assertEqual(self.led.item("x", 6)["state"], "ready")
+        self.assertEqual((self.led.item("x", 6)["state"], self.led.item("x", 6)["pr"]),
+                         ("verifying", 89))
 
     def test_failed_review_launch_restores_watch_lease_without_capacity(self):
         from mahler import tick
@@ -5355,20 +5359,200 @@ class ShipTests(unittest.TestCase):
         self.assertIn("missing or disputed", self.last_event())
         self.assertIsNone(self.led.lease("x", 5))
 
-    def test_stale_base_rebuild_preserves_attempts_and_work(self):
-        self.led.upsert_item("x", 5, pr=88, attempts=2)
-        with mock.patch.object(self.gh, "base_in_head", return_value=False):
+    # ---------- a finished PR that is only behind its base (mahler#2437) ----------
+
+    def behind(self, *results):
+        """The PR lacks current base until each update in `results` is pushed.
+        An update result is a (sha, unchanged) pair, None for a proven conflict,
+        or an exception."""
+        results = list(results)
+
+        def update(path, branch, base, head, authorize):
+            self.assertEqual((path, branch, base, head),
+                             (self.tmp, "mahler/5-x", "main", self.gh.head_sha))
+            self.assertTrue(authorize())
+            result = results.pop(0)
+            if isinstance(result, Exception):
+                raise result
+            if result:
+                self.gh.head_sha = result[0]
+            return result
+        self.enterContext(mock.patch.object(self.gh, "base_in_head", return_value=False))
+        return self.enterContext(mock.patch.object(
+            self.gh, "update_reviewed_branch", create=True, side_effect=update))
+
+    def assert_kept_on_its_pr(self, attempts=0):
+        self.assertEqual((self.item()["state"], self.item()["pr"], self.item()["attempts"]),
+                         ("verifying", 88, attempts))
+        self.assertEqual(self.gh.merged, [])
+        self.assertFalse(self.led.get_kv("reviewed-pr:x#5"))
+        self.assertFalse(self.led.get_kv("review:x#5"))
+        self.assertFalse(self.led.get_kv("replaced-prs:x#5"))
+
+    def test_small_pr_behind_base_is_updated_then_merged_without_review(self):
+        self.led.upsert_item("x", 5, pr=88, attempts=2, labels=json.dumps(["size:s"]))
+        update = self.behind(("updated", False))
+        with mock.patch("mahler.ship.start") as start:
             self.ship()
+            self.assert_kept_on_its_pr(attempts=2)
+            self.assertEqual(json.loads(self.led.get_kv("ci:x#5:88"))["sha"], "updated")
+            self.gh.rollup = [{"state": "PENDING"}]
+            self.ship()
+            self.assert_kept_on_its_pr(attempts=2)
+            self.gh.rollup = [{"state": "SUCCESS"}]
+            with mock.patch.object(self.gh, "base_in_head", return_value=True):
+                self.ship()
+        update.assert_called_once()
+        start.assert_not_called()
+        self.assertEqual((self.gh.merged, self.item()["state"]), ([88], "shipped"))
+
+    def test_hand_shipped_pr_behind_base_is_updated_without_a_review_pass(self):
+        # Handed over by a person: no run built it and no size label is set.
+        self.led.upsert_item("x", 5, pr=88)
+        self.assertIsNone(self.led.last_run("x", 5))
+        self.behind(("updated", True))
+        self.ship()
+        self.assert_kept_on_its_pr()
+
+    def test_no_checks_still_requires_freshness(self):
+        self.gh.rollup = []
+        self.led.upsert_item("x", 5, pr=88)
+        self.behind(("updated", True))
+        self.ship()
+        self.assert_kept_on_its_pr()
+
+    def test_moving_base_updates_once_per_green_head_and_never_rebuilds(self):
+        self.led.upsert_item("x", 5, pr=88)
+        update = self.behind(("second", True), ("third", True))
+        self.ship()
+        for _ in range(5):                    # main keeps moving while CI runs
+            self.gh.rollup = [{"state": "PENDING"}]
+            self.ship()
+        self.assertEqual(update.call_count, 1)
+        self.gh.rollup = [{"state": "SUCCESS"}]
+        self.ship()                           # green, but behind again
+        self.assertEqual(update.call_count, 2)
+        self.assert_kept_on_its_pr()
+
+    def test_failed_update_waits_on_the_same_pr(self):
+        self.led.upsert_item("x", 5, pr=88)
+        self.behind(gh_module.GHError("push refused"))
+        self.ship()
+        self.assert_kept_on_its_pr()
+        self.assertEqual(self.gh.head_sha, "abc123")
+
+    def test_repeatedly_failing_update_ends_in_a_wait_not_a_rebuild(self):
+        self.led.upsert_item("x", 5, pr=88)
+        self.behind(gh_module.GHError("push refused"), gh_module.GHError("push refused"))
+        self.ship()
+        minutes = self.ctx.policy("x")["verify_timeout_minutes"] + 1
+        self.led.clock = lambda: NOW + timedelta(minutes=minutes)
+        self.ship()
+        self.assertEqual((self.item()["state"], self.item()["pr"], self.item()["attempts"]),
+                         ("waiting", 88, 0))
+        self.assertIn("PR update failed", self.wait_record()["reason"])
+
+    def test_conflict_found_while_updating_takes_the_rebuild_path(self):
+        self.led.upsert_item("x", 5, pr=88, attempts=2)
+        self.behind(None)
+        self.ship()
         self.assertEqual(self.gh.merged, [])
         self.assertEqual((self.item()["state"], self.item()["pr"], self.item()["attempts"]),
                          ("ready", None, 2))
         self.assertEqual(self.item()["branch"], "mahler/5-wired-the-exporter")
         self.assertIsNone(self.led.lease("x", 5))
-        self.assertIn("does not contain current main", self.last_event())
+        self.assertIn("conflicts with main", self.last_event())
 
-    def test_no_checks_still_requires_freshness(self):
-        self.gh.rollup = []
-        self.test_stale_base_rebuild_preserves_attempts_and_work()
+    def test_conflict_after_the_head_moved_does_not_rebuild(self):
+        self.led.upsert_item("x", 5, pr=88)
+
+        def moved(*args):
+            self.gh.head_sha = "someone-elses-push"
+            return None
+        with mock.patch.object(self.gh, "base_in_head", return_value=False), \
+                mock.patch.object(self.gh, "update_reviewed_branch", create=True,
+                                  side_effect=moved):
+            self.ship()
+        self.assert_kept_on_its_pr()
+
+    def test_conflicting_unreviewed_pr_still_rebuilds_without_an_update(self):
+        self.led.upsert_item("x", 5, pr=88, labels=json.dumps(["size:s"]))
+        self.gh.mergeable = "CONFLICTING"
+        update = self.behind()
+        self.ship()
+        update.assert_not_called()
+        self.assertEqual((self.item()["state"], self.item()["pr"]), ("ready", None))
+
+    def test_update_does_not_waive_a_required_review(self):
+        self.led.upsert_item("x", 5, pr=88, labels=json.dumps(["size:m"]))
+        update = self.behind(("updated", True))
+        calls = []
+        self.patch_review_start(calls)
+        self.ship()
+        update.assert_not_called()            # the review gate comes first
+        self.assertEqual(calls[0][0], "review")
+        self.assertEqual(self.gh.merged, [])
+
+    def rebuilt_through_a_new_pr(self, **states):
+        """PR 88 was replaced by a rebuild; the item now ships as PR 90."""
+        self.led.upsert_item("x", 5, pr=88)
+        self.gh.mergeable = "CONFLICTING"
+        self.ship()
+        self.assertEqual(json.loads(self.led.get_kv("replaced-prs:x#5")), {"prs": [88]})
+        self.gh.mergeable = "MERGEABLE"
+        self.led.set_state("x", 5, "verifying", "rebuilt")
+        self.led.upsert_item("x", 5, pr=90)
+        view = self.gh.pr_view
+        old_state = states.get("old", "OPEN")
+        self.enterContext(mock.patch.object(
+            self.gh, "pr_view", side_effect=lambda n: dict(
+                view(n), **({"state": old_state} if n == 88 else {}))))
+        return self.enterContext(mock.patch.object(self.gh, "pr_close"))
+
+    def test_replaced_pr_is_closed_only_once_the_new_one_merged(self):
+        close = self.rebuilt_through_a_new_pr()
+        self.gh.rollup = [{"state": "PENDING"}]
+        self.ship()
+        close.assert_not_called()
+        self.gh.rollup = [{"state": "SUCCESS"}]
+        self.ship()
+        self.assertEqual((self.gh.merged, self.item()["state"]), ([90], "shipped"))
+        close.assert_called_once_with(88, "Superseded by #90, which shipped x#5.")
+        self.assertFalse(self.led.get_kv("replaced-prs:x#5"))
+
+    def test_replaced_pr_already_closed_is_left_alone(self):
+        close = self.rebuilt_through_a_new_pr(old="CLOSED")
+        self.ship()
+        self.assertEqual(self.item()["state"], "shipped")
+        close.assert_not_called()
+
+    def test_replaced_pr_another_item_now_ships_is_left_open(self):
+        close = self.rebuilt_through_a_new_pr()
+        self.led.upsert_item("x", 6, pr=88, state="needs_you", title="other")
+        self.ship()
+        self.assertEqual(self.item()["state"], "shipped")
+        close.assert_not_called()
+
+    def assert_shipped_despite_cleanup_error(self, error):
+        self.rebuilt_through_a_new_pr().side_effect = error
+        self.ship()
+        self.assertEqual(self.item()["state"], "shipped")
+        self.assertIsNone(self.led.lease("x", 5))
+        self.assertEqual(json.loads(self.led.get_kv("replaced-prs:x#5")), {"prs": [88]})
+
+    def test_github_error_closing_a_replaced_pr_never_fails_the_shipment(self):
+        self.assert_shipped_despite_cleanup_error(gh_module.GHError("github down"))
+
+    def test_unexpected_error_closing_a_replaced_pr_never_fails_the_shipment(self):
+        self.assert_shipped_despite_cleanup_error(RuntimeError("unexpected"))
+
+    def test_rebuild_that_ships_the_same_pr_closes_nothing(self):
+        self.led.upsert_item("x", 5, pr=88)
+        self.led.set_kv("replaced-prs:x#5", json.dumps({"prs": [88]}))
+        with mock.patch.object(self.gh, "pr_close") as close:
+            self.ship()
+        self.assertEqual(self.item()["state"], "shipped")
+        close.assert_not_called()
 
     def test_changed_pr_observation_never_merges(self):
         self.led.upsert_item("x", 5, pr=88)

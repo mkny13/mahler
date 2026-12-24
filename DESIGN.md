@@ -1651,6 +1651,7 @@ interruption rolls back to the pending marker and tracked PR and the next tick r
 
 
 ### D19 — A change is in flight until it merges
+**Status:** Amended (2026-12-24, mahler#2437): A mergeable PR that is only behind its base is updated in place whether or not it has a review pass, and a PR replaced by a rebuild is closed once its successor merges.
 **Status:** Amended by D63 (2026-12-23): A fix or review that could launch now reserves a run slot ahead of new sorts and plan-checks.
 **Status:** Amended (2026-12-20, mahler#2253): A verifying item waiting on its CI-blocker dependency no longer holds the in-flight gate against that dependency.
 
@@ -1692,12 +1693,20 @@ Throughput counts merged changes, not finished runs. So:
   Require `git merge-base --is-ancestor <base-tip> <checked-head>` to succeed. This is a
   conservative proof that the inspected head contains current base, not an inference about
   historical CI from today's `baseRefOid`, synthetic merge ref, or a first-seen KV value.
-  Even successful synthetic-merge checks trigger a rebuild if the head lacks current base.
+  Even successful synthetic-merge checks don't allow a merge if the head lacks current base.
   No configured checks remains acceptable, but still requires ancestry; it isn't green CI.
-- Proven stale ancestry uses the same rebuild path as a textual conflict: clear the PR link,
-  keep saved work and attempts, return to ready and release the conductor lease. The later
-  builder replays the work onto current configured base; the guard itself doesn't rebase or
-  repush. Changed head/target/check observations wait for the next tick's state machine.
+- **Behind is not a conflict** (mahler#2437). When a mergeable PR reaches the merge step
+  without current base, the conductor merges the base into the PR's own branch and waits for
+  fresh CI: no rebuild, no run, no attempt. If the base moves again meanwhile, the next green
+  head is updated again, so there is at most one update per finished CI run. The update never
+  grants a review and never makes a low-risk PR need one; a reviewed PR keeps its pass only if
+  its patch is unchanged. A conflict found while updating takes the conflict path above, and a
+  failed update waits on the same PR. Before this, a PR with no review pass was rebuilt every
+  time main moved.
+- **A replaced PR is closed.** A rebuild records the PR it leaves behind. Once a different PR
+  has merged for that item, the conductor closes the old one with a link to the new one, unless
+  another item now tracks it. A GitHub error there is logged and never affects the shipment.
+- Changed head/target/check observations wait for the next tick's state machine.
   Missing metadata, fetch/API errors, shallow history and indeterminate ancestry wait with
   an actionable reason and the existing verification timeout, without consuming attempts.
 - Re-check the lease after network work and pin each merge request with
