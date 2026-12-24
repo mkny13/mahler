@@ -6,6 +6,8 @@ from .. import config, redact, watchdog
 from ..gh import parse_command
 from ..ledger import iso
 
+INTERRUPTED = "interrupted, check GitHub"
+
 
 def capture_title(text, limit=80):
     """The new issue's title: the capture's first line, cut at a word
@@ -83,7 +85,15 @@ def answer(ctx, row, payload):
     resumes = item['state'] == 'failed' and parse_command(payload['text']) is None
     if resumes:
         from ..sync import resume_item
-        resume_item(ctx.led, project, number)
+        with ctx.led._tx():
+            # The post can be slow: a sync or claim may have moved the item on
+            # meanwhile, and resetting it now would undo that.
+            now = ctx.led.item(project, number)
+            resumes = ((now['state'], now['state_changed_at'])
+                       == (item['state'], item['state_changed_at']))
+            if resumes:
+                resume_item(ctx.led, project, number)
+    if resumes:
         result = 'answer posted — resuming'
     else:
         result = 'answer posted'
@@ -97,34 +107,36 @@ def attention(ctx, row, payload):
     project, number = row["project"], row["number"]
     if project not in {p["name"] for p in config.enabled_projects(ctx.cfg)}:
         return "skipped", "the project is disabled"
-    item = ctx.led.item(project, number)
     op = payload.get("op")
-    if (item is None or item["state"] != payload.get("expect")
-            or item["state_changed_at"] != payload.get("since")):
-        return "skipped", "the item moved on"
-    if op == "retry":
-        from ..sync import resume_item
-        resume_item(ctx.led, project, number)
-    elif op == "accept":
-        ctx.led.set_kv(f"attention_ack:{project}#{number}", item["state_changed_at"] or "")
-    elif op == "drop":
+    with ctx.led._tx():     # check and apply together: a claim can't land in between
+        item = ctx.led.item(project, number)
+        if (item is None or item["state"] != payload.get("expect")
+                or item["state_changed_at"] != payload.get("since")):
+            return "skipped", "the item moved on"
+        if op == "retry":
+            from ..sync import resume_item
+            resume_item(ctx.led, project, number)
+        elif op == "accept":
+            ctx.led.set_kv(f"attention_ack:{project}#{number}", item["state_changed_at"] or "")
+        elif op == "park":
+            from ..sync import _apply_instruction
+            _apply_instruction(ctx, project, item, "park", "", is_owner=True)
+        elif op != "drop":
+            return "skipped", "unknown action"
+    if op == "drop":        # GitHub, so outside the transaction
         ctx.gh(project).close_issue(
             number, "Dropped from the Mahler console; reopen the issue to bring it back.")
-    elif op == "park":
-        from ..sync import _apply_instruction
-        _apply_instruction(ctx, project, item, "park", "", is_owner=True)
-    else:
-        return "skipped", "unknown action"
     ctx.led.event("attention_applied", project, number,
                   {"id": row["id"], "op": op, "via": "console"})
     return "done", op
 
 
 def stop_run(ctx, row, payload):
-    run = ctx.led.run(payload['run'])
-    if run is None or run['status'] not in ('running', 'stopping'):
-        return 'skipped', 'the run already ended'
-    watchdog.request_stop(ctx, run, 'handoff')
+    with ctx.led._tx():
+        run = ctx.led.run(payload['run'])
+        if run is None or run['status'] not in ('running', 'stopping'):
+            return 'skipped', 'the run already ended'
+        watchdog.request_stop(ctx, run, 'handoff')
     return 'done', 'stop requested'
 
 
@@ -222,13 +234,13 @@ def atlas_state(ctx, row, payload):
     from .. import atlas
     key, verb = payload["key"], payload["state"]
     target = {"park": "parked", "archive": "archived", "restore": None}[verb]
-    if not atlas.has_key(ctx.led, key):
-        return "skipped", "the project is no longer in the latest scan"
-    now = iso(ctx.led.now())
-    if not atlas.set_state(ctx.led, key, target, now):
-        return "skipped", f"already {target or 'active'}"
-    ctx.led.event("project_state", None, None, {"key": key, "state": target or "active",
-                                                "via": "console"})
+    with ctx.led._tx():
+        if not atlas.has_key(ctx.led, key):
+            return "skipped", "the project is no longer in the latest scan"
+        if not atlas.set_state(ctx.led, key, target, iso(ctx.led.now())):
+            return "skipped", f"already {target or 'active'}"
+        ctx.led.event("project_state", None, None, {"key": key, "state": target or "active",
+                                                    "via": "console"})
     return "done", target or "active"
 
 
@@ -281,16 +293,64 @@ def _report(ctx, message):
         pass
 
 
-def drain(ctx, *, kind=None):
-    """Isolate every failure, including bookkeeping failures.
+def _apply(ctx, row):
+    """Run one claimed row's handler, outside any transaction."""
+    try:
+        handler = HANDLERS.get(row['kind'])
+        if handler is None:
+            raise ValueError(f"unknown action kind: {row['kind']}")
+        status, result = handler(ctx, row, json.loads(row['payload']))
+        return status, result
+    except Exception as exc:
+        return 'failed', redact.redact(str(exc))[:300]
 
-    Recheck pending inside a write transaction: a cancelled snapshot must never
-    send, and Undo cannot report success during a send. The transaction fences
-    the tick, separate poller and HTTP server connections.
+
+def _record(ctx, row, status, result):
+    with ctx.led._tx():
+        ctx.led.finish_action(row['id'], status, result)
+        if status == 'failed':
+            ctx.led.event('console_action_failed', row['project'], row['number'],
+                          {'id': row['id'], 'error': result})
+    if status == 'failed':
+        _report(ctx, f"console action {row['id']} failed: {result}")
+
+
+def _unrecorded(ctx, row, exc):
+    _report(ctx, f"console action {row['id']} could not be recorded: "
+                 f"{redact.redact(str(exc))[:300]}")
+
+
+def drain(ctx, *, kind=None):
+    """Apply due rows: claim one, call its handler, record the outcome.
+
+    The claim and the record are separate short transactions, so a slow GitHub
+    call never holds the ledger's write lock. Claiming rechecks `pending`: a
+    cancelled snapshot must never send, and Undo cannot report success during a
+    send. One lock covers the whole drain, because the tick and the standalone
+    Trello poller both drain. A row found in `sending` under that lock was left
+    by a drain that died, and is failed rather than sent twice.
     """
     if ctx.dry_run:
         return
+    from ..scheduler import take_outbox_lock
     try:
+        lock = take_outbox_lock()
+    except Exception as exc:
+        _report(ctx, f'console outbox unavailable: {redact.redact(str(exc))[:300]}')
+        return
+    if lock is None:
+        _report(ctx, 'console outbox: another drain is running; queued rows wait for the next one')
+        return
+    try:
+        _drain(ctx, kind)
+    finally:
+        lock.close()
+
+
+def _drain(ctx, kind):
+    """Isolate every failure, including bookkeeping failures."""
+    try:
+        interrupted = ctx.led.sending_actions(kind)
         rows = (ctx.led.due_actions() if kind is None else
                 ctx.led.q("SELECT * FROM console_actions WHERE status='pending' "
                           "AND due_at<=? AND kind=? ORDER BY due_at,id LIMIT 20",
@@ -298,23 +358,15 @@ def drain(ctx, *, kind=None):
     except Exception as exc:
         _report(ctx, f'console outbox unavailable: {redact.redact(str(exc))[:300]}')
         return
+    for row in interrupted:
+        try:
+            _record(ctx, row, 'failed', INTERRUPTED)
+        except Exception as exc:
+            _unrecorded(ctx, row, exc)
     for row in rows:
         try:
-            with ctx.led._tx():
-                current = ctx.led.q1('SELECT * FROM console_actions WHERE id=?', (row['id'],))
-                if current is None or current['status'] != 'pending':
-                    continue
-                try:
-                    handler = HANDLERS.get(row['kind'])
-                    if handler is None:
-                        raise ValueError(f"unknown action kind: {row['kind']}")
-                    status, result = handler(ctx, current, json.loads(current['payload']))
-                    ctx.led.finish_action(row['id'], status, result)
-                except Exception as exc:
-                    result = redact.redact(str(exc))[:300]
-                    ctx.led.finish_action(row['id'], 'failed', result)
-                    ctx.led.event('console_action_failed', row['project'], row['number'],
-                                  {'id': row['id'], 'error': result})
-                    _report(ctx, f"console action {row['id']} failed: {result}")
+            if not ctx.led.claim_action(row['id']):
+                continue
+            _record(ctx, row, *_apply(ctx, row))
         except Exception as exc:
-            _report(ctx, f"console action {row['id']} could not be recorded: {redact.redact(str(exc))[:300]}")
+            _unrecorded(ctx, row, exc)
