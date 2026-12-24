@@ -5,12 +5,14 @@ synchronisation memory. Only cards whose ID is mapped in the ledger are ever rea
 Mahler state or edited; adoption of an uncertain create requires Mahler's exact issue
 marker. Every failure is contained here and reported without credentials.
 """
+import contextlib
 import datetime
 import json
 import re
 from datetime import timedelta
 
 from . import config, redact, trello
+from .gh import dependency_target
 from .ledger import iso, parse
 
 ORDER = ("In flight", "Stuck", "Your move", "Done")
@@ -22,6 +24,7 @@ PING_LISTS = ("Stuck", "Your move")
 CHECKLIST = "Your steps"
 RECENT = timedelta(hours=48)
 MAX_FAILURES = 3
+LINK_RECHECK = timedelta(minutes=30)      # how long one answer about a linked issue is kept
 
 
 def _key(project, n):
@@ -130,19 +133,205 @@ def optional_steps_of(item):
 
 
 def _gather(root, descendants, fn):
-    out = []
-    for it in sorted([root, *descendants], key=lambda i: i["number"]):
-        if it["state"] in FINISHED:
-            out += [f"#{it['number']}: {s}" for s in fn(it)]
-    return out
+    """(item, step, label) for every finished item; the label is the step as the card shows it."""
+    return [(it, s, f"#{it['number']}: {s}")
+            for it in sorted([root, *descendants], key=lambda i: i["number"])
+            if it["state"] in FINISHED for s in fn(it)]
 
 
-def combined_steps(root, descendants):
-    return _gather(root, descendants, steps_of)
+def combined_steps(root, descendants, settled=()):
+    """Labels of the required steps still open: `settled` ones no longer wait on the owner."""
+    return [label for _, _, label in _gather(root, descendants, steps_of) if label not in settled]
 
 
 def combined_optional(root, descendants):
-    return _gather(root, descendants, optional_steps_of)
+    return [label for _, _, label in _gather(root, descendants, optional_steps_of)]
+
+
+# ---------- steps an issue settles (mahler#2399) ----------
+#
+# References are swapped for markers first, so their dots, slashes and hashes can't confuse
+# the grammar below. Whatever the grammar doesn't recognise leaves the step in place.
+
+_MARK, _OTHER_LINK = "\ue000", "\ue001"
+_MARKUP = re.compile(f"[`*{_MARK}{_OTHER_LINK}]")
+_MARKDOWN_LINK = re.compile(r"\[[^\]]*\]\((https?://(?:www\.)?github\.com/[^\s)]+)\)", re.I)
+_REFERENCE = re.compile(
+    r"(?<![\w./-])(?:https?://)?(?:www\.)?github\.com/(?P<url_repo>[\w.-]+/[\w.-]+)/issues/"
+    r"(?P<url_number>\d+)(?!\w)(?:/?[?#][\w=&%-]+)?|"
+    r"https?://[^\s<>()\[\]]*[^\s<>()\[\].,;:!?'\"]|"                # any other URL, PRs included
+    r"\b(?:PRs?|pull\s+requests?)\s*(?:[\w.-]+(?:/[\w.-]+)?)?#\d+|"
+    r"(?<![\w./#-])(?P<repo>[\w.-]+(?:/[\w.-]+)?)#(?P<repo_number>\d+)(?!\w)|"
+    r"(?<![\w#&])#(?P<number>\d+)(?!\w)", re.I)
+
+_REF = rf"[<(\[]?{_MARK}\d+{_MARK}[>)\]]?"
+_REFS = (rf"(?>{_REF}(?:(?:\s*[,/&\u2013\u2014-]\s*|\s+)(?:(?:or|and)\s+)?(?:(?:on|in|at)\s+)?"
+         rf"(?:issues?\s+)?{_REF})*)")
+# "on #16 or #22", "in issue #16"; not "in #16 into Settings", where the issue is the source.
+_AT_ISSUE = re.compile(rf"\b(?:on|in|at)\s+(?:the\s+)?(?:(?:github|linked)\s+)?(?:issues?\s+)?"
+                       rf"(?P<refs>{_REFS})(?!\s+(?:into|onto)\b)", re.I)
+_ANSWER_WORDS = (r"(?:(?P<decide>decide|choose|answer)|comment|reply|post|paste|"
+                 r"say\s+[\"'\u201c]?(?:yes|no)|(?:leave|add|write|give|record|put)\s+(?:an?|the|your)\s+"
+                 r"(?:\w+\s+)?(?:comment|reply|answer|decision))\b")
+# Only as an instruction: "the answer in #12" and "per the comment on #12" name a source.
+_ANSWER = re.compile(r"(?:^|[,:]\s*|\s[-\u2013\u2014]\s+|"
+                     r"\b(?:then|and|or|to|also|please|you|must|should)\s+)" + _ANSWER_WORDS, re.I)
+_ANSWER_NEXT = re.compile(r"\s*[,:]?\s*(?:please\s+)?" + _ANSWER_WORDS, re.I)
+# The word before "on #N" that makes the issue what the step is about, not where to answer.
+_ABOUT = re.compile(
+    r"\b(?:rel(?:y|ies|ying)|depend(?:s|ing)?|based|blocked|wait(?:s|ing)?|build(?:s|ing)?|"
+    r"work(?:s|ing)?|described|proposed|mentioned|listed|used|documented|suggested|outlined|"
+    r"linked|noted|recommended|discussed|agreed|specified|provided|posted|pasted|attached|"
+    r"explained|requested|reported|introduced|added|tracked|defined|raised|shown|given|found|"
+    r"written)\s+$", re.I)
+_QUESTION = re.compile(r"\b(?:whether|if|how|which|what|when|why)\b", re.I)
+_DECISION = re.compile(r"(?:please\s+)?(?:decide|choose|pick|answer)\b", re.I)
+_SENTENCE_END = re.compile(r"(?<!\be\.g\.)(?<!\bi\.e\.)(?<=[.!?;])\s+", re.I)
+# Handling a secret is never done by closing an issue, whatever else the step says.
+_SECRET_WORK = re.compile(
+    r"(?:^|[.,:;]\s+|\b(?:then|and|also|please)\s+)(?:set|add|paste|post|enter|create|save|store|"
+    r"rotate|revoke|copy|generate|put|provide|update|replace|export|upload|configure)\b[^.;]*?"
+    r"(?:credential|secret|token|password|api[\s_-]?key)", re.I)
+
+
+def _mark_references(text):
+    """Return (refs, text with each issue reference as a numbered marker)."""
+    refs = []
+
+    def mark(m):
+        number = m["number"] or m["repo_number"] or m["url_number"]
+        if number is None:
+            return _OTHER_LINK
+        repo = m["repo"] or m["url_repo"]
+        refs.append({"repo": repo, "number": int(number)} if repo else int(number))
+        return f"{_MARK}{len(refs) - 1}{_MARK}"
+
+    text = _MARKDOWN_LINK.sub(r"\1", _MARKUP.sub("", text))
+    return refs, _REFERENCE.sub(mark, text).strip()
+
+
+def _answer_places(text):
+    """Marker numbers of the issues a marked step names as the place to answer."""
+    out = []
+    for sentence in _SENTENCE_END.split(text):
+        asks = list(_ANSWER.finditer(sentence))
+        for place in _AT_ISSUE.finditer(sentence):
+            before = sentence[:place.start()]
+            ask = next((a for a in reversed(asks) if a.end() <= place.start()), None)
+            gap = before[ask.end():] if ask else ""
+            # "Decide whether to keep the flag in #50" asks about #50; it isn't the place.
+            answers = ask and not _ABOUT.search(gap) and not (
+                ask["decide"] and _QUESTION.search(gap))
+            leads = (re.fullmatch(r"(?:.*\bthen\s+)?", before, re.I)
+                     and _ANSWER_NEXT.match(sentence, place.end()))
+            if answers or leads:
+                out += [int(i) for i in re.findall(rf"{_MARK}(\d+){_MARK}", place["refs"])]
+    return out
+
+
+def linked_issues(text, project, number, projects):
+    """The issues whose closing settles one required step of `project`#`number`.
+
+    Returns (must_close_after_shipping, [(project, number), ...]), or None when no issue
+    can settle the step. A step that names where to answer waits on those places. One that
+    only starts with a decision verb waits on every issue it mentions, and each must close
+    after the step's own issue shipped: "Decide X now that #50 is done" is still open. The
+    step's own issue never counts, because shipping closes it.
+    """
+    refs, marked = _mark_references(text)
+    if not refs or _SECRET_WORK.search(marked):
+        return None
+    places = _answer_places(marked)
+    if not places and not _DECISION.match(marked):
+        return None
+    targets = []
+    for ref in [refs[i] for i in places] or refs:
+        target = dependency_target(ref, project, projects)
+        if target is None:
+            return None                    # not a managed repo: nobody can tell when it closes
+        if target != (project, number) and target not in targets:
+            targets.append(target)
+    return (not places, targets) if targets else None
+
+
+class _Links:
+    """When linked issues closed, as seen by one pass.
+
+    Every answer is kept for LINK_RECHECK, failures included, so an issue costs at most one
+    request in that time however many steps and ticks ask about it.
+    """
+
+    def __init__(self, ctx):
+        self.ctx, self.failures = ctx, 0
+
+    def closed_at(self, project, number):
+        """The close time, or None while the issue is open or its state is unknown."""
+        led, key = self.ctx.led, f"handoff_link:{project}#{number}"
+        now = led.now()
+        try:
+            rec = json.loads(led.get_kv(key) or "null")
+            if timedelta(0) <= now - parse(rec["at"]) < LINK_RECHECK:
+                return parse(rec["closed_at"])
+        except (AttributeError, KeyError, TypeError, ValueError):
+            pass                           # never asked, or unreadable: ask
+        if self.failures >= MAX_FAILURES:
+            return None                    # GitHub is down: don't spend the Trello pass on it
+        closed_at = None
+        try:
+            state, when = self.ctx.gh(project).issue_closure(number)
+            closed_at = parse(when) if state == "CLOSED" else None
+            self.failures = 0
+        except Exception as err:
+            self.failures += 1
+            self.ctx.say(f"handoff: {project}#{number} not checked, its step stays — "
+                         f"{_one_line(str(err))}")
+        led.set_kv(key, json.dumps({"at": iso(now), "closed_at": iso(closed_at)}))
+        return closed_at
+
+
+def _shipped_at(led, item):
+    row = led.q1("SELECT at FROM events WHERE project=? AND number=? AND kind='shipped' "
+                 "ORDER BY id LIMIT 1", (item["project"], item["number"]))
+    return parse(row["at"] if row else item["state_changed_at"])
+
+
+def _settled(rec):
+    """{step label: why it cleared} from a root's record."""
+    settled = rec.get("settled")
+    return settled if isinstance(settled, dict) else {}
+
+
+def _settle(ctx, links, root, descendants, rec, ticked=()):
+    """Clear the open steps whose linked issues have closed; return the root's record.
+
+    Steps the owner already ticked are left alone. A cleared step is saved at once and
+    never looked up again, even if its issue is reopened.
+    """
+    led, projects = ctx.led, config.enabled_projects(ctx.cfg)
+    cleared = {}
+    for item, step, label in _gather(root, descendants, steps_of):
+        if label in _settled(rec) or label in ticked:
+            continue
+        link = linked_issues(step, item["project"], item["number"], projects)
+        if link is None:
+            continue
+        after_shipping, targets = link
+        shipped = _shipped_at(led, item) if after_shipping else None
+        if after_shipping and shipped is None:
+            continue
+        if all((closed := links.closed_at(*target)) and (shipped is None or closed > shipped)
+               for target in targets):
+            cleared[label] = (" and ".join(f"{p}#{n}" for p, n in targets)
+                              + (" is closed" if len(targets) == 1 else " are closed"))
+    if not cleared:
+        return rec
+    with led._tx():                        # the board poller may have saved the record since
+        rec = _load(led, root["project"], root["number"])
+        rec["settled"] = {**_settled(rec), **cleared}
+        _save(led, root["project"], root["number"], rec)
+    for why in cleared.values():
+        ctx.say(f"handoff: {root['project']}#{root['number']} step cleared — {why}")
+    return rec
 
 
 def _one_line(text, limit=200):
@@ -162,11 +351,11 @@ def _need(item):
                      or f"{item['project']}#{item['number']} needs you")
 
 
-def desired(led, root, descendants):
+def desired(led, root, descendants, settled=()):
     """Return (list_name, need_line_or_None, checklist_steps) for one root."""
     state = root["state"]
     if state in FINISHED:
-        steps = combined_steps(root, descendants)
+        steps = combined_steps(root, descendants, settled)
         return ("Your move" if steps else "Done"), None, steps
     if state in STUCK_STATES or (state == "waiting" and _owner_wait(led, root)):
         return "Stuck", _need(root), []
@@ -177,7 +366,7 @@ def desired(led, root, descendants):
     return "In flight", None, []
 
 
-def render(ctx, root, descendants, need):
+def render(ctx, root, descendants, need, settled=None):
     url = ctx.url(root["project"], root["number"])
     lines = []
     if need:
@@ -190,17 +379,21 @@ def render(ctx, root, descendants, need):
         if optional:
             lines.append("Optional checks (nothing waits on these):")
             lines += [f"- {_one_line(s, 300)}" for s in optional]
+        cleared = [s for s in combined_steps(root, descendants) if s in (settled or {})]
+        if cleared:
+            lines.append("Cleared (no longer needed):")
+            lines += [f"- {_one_line(s, 300)} \u2014 {settled[s]}" for s in cleared]
     lines.append(marker(url))
     name = _one_line(root["title"] or f"#{root['number']}", 150)
     return f"{name} ({root['project']}#{root['number']})", "\n".join(lines)
 
 
-def _eligible(ctx, root, descendants, now):
+def _eligible(ctx, root, descendants, now, settled=()):
     if root["state"] == "parked":
         return False
     if root["state"] not in FINISHED:
         return True
-    if combined_steps(root, descendants) or combined_optional(root, descendants):
+    if combined_steps(root, descendants, settled) or combined_optional(root, descendants):
         return True
     changed = parse(root["state_changed_at"]) if root["state_changed_at"] else None
     return bool(changed and now - changed <= RECENT)
@@ -235,28 +428,49 @@ def _ping(ctx, root, want, need):
                  priority="high", tags="bell", console=True)
 
 
+def _your_steps(checklists):
+    return [c for c in checklists if c.get("name") == CHECKLIST]
+
+
+def _ticked(checklists):
+    return {i.get("name") for c in _your_steps(checklists) for i in c.get("checkItems") or []
+            if i.get("state") == "complete"}
+
+
 def _sync_checklist(client, card_id, steps, checklists=None):
-    if checklists is None:
-        checklists = client.get_checklists(card_id)
-    existing = [c for c in checklists if c.get("name") == CHECKLIST]
+    """Make `steps` the card's one Your steps list, or remove it when there are none.
+
+    An unchanged step keeps the owner's tick. The new list is complete before the old one
+    goes, so an interrupted rebuild never loses ticks: the next one reads both lists.
+    """
+    existing = _your_steps(client.get_checklists(card_id) if checklists is None else checklists)
     have = [[i.get("name") for i in c.get("checkItems") or []] for c in existing]
-    if len(existing) == 1 and have[0] == steps:
+    if have == ([steps] if steps else []):
         return
+    if steps:
+        if existing and checklists is not None:      # the owner may have ticked one since
+            existing = _your_steps(client.get_checklists(card_id))
+        ticked = _ticked(existing)
+        checklist = client.create_checklist(card_id, CHECKLIST)
+        try:
+            for step in steps:
+                client.add_check_item(card_id, checklist["id"], step, checked=step in ticked)
+        except Exception:
+            with contextlib.suppress(Exception):     # don't pile up a partial list per tick
+                client.delete_checklist(card_id, checklist["id"])
+            raise
     for checklist in existing:
         client.delete_checklist(card_id, checklist["id"])
-    checklist = client.create_checklist(card_id, CHECKLIST)
-    for step in steps:
-        client.add_check_item(card_id, checklist["id"], step)
 
 
-def _steps_all_checked(client, card_id, steps, checklists=None):
-    """True when the card's one Your steps checklist lists exactly these steps, all ticked."""
-    if checklists is None:
-        checklists = client.get_checklists(card_id)
-    existing = [c for c in checklists if c.get("name") == CHECKLIST]
+def _steps_all_checked(client, card_id, steps, checklists=None, settled=()):
+    """True when the card's one Your steps checklist lists exactly these steps, all ticked.
+
+    Settled steps the list still shows don't count."""
+    existing = _your_steps(client.get_checklists(card_id) if checklists is None else checklists)
     if len(existing) != 1:
         return False
-    items = existing[0].get("checkItems") or []
+    items = [i for i in existing[0].get("checkItems") or [] if i.get("name") not in settled]
     return ([i.get("name") for i in items] == steps
             and all(i.get("state") == "complete" for i in items))
 
@@ -294,26 +508,31 @@ def _snapshot(client):
     return cards
 
 
-def reconcile_root(ctx, client, root, items, snapshot=None):
+def reconcile_root(ctx, client, root, items, snapshot=None, links=None):
     led, project, n = ctx.led, root["project"], root["number"]
+    links = links or _Links(ctx)
     descendants = _descendants(items, n)
-    want, need, steps = desired(led, root, descendants)
-    name, desc = render(ctx, root, descendants, need)
-    card_id = led.trello_card(project, n)
     rec = _load(led, project, n)
+    want, need, steps = desired(led, root, descendants, _settled(rec))
+    card_id = led.trello_card(project, n)
     if card_id is None:
-        if not _eligible(ctx, root, descendants, led.now()):
+        if want == "Your move":
+            rec = _settle(ctx, links, root, descendants, rec)
+            want, need, steps = desired(led, root, descendants, _settled(rec))
+        if not _eligible(ctx, root, descendants, led.now(), _settled(rec)):
             return
+        name, desc = render(ctx, root, descendants, need, _settled(rec))
         card_id, created = _adopt_or_create(ctx, client, root, want, name, desc)
+        kept = {"settled": _settled(rec)} if _settled(rec) else {}
         if created:
-            rec = {"list": want}
+            rec = {**kept, "list": want}
             _save(led, project, n, rec)
             if want in PING_LISTS:
                 _ping(ctx, root, want, need)
             if steps:
                 _sync_checklist(client, card_id, steps)
             return
-        rec = {"list": None, "expect": None}
+        rec = {**kept, "list": None, "expect": None}
     if snapshot is None or rec.get("list") is None:
         card = client.get_card(card_id)          # no snapshot, or newer than it
     else:
@@ -341,9 +560,19 @@ def reconcile_root(ctx, client, root, items, snapshot=None):
             _save(led, project, n, rec)
             return
     checklists = card.get("checklists")           # listed with Your move cards
-    if want == "Your move" and current == "Your move" and steps:
-        if _steps_all_checked(client, card_id, steps, checklists):
-            want = "Done"                         # owner ticked every required step
+    if current == "Your move" and checklists is None:
+        checklists = client.get_checklists(card_id)
+
+    def all_ticked():
+        return current == "Your move" and _steps_all_checked(
+            client, card_id, steps, checklists, _settled(rec))
+
+    if want == "Your move" and current != "Done" and not all_ticked():
+        rec = _settle(ctx, links, root, descendants, rec, _ticked(checklists or ()))
+        want, need, steps = desired(led, root, descendants, _settled(rec))
+    if want == "Your move" and all_ticked():
+        want = "Done"                             # owner ticked every required step
+    name, desc = render(ctx, root, descendants, need, _settled(rec))
     pin = rec.get("pin")
     if pin and ORDER.index(want) <= ORDER.index(pin):
         want = current                            # stay where the owner put it
@@ -354,6 +583,8 @@ def reconcile_root(ctx, client, root, items, snapshot=None):
     if card.get("name") != name or card.get("desc") != desc:
         client.update_card(card_id, name=name, desc=desc)
     if want != current:
+        if current == "Your move" and want == "Done":
+            _sync_checklist(client, card_id, steps, checklists)   # Done shows no unticked step
         rec.update(list=last or current, expect=want)
         _save(led, project, n, rec)
         client.move_card(card_id, want)
@@ -428,7 +659,7 @@ def reconcile(ctx, projects):
         archive_done(ctx, client)
     except Exception as err:
         ctx.say(f"handoff: Done archival will retry — {_one_line(str(err))}")
-    failures, snapshot, listed = 0, None, False
+    failures, snapshot, listed, links = 0, None, False, _Links(ctx)
     for project in projects:
         name = project["name"]
         items = ctx.led.items(name)
@@ -438,7 +669,7 @@ def reconcile(ctx, projects):
             if not listed and ctx.led.trello_card(name, root["number"]) is not None:
                 snapshot, listed = _snapshot(client), True
             try:
-                reconcile_root(ctx, client, root, items, snapshot)
+                reconcile_root(ctx, client, root, items, snapshot, links)
                 failures = 0
             except Exception as err:
                 failures += 1
