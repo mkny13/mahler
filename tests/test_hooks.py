@@ -10,6 +10,7 @@ import subprocess
 from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
 from datetime import datetime, timedelta, timezone
+import tests
 from mahler import cli, config, hooks, runner, scheduler, watchdog
 from mahler.ledger import Ledger, iso, parse
 

@@ -8,6 +8,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
+import tests
 from mahler import cli, history, prompt
 from mahler.ledger import Ledger
 

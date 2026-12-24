@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import tests
 from mahler import config, scheduler
 from mahler.ledger import Ledger
 

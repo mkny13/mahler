@@ -6,6 +6,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import tests
 from mahler import capacity, config
 from mahler.ledger import Ledger, iso
 

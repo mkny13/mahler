@@ -6,6 +6,7 @@ import json
 import unittest
 from unittest.mock import MagicMock, patch
 
+import tests
 from mahler import cli, config
 from mahler.ledger import Ledger
 from mahler.releases import create_release, get_draft

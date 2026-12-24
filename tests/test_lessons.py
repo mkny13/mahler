@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 
+import tests
 from mahler import lessons
 
 GOOD = ("---\nname: lesson-a\ndescription: Use when the build fails on X.\n"

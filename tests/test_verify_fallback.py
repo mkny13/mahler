@@ -16,6 +16,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest import mock
 
+import tests
 from mahler import config, finalize, platforms, runner, scheduler
 from mahler.ledger import Ledger, iso
 
@@ -25,9 +26,13 @@ NOW = datetime(2026, 9, 12, 12, 0, tzinfo=timezone.utc)
 class FakeGH:
     def __init__(self, state="OPEN"):
         self.state, self.comments = state, []
+        self.close_reason = "completed"
 
     def issue_state(self, number):
         return self.state
+
+    def issue_close_reason(self, number):
+        return self.close_reason
 
     def comment(self, number, body):
         self.comments.append(body)
