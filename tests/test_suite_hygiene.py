@@ -1,6 +1,7 @@
 """Static guards against tests that accidentally pass without checking anything."""
 import ast
 from pathlib import Path
+import textwrap
 import unittest
 
 
@@ -30,13 +31,31 @@ def body_nodes(function):
         pending.extend(ast.iter_child_nodes(node))
 
 
+def duplicate_definitions(tree, nodes):
+    """Definitions that a later one in the same scope silently replaces: the
+    tests in the first never run (mahler#2345). Only direct children of a scope
+    count, so an if/else or try/except choosing one of two is fine."""
+    scopes = [('class', [node for node in tree.body if isinstance(node, ast.ClassDef)])]
+    scopes += [('test method', [node for node in owner.body
+                                if isinstance(node, FUNCTIONS) and node.name.startswith('test_')])
+               for owner in nodes if isinstance(owner, ast.ClassDef)]
+    for kind, definitions in scopes:
+        seen = {}
+        for node in definitions:
+            if node.name in seen:
+                yield (node.lineno, node.name,
+                       f'duplicate {kind} hides the one on line {seen[node.name]}')
+            seen[node.name] = node.lineno
+
+
 def problems(source, filename):
     tree = ast.parse(source, filename=filename)
-    helpers = {node.name for node in ast.walk(tree)
+    tree_nodes = list(ast.walk(tree))
+    helpers = {node.name for node in tree_nodes
                if isinstance(node, FUNCTIONS)
                and node.name.startswith(HELPER_PREFIXES)}
-    findings = []
-    for function in ast.walk(tree):
+    findings = list(duplicate_definitions(tree, tree_nodes))
+    for function in tree_nodes:
         if not isinstance(function, FUNCTIONS) or not function.name.startswith('test_'):
             continue
         nodes = list(body_nodes(function))
@@ -103,6 +122,42 @@ class SuiteHygieneTests(unittest.TestCase):
                 findings = problems('def test_example(self):\n    ' + body, 'sample.py')
                 self.assertTrue(any(expected_problem in finding for finding in findings),
                                 f'Expected {expected_problem!r} in {findings!r}')
+
+    def test_detector_rejects_duplicate_definitions(self):
+        test = '    def test_a(self):\n        self.fail()\n'
+        samples = [
+            ('class', f'class A:\n{test}class B:\n    pass\nclass A:\n{test}',
+             ['sample.py:6 A: duplicate class hides the one on line 1']),
+            ('class defined three times', 'class A: pass\n' * 3,
+             ['sample.py:2 A: duplicate class hides the one on line 1',
+              'sample.py:3 A: duplicate class hides the one on line 2']),
+            ('test method', f'class A:\n{test}{test}',
+             ['sample.py:4 test_a: duplicate test method hides the one on line 2']),
+            ('async over sync test method', f'class A:\n{test}{test.replace("def", "async def")}',
+             ['sample.py:4 test_a: duplicate test method hides the one on line 2']),
+            ('test method of a nested class',
+             'def make():\n' + textwrap.indent(f'class A:\n{test}{test}', '    '),
+             ['sample.py:5 test_a: duplicate test method hides the one on line 3']),
+        ]
+        for name, source, expected in samples:
+            with self.subTest(name=name):
+                self.assertEqual(expected, problems(source, 'sample.py'))
+
+    def test_detector_accepts_repeated_names_that_hide_no_test(self):
+        test = '    def test_a(self):\n        self.fail()\n'
+        samples = [
+            ('same test in two classes', f'class A:\n{test}class B:\n{test}'),
+            ('same class name in two functions',
+             'def a():\n    class A: pass\ndef b():\n    class A: pass\n'),
+            ('one of two classes chosen',
+             'if FLAG:\n    class A: pass\nelse:\n    class A: pass\n'),
+            ('property setter',
+             'class A:\n    @property\n    def value(self): pass\n'
+             '    @value.setter\n    def value(self, new): pass\n'),
+        ]
+        for name, source in samples:
+            with self.subTest(name=name):
+                self.assertEqual([], problems(source, 'sample.py'))
 
     def test_detector_accepts_assertions(self):
         samples = [
