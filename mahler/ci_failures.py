@@ -901,6 +901,48 @@ def _base_recheck(ctx, project, item, pr, view):
         return True
 
 
+def fix_route(ctx, project, item):
+    """What routing a fix run on `item` asks for: the shape `_red_ci` and the
+    review-triggered fix route with. Read-only."""
+    size = next((l.split(":", 1)[1] for l in json.loads(row_get(item, "labels", "[]"))
+                 if l.startswith("size:")), None)
+    tier = max(router.cap_escalation(ctx.cfg, ctx.policy(project), row_get(item, "esc_tier", 0),
+                                     size, pin=item["pin"]),
+               router.risk_min_tier(row_get(item, "title", "")))
+    if size == "l" or (tier >= 2 and size == "s"):
+        size = "m"
+    return {"pin": item["pin"], "size": size, "min_tier": tier}
+
+
+def fix_exhausted(ctx, project, item, cycle_key):
+    """True when this is an uncounted failure cycle that would spend the last
+    attempt, so no fix run follows it. Read-only."""
+    if ctx.led.get_kv(cycle_key):
+        return False
+    attempts = item["attempts"] + (
+        0 if _ship()._explored_head(ctx.led, project, item["number"]) else 1)
+    return attempts >= ctx.policy(project)["max_attempts"]
+
+
+def launchable(ctx, project, items):
+    """(item, route) for each of `items` whose red CI a fix run could pick up
+    (DESIGN D63). Read-only: the last ship pass's ledger evidence, no GitHub calls."""
+    led, out = ctx.led, []
+    blocker = ci_blockers.active(led, project, clear=False)
+    for item in items:
+        n, pr = item["number"], item["pr"]
+        if not pr or ci_blockers.holds(blocker, n):
+            continue
+        ci = _ship()._kv_json(led, f"ci:{project}#{n}:{pr}")
+        if ci.get("state") != "red":
+            continue
+        key = f"red:{project}#{n}:{pr}:{ci.get('sha') or ''}"
+        if fix_exhausted(ctx, project, item, key):
+            continue
+        out.append((item, {**fix_route(ctx, project, item), "resume_key": key}))
+    return out
+
+
 def _red_ci(ctx, project, item, pr, view, *, allow_exhausted=False):
     """Red CI on a verifying item: a fix run (D18's second run role) starts on
     the PR's head branch, its prompt carrying the failing-log tail (runner

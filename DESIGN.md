@@ -1642,6 +1642,7 @@ interruption rolls back to the pending marker and tracked PR and the next tick r
 
 
 ### D19 — A change is in flight until it merges
+**Status:** Amended by D63 (2026-12-23): A fix or review that could launch now reserves a run slot ahead of new sorts and plan-checks.
 **Status:** Amended (2026-12-20, mahler#2253): A verifying item waiting on its CI-blocker dependency no longer holds the in-flight gate against that dependency.
 
 Decided 2026-09-12 (mahler#27). With `max_parallel = 1`, mahler#16, #20 and #8 still built
@@ -3635,3 +3636,31 @@ Agent-generated advisory work needs a depth brake to prevent unbounded chains.
 When the reviewed PR's source issue is already a `Review follow-up:`, the
 conductor records further follow-up findings on the PR instead of filing more
 issues. Concrete blocking findings retain their existing behavior.
+
+### D63 — Fixes and reviews that can launch come before new sorts (mahler#2328)
+
+`schedule` hands out run slots before `ship` runs, and `ship` only got what was
+left under the host cap (D61). A queue of sorts and plan-checks could therefore
+keep a red-CI fix or a review waiting for hours while its item held the project's
+build slot (groundwork#619, phish-in#1147). The stall rule of mahler#1815 opens
+soft quota to a stalled item and mahler#2253 stops a dependency deadlock, but
+neither kept a run slot for it.
+
+**Fixes and reviews that can launch reserve slots ahead of sorts and
+plan-checks; sorts take the rest.** Before dealing slots, `schedule` counts the
+`verifying` items, and the capacity waits due for a re-check, whose fix or review
+`ship` could start now: its platform has headroom, and no active run, lease,
+project capacity, CI-blocker hold or launch breaker stands in the way. For each,
+up to the host cap, a slot and its platform's quota slot are held back from
+`sort` and `plan-check` only (`ship_reserved` hold). Builds are unchanged. When
+the project's build slot is held by such an item, that project's sorts and
+plan-checks also never take the last unreserved slot.
+
+The count comes from the ledger alone, so the PR may have moved since the last
+ship pass. A reservation `ship` did not use is released right after it, in the
+same tick, to the candidates that waited. With nothing launchable the
+reservation is zero and sorts fill every slot.
+
+**A reservation, not a pass reorder.** Running `ship` first would break the
+candidate ordering and platform accounting that `schedule` shares across sorts,
+plan-checks and builds.

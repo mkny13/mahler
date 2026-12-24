@@ -13,7 +13,7 @@ import json
 import re
 from datetime import timedelta
 
-from . import capacity, host_pressure, review, review_stall, router, waits
+from . import capacity, host_pressure, no_change, review, review_stall, router, waits
 from .finalize import CAPACITY_STOPS
 from .gh import checks_state
 from .ledger import CONDUCTOR, iso, parse, row_get
@@ -614,6 +614,48 @@ def _review_preference(ctx, project, item, sha, busy=(), *, persist=False):
     expired = led.now() - parse(wait["at"]) >= REVIEW_PIN_WAIT
     route.update(pin=None if expired else "claude", min_tier=2 if expired else 0)
     return route, key, wait, expired
+
+
+def launchable(ctx, project, items):
+    """(item, route) for each of `items` waiting for a review run that could be
+    started (DESIGN D63): a PR head with green CI and no verdict, or a no-change
+    claim. `route(busy)` gives the routing arguments, since a reviewer preference
+    depends on what is busy. Read-only: ledger evidence, no GitHub calls."""
+    from .finalize import REVIEW_INCONCLUSIVE_CAP
+
+    led, out = ctx.led, []
+    for item in items:
+        n, pr = item["number"], item["pr"]
+        if not pr:
+            claim = no_change.read(led, project, n)
+            sha = claim.get("base_sha")
+            if (claim.get("phase") != "waiting" or not sha
+                    or claim.get("inconclusive", 0) > REVIEW_INCONCLUSIVE_CAP):
+                continue
+        else:
+            if (row_get(item, "branch") or "").startswith("mahler/snapshot/"):
+                continue
+            if not _review_required(item) and led.get_kv(f"reviewed-pr:{project}#{n}") != str(pr):
+                continue
+            ci = _kv_json(led, f"ci:{project}#{n}:{pr}")
+            sha = ci.get("sha")
+            if ci.get("state") not in ("green", "none") or not sha:
+                continue
+            info = _kv_json(led, f"review:{project}#{n}")
+            status = review.effective_for_item(led, project, n, pr=pr, sha=sha)
+            if status == "pending" or (status in ("pass", "fail") and _review_in_cycle(
+                    led, project, n, info, completed=True)):
+                continue
+
+        def route(busy, item=item, sha=sha):
+            if item["pr"]:
+                return _review_preference(ctx, project, item, sha, busy)[0]
+            pin, size, exclude = _review_route(ctx, project, item, sha)
+            tier = 2 if led.get_kv(f"reviewescalate:{project}#{item['number']}:{sha}") else 0
+            return {"pin": pin, "size": size, "exclude": exclude, "min_tier": tier}
+
+        out.append((item, route))
+    return out
 
 
 def _start_review_run(ctx, project, item, pr, view, sha):

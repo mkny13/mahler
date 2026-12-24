@@ -2145,6 +2145,7 @@ _HOLD_PHRASES = {
     "cycle_detected": "dependencies form a loop, so none can start first",
     "slot": "finished builds are waiting to merge before new builds can start",
     "background_yield": "higher-priority work has first claim on capacity",
+    "ship_reserved": "fixes and reviews have first claim on the run slots",
     "launch_broken": "repeated launch failures have paused new attempts",
     "capacity": "the project is at its limit of parallel runs",
     "ci_blocker": "a repo-wide CI failure is blocking new work",
@@ -2615,6 +2616,9 @@ def _hold_reasons(cfg, holds, pending, hot, now, led=None):
                    "quota_margin": "its quota is too close to the soft line"}.get(
                        rule, "other projects have first claim on capacity")
             out.append({"text": f"{ref} waits as a background project — {why}."})
+        elif kind == "ship_reserved":
+            ref = _ref(project, h.get("number"))
+            out.append({"text": f"{ref} waits — a run slot is held for a waiting fix or review."})
         elif kind in ("area", "files"):
             overlap = f"area:{h['area']}" if kind == "area" else ", ".join(h["files"])
             ref = _ref(project, h.get("number"))
