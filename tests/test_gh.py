@@ -4,6 +4,7 @@ from contextlib import closing
 from pathlib import Path
 import unittest
 from unittest.mock import patch, MagicMock
+import tests
 from mahler import gh as gh_module
 from mahler.gh import GH, GHError, GHRateLimit, is_missing_issue_error, project_client, pr_body, HELP_FOOTER, AGENT_NOTE
 
@@ -224,6 +225,30 @@ class TestGH(unittest.TestCase):
         self.gh._gh.side_effect = [json.dumps({"errors": [{"message": "failed"}]})]
         with self.assertRaises(GHError):
             self.gh.closing_prs(10)
+
+    def test_closing_prs_can_leave_out_other_repositories(self):
+        def node(number, repo):
+            return {"number": number, "state": "OPEN", "repository": {"nameWithOwner": repo}}
+        self.gh._gh.return_value = json.dumps({"data": {"repository": {"issue": {
+            "closedByPullRequestsReferences": {
+                "nodes": [node(8, "other/repo"), node(9, "mkny13/mahler")],
+                "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}})
+        with self.assertRaisesRegex(GHError, "cross-repository"):
+            self.gh.closing_prs(10)
+        self.assertEqual([r["number"] for r in self.gh.closing_prs(10, local_only=True)], [9])
+
+    def test_issue_close_reason(self):
+        for raw, reason in (("COMPLETED", "completed"), ("NOT_PLANNED", "not_planned"),
+                            ("DUPLICATE", "duplicate"), ("", None), (None, None),
+                            ("REOPENED", None)):
+            with self.subTest(raw=raw):
+                self.gh._gh.return_value = json.dumps({"stateReason": raw})
+                self.assertEqual(self.gh.issue_close_reason(7), reason)
+        self.assertEqual(self.gh._gh.call_args.args,
+                         ("issue", "view", "7", "-R", "mkny13/mahler", "--json", "stateReason"))
+        self.gh._gh.side_effect = GHError("offline")
+        with self.assertRaises(GHError):
+            self.gh.issue_close_reason(7)
 
     def test_dependency_rebase_requests_use_project_credentials(self):
         env = {"GH_CONFIG_DIR": "/test/work-account"}

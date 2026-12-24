@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+import tests
 from mahler import config, platforms, run_usage
 from mahler.cli import cmd_backfill_usage
 from mahler.ledger import Ledger

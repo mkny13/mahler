@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import tests
 from mahler import prompt, config
 from mahler.dependency_vetting import Dependency, Finding
 

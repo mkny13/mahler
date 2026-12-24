@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import tests
 from mahler import cli, review, scorecard
 from mahler.ledger import Ledger, iso
 

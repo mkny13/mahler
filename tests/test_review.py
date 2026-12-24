@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest import mock
 
+import tests
 from mahler import config, finalize, review, runner, scheduler, ship
 from mahler.console import state
 from mahler.gh import GHError

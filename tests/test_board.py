@@ -6,6 +6,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import tests
 from mahler import board, cli, config, handoff, redact, scheduler, trello
 from mahler.ledger import Ledger
 from tests.test_handoff import Fake as HandoffFake, LISTS

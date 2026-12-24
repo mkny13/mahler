@@ -18,6 +18,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+import tests
 from mahler import config, gh as gh_module, scheduler, ship, sync
 from mahler.ledger import Ledger, iso
 
@@ -40,6 +41,7 @@ class FakeGH:
         self.pr_body = NEEDS_BODY
         self.merge_sha = "4c1f0abfeed5"
         self.fail_pr_view = False
+        self.close_reason = "completed"
         self.comments = []
 
     def issue_comments(self, number):
@@ -70,6 +72,9 @@ class FakeGH:
 
     def issue_state(self, number):
         return self.state
+
+    def issue_close_reason(self, number):
+        return self.close_reason
 
     def issue_relocation(self, number):
         return None

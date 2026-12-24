@@ -7,6 +7,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+import tests
 from mahler.ledger import Ledger
 from mahler import presence
 from mahler.console import state
