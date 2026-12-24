@@ -838,6 +838,31 @@ class TestGH(unittest.TestCase):
                     "issue", "view", "7", "-R", "mkny13/mahler",
                     "--json", "blocking,blockedBy")
 
+    CROSS_REPO_NODES = {"nodes": [
+        {"number": 12, "url": "https://github.com/other/repo/issues/12"},
+        {"number": 12, "url": "https://github.com/MKNY13/Mahler/issues/12"},
+        {"number": 13, "url": "https://github.com/other/repo/pull/13"},
+        {"number": 12, "url": "https://github.com/other/repo/issues/12"},
+        {"number": 14, "repository": {"nameWithOwner": "third/repo"}}]}
+    CROSS_REPO_REFS = [{"repo": "other/repo", "number": 12}, 12,
+                       {"repo": "other/repo", "number": 13},
+                       {"repo": "third/repo", "number": 14}]
+
+    def test_blocked_by_of_qualifies_cross_repo_nodes(self):
+        self.gh._gh.return_value = json.dumps(
+            {"blocking": self.CROSS_REPO_NODES, "blockedBy": self.CROSS_REPO_NODES})
+        self.assertEqual(self.gh.blocked_by_of(7), self.CROSS_REPO_REFS)
+        self.assertEqual(self.gh.blocking_of(7), self.CROSS_REPO_REFS)
+
+    def test_open_issues_qualifies_cross_repo_relationships(self):
+        self.gh._gh.return_value = json.dumps([
+            {"number": 7, "blocking": self.CROSS_REPO_NODES,
+             "blockedBy": self.CROSS_REPO_NODES}])
+        self.gh.open_issues()
+        self.assertEqual(self.gh.blocked_by_of(7), self.CROSS_REPO_REFS)
+        self.assertEqual(self.gh.blocking_of(7), self.CROSS_REPO_REFS)
+        self.gh._gh.assert_called_once()
+
     def test_open_issues_grows_limit_until_complete(self):
         issues = [{"number": n} for n in range(601)]
         self.gh._gh.side_effect = [json.dumps(issues[:300]),
@@ -1308,7 +1333,8 @@ class TestReviewMarkerLookup(unittest.TestCase):
         marker = "<!-- mahler:review-follow-up:abc -->"
         rows = [{"body": marker, "pull_request": {}, "html_url": "pr"},
                 {"body": marker[:-4], "html_url": "partial"},
-                {"body": marker, "state": "closed", "html_url": "found"}]
+                {"body": marker, "state": "closed", "html_url": "found",
+                 "author_association": "OWNER"}]
         with patch.object(gh, "_gh", return_value=json.dumps({"items": rows})) as call:
             self.assertEqual(gh.issue_by_marker(marker), "found")
             self.assertEqual(gh.issue_by_marker(marker), "found")
@@ -1319,7 +1345,7 @@ class TestReviewMarkerLookup(unittest.TestCase):
     def test_recent_fallback_cached_for_missing_markers(self):
         gh = GH("owner/repo")
         with patch.object(gh, "_gh", side_effect=[
-                '{"items": []}', '[{"body": "new", "html_url": "found"}]',
+                '{"items": []}', '[{"body": "new", "html_url": "found", "author_association": "OWNER"}]',
                 '{"items": []}']) as call:
             self.assertEqual(gh.issue_by_marker('new'), 'found')
             self.assertIsNone(gh.issue_by_marker('absent'))
@@ -1400,6 +1426,97 @@ class TestReviewMarkerLookup(unittest.TestCase):
             for invocation in call.call_args_list:
                 self.assertGreater(invocation.kwargs['timeout'], 0)
                 self.assertLessEqual(invocation.kwargs['timeout'], 90)
+
+
+class MarkerAuthorTests(unittest.TestCase):
+    """Hidden markers count only when a trusted author wrote them (mahler#2356)."""
+
+    MARKER = "<!-- mahler:dependency-pr:7 -->"
+
+    def setUp(self):
+        self.gh = GH("owner/repo")
+        self.account = patch.object(self.gh, "authenticated_login", return_value="worker").start()
+        self.app = patch.object(self.gh, "app_login", return_value="app/conductor").start()
+        self.addCleanup(patch.stopall)
+
+    def row(self, url, login="stranger", association="NONE"):
+        return {"body": self.MARKER, "html_url": url, "user": {"login": login},
+                "author_association": association}
+
+    def lookup_issue(self, search=(), recent=()):
+        self.gh._markers, self.gh._recent_issues = {}, None
+        replies = [json.dumps({"items": list(search)}), json.dumps(list(recent))]
+        with patch.object(self.gh, "_gh", side_effect=replies):
+            return self.gh.issue_by_marker(self.MARKER)
+
+    def lookup_comment(self, *authors):
+        """Ids are 1-based positions, oldest first."""
+        page = [{"id": i, "body": self.MARKER, "user": {"login": login},
+                 "author_association": association}
+                for i, (login, association) in enumerate(authors, 1)]
+        with patch.object(self.gh, "_gh", return_value=json.dumps([page])):
+            return self.gh.find_comment(5, self.MARKER)
+
+    def test_issue_lookup_skips_a_strangers_marker(self):
+        spoof, genuine = self.row("spoof"), self.row("genuine", "helper", "COLLABORATOR")
+        self.assertEqual(self.lookup_issue([spoof, genuine]), "genuine")
+        self.assertEqual(self.lookup_issue([spoof], [spoof, genuine]), "genuine")
+        self.assertIsNone(self.lookup_issue([spoof]))
+        self.assertIsNone(self.lookup_issue([], [spoof]))
+
+    def test_comment_lookup_skips_a_strangers_marker(self):
+        self.assertEqual(self.lookup_comment(("helper", "MEMBER"), ("stranger", "NONE")), 1)
+        self.assertIsNone(self.lookup_comment(("stranger", "NONE")))
+
+    def test_newest_trusted_comment_wins(self):
+        self.assertEqual(self.lookup_comment(("a", "OWNER"), ("conductor[bot]", "NONE")), 2)
+
+    def test_mahlers_own_markers_are_found(self):
+        for login in ("conductor[bot]", "worker", "owner"):
+            with self.subTest(login=login):
+                self.assertEqual(self.lookup_issue([self.row("own", login)]), "own")
+                self.assertEqual(self.lookup_issue([], [self.row("own", login)]), "own")
+                self.assertEqual(self.lookup_comment((login, "NONE")), 1)
+
+    def test_bare_slug_and_other_bots_are_ignored(self):
+        for login in ("conductor", "app/conductor", "github-actions[bot]", None):
+            with self.subTest(login=login):
+                self.assertIsNone(self.lookup_issue([self.row("spoof", login)]))
+                self.assertIsNone(self.lookup_comment((login, "NONE")))
+
+    def test_deleted_author_is_ignored(self):
+        ghost = dict(self.row("ghost"), user=None)
+        self.assertIsNone(self.lookup_issue([ghost]))
+
+    def test_known_attribution_needs_no_identity_lookup(self):
+        self.lookup_issue([self.row("own", "x", "OWNER")])
+        self.lookup_comment(("owner", "NONE"))
+        self.app.assert_not_called()
+        self.account.assert_not_called()
+
+    def test_failed_identity_lookup_with_only_an_unsettled_match_raises(self):
+        for failing in (self.app, self.account):
+            with self.subTest(failing=failing):
+                failing.side_effect = GHError("offline")
+                with self.assertRaisesRegex(GHError, "offline"):
+                    self.lookup_issue([self.row("maybe")])
+                self.assertNotIn(self.MARKER, self.gh._markers)
+                with self.assertRaisesRegex(GHError, "offline"):
+                    self.lookup_comment(("stranger", "NONE"))
+                failing.side_effect = None
+
+    def test_failed_identity_lookup_does_not_hide_a_trusted_match(self):
+        self.app.side_effect = GHError("offline")
+        self.assertEqual(self.lookup_issue([self.row("maybe")],
+                                           [self.row("own", "x", "OWNER")]), "own")
+        self.assertEqual(self.lookup_comment(("worker", "NONE"), ("stranger", "NONE")), 1)
+
+    def test_failed_identity_lookup_is_not_repeated_or_needed_without_a_match(self):
+        self.app.side_effect = GHError("offline")
+        with self.assertRaises(GHError):
+            self.lookup_issue([self.row("a"), self.row("b")], [self.row("a")])
+        self.app.assert_called_once_with()
+        self.assertIsNone(self.lookup_issue([]))
 
 
 class ReviewedBranchUpdateTests(unittest.TestCase):

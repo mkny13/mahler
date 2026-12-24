@@ -339,8 +339,8 @@ class GH:
                 issue["authorAssociation"] = associations.get(issue["number"])
         self._relationships = {
             issue["number"]: {
-                "blocking": _relationship_numbers(issue.get("blocking")),
-                "blockedBy": _relationship_numbers(issue.get("blockedBy")),
+                "blocking": _relationship_refs(issue.get("blocking"), self.repo),
+                "blockedBy": _relationship_refs(issue.get("blockedBy"), self.repo),
             }
             for issue in issues
         }
@@ -379,21 +379,23 @@ class GH:
                            "--json", "blocking,blockedBy")
             issue = json.loads(out)
             return {
-                "blocking": _relationship_numbers(issue.get("blocking")),
-                "blockedBy": _relationship_numbers(issue.get("blockedBy")),
+                "blocking": _relationship_refs(issue.get("blocking"), self.repo),
+                "blockedBy": _relationship_refs(issue.get("blockedBy"), self.repo),
             }
         return self._relationships[number]
 
     def blocking_of(self, number):
-        """Issue numbers that ``number`` blocks through GitHub's native relation."""
+        """Issues that ``number`` blocks through GitHub's native relation: issue
+        numbers, or qualified {repo, number} dependencies in another repository."""
         return list(self._relationships_of(number)["blocking"])
 
     def blocked_by_of(self, number):
-        """Issue numbers that natively block ``number`` on GitHub."""
+        """Issues that natively block ``number`` on GitHub: issue numbers, or
+        qualified {repo, number} dependencies in another repository."""
         return list(self._relationships_of(number)["blockedBy"])
 
     def issues_changed(self, etag=None):
-        """Conditional probe of the open-issue collection (mahler#90).
+        """Conditional probe of the issue collection, open and closed (mahler#90).
 
         One `gh api -i` GET with If-None-Match instead of the full `gh issue
         list`: a 304 doesn't count against the REST rate limit, so a quiet
@@ -401,6 +403,9 @@ class GH:
         per-item closed checks) entirely. `sort=updated` makes the ETag a
         change-detector for the whole collection — any issue update re-sorts
         it to the top of page 1, changing the body and with it the ETag.
+        `state=all` matters: a closed issue leaves the open collection, so
+        with `state=open` closing any but the newest issue left the page, and
+        the ETag, unchanged (mahler#2365). A 304 still means no change.
 
         Returns (changed, etag): False → keep polling with the same etag;
         True → the new etag to store (None when it couldn't be read, which
@@ -408,7 +413,7 @@ class GH:
         `gh api` treats a 304 as an error (exit 1, "gh: HTTP 304"), so that
         is caught here rather than surfacing as a failed sync."""
         args = ["api", "-i",
-                f"repos/{self.repo}/issues?state=open&sort=updated&direction=desc&per_page=1"]
+                f"repos/{self.repo}/issues?state=all&sort=updated&direction=desc&per_page=1"]
         if etag:
             args += ["-H", f"If-None-Match: {etag}"]
         try:
@@ -770,15 +775,59 @@ class GH:
             result.append((created, updated, duration))
         return result
 
+    def _marker_author_trusted(self, login, association, failures):
+        """Whether a REST row's author may own a hidden marker (D46).
+
+        Anyone can write a marker on a public repo, so only a trusted actor's or
+        this project's own App or account counts. The configured identities are
+        resolved only for authors GitHub's attribution doesn't settle. A failed
+        lookup trusts nobody and is kept in `failures` by identity, so one marker
+        search never repeats it; see _raise_if_unsettled()."""
+        if trusted_actor(login, association, (self.repo.split("/", 1)[0],)):
+            return True
+
+        def app_comment_login():
+            # REST names an App `<slug>[bot]`; a human could hold the bare slug.
+            app = self.app_login()
+            return (f"{app[4:]}[bot]" if isinstance(app, str)
+                    and app.startswith("app/") and app[4:] else None)
+
+        for name, resolve in (("app", app_comment_login),
+                              ("account", self.authenticated_login)):
+            if name in failures:
+                continue
+            try:
+                if trusted_actor(login, None, (resolve(),)):
+                    return True
+            except GHError as exc:
+                failures[name] = exc
+            except ValueError:
+                failures[name] = GHError("configured GitHub identity lookup returned invalid JSON")
+        return False
+
+    @staticmethod
+    def _raise_if_unsettled(failures):
+        """A match we couldn't attribute is not "absent": the caller would file a duplicate."""
+        for exc in failures.values():
+            raise exc
+
     def issue_by_marker(self, marker):
-        """Exact body match in bounded search, with a recent index-lag fallback."""
+        """Trusted author's exact body match in bounded search, with a recent
+        index-lag fallback."""
         if marker in self._markers:
             return self._markers[marker]
         query = quote(f'repo:{self.repo} is:issue in:body "{marker}"', safe='')
         data = json.loads(self._gh('api', f'search/issues?q={query}&per_page=100'))
         rows = data['items']
+        failures = {}
+
+        def owns_marker(row):
+            return ('pull_request' not in row and marker in (row.get('body') or '')
+                    and self._marker_author_trusted((row.get('user') or {}).get('login'),
+                                                    row.get('author_association'), failures))
+
         for row in rows:
-            if 'pull_request' not in row and marker in (row.get('body') or ''):
+            if owns_marker(row):
                 self._markers[marker] = row['html_url']
                 return row['html_url']
         if data.get('incomplete_results') or data.get('total_count', len(rows)) > 100:
@@ -786,8 +835,9 @@ class GH:
         if self._recent_issues is None:
             self._recent_issues = json.loads(self._gh('api',
                 f'repos/{self.repo}/issues?state=all&sort=updated&direction=desc&per_page=100'))
-        url = next((r['html_url'] for r in self._recent_issues
-                    if 'pull_request' not in r and marker in (r.get('body') or '')), None)
+        url = next((r['html_url'] for r in self._recent_issues if owns_marker(r)), None)
+        if url is None:
+            self._raise_if_unsettled(failures)
         self._markers[marker] = url
         return url
 
@@ -1321,10 +1371,15 @@ class GH:
         return f"https://github.com/{self.repo}/blob/{commit}/{quote(path)}"
 
     def find_comment(self, number, marker):
-        """Id of the newest agent comment containing `marker`, or None."""
+        """Id of the newest trusted author's agent comment containing `marker`, or None."""
+        failures = {}
         for c in reversed(self.issue_comments(number)):
-            if marker in (c.get("body") or "") and (c.get("body") or "").startswith(AGENT_MARK):
+            body = c.get("body") or ""
+            if (marker in body and body.startswith(AGENT_MARK)
+                    and self._marker_author_trusted((c.get("author") or {}).get("login"),
+                                                    c.get("authorAssociation"), failures)):
                 return c["id"]
+        self._raise_if_unsettled(failures)
         return None
 
     def comment_create(self, number, body):
@@ -1688,14 +1743,28 @@ def trusted_actor(login, association, trusted_logins=()):
                and login == trusted.casefold() for trusted in trusted_logins)
 
 
-def _relationship_numbers(relationship):
-    """Normalize gh's ``{nodes: [{number: N}]}`` relationship shape."""
-    numbers = []
+_ISSUE_URL_REPO = re.compile(r"^https?://[^/]+/([^/]+/[^/]+)/(?:issues|pull)/\d+(?:[/?#]|$)")
+
+
+def _relationship_refs(relationship, repo):
+    """Normalize gh's ``{nodes: [{number: N, url: ...}]}`` relationship shape.
+
+    A node in ``repo`` stays an int; one in another repository becomes the same
+    ``{"repo", "number"}`` object ``depends_of`` emits, so it can't be mistaken
+    for a local issue. gh exports no repository field today, only the URL."""
+    refs = []
     for node in (relationship or {}).get("nodes", []):
         number = node.get("number") if isinstance(node, dict) else None
-        if isinstance(number, int) and not isinstance(number, bool) and number not in numbers:
-            numbers.append(number)
-    return numbers
+        if not isinstance(number, int) or isinstance(number, bool):
+            continue
+        owner = (node.get("repository") or {}).get("nameWithOwner")
+        if not owner:
+            match = _ISSUE_URL_REPO.match(node.get("url") or "")
+            owner = match[1] if match else repo
+        ref = number if owner.casefold() == repo.casefold() else {"repo": owner, "number": number}
+        if ref not in refs:
+            refs.append(ref)
+    return refs
 
 
 def priority_of(labels):
