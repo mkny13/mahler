@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import tests
 from mahler import api_credits, config, discuss, discuss_credits
 from mahler.ledger import Ledger, iso
 from test_api_credits import BASE_TOML, load, FakeUpstream, MESSAGE

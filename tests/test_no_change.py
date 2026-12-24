@@ -7,6 +7,7 @@ import unittest
 from datetime import timedelta
 from unittest import mock
 
+import tests
 from mahler import config, finalize, no_change, router, scheduler, ship, waits
 from mahler.console import state
 from mahler.gh import GHError

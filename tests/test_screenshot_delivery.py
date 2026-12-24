@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import tests
 from mahler import config, screenshot_delivery as sd, screenshots, scheduler
 from mahler.gh import GHError
 from mahler.ledger import Ledger

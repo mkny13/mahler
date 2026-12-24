@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import tests
 from mahler import cli
 from mahler.ledger import Ledger
 

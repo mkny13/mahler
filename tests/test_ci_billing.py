@@ -11,6 +11,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+import tests
 from mahler import config, platforms, scheduler, ship, waits
 from mahler import gh as gh_module
 from mahler.ledger import Ledger

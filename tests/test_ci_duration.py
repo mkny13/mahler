@@ -7,6 +7,7 @@ from datetime import timedelta
 import unittest
 from unittest.mock import Mock
 
+import tests
 from mahler import config, gh, ledger, scheduler, ci_duration
 from mahler.gh import GHError
 

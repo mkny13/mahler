@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 from unittest import mock
 
+import tests
 from mahler import config, finalize, no_change, ship, sync, waits
 from mahler.ledger import CONDUCTOR, Ledger, iso, parse
 

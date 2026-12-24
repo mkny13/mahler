@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import tests
 from mahler import api_credits, config, runner
 
 SOURCE = Path(__file__).resolve().parents[1] / "launcher" / "mahler-spawn.c"
