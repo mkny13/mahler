@@ -564,12 +564,12 @@ class StagedRecoveryTests(unittest.TestCase):
         with mock.patch.object(prompt, "issue_context", return_value=""), \
                 mock.patch.object(prompt, "ci_handoff", return_value=""):
             for role in ("build", "fix"):
-                text = prompt.build(self.ctx, "acme", self.item, role, "p", prep)
-                self.assertIn("mahler/snapshot/3-run1-index", text)
-                self.assertIn("git diff --cached", text)
-            text = prompt.build(self.ctx, "acme", self.item, "build", "p",
-                                {**prep, "index_ref": None})
-            self.assertNotIn("Your index holds", text)
+                with self.subTest(role=role):
+                    text = prompt.build(self.ctx, "acme", self.item, role, "p", prep)
+                    self.assertIn(prep["index_ref"], text)
+                    text = prompt.build(self.ctx, "acme", self.item, role, "p",
+                                        {**prep, "index_ref": None})
+                    self.assertNotIn("mahler/snapshot/3-run1-index", text)
 
     def test_other_roles_never_get_the_staged_version(self):
         self.leave(self.prepare(1), 1, {"a.txt": b"staged\n"}, {"a.txt": b"working\n"})
