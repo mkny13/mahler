@@ -178,6 +178,10 @@ def _spend(ctx, name, pconf, account, rule):
     outcome = platforms.consume_codex_credit(env=env, credit_id=credit["id"],
                                              idempotency_key=stored["key"])
     if outcome in (None, "noCredit", "nothingToReset"):
+        # Restart the back-off from this attempt; the key stays, so a call
+        # whose answer was lost cannot spend twice (mahler#2369).
+        led.set_kv(attempt_key, json.dumps(
+            {**stored, "at": iso(led.now()), "outcome": outcome}))
         ctx.say(f"codex ({account}): reset credit not spent ({outcome or 'call failed'})")
         return False
     samples = platforms.probe_codex(env=env)   # free read: the new window state

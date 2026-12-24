@@ -689,6 +689,23 @@ class CodexResetSpendTests(unittest.TestCase):
         consume2.assert_called_once()
         self.assertEqual(consume2.call_args.kwargs["idempotency_key"], key)
 
+    def test_failing_spend_is_retried_only_every_30_minutes(self):
+        # mahler#2369: every failed attempt restarts the back-off, not just
+        # the first one, and every retry carries the same key.
+        calls = []
+        for _ in range(90):
+            self.seed(work=self.banked(weekly_pct=95,
+                                       weekly_reset=self.now + timedelta(hours=72)))
+            consume, _, _ = self.run_pass(read=self.banked(weekly_pct=95),
+                                          consume_result="nothingToReset")
+            calls += consume.call_args_list
+            self.now += timedelta(minutes=1)
+        self.assertGreater(len(calls), 1)
+        self.assertLessEqual(len(calls), 3)
+        self.assertEqual(len({c.kwargs["idempotency_key"] for c in calls}), 1)
+        self.assertEqual(json.loads(self.led.get_kv("reset:attempt:work"))["outcome"],
+                         "nothingToReset")
+
     def test_consume_requests_named_credit_and_parses_outcome(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "codex"
