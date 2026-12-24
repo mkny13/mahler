@@ -220,7 +220,14 @@ def _wake_ci_billing(ctx, project, item, record):
         refused = f"ci-billing-refused:{project}"
         if led.get_kv(refused) != reason:
             led.set_kv(refused, reason)
-            ctx.ping(f"CI rerun refused — {project}", record["reason"] + ".",
+            # The only ping for this, so it names the other held PRs too (mahler#2442).
+            others = sorted({i["pr"] for i in led.items(project, ["waiting"])
+                             if i["pr"] and i["pr"] != pr and
+                             (load(led, project, i["number"]) or {}).get("cause") == "ci_billing"})
+            also = (" Also held for billing: " + ", ".join(f"PR #{p}" for p in others)
+                    + ". Any of these that does not restart by itself within a day needs "
+                    "the same." if others else "")
+            ctx.ping(f"CI rerun refused — {project}", record["reason"] + "." + also,
                      project=project, priority="high", tags="warning", card=False)
         return False, f"GitHub refused the CI rerun: {exc}"
     tried["done"] = True

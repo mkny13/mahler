@@ -1139,6 +1139,13 @@ class GH:
         """One Actions job: its conclusion, runner and steps."""
         return self._api_json("GET", f"actions/jobs/{int(job_id)}")
 
+    def actions_run_jobs(self, run_id, attempt):
+        """Every job of one attempt of a run; [] when GitHub's list is incomplete."""
+        data = self._api_json(
+            "GET", f"actions/runs/{int(run_id)}/attempts/{int(attempt)}/jobs?per_page=100")
+        rows = data.get("jobs", [])
+        return rows if data.get("total_count") == len(rows) else []
+
     def check_run_annotations(self, check_run_id):
         """Annotations of a check run (an Actions job's check run has the job's id)."""
         return self._api_json(
@@ -1196,11 +1203,6 @@ class GH:
                 return []
             return [r for r in rows if r.get("head_sha") == sha]
 
-        def jobs(run):
-            data = self._api_json("GET", f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")
-            rows = data.get("jobs", [])
-            return rows if data.get("total_count") == len(rows) else []
-
         if not head or not base:
             return []
         head_runs = runs(head)
@@ -1215,7 +1217,8 @@ class GH:
             if (not run.get("id") or not run.get("run_attempt")
                     or sum(r.get("id") == run["id"] for r in head_runs) != 1):
                 continue
-            failed_jobs = [j for j in jobs(run) if j.get("conclusion") in {"failure", "timed_out"}]
+            failed_jobs = [j for j in self.actions_run_jobs(run["id"], run["run_attempt"])
+                           if j.get("conclusion") in {"failure", "timed_out"}]
             if not failed_jobs:
                 continue
             selected.append({"id": run["id"], "attempt": run["run_attempt"]})

@@ -9215,6 +9215,39 @@ class DependencyPRTests(unittest.TestCase):
         self.gh.request_dependency_rebase.assert_not_called()
         self.gh.pr_merge.assert_not_called()
 
+    def test_bot_pr_whose_ci_billing_refused_files_no_issue(self):
+        self.add(10, before='1.2.3', after='1.3.0', bot='dependabot')
+        jobs = {7: {'conclusion': 'failure', 'runner_id': 0, 'steps': []},
+                8: {'conclusion': 'failure', 'runner_id': 3, 'steps': [{'name': 'Run tests'}]}}
+        self.gh.actions_job.side_effect = lambda job_id: jobs[int(job_id)]
+        self.gh.check_run_annotations.return_value = [{'message': (
+            'The job was not started because recent account payments have failed or your '
+            'spending limit needs to be increased.')}]
+        def ci(job):
+            self.views[10]['statusCheckRollup'] = [{
+                'name': 'verify', 'conclusion': 'FAILURE',
+                'detailsUrl': f'https://github.com/x/y/actions/runs/42/job/{job}'}]
+        ci(7)
+        self.run_pass()
+        self.run_pass()
+        self.gh.create_issue.assert_not_called()
+        self.gh.pr_merge.assert_not_called()
+        self.assertIsNone(self.led.get_kv('dependency-issue:x:10'))
+        self.gh.actions_job.assert_called_once()    # not looked up again every tick
+
+        # Behind its base: the usual rebase request is what gets it fresh CI.
+        self.gh.base_in_head.return_value = False
+        self.run_pass()
+        self.gh.request_dependency_rebase.assert_called_once_with(10, 'dependabot')
+        self.gh.create_issue.assert_not_called()
+
+        # A job that ran and failed is ordinary red, as before.
+        self.gh.base_in_head.return_value = True
+        ci(8)
+        self.run_pass()
+        self.gh.create_issue.assert_called_once()
+        self.assertIn('Fix failing dependency update', self.gh.create_issue.call_args.args[0])
+
     def test_major_dedup_and_scope(self):
         self.cfg['projects']['x'].update(scope='label', scope_label='custom')
         self.add(10, after='2.0.0')

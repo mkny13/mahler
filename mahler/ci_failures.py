@@ -882,6 +882,42 @@ def billing_stop(gh, rollup, required=None):
     return {"runs": sorted(runs), "month": _month(max(times)) if times else None}
 
 
+def billing_stop_run(gh, run):
+    """True when a finished Actions run failed only because of billing stops
+    (mahler#2442). Lookup errors are treated as in `is_billing_stop`."""
+    if run.get("conclusion") != "failure":
+        return False
+    try:
+        jobs = gh.actions_run_jobs(run["id"], run.get("run_attempt") or 1)
+    except GHError as exc:
+        if _PERMANENT_RERUN_ERRORS.search(str(exc)) and not _rate_limited(exc):
+            return False
+        raise
+    return bool(billing_stop(gh, [
+        {"name": job.get("name"), "conclusion": job.get("conclusion"),
+         "detailsUrl": f"/actions/runs/{run['id']}/job/{job['id']}"} for job in jobs]))
+
+
+def end_billing_spell(led, project, view):
+    """Forget the project's blocked spell once an Actions job that started after it
+    began has passed, so a later refusal is a new spell with its own ping (mahler#2442).
+
+    A job that was already running when the allowance ran out proves nothing, and
+    neither does a skipped job or another CI provider."""
+    key = f"ci-billing:{project}"
+    since = _ship()._kv_json(led, key).get("since")
+    if not since:
+        return
+    for check in gh_module._effective_checks(view.get("statusCheckRollup")):
+        if (check.get("conclusion") != "SUCCESS"
+                or not gh_module._RUN_URL.search(check.get("detailsUrl") or "")):
+            continue
+        started = _check_time({"startedAt": check.get("startedAt") or check.get("completedAt")})
+        if started and started > parse(since):
+            led.set_kv(key, None)
+            return
+
+
 def billing_rerun_key(project, n, pr, sha):
     return f"ci-billing-rerun:{project}#{n}:{pr}:{sha}"
 
@@ -1407,10 +1443,11 @@ def repo_wide_red(ctx, project, view):
         required = _ship()._required_checks(ctx, project, base)
         base_rollup = gh.base_checks(base)
         base_urls = gh_module.failing_check_urls(base_rollup, required)
-        # A base job that billing never started says nothing about this PR's failure.
-        return any(not is_billing_stop(gh, base_urls.get(name))
-                   for name in _ship().shared_failures(
-                       gh, view.get("statusCheckRollup"), base_rollup, required))
+        shared = _ship().shared_failures(gh, view.get("statusCheckRollup"), base_rollup, required)
+        # A base job that billing never started, or one cancelled alongside it, says
+        # nothing about this PR's failure.
+        return (any(not is_billing_stop(gh, base_urls.get(name)) for name in shared)
+                and not billing_stop(gh, base_rollup, required))
     except (GHError, ValueError, TypeError, AttributeError) as exc:
         ctx.say(f"{project}: repo-wide CI check failed — {exc}")
         return False

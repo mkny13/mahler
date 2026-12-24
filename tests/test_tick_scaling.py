@@ -266,6 +266,7 @@ class Workflows(Base):
         self.gh.default_branch_settings.return_value = {"default_branch": "main"}
         self.gh.workflow_runs_for_branch.return_value = []
         self.gh.workflow_runs_for_commit.return_value = []
+        self.gh.actions_run_jobs.return_value = []
 
     def watch(self, number, age_hours=48, project="x"):
         sha = f"{number:040x}"

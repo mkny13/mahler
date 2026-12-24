@@ -55,6 +55,8 @@ from .ci_failures import (  # noqa: F401 — re-exported (mahler#1924)
     _ci_infra_rerun,
     _ci_cancelled,
     _ci_billing,
+    billing_stop,
+    end_billing_spell,
     is_billing_stop,
     _red_ci,
     repo_wide_red,
@@ -697,6 +699,7 @@ def _watch_pr(ctx, project, item, pr):
     if view["state"] == "MERGED":
         view = _apply_run_pr_body(led, project, item, pr, gh, view)
         led.set_kv(f"pr-lookup:{project}#{n}:{pr}", None)
+        end_billing_spell(led, project, view)
         _shipped(ctx, project, n, pr, led.item(project, n), view, merged=False)
         return
     if view["state"] != "OPEN":
@@ -750,6 +753,8 @@ def _watch_pr(ctx, project, item, pr):
     if not _ship_lease(ctx, project, item):
         return
     state = checks_state(view.get("statusCheckRollup"), required=req)
+    if state == "green":
+        end_billing_spell(led, project, view)
     if _body_rerun_pending(ctx, project, item, pr, view, req):
         return
     body_failure = None

@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 import tests
-from mahler import config, platforms, scheduler, ship, waits
+from mahler import ci_failures, config, platforms, scheduler, ship, waits
 from mahler import gh as gh_module
 from mahler.ledger import Ledger
 from tests.test_ship import FakeGH
@@ -26,9 +26,20 @@ STEP_FAILED = {"conclusion": "failure", "runner_id": 9,
                "steps": [{"name": "Run tests", "conclusion": "failure"}]}
 
 
-def check(run=42, job=7, name="verify", conclusion="FAILURE", at="2026-12-23T11:00:00Z"):
+CANCELLED = {"conclusion": "cancelled", "runner_id": 0, "steps": []}
+
+
+def check(run=42, job=7, name="verify", conclusion="FAILURE", at="2026-12-23T11:00:00Z",
+          started=None):
     return {"name": name, "status": "COMPLETED", "conclusion": conclusion, "completedAt": at,
+            "startedAt": started or at,
             "detailsUrl": f"https://github.com/x/y/actions/runs/{run}/job/{job}"}
+
+
+def matrix(run, refused_job, cancelled_job):
+    """A matrix whose first job billing refused; fail-fast cancelled the second."""
+    return [check(run, refused_job, "verify (1)"),
+            check(run, cancelled_job, "verify (2)", "CANCELLED")]
 
 
 class BillingGH(FakeGH):
@@ -39,6 +50,7 @@ class BillingGH(FakeGH):
         self.rollups = {88: [check()], 89: [check(43, 8)]}
         self.jobs = {7: REFUSED, 8: REFUSED, 9: REFUSED}
         self.notes = {n: [{"message": NOTE}] for n in self.jobs}
+        self.jobs.update({17: CANCELLED, 18: CANCELLED, 19: CANCELLED})
         self.base = [{"name": "verify", "conclusion": "SUCCESS"}]
         self.private = True
         self.heads = {}
@@ -156,6 +168,19 @@ class BillingTests(unittest.TestCase):
             "repos/x/y/actions/jobs/7", "repos/x/y/check-runs/7/annotations?per_page=100",
             "repos/x/y"])
 
+    def test_a_run_is_judged_by_the_complete_list_of_its_jobs(self):
+        client = gh_module.GH("x/y")
+        run = {"id": 42, "run_attempt": 2, "conclusion": "failure"}
+        jobs = [{"id": 7, "name": "verify", **REFUSED}]
+        with mock.patch.object(client, "_gh", side_effect=[
+                json.dumps({"total_count": 1, "jobs": jobs}), json.dumps(REFUSED),
+                json.dumps([{"message": NOTE}]),
+                json.dumps({"total_count": 101, "jobs": jobs})]) as call:
+            self.assertTrue(ci_failures.billing_stop_run(client, run))
+            self.assertFalse(ci_failures.billing_stop_run(client, run))
+        self.assertEqual(call.call_args_list[0].args[-1],
+                         "repos/x/y/actions/runs/42/attempts/2/jobs?per_page=100")
+
     # -- holding ----------------------------------------------------------------
 
     def test_blocked_pr_waits_without_charge_fix_run_rerun_or_issue(self):
@@ -184,6 +209,31 @@ class BillingTests(unittest.TestCase):
         self.gh.rollups[88].append(check(42, 11, "verify (2)", "CANCELLED"))
         self.ship()
         self.assert_held()
+
+    def assert_held_then_rerun_in_january(self, prs):
+        self.ship()
+        for n in prs:
+            self.assert_held(n)
+        self.assertIsNone(self.led.get_kv("ci_blocker:x"))
+        self.ping.assert_called_once()
+        self.recheck_at(datetime(2027, 1, 1, 6, 0, tzinfo=timezone.utc))
+        self.assertEqual(self.gh.reruns, list(prs.values()))
+
+    def test_sibling_cancelled_on_a_blocked_base_is_no_repo_wide_failure(self):
+        self.gh.base = matrix(44, 9, 19)
+        self.gh.rollups[88] = [check(42, 7, "verify (1)")]
+        self.assert_held_then_rerun_in_january({5: 42})
+
+    def test_sibling_cancelled_on_two_blocked_prs_is_no_repo_wide_failure(self):
+        self.add(6, 89)
+        self.gh.rollups = {88: matrix(42, 7, 17), 89: matrix(43, 8, 18)}
+        self.assert_held_then_rerun_in_january({5: 42, 6: 43})
+
+    def test_real_base_failure_beside_a_blocked_check_still_files_the_repo_wide_issue(self):
+        self.gh.jobs[20] = STEP_FAILED
+        self.gh.base = [check(45, 20, "lint"), check(44, 9, "verify (1)")]
+        self.ship()
+        self.assertEqual(self.gh.issues, ["Repo-wide CI failure: lint is red"])
 
     def test_optional_blocked_check_does_not_hold(self):
         self.gh.required_checks = {"lint"}
@@ -217,6 +267,10 @@ class BillingTests(unittest.TestCase):
     def test_blocked_base_does_not_make_a_real_pr_failure_repo_wide(self):
         self.gh.jobs[7] = STEP_FAILED
         self.gh.base = [check(44, 9)]
+        self.assertFalse(ship.repo_wide_red(self.ctx, "x", self.gh.pr_view(88)))
+        # Nor does a base job that was cancelled alongside the blocked one.
+        self.gh.rollups[88] = [check(42, 7, "verify (2)")]
+        self.gh.base = matrix(44, 9, 19)
         self.assertFalse(ship.repo_wide_red(self.ctx, "x", self.gh.pr_view(88)))
         self.gh.jobs[9] = STEP_FAILED
         self.assertTrue(ship.repo_wide_red(self.ctx, "x", self.gh.pr_view(88)))
@@ -255,6 +309,9 @@ class BillingTests(unittest.TestCase):
         self.ping.assert_called_once()
 
     def test_monthly_reset_reruns_once_and_the_pr_carries_on(self):
+        self.gh.rollups[88] = [check(conclusion="")]
+        self.ship()                             # CI was seen pending before the refusal
+        self.gh.rollups[88] = [check()]
         self.ship()
         self.recheck_at(datetime(2026, 12, 31, 23, 59, tzinfo=timezone.utc))
         self.assert_held()
@@ -309,6 +366,64 @@ class BillingTests(unittest.TestCase):
         for _ in range(5):
             self.recheck(hours=7)
         self.assertEqual(self.gh.reruns, [42, 43])
+
+    def second_spell(self, **passed):
+        """PR 88 is refused on 23 December and gets green CI; PR 89 is refused on the 28th."""
+        self.ship()
+        self.assert_held()
+        self.gh.heads[88] = "def456"
+        self.gh.rollups[88] = [check(46, 13, **{
+            "conclusion": "SUCCESS", "at": "2026-12-23T13:10:00Z",
+            "started": "2026-12-23T13:00:00Z", **passed})]
+        self.recheck(hours=6)
+        with mock.patch.object(ship, "_review_gate"), mock.patch.object(ship, "_shipped"):
+            self.ship()
+        self.led.set_state("x", 5, "done", "test")
+        self.now = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
+        self.add(6, 89)
+        self.gh.rollups[89] = [check(43, 8, at="2026-12-28T11:59:00Z")]
+        self.ship()
+        self.assert_held(6)
+
+    def test_second_spell_in_a_month_pings_again_after_green_ci(self):
+        self.second_spell()
+        self.assertEqual(self.ping.call_count, 2)
+        self.assertEqual(json.loads(self.led.get_kv("ci-billing:x"))["since"],
+                         "2026-12-28T12:00:00+00:00")
+
+    def test_second_spell_pings_again_when_the_green_pr_was_merged_by_hand(self):
+        self.ship()
+        self.gh.rollups[88] = [check(46, 13, conclusion="SUCCESS", at="2026-12-23T13:10:00Z")]
+        self.gh.heads[88], self.gh.view_state = "def456", "MERGED"
+        self.recheck(hours=6)
+        with mock.patch.object(ship, "_shipped") as shipped:
+            self.ship()
+        shipped.assert_called_once()
+        self.assertFalse(self.led.get_kv("ci-billing:x"))
+
+    def test_green_ci_that_does_not_prove_actions_runs_again_keeps_the_spell(self):
+        cases = {
+            "already running when the allowance ran out": {"started": "2026-12-23T11:58:00Z"},
+            "skipped, so it never needed a runner": {"conclusion": "SKIPPED"},
+        }
+        for name, passed in cases.items():
+            with self.subTest(name):
+                self.gh.__init__()
+                self.ping.reset_mock()
+                self.now = NOW
+                self.led.set_kv("ci-billing:x", None)
+                self.led.set_state("x", 5, "verifying", "test")
+                self.second_spell(**passed)
+                self.ping.assert_called_once()
+
+    def test_another_ci_provider_going_green_keeps_the_spell(self):
+        self.ship()
+        spell = self.led.get_kv("ci-billing:x")
+        ship.end_billing_spell(self.led, "x", {"statusCheckRollup": [
+            {"context": "preview", "state": "SUCCESS", "targetUrl": "https://ci.example.com/1"},
+            {**check(conclusion="SUCCESS", at="2026-12-24T11:00:00Z"),
+             "detailsUrl": "https://ci.example.com/2"}]})
+        self.assertEqual(self.led.get_kv("ci-billing:x"), spell)
 
     def test_refusal_from_before_the_reset_is_retried_without_a_ping(self):
         self.now = datetime(2027, 1, 1, 0, 5, tzinfo=timezone.utc)
@@ -371,6 +486,19 @@ class BillingTests(unittest.TestCase):
         self.assertIn("Re-run it on GitHub or push", self.wait_record()["reason"])
         self.assertEqual([c.args[0] for c in self.ping.call_args_list],
                          ["Actions allowance used up — x", "CI rerun refused — x"])
+        text = self.ping.call_args.args[1]
+        self.assertIn("PR #88", text)
+        self.assertIn("PR #89", text)
+
+    def test_refused_rerun_ping_leaves_out_prs_that_do_not_need_the_owner(self):
+        self.add(6, 89)
+        self.ship()
+        self.led.set_state("x", 6, "done", "test")
+        self.gh.rerun_error = gh_module.GHError("HTTP 403: run is over a month old")
+        self.recheck_at(datetime(2027, 1, 23, 13, 0, tzinfo=timezone.utc))
+        text = self.ping.call_args.args[1]
+        self.assertIn("PR #88", text)
+        self.assertNotIn("89", text)
 
 
 if __name__ == "__main__":

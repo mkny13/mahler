@@ -1605,17 +1605,22 @@ on mahler#8 (run 23) pushed working commits, then ended on "Now opening the PR:"
   run keep getting cancelled, the cause is outside the repo, and those levers would only
   reset review on a new head or spam the PR.
 - **Refused for billing is not red either** (mahler#2411). When a private repo's Actions
-  allowance or spending limit runs out, GitHub reports each job as `failure` with no
-  runner, no steps and a billing annotation. Only that full signature counts
+  allowance or spending limit runs out, GitHub reports each job as `failure` with no runner,
+  no steps and a billing annotation. Only that full signature counts
   (`ci_failures.is_billing_stop`); a job that started is ordinary red. The item waits (D52,
-  cause `ci_billing`) with no charge, no fix run and no rerun, and such a check never makes
-  a "Repo-wide CI failure". The owner gets one ping per project spell (`ci-billing:<project>`).
-  Rechecks are 6 hours apart. After the next monthly reset (the 1st, UTC), or once the repo
-  is public, the conductor reruns the refused runs once per head. GitHub accepts reruns only
-  within 30 days of the first attempt; if it refuses, the owner is told once. A rate limit
-  is not a refusal and is asked again. This check comes before every rerun rule above: a
-  billing stop on a confirmed flake's rerun, or on its empty commit (mahler#2348), is not
-  the second real failure. Only a run that starts and fails after that is charged.
+  cause `ci_billing`) with no charge, no fix run and no rerun, and such a check never makes a
+  "Repo-wide CI failure", nor does a job cancelled alongside it (mahler#2442). The owner gets
+  one ping per project spell (`ci-billing:<project>`). A spell ends when a held PR's CI
+  passes, really fails or is rerun, or when a green or merged PR has an Actions job that
+  started after the spell did and passed. Rechecks are 6 hours apart. After the next monthly
+  reset (the 1st, UTC), or once the repo is public, the conductor reruns the refused runs once
+  per head. GitHub accepts reruns only within 30 days of the first attempt; if it refuses, the
+  owner is told once, with every PR still held. A rate limit is not a refusal and is asked
+  again. A bot PR refused for billing gets no fix issue; the usual rebase onto a moved base
+  gives it fresh CI. A refused push run on the default branch is not a post-merge failure
+  (mahler#2442). This check comes before every rerun rule above: a billing stop on a confirmed
+  flake's rerun, or on its empty commit (mahler#2348), is not the second real failure. Only a
+  run that starts and fails after that is charged.
 - **No-change build DONE** (mahler#716, #717). A clean worktree with zero commits
   ahead of the freshly fetched configured base supplies evidence; missing worktrees
   and Git/snapshot failures do not. The first claim enters independent review without
