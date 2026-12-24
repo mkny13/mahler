@@ -22,7 +22,8 @@ def _state_log(log_path):
     except Exception:
         return None
 
-def tail(run: Dict[str, Any], max_bytes: int = 65536, lines: int = 40) -> List[Dict[str, str]]:
+def tail(run: Dict[str, Any], max_bytes: int = 65536, lines: int = 40,
+         cfg=None) -> List[Dict[str, str]]:
     log_path = run.get("log_path")
     if not log_path:
         return []
@@ -47,14 +48,18 @@ def tail(run: Dict[str, Any], max_bytes: int = 65536, lines: int = 40) -> List[D
     except Exception:
         return []
 
-    cfg = config.load()
+    if cfg is None:
+        cfg = config.load()
     platform = run.get("platform", "")
     pcfg = cfg.get("platforms", {}).get(platform, {})
     kind = pcfg.get("kind", "stream-json")
 
     results = []
     for line in reversed(decoded):
-        parsed = _parse_line(line, kind)
+        try:
+            parsed = _parse_line(line, kind)
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+            parsed = {"t": "", "text": line, "tone": "mut"}
         if parsed:
             parsed["text"] = redact.redact(parsed["text"])
             results.append(parsed)
@@ -100,6 +105,9 @@ def _parse_line(line: str, kind: str) -> Dict[str, str]:
     try:
         obj = json.loads(line)
     except Exception:
+        return mut("", line)
+
+    if not isinstance(obj, dict):
         return mut("", line)
 
     t = _extract_time(obj)
@@ -193,7 +201,7 @@ def _parse_line(line: str, kind: str) -> Dict[str, str]:
             
         return mut(t, line)
 
-def live_status(run: Dict[str, Any]) -> Dict[str, str]:
+def live_status(run: Dict[str, Any], cfg=None, lines=None) -> Dict[str, str]:
     log_path = run.get("log_path")
     if not log_path:
         return {"text": "starting", "tone": "mut"}
@@ -213,7 +221,8 @@ def live_status(run: Dict[str, Any]) -> Dict[str, str]:
     except Exception:
         pass
         
-    lines = tail(run, max_bytes=65536, lines=200)
+    if lines is None:
+        lines = tail(run, max_bytes=65536, lines=200, cfg=cfg)
     for line in lines:
         if line["text"].startswith("tool "):
             parts = line["text"].split(" ", 2)

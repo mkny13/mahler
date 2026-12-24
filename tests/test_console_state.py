@@ -1,5 +1,7 @@
 """Models state from synthetic run history."""
 import json
+import os
+import tempfile
 import unittest
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -10,6 +12,24 @@ from tests import console_snapshot
 from mahler import config
 from mahler.console import actions, page, state
 from mahler.ledger import Ledger, iso
+
+
+class RunningLogStateTests(unittest.TestCase):
+    def test_build_with_non_object_log_lines(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(Ledger(":memory:")) as led:
+            log = os.path.join(tmp, "run.log")
+            with open(log, "w") as f:
+                f.write("42\nnull\n[1,2]\n")
+            cfg = config.resolve_platforms(config._merge(
+                config.DEFAULTS, {"projects": {"p": {"enabled": True}}}))
+            led.upsert_item("p", 1, title="Running", state="working")
+            run_id = led.create_run(project="p", number=1, role="build",
+                                    platform="claude", epoch=1, log_path=log)
+            with mock.patch.object(config, "STATE", tmp), mock.patch.object(config, "load", return_value=cfg):
+                built = state.build(cfg, led, section="running")
+            row, = built["runs"]
+            self.assertEqual(row["id"], run_id)
+            self.assertEqual((row["status"], row["status_tone"]), ("running", "mut"))
 
 
 class TickHealthDisplayTests(unittest.TestCase):
