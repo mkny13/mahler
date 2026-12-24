@@ -2071,6 +2071,39 @@ class ConsoleQueueTests(unittest.TestCase):
         self.assertEqual((row['status'], row['result'], row['done_at']), ('done', 'posted', iso(clock())))
         with self.assertRaises(ValueError):
             led.finish_action(first, 'pending')
+        with self.assertRaises(ValueError):
+            led.finish_action(first, 'sending')
+
+    def test_claimed_action_is_open_but_no_longer_pending(self):
+        clock = Clock()
+        led = Ledger(':memory:', clock=clock)
+        self.addCleanup(led.close)
+        id = led.queue_action('answer', 'p', 1, {'text': 'yes'})
+        other = led.queue_action('capture', 'p')
+        self.assertTrue(led.claim_action(id))
+        self.assertFalse(led.claim_action(id))          # only one drain gets it
+        self.assertFalse(led.cancel_action(id))         # Undo is too late
+        row = led.q1('SELECT * FROM console_actions WHERE id=?', (id,))
+        self.assertEqual((row['status'], row['done_at'], row['result']), ('sending', None, None))
+        ids = lambda rows: [r['id'] for r in rows]      # noqa: E731
+        self.assertEqual(ids(led.due_actions()), [other])
+        self.assertEqual(ids(led.pending_actions()), [other])
+        self.assertEqual(ids(led.pending_actions('answer')), [])
+        self.assertEqual(ids(led.sending_actions()), [id])
+        self.assertEqual(ids(led.sending_actions('capture')), [])
+        self.assertEqual(ids(led.open_actions()), [id, other])
+        self.assertEqual(ids(led.open_actions('answer')), [id])
+        clock.advance(seconds=5)
+        led.finish_action(id, 'done', 'posted')
+        row = led.q1('SELECT * FROM console_actions WHERE id=?', (id,))
+        self.assertEqual((row['status'], row['result'], row['done_at']),
+                         ('done', 'posted', iso(clock())))
+        self.assertEqual(ids(led.open_actions()), [other])
+        led.finish_action(id, 'failed', 'late')         # an outcome never changes
+        self.assertEqual(led.q1('SELECT status FROM console_actions WHERE id=?', (id,))[0], 'done')
+        self.assertFalse(led.claim_action(id))
+        self.assertTrue(led.cancel_action(other))
+        self.assertFalse(led.claim_action(other))       # a cancelled row never sends
 
 
 class ReleaseLedgerTests(unittest.TestCase):

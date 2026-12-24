@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 from .. import api_credits, atlas, ci_blockers, config, desktop, digest as daily_digest, failures, host_pressure, model_availability, no_change, presence, review, router, screenshots, tick_health, waits, warmup
 from ..gh import close_words, dependency_ref, dependency_target
-from ..ledger import iso, parse, row_get
+from ..ledger import OPEN_ACTION_STATUSES, iso, parse, row_get
 from . import live_text, outbox
 
 RECENT_PROBLEMS_SHOWN = 5
@@ -172,7 +172,7 @@ def _build(cfg, led, stats_range, section, project_scope, project_overlay):
     uat = _uat(cfg, led, projects)
     backlog = _backlog(cfg, led, projects)
     pending_parks = []
-    for action in led.pending_actions("attention"):
+    for action in led.open_actions("attention"):
         payload = json.loads(action["payload"])
         if payload.get("op") != "park" or action["project"] not in project_names:
             continue
@@ -915,7 +915,7 @@ def _run_cost_text(cost):
 
 def _runs(cfg, led, now):
     ests = led.estimates()
-    stop_queued = {json.loads(r["payload"]).get("run") for r in led.pending_actions("stop_run")}
+    stop_queued = {json.loads(r["payload"]).get("run") for r in led.open_actions("stop_run")}
     out = []
     for r in sorted(led.active_runs(), key=lambda r: r["started_at"] or ""):
         project, n = r["project"], r["number"]
@@ -1059,10 +1059,10 @@ def _talk():
 def _item_pending(led):
     """{(project, number): pending queued decision} for answers and stuck actions."""
     out = {}
-    for r in led.pending_actions("answer"):
+    for r in led.open_actions("answer"):
         out[(r["project"], r["number"])] = {
             "id": r["id"], "text": json.loads(r["payload"])["text"]}
-    for r in led.pending_actions("attention"):
+    for r in led.open_actions("attention"):
         payload = json.loads(r["payload"])
         label = dict(STUCK_OPS).get(payload.get("op"), "Done")
         out[(r["project"], r["number"])] = {"id": r["id"], "text": label,
@@ -1199,7 +1199,7 @@ def _idea_cards(led, pending_atlas):
 def _owner_attention(cfg, led, projects, hot, paused, now):
     """The one inventory of everything waiting on the owner."""
     atlas_pending = {}
-    for r in led.pending_actions("atlas_state"):
+    for r in led.open_actions("atlas_state"):
         payload = json.loads(r["payload"])
         atlas_pending[payload.get("key")] = {
             "id": r["id"], "text": {"restore": "Bring it back", "archive": "Archive it",
@@ -1327,7 +1327,7 @@ def _uat(cfg, led, projects):
     """Newest shipments, with optional hints and failure-report status."""
     pols = {p["name"]: p for p in projects}
     queued = {(r["project"], r["number"]): "uat_fail"
-              for r in led.pending_actions("uat_fail")}
+              for r in led.open_actions("uat_fail")}
     out = []
     for row in (row for project in pols for row in led.shipment_history(project)):
         project, n = row["project"], row["number"]
@@ -1440,7 +1440,7 @@ def _backlog(cfg, led, projects):
     rank = {s: i for i, s in enumerate(STATE_ORDER)}
     enabled = config.enabled_projects(cfg)
     pending = {}
-    for r in led.pending_actions("capture"):
+    for r in led.open_actions("capture"):
         pending.setdefault(r["project"], []).append(r)
     out = []
     for p in projects:
@@ -1561,11 +1561,11 @@ def _projects(cfg, led, now):
         rows, counts = [], {p: 0 for p in PROJECT_PHASES}
         owner = atlas.states(led)
         queued = {}
-        for a in led.pending_actions("atlas_state"):
+        for a in led.open_actions("atlas_state"):
             pl = json.loads(a["payload"])
             queued[pl["key"]] = {"id": a["id"], "verb": pl["state"]}
         queued_issue = {}
-        for a in led.pending_actions("atlas_issue"):
+        for a in led.open_actions("atlas_issue"):
             pl = json.loads(a["payload"])
             queued_issue[pl["key"]] = {"id": a["id"], "target": pl["target"],
                                        "title": pl["title"], "kind": pl["kind"]}
@@ -1991,9 +1991,9 @@ def _rows(cfg, led, where="", args=(), limit=EVENTS_SHOWN):
     reverts = {}
     for action in led.q("SELECT * FROM console_actions WHERE kind='revert' ORDER BY id"):
         payload = _detail_json(action["payload"])
-        if action["status"] in ("pending", "done"):
+        if action["status"] in (*OPEN_ACTION_STATUSES, "done"):
             reverts[(action["project"], payload.get("pr"))] = (
-                "revert queued" if action["status"] == "pending" else "revert requested")
+                "revert requested" if action["status"] == "done" else "revert queued")
     out = []
     for e in led.q(f"SELECT * FROM events WHERE kind NOT IN ({marks}) {where}"
                    f" ORDER BY id DESC LIMIT ?", (*QUIET_KINDS, *args, limit * 4)):
