@@ -3733,6 +3733,9 @@ run directory. A file, unlike the final message, is not truncated and can be val
 before the conductor uses it. An invalid file is ignored whole and logged. An item gets at most ten drafted issues over all its runs. Titles and bodies
 are redacted, and the conductor's own markers and `Depends on:` lines are removed. So is
 `Part of #<source issue>`, which would make the source wait on its own draft.
+Drafts count when the run ended `DONE` or `BLOCKED`, when D18 accepted it on green checks
+without a STATUS line, or when quota or another capacity limit stopped it: the next run gets
+a new run directory and would never see them.
 
 - **Once.** Drafts merge by key in the ledger. The filing pass runs every tick, paused
   or not, and checks the recorded URL, then a marker built from project, source issue
@@ -3741,8 +3744,10 @@ are redacted, and the conductor's own markers and `Depends on:` lines are remove
 - **Waiting is free.** A run that ends BLOCKED because issues are not filed puts its item
   in `waiting` with cause `issue_drafts` (D52), refunds a fix charge and counts no
   attempt. It resumes as soon as every draft has a URL. A failed review also waits while
-  drafts are unfiled. That verdict was reached without the links, so the same head is
-  reviewed again before any fix is charged.
+  drafts are unfiled, whether it judged a PR or a no-change claim. That verdict was reached
+  without the links, so the same head or claim is reviewed again before anything is charged.
+- **Links reach the commit.** A resumed build or fix is told to commit any links the work
+  needs before it ends `DONE`, even if verify already passes on the replayed branch.
 - **No free loop.** The same BLOCKED reason with no drafts parks the item, uncharged. Once
   every draft is filed it is an ordinary, charged BLOCKED.
 - **Depth cap.** An issue filed from a draft files no drafts of its own (as Decision 2132).

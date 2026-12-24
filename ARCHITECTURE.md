@@ -160,8 +160,9 @@ names a different, launch-proven commit (D17).
    pushed ref, posts the issue handoff, and dispatches the result to retry, `needs_you`,
    `waiting`, `parked`, `failed`, or shipping. Only this path has D18's fallback that accepts a missing
    `STATUS:` line when the branch has changes and Mahler's verify command passes.
-   `finalize` also records the issue drafts a `DONE` or `BLOCKED` run left in its run
-   directory (`kv: issue-drafts:<project>#<n>`).
+   `finalize` also records the issue drafts a run left in its run directory
+   (`kv: issue-drafts:<project>#<n>`) if it ended `DONE` or `BLOCKED`, passed that fallback,
+   or was stopped by a capacity limit.
 6. Build, fix, and review take run capacity; sort does not (D19). Work is bounded by project
    and platform caps, attempts, and escalation tiers. Launch failures feed a persistent
    circuit breaker (D17). Runs may also report `waiting` for an external wait (D52).

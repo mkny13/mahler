@@ -244,7 +244,6 @@ class Ending:
         self.stale = False          # lease revoked or replaced: leave the item alone
         self.after_commit = []
         self.pr_body = _read_pr_body_content(ctx, run)
-        self.issue_drafts = issue_drafts.read(ctx, run) if verb in ("DONE", "BLOCKED") else None
         self.verify_green = False
         self.verify_wait = False
         self.blocked_external = False   # prepared before the write lock
@@ -707,6 +706,14 @@ def _ended_gui_deferred(e):
 
 
 # ---------- BLOCKED on issues the run cannot file (Decision 2350) ----------
+
+def _hands_over_drafts(e):
+    """Does this ending keep the run's issue drafts? A finished run's do, also when D18
+    accepts it without a STATUS line. So do those of a run a capacity stop cut short:
+    the next run gets a new run directory and never sees them."""
+    return e.verb in ("DONE", "BLOCKED") or (
+        e.verb is None and (e.verify_green or e.reason in CAPACITY_STOPS))
+
 
 def _blocked_on_unfiled_issues(e):
     return (e.verb == "BLOCKED" and e.run["role"] in ("build", "fix")
@@ -2025,6 +2032,8 @@ def finalize(ctx, run):
                         return              # watchdog polls on the next tick
                     cancel_fallback_verify(ctx, run)
 
+    drafts = issue_drafts.read(ctx, run) if _hands_over_drafts(ending) else None
+
     # Claim uses BEGIN IMMEDIATE too: checking the epoch and applying the
     # outcome in one transaction prevents a claim between the check and any
     # of the handler's item writes (including retry counters and branches).
@@ -2034,7 +2043,7 @@ def finalize(ctx, run):
             led.reset_setup_fails(project, n)
             if ending.pr_body:
                 led.set_kv(f"pr-body:{project}#{n}", ending.pr_body)
-            issue_drafts.record(ctx, run, item, ending.issue_drafts)
+            issue_drafts.record(ctx, run, item, drafts)
             if ending.saved:
                 led.set_kv(_no_work_key(ending), None)
                 led.set_kv(no_change.key(project, n), None)

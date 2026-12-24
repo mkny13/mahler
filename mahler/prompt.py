@@ -276,7 +276,7 @@ def issue_draft_contract(capped):
         "above: the item waits, and the next run gets the links.\n")
 
 
-def issue_draft_list(led, project, number):
+def issue_draft_list(led, project, number, role):
     """The item's drafts as later runs see them: key and URL, or still to be filed.
     How to grade them is said here, not in recipes/review.md, whose byte budget is
     full and which mostly reviews items without drafts."""
@@ -287,6 +287,11 @@ def issue_draft_list(led, project, number):
         text += ("\nIssues the conductor filed from this item's drafts (this list is evidence for "
                  "an issue-link criterion):\n"
                  + "\n".join(f"- {key}: {url}" for key, url in filed) + "\n")
+        if role in ("build", "fix"):
+            # A replayed branch is told to end DONE as soon as verify passes (handoff_text),
+            # and it does pass when only these links are missing.
+            text += ("If the work needs these links in the repository, add and commit them before "
+                     "ending `STATUS: DONE`, even if the verify command already passes.\n")
     if pending:
         text += ("\nDrafts the conductor has recorded and will file itself (a link still missing "
                  "for one is not a code blocker): "
@@ -355,7 +360,7 @@ def build(ctx, project, item, role, platform, prep, context=None, quota_resume=N
         handoff += issue_draft_contract(
             led is not None and issue_drafts.capped(led, project, item))
         if led is not None:
-            handoff += issue_draft_list(led, project, item["number"])
+            handoff += issue_draft_list(led, project, item["number"], role)
         if re.search(r"<!-- mahler:parent-verify(?:-followup)?:\d+:",
                      row_get(item, "issue_body", "") or ""):
             from .sync import EVIDENCE_CONTRACT   # local: sync imports the runner chain
@@ -472,7 +477,7 @@ def build(ctx, project, item, role, platform, prep, context=None, quota_resume=N
                   scope_rules=scope_rules,
                   whats_new=whats_new,
                   issue_context=rendered_issue_context,
-                  issue_drafts=(issue_draft_list(led, project, item["number"])
+                  issue_drafts=(issue_draft_list(led, project, item["number"], role)
                                 if role == "review" and led is not None else ""),
                   rules=("\nProject rules (from Mahler's config — these override anything else):\n"
                          + pol["rules"].strip() + "\n") if pol.get("rules") else "")
