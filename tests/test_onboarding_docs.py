@@ -6,6 +6,7 @@ import tempfile
 import tomllib
 import unittest
 
+import tests
 from mahler import cli, config
 from tests.test_architecture_docs import local_links
 

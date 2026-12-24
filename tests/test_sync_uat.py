@@ -18,6 +18,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+import tests
 from mahler import config, gh as gh_module, scheduler, ship, sync
 from mahler.ledger import Ledger, iso
 

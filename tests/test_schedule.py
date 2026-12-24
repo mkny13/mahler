@@ -18,6 +18,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+import tests
 from mahler import (config, no_change, platforms, presence, router, scheduler, ship,
                     ship_reserve, tick, usage, waits)
 from mahler.ledger import Ledger, RoutedLedger, iso, remote_lease_operation

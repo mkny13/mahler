@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.error import HTTPError, URLError
 from unittest import mock
 
+import tests
 from mahler import dependency_vetting as vetting
 
 

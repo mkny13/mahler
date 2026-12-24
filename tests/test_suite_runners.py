@@ -1,5 +1,6 @@
 """Subprocess regression tests for the repository test-suite gates."""
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -88,6 +89,35 @@ class LiveStateIsolationTests(unittest.TestCase):
                 cwd=ROOT, capture_output=True, text=True, env=env, timeout=500,
             )
             self.assertEqual(0, result.returncode, result.stderr[-2000:])
+            self.assertEqual([], sorted(p.name for p in home.iterdir()))
+
+    def test_state_paths_leave_the_starting_home_whatever_loads_mahler_first(self):
+        # mahler#2343: discovery loads test_accounts first. The ledger backup folder
+        # was computed when that loaded Mahler, before test_board isolated the state.
+        # Mahler is already loaded here, so a path computed at import fails even
+        # though test_accounts now isolates first.
+        script = textwrap.dedent("""
+            import json, sys, unittest
+            sys.path.insert(0, "tests")
+            from mahler import backup, config
+            import test_accounts
+            after_first = config.STATE
+            import test_board
+            print(json.dumps([after_first, config.STATE, backup.ledger_root({})]))
+        """)
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve() / "mahler-home"
+            home.mkdir()
+            env = {**os.environ, "MAHLER_HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"}
+            env.pop("MAHLER_RUNS_DIR", None)
+            result = subprocess.run(
+                [sys.executable, "-c", script],
+                cwd=ROOT, capture_output=True, text=True, env=env, timeout=60,
+            )
+            self.assertEqual(0, result.returncode, result.stderr[-2000:])
+            for path in json.loads(result.stdout):
+                with self.subTest(path=path):
+                    self.assertFalse(Path(path).resolve().is_relative_to(home))
             self.assertEqual([], sorted(p.name for p in home.iterdir()))
 
 

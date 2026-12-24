@@ -24,6 +24,7 @@ from unittest import mock
 
 from local_timezone import local_timezone
 
+import tests
 from mahler import config, router, scheduler
 from mahler.console import actions, page, state
 from mahler.ledger import Ledger, iso

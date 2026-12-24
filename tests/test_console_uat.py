@@ -1,5 +1,6 @@
 """Read-only shipment history cards (mahler#750)."""
 import unittest
+import tests
 from mahler.console import actions, outbox, page, state
 from test_console import make_cfg, make_led
 

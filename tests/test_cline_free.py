@@ -9,6 +9,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+import tests
 from mahler import cline_free, config, finalize, router, scheduler
 from mahler.ledger import Ledger, iso
 
