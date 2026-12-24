@@ -12,6 +12,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+import tests
+
 from mahler import (cline_free, config, finalize, gh as gh_module, issue_drafts, platforms, prompt,
                     runner, scheduler, ship, sync, waits)
 from mahler.gh import GHError

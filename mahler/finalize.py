@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import ci_blockers, cline_free, config, desktop, failures, handoff, issue_drafts, no_change, plan_check, platforms, prompt, review, router, runner, waits
 from .redact import redact
-from .gh import GHError, checks_state
+from .gh import GHError, checks_state, close_words
 from .ledger import CONDUCTOR, iso, parse, row_get
 from .usage import quota_peers, record_claude_usage
 
@@ -239,6 +239,7 @@ class Ending:
         self.verb, self.rest, self.reason, self.outcome = verb, rest, reason, outcome
         self.project, self.number = run["project"], run["number"]
         self.saved, self.keep_worktree, self.closed = None, False, False
+        self.close = (None, [])     # sync.read_close of a closed issue
         self.no_work_base = None
         self.push_failed = False    # snapshot push failed: the work is only in the kept worktree
         self.stale = False          # lease revoked or replaced: leave the item alone
@@ -1653,6 +1654,16 @@ def _save_work(e):
             e.closed = ctx.gh(e.project).issue_state(e.number) == "CLOSED"
         except GHError:
             pass
+        if e.closed:
+            from . import sync
+            try:
+                e.close = sync.read_close(ctx, e.project, e.item)
+            except (GHError, ValueError) as err:
+                # Without its reason the close is unread, like a failed state
+                # read. The next sync polls in full and settles it.
+                e.closed = False
+                e.led.set_kv(f"etag:{e.project}", "")
+                ctx.say(f"{e.project}#{e.number}: close reason lookup failed — {err}")
         _mark_stale(e)
         if e.closed and not e.stale:
             return
@@ -1729,11 +1740,26 @@ def _close_the_books(e, code):
     except Exception as exc:
         ctx.say(f"{e.project}#{e.number}: run note unavailable: {type(exc).__name__}")
     _check_estimate_calibration(ctx)
+    _remove_verify_checkout(e)
     runner.reap_run_worktree(ctx, run)
     if not e.keep_worktree and run["worktree"]:
         reaped = runner.remove_worktree(
             e.pol["path"], run["worktree"], run["branch"], runner.worktree_root(e.pol))
         runner.log_reaped_worktree_processes(ctx, run, reaped)
+
+
+def _remove_verify_checkout(e):
+    """Fallback verification's checkout holds no work, so it goes even when the
+    run's own worktree is kept. The janitor sweeps one that can't be removed."""
+    if not e.run["worktree"]:
+        return
+    try:
+        reaped = runner.remove_verify_checkout(
+            e.pol["path"], e.run["worktree"], runner.worktree_root(e.pol))
+    except (runner.GitError, OSError) as err:
+        e.ctx.say(f"{e.project}#{e.number}: verify checkout not removed — {err}")
+        return
+    runner.log_reaped_worktree_processes(e.ctx, e.run, reaped)
 
 
 def _fenced_out(led, run, item):
@@ -2053,8 +2079,14 @@ def finalize(ctx, run):
                     # tick.quota_resume_source resumes only while the branch is still this head.
                     led.set_kv(f"quota-head:{run['id']}", ending.saved["head_sha"])
             if ending.closed:
-                ending.set_state("done", outcome)
-                if verb == "MERGED":
+                from . import sync
+                unbuilt = ending.close[0]
+                left_open = sync.record_close(led, project, n, ending.close)
+                ending.set_state("done", outcome + (
+                    f"; closed on GitHub as {close_words(unbuilt)}" if unbuilt else ""))
+                if left_open:
+                    ending.ping(*left_open, tags="warning")
+                if verb == "MERGED" and not unbuilt:
                     ending.ping(f"Shipped — {project} #{n}", item["title"], tags="rocket", card=True)
             elif run["role"] == "sort":
                 if _run_gh_auth_failure(ending):
@@ -2279,11 +2311,21 @@ def _did_no_work(ctx, run, log, code, *, verifying_saved_work=False):
             and not runner.worktree_dirty(run["worktree"]))
 
 
+def _saved_commit(saved):
+    """(ref, full SHA) of a pushed snapshot, or None when either is missing."""
+    saved = saved or {}
+    if not saved.get("ref") or not saved.get("head_sha"):
+        return None
+    return saved["ref"], saved["head_sha"]
+
+
 def _try_verify_fallback(ctx, run, pol, saved, item, log=None, code=0, reason=None):
     """D18 verify-green fallback: no STATUS line, but if the branch has commits
     ahead of base (or uncommitted changes in saved snapshot) *and* the project's
-    verify command passes in the worktree, treat as DONE. Returns True if the
-    fallback can be applied after rechecking the epoch; None while pending."""
+    verify command passes on a clean checkout of the saved commit, treat as DONE.
+    Only that commit can ship, so without one there is nothing to verify
+    (mahler#2362). Returns True if the fallback can be applied after rechecking
+    the epoch; None while pending."""
     led = ctx.led
     project, n = run["project"], run["number"]
     key = f"fallback_verify:{run['id']}"
@@ -2294,12 +2336,13 @@ def _try_verify_fallback(ctx, run, pol, saved, item, log=None, code=0, reason=No
         ok = runner.poll_verify_in_worktree(record)
         if ok is None and led.now().timestamp() < record["deadline"]:
             return None
-        if ok is not True:
+        verified = _saved_commit(record.get("saved"))
+        if ok is not True or not verified or _saved_commit(saved) != verified:
             cancel_fallback_verify(ctx, run)
             return False
         record["ok"] = True
         led.set_kv(key, json.dumps(record))
-        return bool((saved["ref"] if saved else None) or item["branch"])
+        return True
     base = pol.get("base", "main")
     verify_cmd = pol.get("verify")
     if not verify_cmd:
@@ -2312,9 +2355,15 @@ def _try_verify_fallback(ctx, run, pol, saved, item, log=None, code=0, reason=No
     if ahead == 0:
         ctx.say(f"{project}#{n}: no STATUS line, no commits ahead of {base} — failed attempt")
         return False
+    if not _saved_commit(saved):
+        ctx.say(f"{project}#{n}: no STATUS line and the work isn't saved to a ref — "
+                f"no verify-green fallback")
+        return False
     ctx.say(f"{project}#{n}: no STATUS line but {ahead} commit(s) ahead — starting verify")
     timeout = _fallback_verify_timeout(ctx, run, pol)
-    record = {"deadline": led.now().timestamp() + timeout,
+    setup = pol.get("setup")
+    allowed = timeout * (2 if setup else 1)     # each command gets the full timeout
+    record = {"deadline": led.now().timestamp() + allowed,
               "status": dict(run).get("status"),
               "yield_at": dict(run).get("yield_at"),
               "stop_reason": run["stop_reason"],
@@ -2323,19 +2372,24 @@ def _try_verify_fallback(ctx, run, pol, saved, item, log=None, code=0, reason=No
     led.set_kv(key, json.dumps(record))
     try:
         record.update(runner.start_verify_in_worktree(
-            run["worktree"], verify_cmd, timeout=timeout,
-            output_path=os.path.join(os.path.dirname(run["log_path"]), "verify.log")))
+            pol["path"], run["worktree"], saved["head_sha"], verify_cmd, timeout=timeout,
+            output_path=os.path.join(os.path.dirname(run["log_path"]), "verify.log"),
+            root=runner.worktree_root(pol), setup=setup, link=pol.get("link")))
+        # Making the checkout must not eat into the verifier's own time.
+        record["deadline"] = led.now().timestamp() + allowed
         led.set_kv(key, json.dumps(record))
     except BaseException as exc:
         cancel_fallback_verify(ctx, run, record)
         if not isinstance(exc, Exception):
             raise
+        ctx.say(f"{project}#{n}: fallback verify did not start — {exc}")
         return False
     return None
 
 
 def cancel_fallback_verify(ctx, run, record=None):
-    """Stop verification before closing, cancelling or losing ownership of a run."""
+    """Stop verification before closing, cancelling or losing ownership of a run.
+    Its checkout is deleted by _close_the_books, where every ending arrives."""
     key = f"fallback_verify:{run['id']}"
     record = record or json.loads(ctx.led.get_kv(key) or "null")
     if record is not None:
