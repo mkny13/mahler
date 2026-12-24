@@ -622,6 +622,58 @@ class CodexResetSpendTests(unittest.TestCase):
         # A later tick in the same window stays silent.
         self.run_pass()[2].assert_not_called()
 
+    def expiring(self, weekly_pct=70):
+        return self.banked(
+            weekly_pct=weekly_pct, weekly_reset=self.now + timedelta(hours=72),
+            credit={"id": "credit-1", "status": "available",
+                    "expiresAt": epoch(self.now + timedelta(hours=24))})
+
+    def test_rule_fired_but_unusable_login_pings_once(self):
+        # mahler#2368: rule (b) fires, but the login can't be used to spend.
+        self.seed(work=self.expiring())
+        pings = []
+        with mock.patch.object(usage, "codex_env", return_value=None):
+            for _ in range(3):
+                consume, _, ping = self.run_pass()
+                consume.assert_not_called()
+                pings += ping.call_args_list
+                self.now += timedelta(minutes=1)
+        self.assertEqual(len(pings), 1)
+        self.assertIn("banked reset expiring", pings[0].args[1])
+        self.assertIn("could not", pings[0].args[2])
+        self.assertNotIn("did not fire", pings[0].args[2])
+
+    def test_rule_fired_but_failed_consume_pings_once(self):
+        self.seed(work=self.expiring())
+        read = self.expiring()
+        pings = []
+        for _ in range(3):
+            pings += self.run_pass(read=read, consume_result="noCredit")[2].call_args_list
+            self.now += timedelta(minutes=1)
+        self.assertEqual(len(pings), 1)
+
+    def test_dry_run_of_a_firing_rule_never_records_an_expiry_ping(self):
+        self.seed(work=self.expiring())
+        self.run_pass(read=self.expiring(), dry_run=True)[2].assert_not_called()
+        with mock.patch.object(usage, "codex_env", return_value=None):
+            self.run_pass(dry_run=True)[2].assert_not_called()
+        self.assertEqual(self.led.q(
+            "SELECT key FROM kv WHERE key LIKE 'notified:reset-expiring%'"), [])
+
+    def test_spent_credit_is_not_reported_as_expiring(self):
+        # The free read after the spend failed, so the standing reading still
+        # lists the credit that was just spent.
+        self.seed(work=self.expiring())
+        read = platforms._codex_usage(self.expiring(), keep_ids=True)
+        with mock.patch.object(platforms, "probe_codex", side_effect=[read, []]), \
+                mock.patch.object(platforms, "consume_codex_credit", return_value="reset"), \
+                mock.patch("mahler.notify.send") as ping:
+            resets.spend_banked(self.ctx(), self.projects)
+        self.assertEqual([c.args[1] for c in ping.call_args_list],
+                         ["Codex (work): banked reset spent"])
+        self.now += timedelta(minutes=1)
+        self.run_pass(read=[])[2].assert_not_called()
+
     def test_failed_call_backs_off_then_retries_with_same_key(self):
         self.seed(work=self.banked(weekly_pct=95,
                                    weekly_reset=self.now + timedelta(hours=72)))
