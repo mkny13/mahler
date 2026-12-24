@@ -13,6 +13,7 @@ from datetime import timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import tests
 from mahler import config, launch_health, runner, scheduler, tick, waits
 from mahler.console.state import _idle
 from mahler.ledger import Ledger

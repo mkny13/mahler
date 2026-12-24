@@ -4,6 +4,7 @@ import unittest
 from io import StringIO
 from unittest.mock import MagicMock, patch
 
+import tests
 from mahler.ledger import Ledger
 from mahler.mcp import serve
 

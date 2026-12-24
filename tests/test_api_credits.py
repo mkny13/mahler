@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from unittest import mock
 
+import tests
 from mahler import api_credits, config, finalize, model_availability, platforms, redact, router, runner
 from mahler.ledger import Ledger, iso
 

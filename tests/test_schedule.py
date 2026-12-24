@@ -18,6 +18,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+import tests
 from mahler import (config, no_change, platforms, presence, router, scheduler, ship,
                     ship_reserve, tick, usage, waits)
 from mahler.ledger import Ledger, RoutedLedger, iso, remote_lease_operation
@@ -321,6 +322,98 @@ class DependencyTests(unittest.TestCase):
         self.assertEqual(plan(ctx, led), [])
         led.set_state("a", 125, "shipped", "test")
         self.assertEqual(plan(ctx, led), ["a#292: would build on agy-claude"])
+
+    def test_target_closed_unbuilt_keeps_its_dependent_held(self):
+        for ref, target in (("#125", "a"), ("mkny13/groundwork#125", "ground")):
+            for reason in ("not_planned", "duplicate"):
+                with self.subTest(ref=ref, reason=reason):
+                    ctx, led = self.setup_dependencies("Depends on: " + ref)
+                    item(led, target, 125, state="done")
+                    led.record_close_reason(target, 125, reason)
+                    self.assertEqual(plan(ctx, led), [])
+                    self.assertEqual([(h["kind"], h["number"], h["on"]) for h in ctx.holds],
+                                     [("deps", 292, depends_of("Depends on: " + ref))])
+                    led.set_state(target, 125, "ready", "reopened")
+                    self.assertEqual(plan(ctx, led)[-1:], [f"{target}#125: would build on agy-claude"])
+                    led.set_state(target, 125, "shipped", "test")
+                    self.assertEqual(plan(ctx, led)[-1:], ["a#292: would build on agy-claude"])
+
+    def closed_blocker_pings(self, ctx):
+        with mock.patch.object(ctx, "ping", return_value=True) as ping:
+            tick.notify_closed_blockers(ctx)
+            tick.notify_closed_blockers(ctx)
+        return ping.call_args_list
+
+    def test_closed_blocker_ping_names_every_dependent_once(self):
+        ctx, led = self.setup_dependencies("Depends on: mkny13/groundwork#125",
+                                           {"off": proj(repo="mkny13/off", enabled=False)})
+        ctx.dry_run = False
+        led.upsert_item("a", 292, sorted_at=iso(NOW))                      # still settling
+        led.set_kv(config.project_pause_key("tour"), "1")                  # paused project
+        for project, number, state, deps in (
+                ("tour", 7, "needs_you", [{"repo": "groundwork", "number": 125}]),
+                ("ground", 8, "inbox", [125, {"repo": "mkny13/groundwork", "number": 125}]),
+                ("ground", 9, "shipped", [125]), ("ground", 10, "done", [125]),
+                ("ground", 11, "ready", [126]), ("ground", 12, "ready", [127]),
+                ("off", 13, "ready", [{"repo": "groundwork", "number": 125}])):
+            led.upsert_item(project, number, state=state, depends=json.dumps(deps))
+        for number, reason in ((125, "not_planned"), (126, "completed"), (128, "duplicate")):
+            led.upsert_item("ground", number, state="done")
+            led.record_close_reason("ground", number, reason)
+        call, = self.closed_blocker_pings(ctx)
+        title, message = call.args
+        self.assertEqual(title, "ground#125 closed as not planned, but others depend on it")
+        self.assertIn("Waiting on it: a#292, ground#8, tour#7.", message)
+        self.assertIn("remove the dependency, or reopen ground#125 and finish it", message)
+        self.assertEqual((call.kwargs["project"], call.kwargs["number"]), ("ground", 125))
+        # A configured board drops card pings, and nothing on it shows this hold.
+        self.assertFalse(call.kwargs["card"])
+        # 128 had nothing waiting on it, so its one ping is still to come.
+        led.upsert_item("ground", 14, state="ready", depends="[128]")
+        call, = self.closed_blocker_pings(ctx)
+        self.assertIn("ground#128 closed as duplicate", call.args[0])
+
+    def test_closed_blocker_ping_names_go_for_a_wait_only_a_run_reported(self):
+        """Such an issue has no dependency line to remove (mahler#2446)."""
+        ctx, led = self.setup_dependencies("")
+        ctx.dry_run = False
+        led.upsert_item("a", 125, state="done")
+        led.record_close_reason("a", 125, "duplicate")
+        led.upsert_item("a", 292, depends="[125]")
+        led.set_kv("blocked-deps:a#292", "[125]")
+        call, = self.closed_blocker_pings(ctx)
+        self.assertIn("comment /mahler go on a#292", call.args[1])
+        self.assertIn("or reopen a#125 and finish it", call.args[1])
+        self.assertNotIn("remove the dependency", call.args[1])
+        # Named in the issue as well, or by another issue: both remedies apply.
+        led.set_kv("dep_closed_ping:a:125", None)
+        led.upsert_item("a", 293, state="ready", depends="[125]", issue_body="Depends on: #125")
+        led.set_kv("blocked-deps:a#293", "[125]")
+        call, = self.closed_blocker_pings(ctx)
+        self.assertIn("remove the dependency from a#293, comment /mahler go on a#292", call.args[1])
+
+    def test_closed_blocker_ping_waits_for_a_real_tick_and_survives_a_pause(self):
+        ctx, led = self.setup_dependencies("Depends on: #125")
+        item(led, "a", 125, state="done")
+        led.record_close_reason("a", 125, "duplicate")
+        self.assertEqual(self.closed_blocker_pings(ctx), [])
+        self.assertIsNone(led.get_kv("dep_closed_ping:a:125"))
+        ctx.dry_run = False
+        led.set_kv("paused", "1")
+        with ExitStack() as stack:
+            for name in ("compute_burst", "watchdog", "sync", "expire", "close_finished_parents",
+                         "ship", "digest.maybe_send", "janitor.maybe_run", "atlas.maybe_scan",
+                         "backup.run_ledger", "mirror_labels", "_project_ok"):
+                stack.enter_context(mock.patch("mahler.scheduler." + name))
+            stack.enter_context(mock.patch("mahler.github_wait_status.reconcile"))
+            stack.enter_context(mock.patch.object(ctx, "gh", side_effect=AssertionError("GitHub")))
+            stack.enter_context(mock.patch("mahler.host_pressure.os.getloadavg",
+                                           return_value=(999999, 999999, 999999)))
+            stack.enter_context(mock.patch("mahler.scheduler.host_pressure.evaluate"))
+            ping = stack.enter_context(mock.patch.object(ctx, "ping", return_value=True))
+            scheduler.tick(ctx)
+        self.assertEqual([c.args[0] for c in ping.call_args_list],
+                         ["a#125 closed as duplicate, but others depend on it"])
 
     def test_qualified_shipped_dependency_unblocks(self):
         ctx, led = self.setup_dependencies("Depends on: mkny13/groundwork#125")

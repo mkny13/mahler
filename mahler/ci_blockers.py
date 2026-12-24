@@ -2,7 +2,9 @@
 import json
 import re
 
-from .ledger import iso
+from . import config
+from .gh import close_words, dependency_target, depends_of
+from .ledger import FINISHED_STATES, iso
 
 _REFERENCE = re.compile(
     r"\b(?:waiting for|blocked by|blocked on|depends on)\s+"
@@ -35,8 +37,49 @@ def pending(led, project, number):
 
 
 def resolved(led, project, number):
+    """Merged or completed. Closed as not planned or duplicate is neither (D4)."""
     item = led.item(project, number)
-    return item is not None and item['state'] in ('shipped', 'done')
+    return (item is not None and item['state'] in FINISHED_STATES
+            and (project, number) not in led.closed_unbuilt())
+
+
+def stalled(led, project, number):
+    """Why nobody is repairing this blocker ("failed", "closed as duplicate"), or ""."""
+    item = led.item(project, number)
+    if item is not None and item['state'] in PARKED_STATES:
+        return item['state']
+    reason = led.closed_unbuilt().get((project, number))
+    return f"closed as {close_words(reason)}" if reason else ""
+
+
+def unbuilt_dependents(cfg, led):
+    """{(project, number): [(project, number), ...]}: every issue closed as not
+    planned or duplicate that unfinished items still depend on, with those items."""
+    unbuilt = led.closed_unbuilt()
+    if not unbuilt:
+        return {}
+    enabled = config.enabled_projects(cfg)
+    out = {}
+    for p in enabled:
+        for it in led.items(p["name"]):
+            if it["state"] in FINISHED_STATES:
+                continue
+            for target in {dependency_target(d, p["name"], enabled)
+                           for d in json.loads(it["depends"] or "[]")}:
+                if target in unbuilt:
+                    out.setdefault(target, []).append((p["name"], it["number"]))
+    return out
+
+
+def only_run_reported(cfg, led, project, number, target):
+    """True when item `number` waits for `target` only because a run said so. Its
+    issue has no such dependency to remove: the owner's `/mahler go` drops the wait."""
+    if target[0] != project or target[1] not in recorded(led, project, number):
+        return False
+    item = led.item(project, number)
+    enabled = config.enabled_projects(cfg)
+    return target not in {dependency_target(d, project, enabled)
+                          for d in depends_of(item["issue_body"] if item else "")}
 
 
 def active(led, project, *, clear=True):
@@ -51,9 +94,10 @@ def active(led, project, *, clear=True):
         item = led.item(project, number)
         if item is not None:
             previous = dict(record)
-            if item['state'] in PARKED_STATES:
-                # Keep the cause for diagnostics, but never exempt a parked item
-                # as though it were an active repair. Refresh may adopt a fix.
+            if stalled(led, project, number):
+                # Keep the cause for diagnostics, but never exempt a parked or
+                # unbuilt item as though it were an active repair. Refresh may
+                # adopt a fix.
                 record['parked_number'] = number
                 record['number'] = None
             elif record.get('parked_number'):

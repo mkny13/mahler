@@ -15,6 +15,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+import tests
 from mahler import config, releases, scheduler, sync, tick
 from mahler.gh import GHError, has_sections
 from mahler.ledger import Ledger, iso
@@ -37,6 +38,7 @@ class FakeGH:
         self.fail_pin = False
         self.fail_state_label = False
         self.fail_issue_state_for = set()
+        self.closed = {}               # number -> GitHub close reason
         self.remote_release = None
         self.fail_latest_release = False
 
@@ -65,7 +67,13 @@ class FakeGH:
     def issue_state(self, number):
         if number in self.fail_issue_state_for:
             raise GHError("github down")
-        return "OPEN"
+        return "CLOSED" if number in self.closed else "OPEN"
+
+    def issue_close_reason(self, number):
+        return self.closed[number]
+
+    def closing_prs(self, number, *, local_only=False, include_cross_repo=False):
+        return []
 
     def blocked_by_of(self, number):
         return list(self.issues[number].get("blocked_by", []))
@@ -718,12 +726,25 @@ class DependencyWaitTests(unittest.TestCase):
     def test_native_blocker_closed_during_sync_resumes(self):
         self.waiting(body="", blocked_by=[10])
         self.led.upsert_item("mahler", 10, state="working")
-        with mock.patch.object(self.gh, "issue_state", return_value="CLOSED"):
-            self.poll()
+        self.gh.closed[10] = "completed"
+        self.poll()
         self.assertEqual(json.loads(self.led.item("mahler", 5)["depends"]), [10])
         self.assertEqual(self.led.item("mahler", 5)["state"], "ready")
         self.assertEqual([e["detail"] for e in self.events()],
                          ["needs_you -> ready (dependency mahler#10 done)"])
+
+    def test_blocker_closed_unbuilt_does_not_answer_the_wait(self):
+        for reason in ("not_planned", "duplicate"):
+            with self.subTest(reason=reason):
+                self.waiting()
+                self.led.set_state("mahler", 10, "working")
+                self.gh.closed[10] = reason
+                self.poll()
+                with mock.patch.object(self.gh, "issues_changed", return_value=(False, None)):
+                    self.poll()                     # the unchanged-poll path resumes waits too
+                self.assertEqual(self.led.item("mahler", 10)["state"], "done")
+                self.assertEqual(self.led.item("mahler", 5)["state"], "needs_you")
+                self.assertEqual(self.events(), [])
 
     def test_cross_project_completion_resumes_even_on_304(self):
         self.waiting("app", "Depends on: mahler#10")

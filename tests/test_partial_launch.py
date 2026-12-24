@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest import mock
 
+import tests
 from mahler import cli, config, platforms, runner, scheduler, tick, watchdog
 from mahler.ledger import Ledger, iso
 

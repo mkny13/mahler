@@ -9,6 +9,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+import tests
 from mahler import cli, config
 from mahler.ledger import Ledger
 from mahler.gh import GHError

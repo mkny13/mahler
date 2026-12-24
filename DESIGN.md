@@ -191,6 +191,7 @@ handoff protocol, the console, the MCP server, the shipment-evidence contract, a
 All of it is glue between adopted parts.
 
 ### D4 — GitHub Issues are the backlog
+**Status:** Amended (2026-12-24, mahler#2363): An issue closed as not planned or duplicate does not satisfy a dependency.
 **Status:** Amended by D39 (2026-10-06): A read-only, redacted secret-candidate check is permitted.
 
 - **One issue = one work item**, in the repo it concerns. Goals are parent issues with
@@ -199,7 +200,15 @@ All of it is glue between adopted parts.
   `owner/repo#12` names that exact repository. `repo#12` is shorthand only when exactly
   one enabled project has that repository basename. Qualified references retain their
   repository in the existing JSON dependency list and hold diagnostics. Builds wait until
-  every target is merged — `shipped` or `done` — in the local ledger. Unknown, disabled, unmanaged or ambiguous
+  every target is merged — `shipped` or `done` — in the local ledger. An issue closed as not
+  planned or duplicate without a merged PR is also `done`, with the reason kept beside it, but
+  satisfies no dependency: its dependents stay held with that reason shown, and one ping names
+  them all. Reopening it takes it out of `done`; they stay held until it finishes. A PR it
+  leaves open is reported once. While anything waits, sync reads the close again every 30
+  minutes, so merging that PR by hand or correcting the reason releases them. A wait that only
+  a run reported is in no issue text, so the owner's `/mahler go` on the dependent drops it. A
+  repo-wide CI hold on such an issue is treated like one on a parked blocker.
+  Unknown, disabled, unmanaged or ambiguous
   repositories remain blocked; the scheduler never falls back to a local issue number or
   queries GitHub to resolve them. Sync drops references to the item itself or its known
   parent/ancestors, logging each correction once: a parent cannot finish until its children

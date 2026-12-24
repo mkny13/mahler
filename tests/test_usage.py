@@ -7,6 +7,7 @@ import urllib.error
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+import tests
 from mahler import config, platforms, router, scheduler, usage
 from mahler.ledger import Ledger
 
