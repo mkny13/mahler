@@ -94,9 +94,12 @@ The private Trello board "Builds" (https://trello.com/b/8duQzPiI/builds; lists: 
 Stuck, Your move, Done) has one card per thing Mike asked for. Handle your own card with
 `mahler board find "<text>"`, `mahler board add "<outcome>" --source ... --repo ...` and
 `mahler board move <id> stuck|your-move|done`, over ssh to the mini when you are not on it.
-Never use a Trello connector. Never touch cards that contain a "Mahler issue:" link, and
-never write that phrase in a card description. Never archive cards: Mahler clears Done
-monthly.
+Never use a Trello connector to add, find or move cards: `mahler board` moves also update
+Mahler's ledger. On the mini only, a connector may read cards and tick `Your steps` items.
+Tick a step only once you have confirmed it is done, and when every step is ticked run
+`mahler board move <id> done --force`. Never touch cards that contain a "Mahler issue:"
+link, except to tick confirmed steps and close the card that way. Never write that phrase
+in a card description. Never archive cards: Mahler clears Done monthly.
 ```
 
 Commands:
