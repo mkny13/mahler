@@ -818,10 +818,12 @@ reply using the project's GitHub login, even while paused. Pending answers show
 `You said: …` and `Undo`, and do not count as needing attention. Failed sends
 return to the open list; their failure is recorded in the event stream.
 
-The tick rechecks each pending row inside a write transaction so Undo cannot
-succeed while that row is being sent. This briefly serializes ledger writes during
-the GitHub call. Delivery is not exactly-once across a process crash between the
-GitHub post and the local commit; the queue does not automatically retry recorded
+The tick claims each pending row as `sending` before it posts, so Undo cannot
+succeed while that row is being sent. No ledger transaction is open during the
+GitHub call, so other writes carry on. Until the outcome is recorded, the console
+still shows the row as queued and still refuses a duplicate. If the process dies
+between the claim and the record, the next drain fails the row with "interrupted,
+check GitHub"; the queue does not automatically retry recorded
 failures. Console replies explicitly bypass the GitHub wrapper's agent marker so
 the existing comment sync handles answers and `/mahler` commands.
 
