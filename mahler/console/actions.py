@@ -14,7 +14,7 @@ import re
 from datetime import timedelta
 
 from .. import config, holds, presence, redact, router
-from ..ledger import iso
+from ..ledger import OPEN_ACTION_STATUSES, iso
 from ..gh import AGENT_MARK, parse_command
 from .state import CAPTURE_RECENT_MINUTES, SEEN_KEY, brief_seen_key
 
@@ -326,7 +326,7 @@ def stop_run(cfg, led, body):
         run = led.run(run_id)
         if run is None or run["status"] not in ("running", "stopping"):
             raise ActionError("the run has already ended")
-        for row in led.pending_actions("stop_run"):
+        for row in led.open_actions("stop_run"):
             if json.loads(row["payload"]).get("run") == run_id:
                 return {"id": row["id"]}          # already queued
         id = led.queue_action("stop_run", run["project"], run["number"], {"run": run_id})
@@ -355,7 +355,7 @@ def capture(cfg, led, body):
     with led._tx():
         if client_id is not None:
             recent_since = iso(led.now() - timedelta(minutes=CAPTURE_RECENT_MINUTES))
-            rows = led.pending_actions("capture")
+            rows = led.open_actions("capture")
             rows += led.q(
                 "SELECT * FROM console_actions "
                 "WHERE kind='capture' AND status='done' AND created_at>=? "
@@ -428,7 +428,7 @@ def attention(cfg, led, body):
         if item is None or item["state"] != expect:
             raise ActionError("the item moved on")
         payload = {"op": op, "expect": expect, "since": item["state_changed_at"]}
-        for row in led.pending_actions("attention"):
+        for row in led.open_actions("attention"):
             if (row["project"], row["number"]) == (project, number):
                 if json.loads(row["payload"]) == payload:
                     return {"id": row["id"], "deduplicated": True}
@@ -465,7 +465,7 @@ def revert(cfg, led, body):
         for action in led.q("SELECT * FROM console_actions WHERE kind='revert'"):
             payload = json.loads(action["payload"])
             if (action["project"] == row["project"] and payload.get("pr") == pr
-                    and action["status"] in ("pending", "done")):
+                    and action["status"] in (*OPEN_ACTION_STATUSES, "done")):
                 raise ActionError("a revert is already queued or requested")
         if led.get_kv(f"revert:{row['project']}:{pr}"):
             raise ActionError("a revert issue already exists")
@@ -542,7 +542,7 @@ def atlas_issue(cfg, led, body):
                    "title": title.strip(), "body": text.strip()}
         if client_id is not None:
             payload["client_id"] = client_id
-            for row in led.pending_actions("atlas_issue") + led.q(
+            for row in led.open_actions("atlas_issue") + led.q(
                     "SELECT * FROM console_actions WHERE kind='atlas_issue' AND status='done'"):
                 if json.loads(row["payload"]).get("client_id") == client_id:
                     return {"id": row["id"], "deduplicated": True}
@@ -581,7 +581,7 @@ def _failure_report_pending(led, project, number):
     """A failure report queued but not yet run: nothing else may
     queue a second one."""
     return any(r["project"] == project and r["number"] == number
-               for r in led.pending_actions("uat_fail"))
+               for r in led.open_actions("uat_fail"))
 
 
 def _queue_failure_report(cfg, led, body, payload):
@@ -736,7 +736,7 @@ def cut_release(cfg, led, body):
         existing_rel = led.get_release(project, version=norm_ver)
         if existing_rel and existing_rel["state"] == "published":
             raise ActionError(f"release v{norm_ver} is already published")
-        for row in led.pending_actions("cut_release"):
+        for row in led.open_actions("cut_release"):
             if row["project"] == project:
                 p = json.loads(row["payload"])
                 if p.get("version") == norm_ver and p.get("checkpoint_sha") == checkpoint_sha:

@@ -479,7 +479,7 @@ def _candidates(ctx, projects):
     planning = {(r["project"], r["number"]) for r in led.active_runs()
                 if r["role"] == "sort"}
     pending_parks = {}
-    for action in led.pending_actions("attention"):
+    for action in led.open_actions("attention"):
         payload = json.loads(action["payload"])
         if payload.get("op") == "park":
             pending_parks[(action["project"], action["number"])] = payload
