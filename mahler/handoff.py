@@ -80,7 +80,7 @@ _AFTER_MERGE = re.compile(          # when to look, not an instruction to merge
     r"\b(?:after|once)\s+(?:(?:it|(?:this|the)(?:\s+(?:pr|pull\s+request|change|branch))?)\s+)?"
     r"(?:(?:is|has\s+been)\s+)?(?:merge[sd]?|merging)\b(?!\s+conflict)"
     r"(?:\s+(?:in)?to\s+(?:`main`|main\b))?", re.I)
-_PLACE = re.compile(r"(?=[^,]{1,80},)(?:on|in|from|with|using)\s[^,.;:]+,\s*", re.I)
+_PLACE = re.compile(r"^(?=[^,]{1,80},)(?:on|in|from|with|using)\s[^,.;:]+,\s*", re.I)
 _QUOTED = re.compile(r"`[^`]*`|\"[^\"]*\"|\u201c[^\u201d]*\u201d|\u2018[^\u2019]*\u2019|"
                      r"(?<!\w)'[^']*'(?!\w)")
 _CHECK_WORD = re.compile(
@@ -92,9 +92,11 @@ _OPEN = re.compile(r"open\b", re.I)
 _CHANGE_VERBS = (r"(?:enter|save|set|add|remove|delete|enable|disable|install|paste|copy|"
                  r"create|choose|pick|select|submit|change|update|replace|restart|"
                  r"turn\s+(?:[^\s,.;:]+\s+){0,6}?(?:on|off))\b")
+# An instruction starts a clause, perhaps after a place: "and in Settings enable ...".
 _CHANGE = re.compile(
-    r"(?:^|[.,;:!?()&\u2013\u2014]|\s-\s|\b(?:and|then|or|to)\b)[\s*_]*"
-    r"(?:(?:then|also|please|now)\s+)?[*_]*" + _CHANGE_VERBS, re.I)
+    r"(?:^|[.,;:!?()&\u2013\u2014\u2192>]|\s-\s|\b(?:and|then|or|to)\b)[\s*_]*"
+    r"(?:(?:on|in|from|with|using|under|at)\s+(?:[^\s,.;:]+\s+){1,6}?)?"
+    r"(?:(?:then|also|please|now|just|first|\w+ly)\s+)*[*_]*" + _CHANGE_VERBS, re.I)
 # What is rerun: everything up to the next clause or preposition, commands kept whole.
 _RERUN = re.compile(
     r"re-?run\s+((?:`[^`]*`|[^`])*?)"

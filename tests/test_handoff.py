@@ -625,6 +625,25 @@ class StepClassification(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(handoff.classify_step(text)[0], optional)
 
+    def test_change_after_a_mid_sentence_place_stays_required(self):
+        # Review of mahler#2397: only a leading place phrase may be skipped. Dropping one
+        # mid-sentence took its comma too, and hid the instruction after it.
+        for text in ("Open Settings in the app, turn on Volume Leveling, and check playback",
+                     "Open the page in Chrome, enter your name, and confirm it saves",
+                     "On the phone, open the page in Chrome, enter your name, and confirm it saves",
+                     "Open the app with the new build, delete the old show, and check it is gone",
+                     "Open the app from the Dock, then on the Sync tab, enable sync and check it",
+                     "Open the app and in Settings enable sync, then confirm it runs",
+                     "Open the page and manually enter your name, then check it saves",
+                     "Open Settings \u2192 turn on Volume Leveling and check playback",
+                     "Open the app after merge, enable sync, and check it runs"):
+            with self.subTest(text=text):
+                self.assertEqual(handoff.classify_step(text), (False, text))
+        for text in ("Open the page in Chrome, scroll down, and confirm the footer shows",
+                     "On the phone, open the app in dark mode, and check the icons"):
+            with self.subTest(text=text):
+                self.assertEqual(handoff.classify_step(text), (True, text))
+
     def test_bare_repeat_takes_the_class_of_the_step_before_it(self):
         def classes(*steps):
             text = "\n".join(f"{i}. {s}" for i, s in enumerate(steps, 1))
