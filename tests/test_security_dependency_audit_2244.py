@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import tests
 from mahler import config, gh, runner, scheduler, ship
 from mahler.ledger import Ledger
 from tests.test_dependency_vetting import NOW, Response

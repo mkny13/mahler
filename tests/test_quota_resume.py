@@ -5,6 +5,7 @@ import unittest
 from datetime import timedelta
 from unittest import mock
 
+import tests
 from mahler import config, platforms, runner, scheduler, tick
 from mahler.ledger import iso
 from tests.test_schedule import NOW, item, mk_cfg, proj, seed

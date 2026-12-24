@@ -18,6 +18,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+import tests
 from mahler import (config, no_change, platforms, presence, router, scheduler, ship,
                     ship_reserve, tick, usage, waits)
 from mahler.ledger import Ledger, RoutedLedger, iso, remote_lease_operation
@@ -262,6 +263,9 @@ class QueueOrderTests(unittest.TestCase):
         body = {"project": "a", "number": 1, "op": "park", "expect": "ready"}
         action_id = actions.run(ctx.cfg, led, "attention", body)["id"]
         self.assertEqual(plan(ctx, led), [])
+        led.claim_action(action_id)             # an interrupted park still holds the item
+        self.assertEqual(plan(ctx, led), [])
+        led.con.execute("UPDATE console_actions SET status='pending'")
         from mahler.console import page, state
         snapshot = state.build(ctx.cfg, led, section="backlog")
         self.assertIn(f'data-id="{action_id}"', page._d_backlog(snapshot))

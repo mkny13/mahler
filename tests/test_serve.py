@@ -18,6 +18,7 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from unittest import mock
 
+import tests
 from mahler import config, serve
 from mahler.console import logtail
 from mahler.ledger import Ledger, RoutedLedger

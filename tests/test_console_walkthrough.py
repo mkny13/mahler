@@ -14,6 +14,7 @@ import urllib.request
 from html.parser import HTMLParser
 from unittest import mock
 
+import tests
 from mahler import console_walkthrough
 
 from test_serve import make_cfg

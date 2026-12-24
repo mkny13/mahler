@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import tests
 from mahler.discuss_tools import DiscussionTools, MAX_FILE_BYTES, TOOL_FIELDS
 from mahler.gh import AGENT_NOTE, GH, GHError
 from mahler.ledger import Ledger

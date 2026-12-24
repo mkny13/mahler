@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import unittest
 
+import tests
 from mahler.ledger import Ledger, iso
 from mahler.releases import (
     ReleaseConflictError,

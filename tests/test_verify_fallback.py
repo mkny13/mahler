@@ -19,6 +19,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest import mock
 
+import tests
 from mahler import config, finalize, platforms, runner, scheduler, watchdog
 from mahler.ledger import Ledger, iso
 

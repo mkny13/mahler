@@ -4,6 +4,7 @@ import json
 import unittest
 from unittest.mock import Mock
 
+import tests
 from mahler import ci_blockers, config, scheduler, ship, tick
 from mahler.console import state
 from mahler.gh import GH, GHError

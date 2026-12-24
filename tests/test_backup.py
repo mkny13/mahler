@@ -9,6 +9,7 @@ from contextlib import ExitStack
 from unittest.mock import Mock, patch
 from datetime import datetime, timedelta
 
+import tests
 from mahler import backup, scheduler
 from mahler.ledger import Ledger
 
@@ -459,13 +460,28 @@ class RunLedgerTests(unittest.TestCase):
         res = backup.run_ledger(self.ctx)
         self.assertEqual(os.path.dirname(res["path"]), self.cfg["backup"]["dir"])
 
+    def test_default_folder_follows_the_state_root(self):
+        # mahler#2343: a folder computed at import kept pointing at the live state root.
+        for name in ("first", "second"):
+            with self.subTest(state=name):
+                state = os.path.join(self.tmp.name, name)
+                folder = os.path.join(state, "backups", "mahler")
+                with patch.object(backup.config, "STATE", state):
+                    self.assertEqual(backup.ledger_root({}), folder)
+                    res = backup.backup_ledger(self.led_path)
+                    self.assertEqual(os.path.dirname(res["path"]), folder)
+                    stray = os.path.join(folder, "mahler-20260911-030000.db.partial")
+                    open(stray, "w").close()
+                    self.assertEqual(backup.prune_ledger(), [stray])
+
     def test_legacy_folder_is_migrated_only_for_the_live_ledger(self):
-        legacy = os.path.join(self.tmp.name, "legacy")
+        state = os.path.join(self.tmp.name, "state")
+        legacy = os.path.join(state, "backups", "mahler")
         old = os.path.join(legacy, "mahler-20260911-030000.db")
         os.makedirs(legacy)
         open(old, "w").close()
         self.cfg["backup"]["dir"] = os.path.join(self.tmp.name, "ext")
-        with patch.object(backup, "LEDGER_ROOT", legacy):
+        with patch.object(backup.config, "STATE", state):
             backup.run_ledger(self.ctx)                      # a scratch ledger: untouched
             self.assertTrue(os.path.exists(old))
             self.led.set_kv("backup:mahler:ledger", "")
