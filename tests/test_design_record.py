@@ -2,13 +2,31 @@
 
 import datetime
 from pathlib import Path
+import posixpath
 import re
+import subprocess
 import unittest
+from urllib.parse import unquote, urlsplit
+
+from mahler.console import state
 
 
 ROOT = Path(__file__).resolve().parents[1]
 HEADING = re.compile(r"^### (D[0-9]+)\b")
 HEADING_GAPS = {"D32", "D37", "D38", "D42", "D48", "D49"}
+# Code, tests and docs cite these IDs. A decision whose rule moves elsewhere
+# keeps its heading as a stub, so none of them may disappear.
+DECISION_IDS = [f"D{number}" for number in range(1, 53)
+                if f"D{number}" not in HEADING_GAPS]
+DECISION_IDS += ["D54", "D56", "D57", "D58", "D59", "D61", "D63", "Decision 2132"]
+DESIGN_URL_PATH = "/mkny13/mahler/blob/main/DESIGN.md"
+FENCED = re.compile(r"^[ \t]*(```|~~~).*?^[ \t]*\1[ \t]*$", re.MULTILINE | re.DOTALL)
+CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)\1(?!`)", re.DOTALL)
+LINK_TARGET = re.compile(
+    r"\]\(\s*(<[^>\n]+>|[^\s)]+)"
+    r"|^[ \t]*\[[^\]\n]+\]:[ \t]*(<[^>\n]+>|\S+)",
+    re.MULTILINE,
+)
 STATUS = re.compile(
     r"^\*\*Status:\*\* (?:"
     r"(?:Amended|Superseded) by (?P<decision>D[0-9]+) \((?P<decision_date>\d{4}-\d{2}-\d{2})\)"
@@ -103,9 +121,130 @@ def design_errors(text):
     return errors
 
 
+def missing_decisions(text):
+    found = set(re.findall(r"^### (D\d+|Decision \d+)\b", FENCED.sub("", text), re.MULTILINE))
+    return [decision for decision in DECISION_IDS if decision not in found]
+
+
+def heading_anchors(markdown):
+    """The anchors GitHub gives a document's headings."""
+    anchors = set()
+    for title in re.findall(r"^#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$",
+                            FENCED.sub("", markdown), re.MULTILINE):
+        title = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", title)
+        slug = re.sub(r"[^\w\- ]", "", title.lower()).replace(" ", "-")
+        anchor, repeat = slug, 0
+        while anchor in anchors:
+            repeat += 1
+            anchor = f"{slug}-{repeat}"
+        anchors.add(anchor)
+    return anchors
+
+
+def design_links(markdown, document):
+    """Yield (target, path, anchor) for each link to a DESIGN.md heading.
+
+    `document` is the repository-relative path that relative links start from.
+    """
+    for match in LINK_TARGET.finditer(CODE_SPAN.sub("", FENCED.sub("", markdown))):
+        target = (match.group(1) or match.group(2)).strip("<>")
+        url = urlsplit(target)
+        if not url.fragment:
+            continue
+        if url.netloc:
+            if url.netloc != "github.com" or url.path != DESIGN_URL_PATH:
+                continue
+            path = "DESIGN.md"
+        elif url.path:
+            path = posixpath.normpath(
+                posixpath.join(posixpath.dirname(document), unquote(url.path)))
+        else:
+            path = document
+        if posixpath.basename(path) == "DESIGN.md":
+            yield target, path, unquote(url.fragment)
+
+
+def broken_design_links(markdown, document, anchors):
+    return [target for target, path, anchor in design_links(markdown, document)
+            if path != "DESIGN.md" or anchor not in anchors]
+
+
+def linking_documents():
+    tracked = subprocess.run(["git", "ls-files", "-z", "--", "docs"], cwd=ROOT,
+                             capture_output=True, text=True, check=True).stdout
+    return ["DESIGN.md", "README.md", "ARCHITECTURE.md", "ROADMAP.md",
+            *(name for name in tracked.split("\0") if name.endswith(".md"))]
+
+
 class DesignRecordTests(unittest.TestCase):
     def test_checked_in_record(self):
         self.assertEqual([], design_errors((ROOT / "DESIGN.md").read_text()))
+
+    def test_every_decision_keeps_its_heading(self):
+        self.assertEqual([], missing_decisions((ROOT / "DESIGN.md").read_text()))
+
+    def test_missing_decision_heading_is_reported(self):
+        text = "\n".join(f"### {decision} — Rule\n" for decision in DECISION_IDS)
+        self.assertEqual([], missing_decisions(text))
+        self.assertEqual(["D8"], missing_decisions(text.replace("### D8 ", "#### D8 ")))
+        self.assertEqual(["D5"], missing_decisions(text.replace("### D5 ", "### D500 ")))
+        self.assertEqual(["Decision 2132"], missing_decisions(
+            text.replace("### Decision 2132 — Rule", "```\n### Decision 2132 — Rule\n```")))
+
+    def test_design_anchor_links_resolve(self):
+        anchors = heading_anchors((ROOT / "DESIGN.md").read_text())
+        checked = 0
+        for name in linking_documents():
+            text = (ROOT / name).read_text()
+            checked += len(list(design_links(text, name)))
+            with self.subTest(document=name):
+                self.assertEqual([], broken_design_links(text, name, anchors))
+        self.assertTrue(checked, "expected links to DESIGN.md headings")
+
+    def test_console_design_link_resolves(self):
+        anchors = heading_anchors((ROOT / "DESIGN.md").read_text())
+        link = f"[D8]({state.DESIGN_D8})"
+        self.assertEqual(1, len(list(design_links(link, "mahler/console/state.py"))))
+        self.assertEqual([], broken_design_links(link, "mahler/console/state.py", anchors))
+        self.assertEqual([state.DESIGN_D8], broken_design_links(
+            link, "mahler/console/state.py", heading_anchors("### D8 — Renamed\n")))
+
+    def test_broken_design_anchor_is_reported(self):
+        anchors = heading_anchors("### D8 — Platforms, quota (mahler#1)\n")
+        good = "d8--platforms-quota-mahler1"
+        cases = (
+            ("DESIGN.md", "#{}"),
+            ("README.md", "DESIGN.md#{}"),
+            ("docs/audits/a.md", "../../DESIGN.md#{}"),
+            ("docs/audits/a.md", "https://github.com/mkny13/mahler/blob/main/DESIGN.md#{}"),
+        )
+        for document, target in cases:
+            for link in ("[a\nb]({})", "[a](<{}>)", "[a]: {}", '[a]({} "title")'):
+                with self.subTest(document=document, target=target, link=link):
+                    self.assertEqual([], broken_design_links(
+                        link.format(target.format(good)), document, anchors))
+                    broken = target.format("d8--renamed")
+                    self.assertEqual([broken], broken_design_links(
+                        link.format(broken), document, anchors))
+        # The heading exists, but the path doesn't lead to DESIGN.md.
+        self.assertEqual([f"../DESIGN.md#{good}"], broken_design_links(
+            f"[a](../DESIGN.md#{good})", "docs/audits/a.md", anchors))
+        # Code in the link text doesn't hide the link.
+        self.assertEqual(["../../DESIGN.md#x"], broken_design_links(
+            "[`DESIGN.md` D8](../../DESIGN.md#x)", "docs/audits/a.md", anchors))
+        # Other documents, other repositories and quoted code aren't checked.
+        for text in ("[a](#x)", "[a](design.md#x)", "[a](../../DESIGN.md)",
+                     "[a](https://github.com/x/y/blob/main/DESIGN.md#x)",
+                     "`[a](../../DESIGN.md#x) [b](//[c)`",
+                     "```\n[a](../../DESIGN.md#x)\n```"):
+            with self.subTest(text=text):
+                self.assertEqual([], broken_design_links(text, "docs/audits/a.md", anchors))
+
+    def test_heading_anchors_follow_github(self):
+        text = ("### D8 — Platforms, `quota` & [routing](x.md) (mahler#1)\n#### History\n"
+                "```sh\n# not a heading\n```\n#### History\n## snake_case ##\n")
+        self.assertEqual({"d8--platforms-quota--routing-mahler1", "history", "history-1",
+                          "snake_case"}, heading_anchors(text))
 
     def test_amendment_requires_status_on_target(self):
         missing = "### D23 — New\n\nThis supersedes D41's allowance.\n### D41 — Old\n\nRule.\n"

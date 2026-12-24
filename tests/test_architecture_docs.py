@@ -11,6 +11,8 @@ from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCUMENTS = ('ARCHITECTURE.md', 'ROADMAP.md', 'README.md', 'DESIGN.md')
+# Documents below the root that DESIGN.md points to for evidence and detail.
+REFERENCE_DOCS = ('docs/platforms/investigations.md',)
 
 
 def decision_claim_matches(architecture, design):
@@ -42,6 +44,12 @@ def local_links(markdown):
             yield unquote(url.path)
 
 
+def broken_reference_links(document):
+    """Links that don't resolve from the document's own directory."""
+    return [path for path in local_links(document.read_text())
+            if not (document.parent / path).exists()]
+
+
 def component_paths(architecture):
     section = architecture.split('## Components\n', 1)[1].split('\n## ', 1)[0]
     for row in section.splitlines():
@@ -64,6 +72,23 @@ class ArchitectureDocsTests(unittest.TestCase):
             for path in paths:
                 with self.subTest(document=name, path=path):
                     self.assertTrue((ROOT / path).exists(), f'{name}: broken link {path}')
+
+    def test_reference_doc_links_resolve(self):
+        for name in REFERENCE_DOCS:
+            with self.subTest(document=name):
+                document = ROOT / name
+                self.assertTrue(list(local_links(document.read_text())),
+                                f'{name}: expected repository-relative links')
+                self.assertEqual(broken_reference_links(document), [])
+
+    def test_reference_link_guard_resolves_from_the_document(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as directory:
+            document = Path(directory) / 'docs' / 'platforms' / 'evidence.md'
+            document.parent.mkdir(parents=True)
+            (Path(directory) / 'DESIGN.md').touch()
+            document.write_text('[a](../../DESIGN.md#d8) [b](DESIGN.md#d8) [c](missing.md)\n')
+            self.assertEqual(broken_reference_links(document), ['DESIGN.md', 'missing.md'])
 
     def test_shipped_component_paths_exist(self):
         paths = list(component_paths((ROOT / 'ARCHITECTURE.md').read_text()))
