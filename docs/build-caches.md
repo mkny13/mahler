@@ -63,8 +63,10 @@ changing Xcode versions or build-command overrides.
 the configured worktree root, then calls `git worktree remove --force` followed by
 `shutil.rmtree(..., ignore_errors=True)` to remove any remaining directory. This
 also discards ignored and untracked build output such as `DerivedData` inside the
-worktree. Global DerivedData folders from earlier builds are outside that cleanup
-boundary and remain until separately cleaned up.
+worktree. The temporary `-verify` checkout that fallback verification makes beside a run's
+worktree is removed the same way when the run is closed out, and the janitor sweeps any
+that was left behind. Global DerivedData folders from earlier builds are outside that
+cleanup boundary and remain until separately cleaned up.
 
 ## Weekly cleanup
 

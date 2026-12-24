@@ -1,9 +1,16 @@
 """Static guards against tests that accidentally pass without checking anything,
-and against test runs that write into the state folder they start with."""
+and against test runs that write into the state folder they start with, start the
+real CLIs or scan the owner's folders."""
 import ast
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import textwrap
 import unittest
+
+import tests
+from mahler import atlas, config, presence
 
 
 # Keys are file::test_name; exceptions must explain what successful execution proves.
@@ -22,6 +29,9 @@ PACKAGE = TESTS.parent / 'mahler'
 # Every path isolate_state() in tests/__init__.py moves.
 STATE_PATHS = {'STATE', 'RUNS_DIR', 'DEFAULT_RUNS_DIR', 'WORKTREES', 'DB_PATH', 'CONFIG_PATH',
                'LOCK_PATH', 'ATTACHMENTS_DIR', 'TRELLO_POLL_LOCK_PATH'}
+# Signed-in CLIs and the keychain: no test may start the real ones (mahler#2344).
+LIVE_COMMANDS = ('agy', 'claude', 'cline', 'codex', 'copilot', 'gh', 'kilo', 'kiro-cli',
+                 'security', 'vibe')
 
 
 def body_nodes(function):
@@ -150,6 +160,28 @@ def state_path_problems(source, filename):
                     if name in modules:
                         findings.add((read.lineno, read.attr))
     return [f'{filename}:{line} copies config.{name} at import time' for line, name in sorted(findings)]
+
+
+class LiveAccessTests(unittest.TestCase):
+    """What tests/__init__.py sets up, seen from inside a test run (mahler#2344)."""
+
+    def test_live_commands_resolve_to_stand_ins(self):
+        for name in LIVE_COMMANDS:
+            with self.subTest(name=name):
+                stand_in = os.path.join(tests.STAND_INS, name)
+                self.assertEqual(stand_in, shutil.which(name))
+                # By full path: a lookup that went wrong must not start the real one.
+                result = subprocess.run([stand_in], capture_output=True, text=True, timeout=30)
+                self.assertEqual((97, ''), (result.returncode, result.stdout))
+                self.assertIn('blocked in tests', result.stderr)
+
+    def test_default_scans_reach_no_owner_folder(self):
+        self.assertEqual([], config.DEFAULTS['atlas']['scan_roots'])
+        home = Path(config.HOME).resolve()
+        for name, folder in (('atlas', atlas._history_dir()), ('presence', presence.CLAUDE_PROJECTS)):
+            with self.subTest(name=name):
+                self.assertEqual([], os.listdir(folder))
+                self.assertFalse(Path(folder).resolve().is_relative_to(home), folder)
 
 
 class SuiteHygieneTests(unittest.TestCase):

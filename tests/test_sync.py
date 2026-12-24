@@ -782,6 +782,9 @@ class RepositoryAccessAlertTests(unittest.TestCase):
             self.stack.enter_context(mock.patch("mahler.scheduler." + target))
         self.stack.enter_context(mock.patch("mahler.scheduler.relearn_due", return_value=False))
         self.stack.enter_context(mock.patch("mahler.scheduler._project_ok", return_value=True))
+        # A busy machine sends its own host-pressure ping (mahler#2344).
+        self.stack.enter_context(
+            mock.patch("mahler.host_pressure.os.getloadavg", return_value=(0, 0, 0)))
         self.send = self.stack.enter_context(mock.patch("mahler.scheduler.notify.send"))
 
     def tick(self, work=None, home=None, dry_run=False):
