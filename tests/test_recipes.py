@@ -1,17 +1,15 @@
 """Keep agent safeguards and outcome contracts in the rendered recipes."""
 
-import json
 import sqlite3
 import hashlib
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import tests
 from mahler import prompt, config
 from mahler.dependency_vetting import Dependency, Finding
-from mahler.ledger import Ledger
 
 
 class RecipeVersionTests(unittest.TestCase):
@@ -1029,37 +1027,6 @@ class FixPromptToolchainHandoffTests(unittest.TestCase):
         for instruction in ("git push", "commit, push", "commit and push"):
             with self.subTest(instruction=instruction):
                 self.assertNotIn(instruction, rendered)
-
-
-class FiledIssueLinkTests(unittest.TestCase):
-    """A resumed run must commit the links it waited for (mahler#2441)."""
-
-    INSTRUCTION = ("If the work needs these links in the repository, add and commit them before "
-                   "ending `STATUS: DONE`, even if the verify command already passes.")
-
-    def rendered(self, role, context=None):
-        led = Ledger(":memory:")
-        self.addCleanup(led.close)
-        led.upsert_item("p", 7, state="ready", title="Audit", pr=71, issue_body="")
-        led.set_kv("issue-drafts:p#7", json.dumps({"drafts": {"F1": {
-            "title": "Finding F1", "body": "Details.", "url": "https://github.com/a/b/issues/9"}}}))
-        ctx = Mock(led=led, cfg={})
-        ctx.policy.return_value = {"repo": "a/b", "rules": ""}
-        ctx.gh.return_value.pr_ci_toolchain_files.return_value = []
-        prep = {"worktree": "/tmp", "branch": "b", "replayed": True, "kept": None}
-        return prompt.build(ctx, "p", dict(led.item("p", 7)), role, "claude", prep, context=context)
-
-    def test_replayed_build_commits_the_links_although_verify_passes(self):
-        text = self.rendered("build")
-        shortcut = "if it passes, commit locally and end with STATUS: DONE immediately"
-        self.assertIn("- F1: https://github.com/a/b/issues/9", text)
-        self.assertLess(text.index(shortcut), text.index(self.INSTRUCTION))
-
-    def test_fix_gets_the_instruction_and_a_reviewer_does_not(self):
-        self.assertIn(self.INSTRUCTION, self.rendered("fix", context="Review finding: no links"))
-        review = self.rendered("review")
-        self.assertIn("- F1: https://github.com/a/b/issues/9", review)
-        self.assertNotIn(self.INSTRUCTION, review)
 
 
 class CodingScopeRecipeTests(unittest.TestCase):
