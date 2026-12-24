@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 from mahler import config, launch_health, post_merge, scheduler
-from mahler.gh import completion_evidence
+from mahler.gh import GHError, completion_evidence
 from mahler.ledger import Ledger, iso
 
 SHA = "a" * 40
@@ -141,6 +141,8 @@ class PostMergeTests(unittest.TestCase):
         self.gh = mock.Mock()
         self.gh.workflow_runs_for_branch.return_value = []
         self.gh.issue_comments.return_value = []
+        self.gh.authenticated_login.return_value = "conductor"
+        self.gh.app_login.return_value = None
         self.gh.create_issue.return_value = "https://github.com/x/y/issues/99"
         self.gh.issue_by_marker.return_value = None
         self.gh.base_checks.return_value = [
@@ -1701,9 +1703,9 @@ class PostMergeTests(unittest.TestCase):
         self.gh.comment_create.assert_not_called()
         self.tick()
         body = self.gh.comment_create.call_args.args[1]
-        evidence = completion_evidence({"body": body, "author": {"login": "bot"},
+        evidence = completion_evidence({"body": body, "author": {"login": "conductor"},
             "url": "https://example.test/comment/1", "createdAt": iso(NOW)},
-            iso(NOW - timedelta(seconds=1)))
+            iso(NOW - timedelta(seconds=1)), ("conductor",))
         self.assertEqual(evidence["kind"], "smoke")
         self.tick()
         self.register()
@@ -1862,12 +1864,33 @@ class PostMergeTests(unittest.TestCase):
         self.through_live()
         self.phase()
         def uncertain(number, body):
-            self.gh.issue_comments.return_value = [{"body": body, "author": {"login": "bot"},
+            self.gh.issue_comments.return_value = [{"body": body, "author": {"login": "conductor"},
                 "id": "123", "createdAt": iso(NOW)}]
             raise RuntimeError("uncertain")
         self.gh.comment_create.side_effect = uncertain
         self.tick()
         self.tick()
+        self.gh.comment_create.assert_called_once()
+
+    def passed_with_comment_from(self, login):
+        self.led.add_uat("p", 1, 4, SHA, "test", "verify", shipped_at=iso(NOW - timedelta(seconds=1)))
+        self.through_live()
+        self.phase()
+        body = "Smoke: PASS report=" + Path(self.row()["evidence_ref"]).as_uri()
+        self.gh.issue_comments.return_value = [{"body": body, "author": {"login": login},
+            "authorAssociation": "NONE", "id": "123", "createdAt": iso(NOW)}]
+        self.tick()
+
+    def test_existing_app_authored_smoke_comment_is_not_reposted(self):
+        self.gh.authenticated_login.side_effect = GHError("App token has no user")
+        self.gh.app_login.return_value = "app/mahler-conductor"
+        self.passed_with_comment_from("mahler-conductor[bot]")
+        self.gh.comment_create.assert_not_called()
+        self.assertEqual(len(self.led.q(
+            "SELECT * FROM kv WHERE key LIKE 'post-merge-evidence:%'")), 1)
+
+    def test_stranger_copy_of_smoke_comment_does_not_suppress_delivery(self):
+        self.passed_with_comment_from("stranger")
         self.gh.comment_create.assert_called_once()
 
     def test_newer_merge_cannot_receive_older_pass_evidence(self):

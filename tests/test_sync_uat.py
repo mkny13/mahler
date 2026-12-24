@@ -45,6 +45,12 @@ class FakeGH:
     def issue_comments(self, number):
         return self.comments
 
+    def authenticated_login(self):
+        return "conductor"
+
+    def app_login(self):
+        return None
+
     def comment(self, number, body):
         pass
 
@@ -368,7 +374,7 @@ class ClosedOnGitHubUATTests(unittest.TestCase):
     def test_label_failure_retries_after_local_completion(self):
         self.sync()
         self.led.clock = lambda: NOW + timedelta(hours=6)
-        self.gh.comments = [dict(body="Smoke: PASS tag=v1.2", author={"login": "bot"},
+        self.gh.comments = [dict(body="Smoke: PASS tag=v1.2", author={"login": "conductor"},
                                  id=11, createdAt="2026-09-15T12:01:00Z")]
         with mock.patch.object(self.gh, "set_state_label", side_effect=gh_module.GHError("offline")):
             self.sync()
@@ -391,7 +397,7 @@ class ClosedOnGitHubUATTests(unittest.TestCase):
         self.assertIn("mahler:shipped", self.gh.labels)
 
         self.led.clock = lambda: NOW + timedelta(hours=6)
-        self.gh.comments = [dict(body="Smoke: PASS tag=v1.2", author={"login": "bot"},
+        self.gh.comments = [dict(body="Smoke: PASS tag=v1.2", author={"login": "conductor"},
                                  id=11, createdAt="2026-09-15T12:01:00Z")]
         self.sync()
         self.assertEqual(self.led.item("x", 5)["state"], "done")
@@ -582,7 +588,7 @@ class QuietWindowTests(unittest.TestCase):
         self.assertEqual(self.state(), "shipped")
 
     def smoke(self, at):
-        self.gh.comments = [dict(body="Smoke: PASS tag=v1", author={"login": "bot"},
+        self.gh.comments = [dict(body="Smoke: PASS tag=v1", author={"login": "conductor"},
                                  id=1, createdAt=iso(at))]
 
     def test_smoke_completes_immediately_with_attributable_evidence(self):
@@ -590,7 +596,7 @@ class QuietWindowTests(unittest.TestCase):
         self.after(hours=1)
         self.assertEqual(self.state(), "done")
         ev = self.led.q("SELECT * FROM completion_evidence")[0]
-        self.assertEqual((ev["kind"], ev["author"]), ("smoke", "bot"))
+        self.assertEqual((ev["kind"], ev["author"]), ("smoke", "conductor"))
 
     def test_smoke_after_failed_close_is_not_a_source_reopen(self):
         self.led.upsert_item("x", 5, mirror=None)
@@ -643,7 +649,7 @@ class QuietWindowTests(unittest.TestCase):
 
         ev = self.led.q("SELECT * FROM completion_evidence")[0]
         self.assertEqual((self.state(), ev["kind"], ev["author"]),
-                         ("done", "smoke", "bot"))
+                         ("done", "smoke", "conductor"))
 
     def test_open_linked_bug_does_not_rebuild_source_item(self):
         self.smoke(self.MERGED + timedelta(minutes=5))
@@ -804,6 +810,87 @@ class QuietWindowTests(unittest.TestCase):
         self.assertIn("mahler:shipped", self.gh.labels)
         self.after(days=14, hours=1)
         self.assertNotIn("mahler:shipped", self.gh.labels)
+
+
+class EvidenceAuthorTests(unittest.TestCase):
+    """Only trusted actors or the conductor's own identity complete a shipment."""
+
+    MERGED = QuietWindowTests.MERGED
+    setUp = QuietWindowTests.setUp
+    reconcile = QuietWindowTests.reconcile
+    after = QuietWindowTests.after
+    state = QuietWindowTests.state
+
+    FORMS = (gh_module.UAT_PASS_COMMENT, "Smoke: PASS tag=v1", "Verified: works")
+
+    def comment(self, body, login, association="NONE", id=1):
+        return dict(body=body, author={"login": login}, authorAssociation=association,
+                    id=id, createdAt=iso(self.MERGED + timedelta(minutes=5)))
+
+    def evidence(self):
+        return self.led.q("SELECT * FROM completion_evidence")
+
+    def test_stranger_cannot_complete_with_any_form(self):
+        for hours, body in zip((1, 8, 15), self.FORMS):
+            with self.subTest(body=body):
+                self.gh.comments = [self.comment(body, "stranger")]
+                self.after(hours=hours)
+                self.assertEqual(self.state(), "shipped")
+                self.assertEqual(self.evidence(), [])
+
+    def test_conductor_identities_complete_but_bare_app_slug_does_not(self):
+        cases = {5: ("conductor", "done"), 6: ("mahler-conductor[bot]", "done"),
+                 7: ("mahler-conductor", "shipped"), 8: ("app/other[bot]", "shipped"),
+                 9: ("other[bot]", "shipped")}
+        for n in range(6, 10):
+            self.led.upsert_item("x", n, state="shipped")
+            self.led.add_uat("x", n, None, "s", "t", "c", shipped_at=iso(self.MERGED))
+        self.gh.app_login = lambda: "app/mahler-conductor"
+        self.gh.issue_comments = lambda n: [
+            self.comment("Smoke: PASS tag=v1", cases[n][0], id=n)]
+        self.after(hours=1)
+        for n, (login, state) in cases.items():
+            with self.subTest(login=login):
+                self.assertEqual(self.led.item("x", n)["state"], state)
+
+    def test_owner_verified_form_keeps_its_stricter_rule(self):
+        self.gh.comments = [self.comment("Verified: works", "conductor")]
+        self.after(hours=1)
+        self.assertEqual(self.state(), "shipped")
+        self.assertEqual(self.evidence(), [])
+
+    def test_stranger_comment_does_not_block_a_later_trusted_one(self):
+        self.gh.comments = [self.comment("Smoke: PASS tag=fake", "stranger", id=1),
+                            self.comment("Smoke: PASS tag=v1", "conductor", id=2)]
+        self.after(hours=1)
+        self.assertEqual(self.state(), "done")
+        self.assertEqual([(e["source"], e["author"]) for e in self.evidence()],
+                         [("2", "conductor")])
+
+    def test_failed_identity_lookup_fails_closed(self):
+        failure = mock.Mock(side_effect=gh_module.GHError("offline"))
+        self.gh.authenticated_login = self.gh.app_login = failure
+        self.gh.comments = [self.comment("Smoke: PASS tag=v1", "stranger", id=1),
+                            self.comment("Smoke: PASS tag=v1", "conductor", id=2)]
+        self.after(hours=1)
+        self.assertEqual(self.state(), "shipped")
+        self.assertEqual(self.evidence(), [])
+        # The repository owner needs no lookup.
+        self.gh.comments = [self.comment("Smoke: PASS tag=v1", "x", id=3)]
+        self.after(hours=8)
+        self.assertEqual(self.state(), "done")
+
+    def test_identities_resolve_once_per_pass_and_only_when_polling(self):
+        self.led.upsert_item("x", 6, state="shipped")
+        self.led.add_uat("x", 6, None, "s", "t", "c", shipped_at=iso(self.MERGED))
+        self.gh.authenticated_login = mock.Mock(return_value="conductor")
+        self.gh.app_login = mock.Mock(return_value=None)
+        self.after(hours=1)
+        self.gh.authenticated_login.assert_called_once_with()
+        self.gh.app_login.assert_called_once_with()
+        self.reconcile()  # both items are inside the poll cooldown
+        self.gh.authenticated_login.assert_called_once_with()
+        self.gh.app_login.assert_called_once_with()
 
 
 class EvidenceGrammarTests(unittest.TestCase):

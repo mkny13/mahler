@@ -15,7 +15,7 @@ from . import ci_blockers, config, no_change, plan_check, releases, waits
 from .gh import (GHError, is_missing_issue_error, AGENT_MARK, AGENT_NOTE, LABEL_STATES, STATE_LABELS, depends_of,
                  dependency_ref, dependency_target, files_of, has_sections,
                  label_names, parse_command, part_of, pin_of, priority_of, trusted_actor,
-                 completion_evidence)
+                 completion_evidence, evidence_logins)
 from .ledger import QUIET_DAYS, iso, parse, row_get
 from .scorecard import DEFECT_WINDOW, linked_bug
 from .ship import (_shipped, mirror_shipped, pr_merged, record_uat_if_needed,
@@ -926,6 +926,7 @@ def reconcile_shipped(ctx, project):
             candidates.append(entry)
     selected = (sorted(due, key=lambda e: (e[0], e[1]["number"]))[:QUIET_BATCH]
                 + sorted(candidates, key=lambda e: (e[0], e[1]["number"]))[:5])
+    logins = None  # resolved once, on the first item actually polled
     for _, item, poll_key in selected:
         led.set_kv(poll_key, iso(led.now()))
         n = item["number"]
@@ -938,8 +939,10 @@ def reconcile_shipped(ctx, project):
             if row is None:
                 continue
             found_evidence = False
+            if logins is None:
+                logins = evidence_logins(ctx.gh(project), ctx.policy(project)["repo"])
             for comment in ctx.gh(project).issue_comments(n):
-                evidence = completion_evidence(comment, row["shipped_at"])
+                evidence = completion_evidence(comment, row["shipped_at"], logins)
                 if evidence:
                     led.accept_evidence(project, n, evidence)
                     found_evidence = True
