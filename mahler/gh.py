@@ -760,15 +760,59 @@ class GH:
             result.append((created, updated, duration))
         return result
 
+    def _marker_author_trusted(self, login, association, failures):
+        """Whether a REST row's author may own a hidden marker (D46).
+
+        Anyone can write a marker on a public repo, so only a trusted actor's or
+        this project's own App or account counts. The configured identities are
+        resolved only for authors GitHub's attribution doesn't settle. A failed
+        lookup trusts nobody and is kept in `failures` by identity, so one marker
+        search never repeats it; see _raise_if_unsettled()."""
+        if trusted_actor(login, association, (self.repo.split("/", 1)[0],)):
+            return True
+
+        def app_comment_login():
+            # REST names an App `<slug>[bot]`; a human could hold the bare slug.
+            app = self.app_login()
+            return (f"{app[4:]}[bot]" if isinstance(app, str)
+                    and app.startswith("app/") and app[4:] else None)
+
+        for name, resolve in (("app", app_comment_login),
+                              ("account", self.authenticated_login)):
+            if name in failures:
+                continue
+            try:
+                if trusted_actor(login, None, (resolve(),)):
+                    return True
+            except GHError as exc:
+                failures[name] = exc
+            except ValueError:
+                failures[name] = GHError("configured GitHub identity lookup returned invalid JSON")
+        return False
+
+    @staticmethod
+    def _raise_if_unsettled(failures):
+        """A match we couldn't attribute is not "absent": the caller would file a duplicate."""
+        for exc in failures.values():
+            raise exc
+
     def issue_by_marker(self, marker):
-        """Exact body match in bounded search, with a recent index-lag fallback."""
+        """Trusted author's exact body match in bounded search, with a recent
+        index-lag fallback."""
         if marker in self._markers:
             return self._markers[marker]
         query = quote(f'repo:{self.repo} is:issue in:body "{marker}"', safe='')
         data = json.loads(self._gh('api', f'search/issues?q={query}&per_page=100'))
         rows = data['items']
+        failures = {}
+
+        def owns_marker(row):
+            return ('pull_request' not in row and marker in (row.get('body') or '')
+                    and self._marker_author_trusted((row.get('user') or {}).get('login'),
+                                                    row.get('author_association'), failures))
+
         for row in rows:
-            if 'pull_request' not in row and marker in (row.get('body') or ''):
+            if owns_marker(row):
                 self._markers[marker] = row['html_url']
                 return row['html_url']
         if data.get('incomplete_results') or data.get('total_count', len(rows)) > 100:
@@ -776,8 +820,9 @@ class GH:
         if self._recent_issues is None:
             self._recent_issues = json.loads(self._gh('api',
                 f'repos/{self.repo}/issues?state=all&sort=updated&direction=desc&per_page=100'))
-        url = next((r['html_url'] for r in self._recent_issues
-                    if 'pull_request' not in r and marker in (r.get('body') or '')), None)
+        url = next((r['html_url'] for r in self._recent_issues if owns_marker(r)), None)
+        if url is None:
+            self._raise_if_unsettled(failures)
         self._markers[marker] = url
         return url
 
@@ -1311,10 +1356,15 @@ class GH:
         return f"https://github.com/{self.repo}/blob/{commit}/{quote(path)}"
 
     def find_comment(self, number, marker):
-        """Id of the newest agent comment containing `marker`, or None."""
+        """Id of the newest trusted author's agent comment containing `marker`, or None."""
+        failures = {}
         for c in reversed(self.issue_comments(number)):
-            if marker in (c.get("body") or "") and (c.get("body") or "").startswith(AGENT_MARK):
+            body = c.get("body") or ""
+            if (marker in body and body.startswith(AGENT_MARK)
+                    and self._marker_author_trusted((c.get("author") or {}).get("login"),
+                                                    c.get("authorAssociation"), failures)):
                 return c["id"]
+        self._raise_if_unsettled(failures)
         return None
 
     def comment_create(self, number, body):

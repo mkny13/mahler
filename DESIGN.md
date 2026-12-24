@@ -3284,6 +3284,7 @@ minus closed, so no separate cumulative counters are kept.
 - A snapshot failure is logged and never breaks sync.
 
 ### D46 — Trust-gated public issue intake (mahler#1126, #1134)
+**Status:** Amended (2026-12-23, mahler#2356): Hidden-marker lookups count only a trusted actor's or Mahler's own configured account's or App's marker.
 **Status:** Amended (2026-12-23, mahler#2355): The configured App's `<slug>[bot]` comment login is trusted for D10 completion evidence, not for agent comment context.
 
 An issue is admitted when its GitHub `authorAssociation` is `OWNER`, `MEMBER`,
@@ -3297,7 +3298,15 @@ configured identity cannot turn an unknown author into a trusted one, and other
 Apps and bots (including repository Actions identities) remain untrusted. The
 App identity is not added to comment trust: Mahler-authored agent notes remain
 outputs rather than instructions in later agent context. It is trusted, as
-`<slug>[bot]`, only as an author of D10 completion evidence.
+`<slug>[bot]`, only as an author of D10 completion evidence and of hidden markers.
+
+Hidden markers (`<!-- mahler:... -->`) are how Mahler finds the issue or comment it
+already wrote, and some are predictable. `issue_by_marker` and `find_comment`
+therefore skip a match unless a trusted actor, or the project's own account or App
+(`<slug>[bot]`, never the bare slug), wrote it. When an identity lookup fails and
+the only matches are unattributed, the lookup raises instead of reporting "not
+found", which would make the caller file a duplicate. A marker found this way is
+still not agent context.
 
 An otherwise-untrusted issue is admitted only when it carries the project's
 configured `scope_label`, a collaborator-controlled GitHub action. Mahler state

@@ -26,7 +26,8 @@ class DiscussionTests(unittest.TestCase):
         self.led = Ledger(self.db)
         self.addCleanup(self.led.close)
         self.cfg = {'defaults': {}, 'projects': {'p': {'repo': 'o/r', 'account': 'personal'}},
-                    'platforms': {'claude': {'kind': 'claude', 'quota_group': 'claude'}}}
+                    'platforms': {'claude': {'kind': 'claude', 'enabled': True,
+                                             'quota_group': 'claude'}}}
         self.binding = dict(project='p', repo='o/r', account='personal', engine='claude')
         self.sid = self.led.create_chat_session(**self.binding)['id']
         self.calls = []
