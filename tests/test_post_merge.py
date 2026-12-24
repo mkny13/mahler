@@ -9,6 +9,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+import tests
 from mahler import config, launch_health, post_merge, scheduler
 from mahler.gh import GHError, completion_evidence
 from mahler.ledger import Ledger, iso

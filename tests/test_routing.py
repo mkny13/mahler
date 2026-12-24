@@ -12,6 +12,7 @@ from unittest import mock
 
 from local_timezone import local_timezone
 
+import tests
 from mahler import cli, config, platforms, router, scheduler, tick, usage
 from mahler.ledger import Ledger, iso
 
@@ -989,8 +990,18 @@ class ClaudeUsageSharingTests(unittest.TestCase):
     def test_refresh_usage_mirrors_oauth_to_claude_and_opus(self):
         sample = [("5h", 35.0, iso(NOW + timedelta(hours=3))),
                   ("weekly", 55.0, iso(NOW + timedelta(days=5)))]
-        with mock.patch("mahler.platforms.oauth_usage", return_value=sample):
+        with mock.patch("mahler.platforms.oauth_usage", return_value=sample) as read:
             usage.refresh_usage(self.ctx, [config.project_policy(self.cfg, "p")])
+            # One read per login, whichever platform asked first (mahler#2372).
+            read.assert_called_once()
+            for peer in ("claude", "claude-opus"):
+                self.assertEqual(self.led.get_kv(f"probe:oauth:{peer}"), iso(NOW))
+            self.led.clock = lambda: NOW + timedelta(minutes=4)
+            usage.refresh_usage(self.ctx, [config.project_policy(self.cfg, "p")])
+            read.assert_called_once()
+            self.led.clock = lambda: NOW + timedelta(minutes=6)
+            usage.refresh_usage(self.ctx, [config.project_policy(self.cfg, "p")])
+            self.assertEqual(read.call_count, 2)
 
         c_5h = self.led.q("SELECT used_pct FROM usage WHERE platform='claude' AND window='5h'")[0]["used_pct"]
         o_5h = self.led.q("SELECT used_pct FROM usage WHERE platform='claude-opus' AND window='5h'")[0]["used_pct"]

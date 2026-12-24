@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import tests
 from mahler import capacity, github_wait_status as status
 from mahler.ledger import Ledger, iso
 

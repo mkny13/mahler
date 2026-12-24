@@ -13,6 +13,7 @@ import traceback
 import unittest
 from unittest import mock
 
+import tests
 from mahler import config, github_app
 from mahler.gh import GH, GHError
 

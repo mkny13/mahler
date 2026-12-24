@@ -8,6 +8,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import tests
 from mahler import config, janitor, ship
 from mahler.console import actions, outbox, page, state
 from mahler.gh import GH, GHError, _git
@@ -131,6 +132,13 @@ class RevertTests(unittest.TestCase):
         self.assertIn('The branch is kept for 14 days.', doc)
         self.assertIn('Keep it', doc)
         self.queue()
+        with self.assertRaises(actions.ActionError):
+            self.queue()
+        doc = console_snapshot.document(state.build(self.cfg, self.led))
+        self.assertIn('revert queued', doc)
+        self.assertNotIn('data-open-revert=', doc)
+        # The tick is preparing it: still queued to the owner, and still refused twice.
+        self.assertTrue(self.led.claim_action(self.led.pending_actions('revert')[0]['id']))
         with self.assertRaises(actions.ActionError):
             self.queue()
         doc = console_snapshot.document(state.build(self.cfg, self.led))

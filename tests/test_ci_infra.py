@@ -10,6 +10,7 @@ try:
 except ImportError:
     import test_ship as ts
 
+import tests
 from mahler import ci_infra, scheduler, ship
 
 MAVEN_429 = ("test\tbuild\t> Could not resolve com.x:y:1.0.\n"

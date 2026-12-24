@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs
 
+import tests
 from mahler import config, gh, ledger, scheduler, ci_duration
 from mahler.gh import GHError
 

@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import tests
 from mahler import cline_free, config, finalize, plan_check, platforms, prompt, runner, scheduler, sync, tick, waits
 from mahler.gh import GHError
 from mahler.ledger import Ledger, iso

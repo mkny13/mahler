@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import tests
 from mahler import screenshots as ss
 
 

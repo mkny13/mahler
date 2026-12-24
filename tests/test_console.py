@@ -24,6 +24,7 @@ from unittest import mock
 
 from local_timezone import local_timezone
 
+import tests
 from mahler import config, router, scheduler
 from mahler.console import actions, page, state
 from mahler.ledger import Ledger, iso
@@ -2582,6 +2583,281 @@ class AnswerTests(unittest.TestCase):
         self.assertEqual(self.row(id)['status'], 'cancelled')
 
 
+class OutboxSendingTests(unittest.TestCase):
+    """A send holds no ledger lock, and an interrupted one is never repeated (mahler#2367).
+
+    `other` is a second connection to the same file: the console server, the
+    CLI or the Trello poller. It never waits for a lock, so a write that would
+    have blocked fails at once.
+    """
+
+    def setUp(self):
+        from mahler.console import outbox
+        self.outbox = outbox
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, 'ledger.db')
+        self.cfg, clock = make_cfg(), Clock()
+        self.led, self.other = Ledger(path, clock=clock), Ledger(path, clock=clock)
+        self.addCleanup(self.led.close)
+        self.addCleanup(self.other.close)
+        self.other.con.execute('PRAGMA busy_timeout=0')
+        self.led.upsert_item('mahler', 9, title='Which?', state='needs_you')
+        self.ctx = scheduler.Ctx(self.cfg, self.led)
+        self.gh = mock.Mock()
+        self.gh.create_issue.return_value = 'https://github.com/mkny13/mahler/issues/42'
+        self.ctx._gh['mkny13/mahler'] = self.gh
+
+    def queue(self, name, **body):
+        id = actions.run(self.cfg, self.other, name, {'project': 'mahler', **body})['id']
+        self.led.clock.t += timedelta(seconds=60)
+        return id
+
+    def answer(self, number=9, text='Yes'):
+        return self.queue('answer', number=number, text=text)
+
+    def row(self, id):
+        return self.other.q1('SELECT * FROM console_actions WHERE id=?', (id,))
+
+    def failures(self):
+        return [json.loads(r['detail']) for r in
+                self.other.q("SELECT detail FROM events WHERE kind='console_action_failed'")]
+
+    def during(self, method, probe):
+        """Run `probe` while the GitHub call waits. The drain swallows what a
+        handler raises, so the probe's own error is kept for the test."""
+        seen = []
+
+        def call(*args, **kwargs):
+            try:
+                seen.append(probe())
+            except Exception as exc:    # noqa: BLE001 — reported by the assertion
+                seen.append(exc)
+            return mock.DEFAULT
+        getattr(self.gh, method).side_effect = call
+        return seen
+
+    def write(self):
+        self.other.con.execute('BEGIN IMMEDIATE')
+        self.other.set_kv('second-writer', iso(self.other.now()))
+        self.other.con.execute('COMMIT')
+        return 'wrote'
+
+    def test_a_second_connection_can_write_while_a_handler_waits(self):
+        self.led.upsert_item('mahler', 10, state='failed')
+        self.led.upsert_item('mahler', 11, state='parked')
+        for method, name, body in (
+                ('comment', 'answer', {'number': 9, 'text': 'Yes'}),
+                ('comment', 'answer', {'number': 10, 'text': 'Try again'}),
+                ('close_issue', 'attention', {'number': 11, 'op': 'drop', 'expect': 'parked'}),
+                ('create_issue', 'capture', {'text': 'Idea'})):
+            with self.subTest(action=name, body=body):
+                id = self.queue(name, **body)
+                seen = self.during(method, lambda: (self.row(id)['status'], self.write()))
+                self.outbox.drain(self.ctx)
+                self.assertEqual(seen, [('sending', 'wrote')])
+                self.assertEqual(self.row(id)['status'], 'done')
+                self.assertEqual(self.other.get_kv('second-writer'), iso(self.led.now()))
+
+    def test_undo_during_a_send_reports_it_is_already_sent(self):
+        id = self.answer()
+        seen = self.during('comment', lambda: actions.run(
+            self.cfg, self.other, 'answer_undo', {'id': id}))
+        self.outbox.drain(self.ctx)
+        self.assertEqual([(type(e), str(e)) for e in seen],
+                         [(actions.ActionError, 'already sent')])
+        self.assertEqual((self.row(id)['status'], self.row(id)['result']),
+                         ('done', 'answer posted'))
+        self.assertEqual(self.other.q(
+            "SELECT 1 FROM events WHERE kind='console_answer_cancelled'"), [])
+
+    def test_an_interrupted_send_is_failed_by_the_next_drain_and_never_repeated(self):
+        # The tick's pass budget unwinds the handler after GitHub took the write.
+        for method, name, body in (
+                ('comment', 'answer', {'number': 9, 'text': 'Yes'}),
+                ('create_issue', 'capture', {'text': 'Idea'})):
+            with self.subTest(action=name):
+                id = self.queue(name, **body)
+                call = getattr(self.gh, method)
+                call.side_effect = scheduler.PassBudgetExceeded()
+                with self.assertRaises(scheduler.PassBudgetExceeded):
+                    self.outbox.drain(self.ctx)
+                self.assertEqual(self.row(id)['status'], 'sending')
+                self.assertFalse(self.other.cancel_action(id))
+                call.side_effect = None
+                self.outbox.drain(self.ctx)
+                row = self.row(id)
+                self.assertEqual((row['status'], row['result'], row['done_at']),
+                                 ('failed', 'interrupted, check GitHub', iso(self.led.now())))
+                self.assertEqual(self.failures()[-1],
+                                 {'id': id, 'error': 'interrupted, check GitHub'})
+                self.assertIn(f'console action {id} failed: interrupted, check GitHub',
+                              self.ctx.lines)
+                before = len(self.failures())
+                self.outbox.drain(self.ctx)
+                self.assertEqual(call.call_count, 1)
+                self.assertEqual(len(self.failures()), before)
+
+    def test_a_process_that_dies_mid_send_frees_the_lock_and_leaves_a_resolvable_row(self):
+        id = self.answer()
+        code = (
+            "import os, sys\n"
+            "from types import SimpleNamespace\n"
+            "from mahler import config\n"
+            "from mahler.console import outbox\n"
+            "from mahler.ledger import Ledger\n"
+            "config.OUTBOX_LOCK_PATH = sys.argv[2]\n"
+            "led = Ledger(sys.argv[1])\n"
+            "outbox.HANDLERS['answer'] = lambda *a: os._exit(75)\n"
+            "outbox.drain(SimpleNamespace(led=led, dry_run=False, say=print))\n")
+        child = subprocess.run(
+            [sys.executable, '-c', code, self.led.path, config.OUTBOX_LOCK_PATH],
+            cwd=config.REPO_ROOT, capture_output=True, text=True, timeout=60)
+        self.assertEqual(child.returncode, 75, child.stderr)
+        self.assertEqual(self.row(id)['status'], 'sending')
+        self.outbox.drain(self.ctx)
+        self.assertEqual((self.row(id)['status'], self.row(id)['result']),
+                         ('failed', 'interrupted, check GitHub'))
+        self.gh.comment.assert_not_called()
+
+    def test_a_drain_of_one_kind_leaves_other_interrupted_rows_alone(self):
+        capture = self.queue('capture', text='Idea')
+        fresh = self.answer()
+        self.assertTrue(self.led.claim_action(capture))
+        self.outbox.drain(self.ctx, kind='answer')
+        self.assertEqual((self.row(capture)['status'], self.row(fresh)['status']),
+                         ('sending', 'done'))
+        late = self.answer()
+        self.assertTrue(self.led.claim_action(late))
+        self.outbox.drain(self.ctx, kind='answer')
+        self.assertEqual((self.row(capture)['status'], self.row(late)['status']),
+                         ('sending', 'failed'))
+        self.outbox.drain(self.ctx)
+        self.assertEqual(self.row(capture)['status'], 'failed')
+
+    def test_a_dry_run_leaves_an_interrupted_row_alone(self):
+        id = self.answer()
+        self.led.claim_action(id)
+        self.ctx.dry_run = True
+        self.outbox.drain(self.ctx)
+        self.assertEqual(self.row(id)['status'], 'sending')
+
+    def test_the_other_drain_never_fails_a_live_send(self):
+        # The standalone Trello poller drains answers while the tick is sending one.
+        self.led.upsert_item('mahler', 10, state='needs_you')
+        first, second = self.answer(), self.answer(number=10)
+        poller = scheduler.Ctx(self.cfg, self.other)
+        poller._gh['mkny13/mahler'] = other_gh = mock.Mock()
+
+        def probe():
+            self.outbox.drain(poller, kind='answer')
+            return self.row(first)['status']
+        seen = self.during('comment', probe)
+        self.outbox.drain(self.ctx)
+        self.assertEqual(seen[0], 'sending')
+        self.assertEqual([self.row(i)['status'] for i in (first, second)], ['done', 'done'])
+        self.assertEqual(self.gh.comment.call_count, 2)
+        other_gh.comment.assert_not_called()
+        self.assertEqual(self.failures(), [])
+        self.assertIn('another drain is running', poller.lines[0])
+
+    def test_an_unavailable_lock_is_reported_and_leaves_rows_queued(self):
+        id = self.answer()
+        with mock.patch.object(scheduler, 'take_lock', side_effect=OSError('disk full')):
+            self.outbox.drain(self.ctx)
+        self.assertEqual(self.ctx.lines, ['console outbox unavailable: disk full'])
+        self.assertEqual(self.row(id)['status'], 'pending')
+
+    def test_an_outcome_that_cannot_be_recorded_is_not_sent_again(self):
+        id = self.answer()
+        with mock.patch.object(self.led, 'finish_action', side_effect=RuntimeError('db gone')):
+            self.outbox.drain(self.ctx)
+        self.assertEqual(self.ctx.lines, [f'console action {id} could not be recorded: db gone'])
+        self.outbox.drain(self.ctx)
+        self.gh.comment.assert_called_once()
+        self.assertEqual(self.row(id)['result'], 'interrupted, check GitHub')
+
+    def test_an_item_that_moves_on_during_the_send_is_not_reset(self):
+        self.led.set_state('mahler', 9, 'failed', attempts=3)
+        id = self.answer(text='Try again')
+        self.during('comment', lambda: self.other.set_state('mahler', 9, 'working'))
+        self.outbox.drain(self.ctx)
+        item = self.led.item('mahler', 9)
+        self.assertEqual((item['state'], item['attempts']), ('working', 3))
+        self.assertEqual((self.row(id)['status'], self.row(id)['result']),
+                         ('done', 'answer posted'))
+        event = self.led.q1("SELECT detail FROM events WHERE kind='answered'")
+        self.assertIs(json.loads(event['detail'])['resuming'], False)
+
+    def test_a_local_action_is_checked_and_applied_in_one_transaction(self):
+        # No GitHub call here, so nothing may change the row between the two.
+        import sqlite3
+        from mahler import atlas, sync, watchdog
+        self.led.upsert_item('mahler', 11, state='failed')
+        run = self.led.create_run(project='mahler', number=5, role='build',
+                                  platform='claude', epoch=1)
+        ids = [self.queue('attention', number=11, op='retry', expect='failed'),
+               self.queue('stop_run', run=run),
+               self.led.queue_action('atlas_state', payload={'key': 'k', 'state': 'park'})]
+        seen = []
+
+        def fenced(real):
+            def call(*args, **kwargs):
+                try:
+                    seen.append(self.write())
+                except sqlite3.OperationalError as exc:
+                    seen.append(str(exc))
+                return real(*args, **kwargs)
+            return call
+        with mock.patch.object(sync, 'resume_item', fenced(sync.resume_item)), \
+             mock.patch.object(watchdog, 'request_stop', fenced(watchdog.request_stop)), \
+             mock.patch.object(atlas, 'has_key', return_value=True), \
+             mock.patch.object(atlas, 'set_state', fenced(atlas.set_state)):
+            self.outbox.drain(self.ctx)
+        self.assertEqual(seen, ['database is locked'] * 3)
+        self.assertEqual([self.row(i)['status'] for i in ids], ['done'] * 3)
+        self.assertEqual(self.led.item('mahler', 11)['state'], 'ready')
+        self.assertEqual(self.led.run(run)['stop_reason'], 'handoff')
+        self.assertEqual(atlas.states(self.led)['k']['state'], 'parked')
+
+    def test_a_repeat_request_during_a_send_is_still_a_duplicate(self):
+        self.led.upsert_item('mahler', 11, state='failed')
+        run = self.led.create_run(project='mahler', number=5, role='build',
+                                  platform='claude', epoch=1)
+        for name, body in (
+                ('capture', {'text': 'Idea', 'client_id': 'c1'}),
+                ('attention', {'number': 11, 'op': 'retry', 'expect': 'failed'}),
+                ('stop_run', {'run': run})):
+            with self.subTest(action=name):
+                id = self.queue(name, **body)
+                self.assertTrue(self.led.claim_action(id))
+                self.assertEqual(self.queue(name, **body), id)
+        self.led.add_uat('mahler', 12, 88, '4c1f0ab', 'Wired', '- check')
+        self.led.claim_action(self.queue('uat_fail', number=12, note='broken'))
+        with self.assertRaisesRegex(actions.ActionError, 'already recorded or queued'):
+            self.queue('uat_fail', number=12, note='broken')
+
+    def test_the_console_shows_a_row_being_sent_as_still_queued(self):
+        self.led.add_uat('mahler', 12, 88, '4c1f0ab', 'Wired', '- check')
+        answer = self.answer(text='<yes>')
+        ids = [answer, self.queue('capture', text='Fresh idea'),
+               self.queue('uat_fail', number=12, note='broken'),
+               self.led.queue_action('cut_release', 'mahler', None,
+                                     {'version': '1.1.0', 'checkpoint_sha': 'sha'})]
+        queued = state.build(self.cfg, self.led)
+        for id in ids:
+            self.assertTrue(self.led.claim_action(id))
+        s = state.build(self.cfg, self.led)
+        self.assertEqual(s['needs_count'], 0)
+        self.assertEqual(next(n for n in s['needs'] if n['number'] == 9)['pending'],
+                         {'id': answer, 'text': '<yes>'})
+        for key in ('needs', 'uat', 'backlog'):
+            self.assertEqual(s[key], queued[key], key)
+        doc = console_snapshot.document(s)
+        self.assertIn('Saved to mkny13/mahler as a new issue', doc)
+        self.assertIn('Release v1.1.0 queued', doc)
+
+
 class CaptureActionTests(unittest.TestCase):
     """Capture: type or dictate an idea, pick a project (mahler#251)."""
 
@@ -3478,6 +3754,12 @@ class CutReleaseActionTests(unittest.TestCase):
 
         pending = self.led.pending_actions("cut_release")
         self.assertEqual(len(pending), 1)
+
+        # Still a duplicate while the tick publishes it, and it blocks another version
+        self.led.claim_action(res1["id"])
+        self.assertEqual(self.cut(), {"id": res1["id"], "deduplicated": True})
+        with self.assertRaisesRegex(actions.ActionError, "already queued"):
+            self.cut(version="0.2.0")
 
         ev = self.led.q1("SELECT * FROM events WHERE kind='console_release_queued'")
         self.assertIsNotNone(ev)
@@ -4805,6 +5087,9 @@ class AtlasIssueTests(unittest.TestCase):
         b = self.file("ideaa", "file_issue", client_id="c1")
         self.assertTrue(b["deduplicated"])
         self.assertEqual(a["id"], b["id"])
+        self.led.claim_action(a["id"])              # being sent: still the same request
+        self.assertEqual(self.file("ideaa", "file_issue", client_id="c1")["id"], a["id"])
+        self.led.con.execute("UPDATE console_actions SET status='pending'")
         self.drain()
         self.assertTrue(self.file("ideaa", "file_issue", client_id="c1")["deduplicated"])
         self.assertEqual(self.clients["ideas"].create_issue.call_count, 1)

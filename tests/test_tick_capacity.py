@@ -6,6 +6,7 @@ import unittest
 from datetime import timedelta
 from unittest import mock
 
+import tests
 from mahler import capacity, config, platforms, review_stall, runner, scheduler, ship, tick
 from mahler.ledger import Ledger, iso
 from tests.test_schedule import NOW, item, mk_cfg, proj, seed

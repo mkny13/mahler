@@ -5,6 +5,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch, MagicMock
 from urllib.parse import parse_qs
+import tests
 from mahler import gh as gh_module
 from mahler.gh import GH, GHError, GHRateLimit, is_missing_issue_error, project_client, pr_body, HELP_FOOTER, AGENT_NOTE
 
@@ -878,6 +879,31 @@ class TestGH(unittest.TestCase):
                 self.gh._gh.assert_called_once_with(
                     "issue", "view", "7", "-R", "mkny13/mahler",
                     "--json", "blocking,blockedBy")
+
+    CROSS_REPO_NODES = {"nodes": [
+        {"number": 12, "url": "https://github.com/other/repo/issues/12"},
+        {"number": 12, "url": "https://github.com/MKNY13/Mahler/issues/12"},
+        {"number": 13, "url": "https://github.com/other/repo/pull/13"},
+        {"number": 12, "url": "https://github.com/other/repo/issues/12"},
+        {"number": 14, "repository": {"nameWithOwner": "third/repo"}}]}
+    CROSS_REPO_REFS = [{"repo": "other/repo", "number": 12}, 12,
+                       {"repo": "other/repo", "number": 13},
+                       {"repo": "third/repo", "number": 14}]
+
+    def test_blocked_by_of_qualifies_cross_repo_nodes(self):
+        self.gh._gh.return_value = json.dumps(
+            {"blocking": self.CROSS_REPO_NODES, "blockedBy": self.CROSS_REPO_NODES})
+        self.assertEqual(self.gh.blocked_by_of(7), self.CROSS_REPO_REFS)
+        self.assertEqual(self.gh.blocking_of(7), self.CROSS_REPO_REFS)
+
+    def test_open_issues_qualifies_cross_repo_relationships(self):
+        self.gh._gh.return_value = json.dumps([
+            {"number": 7, "blocking": self.CROSS_REPO_NODES,
+             "blockedBy": self.CROSS_REPO_NODES}])
+        self.gh.open_issues()
+        self.assertEqual(self.gh.blocked_by_of(7), self.CROSS_REPO_REFS)
+        self.assertEqual(self.gh.blocking_of(7), self.CROSS_REPO_REFS)
+        self.gh._gh.assert_called_once()
 
     def test_open_issues_grows_limit_until_complete(self):
         issues = [{"number": n} for n in range(601)]

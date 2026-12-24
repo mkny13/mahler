@@ -9,6 +9,7 @@ import os
 import unittest
 from contextlib import redirect_stdout
 
+import tests
 from mahler import repo_guard
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

@@ -1,6 +1,7 @@
 import unittest
 from unittest import mock
 
+import tests
 from mahler import gh as ghmod
 from mahler.gh import GH, GHError
 
