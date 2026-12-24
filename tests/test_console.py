@@ -17,6 +17,7 @@ import tempfile
 import time
 import tomllib
 import unittest
+import weakref
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -61,7 +62,12 @@ def enable_cline(cfg):
 
 
 def make_led(t=SAT_NOON):
-    return Ledger(":memory:", clock=Clock(t))
+    """An in-memory ledger that closes itself, for tests that don't. Ledger.__del__
+    is not enough: when the ledger is in a reference cycle, the collector can
+    reach the still-open connection first, and the strict runner reports a leak."""
+    led = Ledger(":memory:", clock=Clock(t))
+    weakref.finalize(led, led.con.close)
+    return led
 
 
 def fresh(led, platform, window, pct, resets_in=timedelta(hours=3)):
