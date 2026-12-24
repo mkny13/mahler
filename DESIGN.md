@@ -2594,6 +2594,8 @@ check. These CLI contexts make the nudges larger than the two-word prompt.
 
 ### D35 — Spend banked Codex resets before they expire (mahler#557)
 
+**Status:** Amended (2026-12-24, mahler#2368): a credit about to expire is also pinged when a rule fired but the credit could not be spent.
+
 Decided 2026-09-27 (mahler#557). Codex grants rate-limit reset credits that
 bank up and expire if unused; nothing in the loop spends them, so free weekly
 resets are lost. A new exception-safe tick pass, `resets.spend_banked`, runs
@@ -2622,9 +2624,10 @@ consumes a banked credit through the app-server RPC
 - After a spend, a free reading refreshes the login's new window state and is
   fanned out within its quota group, so routing sees the fresh week at once.
   Every spend pings ntfy with the login and the new weekly reset time, and
-  emits a `reset_spent` event. A credit about to expire unspent (rule not
-  fired, week under 60%) pings once per expiry (`reset_expiring` event) so
-  Mike can still spend it in ChatGPT.
+  emits a `reset_spent` event. A credit about to expire unspent (no rule
+  fired, or a rule fired but the credit could not be spent, such as when the
+  login is signed out) pings once per expiry (`reset_expiring` event) so Mike
+  can still spend it in ChatGPT.
 - D25 applies unchanged: per-account env via `usage.codex_env` (the env
   construction shared with the Codex probe), work logins with their own CLI
   home, personal means the default login, API billing keys stripped.
