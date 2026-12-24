@@ -384,6 +384,9 @@ class DependencyTests(unittest.TestCase):
                 stack.enter_context(mock.patch("mahler.scheduler." + name))
             stack.enter_context(mock.patch("mahler.github_wait_status.reconcile"))
             stack.enter_context(mock.patch.object(ctx, "gh", side_effect=AssertionError("GitHub")))
+            stack.enter_context(mock.patch("mahler.host_pressure.os.getloadavg",
+                                           return_value=(999999, 999999, 999999)))
+            stack.enter_context(mock.patch("mahler.scheduler.host_pressure.evaluate"))
             ping = stack.enter_context(mock.patch.object(ctx, "ping", return_value=True))
             scheduler.tick(ctx)
         self.assertEqual([c.args[0] for c in ping.call_args_list],

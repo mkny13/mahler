@@ -55,7 +55,7 @@ class FakeGH:
     def issue_close_reason(self, number):
         return self.close_reason
 
-    def closing_prs(self, number, *, local_only=False):
+    def closing_prs(self, number, *, local_only=False, include_cross_repo=False):
         return self.linked_prs
 
     def issue_comments(self, number):

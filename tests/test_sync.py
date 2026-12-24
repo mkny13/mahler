@@ -1053,8 +1053,35 @@ class UnbuiltCloseTests(unittest.TestCase):
         title, = [t for t in self.titles() if "PR #" in t]
         self.assertEqual(title, "x #1 closed, but PR #88, PR #90 still open")
         self.gh.pr_close.assert_not_called()
-        # A linked PR in another repository must not block the close for good.
-        self.gh.closing_prs.assert_called_once_with(1, local_only=True)
+        self.gh.closing_prs.assert_called_once_with(1, include_cross_repo=True)
+
+    def test_cross_repository_open_pr_is_reported_once(self):
+        from mahler.gh import GH
+
+        for local in (False, True):
+            with self.subTest(local=local):
+                self.setUp()
+                gh = GH("x/y")
+                nodes = [{"number": 90, "state": "OPEN",
+                          "repository": {"nameWithOwner": "other/repo"}}]
+                if local:
+                    nodes.insert(0, {"number": 90, "state": "OPEN",
+                                     "repository": {"nameWithOwner": "x/y"}})
+                gh._gh = mock.Mock(return_value=json.dumps({"data": {"repository": {"issue": {
+                    "closedByPullRequestsReferences": {
+                        "nodes": nodes,
+                        "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}}))
+                self.gh.closing_prs.side_effect = gh.closing_prs
+                self.close("not_planned")
+                self.tick()
+                self.tick()
+                event, = self.led.q("SELECT detail FROM events WHERE kind='closed_open_pr'")
+                expected = ([90] if local else []) + ["other/repo#90"]
+                self.assertEqual(json.loads(event["detail"]),
+                                 {"reason": "not_planned", "prs": expected})
+                pr_pings = [c for c in self.ctx.ping.call_args_list
+                            if "other/repo#90" in c.args[0]]
+                self.assertEqual(len(pr_pings), 1)
 
     def test_failed_close_lookup_leaves_the_item_and_retries(self):
         for name in ("issue_close_reason", "closing_prs"):

@@ -794,12 +794,18 @@ def read_close(ctx, project, item, view=None):
     reason = gh.issue_close_reason(n)
     if reason not in UNBUILT_CLOSES:
         return None, []
-    prs = {row["number"]: row for row in gh.closing_prs(n, local_only=True)}
+    repo = ctx.cfg["projects"][project]["repo"]
+    prs = {}
+    for row in gh.closing_prs(n, include_cross_repo=True):
+        pr_repo = row.get("repository", {}).get("nameWithOwner", repo)
+        ref = row["number"] if pr_repo.lower() == repo.lower() else f"{pr_repo}#{row['number']}"
+        prs[ref] = row
     if item["pr"]:
         prs[item["pr"]] = view or gh.pr_view(item["pr"])
     if any(pr_merged(pr) for pr in prs.values()):
         return None, []
-    return reason, sorted(number for number, pr in prs.items() if pr.get("state") == "OPEN")
+    open_prs = [ref for ref, pr in prs.items() if pr.get("state") == "OPEN"]
+    return reason, sorted(open_prs, key=lambda ref: (isinstance(ref, str), ref))
 
 
 def record_close(led, project, number, close):
@@ -812,7 +818,7 @@ def record_close(led, project, number, close):
         return None
     led.event("closed_open_pr", project, number, {"reason": reason, "prs": open_prs})
     led.set_kv(key, json.dumps(open_prs))
-    refs = ", ".join(f"PR #{pr}" for pr in open_prs)
+    refs = ", ".join(f"PR #{pr}" if isinstance(pr, int) else f"PR {pr}" for pr in open_prs)
     return (f"{project} #{number} closed, but {refs} still open",
             f"{project}#{number} was closed as {close_words(reason)}, so nothing will ship {refs}. "
             "Close it, or reopen the issue to finish the work.")

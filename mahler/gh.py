@@ -530,10 +530,11 @@ class GH:
                 raise GHError("unsupported cross-repository sub-issue")
         return [row["number"] for row in rows]
 
-    def closing_prs(self, number, *, local_only=False):
+    def closing_prs(self, number, *, local_only=False, include_cross_repo=False):
         """Include historical closed PRs and prove connection exhaustion.
 
-        A PR in another repository is refused, or left out with `local_only`."""
+        A PR in another repository is refused by default, left out with
+        `local_only`, or included with `include_cross_repo`."""
         owner, repo = self.repo.split("/")
         query = """query($owner:String!, $repo:String!, $number:Int!, $cursor:String) {
           repository(owner:$owner,name:$repo) { issue(number:$number) {
@@ -558,7 +559,8 @@ class GH:
                 if row["repository"]["nameWithOwner"].lower() != self.repo.lower():
                     if local_only:
                         continue
-                    raise GHError("unsupported cross-repository closing PR")
+                    if not include_cross_repo:
+                        raise GHError("unsupported cross-repository closing PR")
                 rows.append(row)
             page = connection["pageInfo"]
             if page["hasNextPage"] is False:

@@ -71,7 +71,7 @@ class FakeGH:
     def issue_close_reason(self, number):
         return self.closed[number]
 
-    def closing_prs(self, number, *, local_only=False):
+    def closing_prs(self, number, *, local_only=False, include_cross_repo=False):
         return []
 
     def blocked_by_of(self, number):
