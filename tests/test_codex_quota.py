@@ -8,6 +8,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+import tests
 from mahler import config, platforms, resets, router, scheduler, usage
 from mahler.console import state
 from mahler.ledger import Ledger

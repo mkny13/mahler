@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 
+import tests
 from mahler import redact, trello
 
 

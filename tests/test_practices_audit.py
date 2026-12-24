@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import tests
 from mahler import config, practices_audit as audit, scheduler, ship
 from mahler.gh import GH, GHError
 from mahler.ledger import Ledger, iso

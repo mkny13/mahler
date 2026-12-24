@@ -6,6 +6,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest import mock
 
+import tests
 from mahler import api_credits, config, redact
 from mahler.console import live_text, page, state
 from mahler.ledger import Ledger

@@ -29,18 +29,15 @@ def install_runner_guard():
             setattr(runner, name, guarded)
 
 
-if "unittest" in sys.modules:
-    install_runner_guard()
-
-
 def isolate_state():
     """Point MAHLER_HOME and config state paths at a throwaway directory so no
-    test can touch the live ~/.mahler (mahler#2029)."""
+    test can touch the live ~/.mahler (mahler#2029). The environment moves before
+    this imports Mahler, and the config paths are set too for a Mahler that was
+    already loaded: test modules still `import tests` first (mahler#2343)."""
     import atexit
     import os
     import shutil
     import tempfile
-    from mahler import config
     home = tempfile.mkdtemp(prefix="mahler-tests-home-")
     atexit.register(shutil.rmtree, home, ignore_errors=True)
     os.environ["MAHLER_HOME"] = home
@@ -49,6 +46,7 @@ def isolate_state():
     # or no-op inside a run (mahler#2056).
     for name in ("MAHLER_RUN_ID", "MAHLER_PROJECT", "MAHLER_ISSUE", "MAHLER_EPOCH"):
         os.environ.pop(name, None)
+    from mahler import config
     config.STATE = home
     config.CONFIG_PATH = os.path.join(home, "config.toml")
     config.DB_PATH = os.path.join(home, "mahler.db")
@@ -63,6 +61,7 @@ def isolate_state():
 
 if "unittest" in sys.modules:
     isolate_state()
+    install_runner_guard()
 
 
 def copy_sleeper(dest):

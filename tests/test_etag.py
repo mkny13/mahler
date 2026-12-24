@@ -13,6 +13,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest import mock
 
+import tests
 from mahler import scheduler, sync
 from mahler.gh import GH, GHError
 from mahler.ledger import Ledger, iso

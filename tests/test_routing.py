@@ -12,6 +12,7 @@ from unittest import mock
 
 from local_timezone import local_timezone
 
+import tests
 from mahler import cli, config, platforms, router, scheduler, tick, usage
 from mahler.ledger import Ledger, iso
 

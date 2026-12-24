@@ -5,6 +5,7 @@ import time
 import unittest
 from unittest import mock
 
+import tests
 from mahler.console import actions, page, state
 from test_console import make_cfg, make_led
 

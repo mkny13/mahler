@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import tests
 from mahler.version import format_version, version_info
 
 
