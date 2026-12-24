@@ -19,7 +19,7 @@ from datetime import datetime, time as dtime, timedelta, timezone
 from unittest import mock
 
 import tests
-from mahler import platforms, model_availability, config, desktop, failures, finalize, no_change, prompt, router, runner, scheduler, ship, sync, tick
+from mahler import platforms, model_availability, config, desktop, failures, finalize, janitor, no_change, prompt, router, runner, scheduler, ship, sync, tick
 from mahler import gh as gh_module
 from mahler.ledger import Ledger, RoutedLedger, iso, remote_lease_operation
 from tests.test_platforms import provider_error_events
@@ -4190,6 +4190,75 @@ class StagedHandoffTests(unittest.TestCase):
         self.assertIsNone(self.record())
         self.assertIn(run["worktree"], self.gh.comments[-1])
 
+    def swept(self, hours):
+        """Worktrees the janitor would remove `hours` after the runs ended."""
+        with mock.patch.object(self.led, "clock", lambda: NOW + timedelta(hours=hours)):
+            return [wt for wt, *_ in janitor._stale_worktrees(self.ctx, self.ctx.policy("x"))]
+
+    def test_worktree_kept_for_its_index_outlives_the_grace_period(self):
+        """mahler#2444: nothing else holds the unmerged index, so it stays until the item
+        is done. It does not stop the item from launching again meanwhile."""
+        run = self.launch()
+        self.conflict(run)
+        self.end(run)
+        self.assertEqual(self.swept(25), [])
+        self.assertIsNone(self.led.get_kv("unpushed_worktree:x#5"))
+        following = self.launch()
+        self.end(following)
+        self.assertFalse(os.path.exists(following["worktree"]))
+        self.assertEqual(self.swept(24 * 30), [])
+        self.led.set_state("x", 5, "done", "test")
+        self.assertEqual(self.swept(25), [run["worktree"]])
+
+    def test_kept_worktree_does_not_hide_later_work(self):
+        """mahler#2444: it holds the item's branch, so later runs work under another name.
+        Their replays must still reach the item's branch, or the next run would start
+        from the old copy there and leave out what they committed."""
+        def commit(run, name):
+            Path(run["worktree"], name).write_text("work\n")
+            sh(run["worktree"], "git", "add", name)
+            sh(run["worktree"], "git", "commit", "-qm", name)
+        for n in (1, 2, 3):
+            run = self.launch()
+            commit(run, f"work{n}.txt")
+            if n == 2:
+                self.conflict(run)
+            self.end(run)
+            self.assertEqual(os.path.exists(run["worktree"]), n == 2)
+            Path(self.repo, f"base{n}.txt").write_text("someone else\n")
+            self.push_base("base moves")
+        run = self.launch()
+        self.assertEqual(run["branch"], f"mahler/5-task-r{run['id']}")
+        self.assertEqual(sorted(p.name for p in Path(run["worktree"]).glob("*[0-9].txt")),
+                         [f"{who}{n}.txt" for who in ("base", "work") for n in (1, 2, 3)])
+        self.assertEqual(sh(self.remote, "git", "for-each-ref", "--format=%(refname:short)",
+                            "refs/heads/mahler/5-*"), "mahler/5-task")
+
+    def test_stale_run_kept_for_its_index_outlives_the_grace_period(self):
+        run = self.launch()
+        self.conflict(run)
+        self.led.release("x", 5, holder=f"run:{run['id']}")
+        self.led.claim("x", 5, "session:abc", "interactive", 30)
+        self.end(run)
+        self.assertEqual(self.swept(25), [])
+
+    def test_push_retry_that_cannot_save_the_index_outlives_the_grace_period(self):
+        """mahler#2444: the retry pushes the files, which ends the unpushed-work record
+        that had protected the worktree."""
+        run = self.launch()
+        unmerged = self.conflict(run)
+        with mock.patch.object(runner, "snapshot", side_effect=runner.GitError("offline")):
+            self.end(run, "## Manual steps for the owner\nNone\nSTATUS: DONE finished\n")
+        self.assertIsNotNone(self.led.get_kv("unpushed_worktree:x#5"))
+        self.assertEqual(self.swept(30), [])
+        finalize.retry_unpushed(self.ctx, "x", self.led.item("x", 5))
+        self.assertIsNone(self.led.get_kv("unpushed_worktree:x#5"))
+        self.assertEqual(self.led.item("x", 5)["state"], "verifying")
+        self.assertEqual(self.swept(30), [])
+        self.assertEqual(sh(run["worktree"], "git", "ls-files", "-u"), unmerged)
+        self.led.set_state("x", 5, "done", "test")
+        self.assertEqual(self.swept(30), [run["worktree"]])
+
     def test_conflict_survives_the_verify_fallback_too(self):
         """The fallback finalizes the run again on a later tick, without a new snapshot."""
         self.cfg["projects"]["x"]["verify"] = "true"
@@ -4230,24 +4299,58 @@ class StagedHandoffTests(unittest.TestCase):
         ref = f"mahler/snapshot/5-run{run['id']}"
         self.assertEqual(self.branches(), [ref, f"{ref}-index"])
 
-    def test_failed_launch_keeps_what_the_next_one_needs(self):
-        run = self.launch()
-        self.leave(run, "staged\n", "working\n")
-        self.end(run)
-        saved, branches = self.record(), self.branches()
+    def fail_launch(self, stall):
+        """A launch that dies after its worktree is prepared, or in the recovery itself."""
+        real = runner.git
+
+        def git(repo, *args, **kw):
+            if stall and args[0] == "apply":
+                raise runner._FsTimeout("apply", repo, 120)
+            return real(repo, *args, **kw)
+        last = self.led.last_run("x", 5, roles=("build",))["id"]
         with mock.patch.object(tick.prompt, "build", side_effect=RuntimeError("no prompt")), \
                 mock.patch.object(tick.launch_health, "allowed", return_value=True), \
+                mock.patch.object(runner, "git", side_effect=git), \
                 mock.patch.object(runner, "launch") as launch:
             self.assertFalse(tick.start(self.ctx, "x", self.led.item("x", 5), "build", "claude"))
         launch.assert_not_called()
         failed = self.led.last_run("x", 5, roles=("build",))
-        self.assertGreater(failed["id"], run["id"])
-        self.assertFalse(os.path.exists(os.path.join(
-            self.tmp, "worktrees", "x", f"5-run{failed['id']}")))
-        self.assertEqual((self.record(), self.branches()), (saved, branches))
+        self.assertGreater(failed["id"], last)
+        self.assertIn("apply" if stall else "no prompt", failed["outcome"])
         self.led.set_kv("wait:x#5", None)
         self.led.set_state("x", 5, "ready", "test")
-        self.assert_versions(self.launch(), "staged\n", "working\n")
+        return failed
+
+    def test_failed_launch_keeps_what_the_next_one_needs(self):
+        """mahler#2444: a launch replays the saved work onto a moved base and pushes it
+        before it can fail, so the next one starts from the replay. After a stall the
+        failed worktree also still holds the item's branch."""
+        for stall in (False, True):
+            for moves in (0, 1, 2):
+                with self.subTest(stall=stall, moves=moves):
+                    self.setUp()
+                    run = self.launch()
+                    self.leave(run, "staged\n", "working\n")
+                    self.end(run)
+                    saved, branches = self.record(), self.branches()
+                    for n in range(max(moves, 1)):
+                        if moves:
+                            Path(self.repo, f"b{n}.txt").write_text("someone else\n")
+                            self.push_base("base moves")
+                        failed = self.fail_launch(stall)
+                        self.assertEqual(os.path.exists(os.path.join(
+                            self.tmp, "worktrees", "x", f"5-run{failed['id']}")), stall)
+                    record = self.record()
+                    self.assertEqual(record.pop("replayed_sha", None), sh(
+                        self.remote, "git", "rev-parse", "mahler/5-task") if moves else None)
+                    self.assertEqual((record, self.branches()), (saved, branches))
+                    following = self.launch()
+                    self.assert_versions(following, "staged\n", "working\n")
+                    # A run that then does nothing still hands both versions on.
+                    self.end(following, "", "quota")
+                    self.assertEqual(self.record()["ref"],
+                                     f"mahler/snapshot/5-run{following['id']}-index")
+                    self.assert_versions(self.launch(), "staged\n", "working\n")
 
 
 class ReviewInconclusiveTests(unittest.TestCase):

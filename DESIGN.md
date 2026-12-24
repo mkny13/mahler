@@ -725,12 +725,18 @@ MCP tool named `mahler_handoff` (the local MCP tool is `handoff`).
   changes alone, from a newer base) gets the staged version back in its index and the working
   version in its files, and its prompt says so. Other roles, a different starting point, or a
   staged version that no longer applies leave the index at HEAD and the ref and record in place.
-  Only a later snapshot replaces the record.
+  Only a later snapshot replaces the record. A launch that replays the saved work onto a newer
+  base adds the new commit to the record, so if that launch fails the next one still matches it
+  (mahler#2444).
   - Staged changes alone are not finished work: they never ship and never trigger D18's
     fallback. A DONE run that leaves nothing else is retried.
   - Lessons suppressed under D44 stay intact in both versions.
   - The worktree is kept when the index can't be saved (an unresolved merge, for example), or
-    when an unfinished run saved nothing and its worktree isn't proved clean.
+    when an unfinished run saved nothing and its worktree isn't proved clean. In the first case
+    it is the only copy, so `kv: unsaved_index:<run>` keeps it from the janitor until the item is
+    done. That record doesn't hold the item's next launch, and while the kept worktree has the
+    item's branch checked out, later runs still replay onto that branch on the remote
+    (mahler#2444).
 - **Successor prompt** = the item + project goals + the latest handoff note +
   `git log main..branch` + the verify contract. The successor starts from the branch, replayed
   onto current `main` first (D19).

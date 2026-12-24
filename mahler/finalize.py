@@ -288,7 +288,8 @@ def _record_handoff_index(led, project, number, saved):
     """Point the next build or fix run at this snapshot's staged version, or at none.
 
     A snapshot that could not read the index says nothing about what was staged, so
-    it leaves the last known version alone. runner.prepare only ever reads this."""
+    it leaves the last known version alone. runner.prepare never clears this; it only
+    adds `replayed_sha`, the same work on a newer base."""
     if saved.get("index_failed"):
         return
     ref = saved.get("index_ref")
@@ -1610,6 +1611,8 @@ def retry_unpushed(ctx, project, item):
         return True
     if saved:
         _record_handoff_index(led, project, number, saved)
+        if saved.get("index_failed"):       # before `kv`, which protected it until now
+            led.set_kv(runner.unsaved_index_key(run_id), "1")
     if _shippable(saved):
         led.upsert_item(project, number, branch=saved["ref"])
     led.set_kv(kv, None)
@@ -1668,6 +1671,7 @@ def _save_work(e):
                 time.sleep(SNAPSHOT_RETRY_DELAY)
     if e.saved and e.saved.get("index_failed"):
         e.keep_worktree = True          # the only copy of what was staged (mahler#2361)
+        e.led.set_kv(runner.unsaved_index_key(e.run["id"]), "1")    # past the janitor's grace too
         ctx.say(f"{e.project}#{e.number}: staged changes not saved, keeping worktree")
     done = e.verb == "DONE" and e.reason in (None, "quota")
     if (not e.saved and not e.keep_worktree

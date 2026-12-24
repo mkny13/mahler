@@ -405,8 +405,16 @@ def handoff_index_key(project, number):
     return f"handoff_index:{project}#{number}"
 
 
+def unsaved_index_key(run_id):
+    """kv: this run's kept worktree is the only copy of what it had staged, because its
+    snapshot reported `index_failed`. The janitor keeps the worktree until the item is
+    done. Unlike finalize.unpushed_key it holds no launch (mahler#2444)."""
+    return f"unsaved_index:{run_id}"
+
+
 def _handoff_index(ctx, project, number):
-    """-> {"ref", "work_sha"} saved by an earlier run, or None."""
+    """-> {"ref", "work_sha"} saved by an earlier run, or None. `replayed_sha`, when
+    there, is what a launch since then turned `work_sha` into on a newer base."""
     led = getattr(ctx, "led", None)
     raw = led.get_kv(handoff_index_key(project, number)) if led is not None else None
     try:
@@ -419,16 +427,17 @@ def _handoff_index(ctx, project, number):
     return None
 
 
-def _starts_from(wt, work_sha, on_base):
+def _starts_from(wt, record, on_base):
     """Whether the fresh worktree `wt` holds the files a staged version was saved
-    against. Staged-only work has no commit of its own: it was saved against a base
-    commit, so starting on the current base (`on_base`) carries it over too."""
-    if git(wt, "rev-parse", "HEAD") == work_sha:
+    against, as saved or replayed onto a newer base. Staged-only work has no commit of
+    its own: it was saved against a base commit, so starting on the current base
+    (`on_base`) carries it over too."""
+    if git(wt, "rev-parse", "HEAD") in (record["work_sha"], record.get("replayed_sha")):
         return True
     if not on_base:
         return False
     try:
-        git(wt, "merge-base", "--is-ancestor", work_sha, "HEAD")
+        git(wt, "merge-base", "--is-ancestor", record["work_sha"], "HEAD")
         return True
     except GitError:
         return False
@@ -592,16 +601,24 @@ def prepare(ctx, project, item, role, platform, run_id):
     # kv record stay: only a later snapshot replaces them (mahler#2361).
     staged = _handoff_index(ctx, project, item["number"]) if role in ("build", "fix") else None
     skipped = None
-    if staged and not _starts_from(wt, staged["work_sha"], start == f"origin/{base}"):
+    if staged and not _starts_from(wt, staged, start == f"origin/{base}"):
         skipped = "this run starts from other work"
 
     replayed, kept = False, None
     if role == "build" and start != f"origin/{base}":
         replayed = True
-        kept = catch_up(wt, branch, base, item["number"], run_id, env=env)
+        # To the item's own branch, even when a kept worktree holds that name and this one
+        # is on `-r<run>`: start_ref would take the stale copy over later work (mahler#2444).
+        kept = catch_up(wt, push_branch, base, item["number"], run_id, env=env)
         if kept:
             start = f"origin/{base}"
             skipped = "the saved work no longer applies to base"
+        elif staged and not skipped:
+            # Already pushed, so if this launch fails the next one starts there (mahler#2444).
+            head = git(wt, "rev-parse", "HEAD")
+            if head not in (staged["work_sha"], staged.get("replayed_sha")):
+                ctx.led.set_kv(handoff_index_key(project, item["number"]),
+                               json.dumps({**staged, "replayed_sha": head}))
     # D44: lessons are scanned against the base ref; whatever the worktree
     # holds that isn't byte-identical to a scan-passed base lesson is removed.
     lessons = lessons_mod.load(repo, wt, f"origin/{base}", project)

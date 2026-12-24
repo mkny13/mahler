@@ -532,7 +532,8 @@ class StagedRecoveryTests(unittest.TestCase):
                 self.assertEqual(Path(wt, rel).read_bytes(), working[rel])
         self.assertEqual(Path(wt, "b.txt").read_text(), "someone else\n")
         self.assertEqual(self.led.get_kv("launch_index:2"), sh(wt, "git", "write-tree"))
-        self.assertEqual(self.led.get_kv("handoff_index:acme#3"), self.record)
+        self.assertEqual(json.loads(self.led.get_kv("handoff_index:acme#3")),
+                         {**json.loads(self.record), "replayed_sha": prep["head_sha"]})
         self.assertEqual(sorted(os.listdir(prep["run_dir"])), ["lessons-suppressed"])
 
     def test_staged_only_work_is_recovered_onto_a_moved_base(self):
@@ -633,10 +634,19 @@ class StagedRecoveryTests(unittest.TestCase):
             if args[0] == "apply":
                 raise runner._FsTimeout("apply", repo, 120)
             return real(repo, *args, **kw)
+        write(os.path.join(self.repo, "b.txt"), "someone else\n")
+        self.base_commit("base moves")
         with mock.patch.object(runner, "git", side_effect=stall), \
                 self.assertRaises(runner._FsTimeout):
             self.prepare(2)
-        self.assertEqual(self.led.get_kv("handoff_index:acme#3"), self.record)
+        # The stalled launch had already pushed its replay, where the next one starts.
+        replay = sh(self.remote, "git", "rev-parse", "mahler/3-t")
+        self.assertEqual(json.loads(self.led.get_kv("handoff_index:acme#3")),
+                         {**json.loads(self.record), "replayed_sha": replay})
+        prep = self.prepare(3)
+        self.assertEqual(prep["head_sha"], replay)
+        self.assertEqual(self.staged(prep["worktree"], "a.txt"), b"staged\n")
+        self.assertEqual(Path(prep["worktree"], "a.txt").read_bytes(), b"working\n")
 
     def test_suppressed_lesson_survives_recovery_and_the_next_snapshot(self):
         """The staged version predates a new lesson the files have. Putting it back must
