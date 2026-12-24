@@ -10,6 +10,9 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+# Imported first: it repoints config.RUNS_DIR, so a later import (from a setUp,
+# say) would undo setUpModule's patch for the rest of the module (mahler#2345).
+import tests
 from mahler import config, finalize, router, runner, scheduler, usage, watchdog
 from mahler.ledger import Ledger, iso
 
@@ -158,7 +161,7 @@ class SetupPhaseTests(unittest.TestCase):
         self.assertIsNone(self.health(started_ago=5))
 
 
-class YieldGraceTests(unittest.TestCase):
+class YieldStopNowTests(unittest.TestCase):
     """A yielding run stops at once for a STOP_NOW reason ('parked'); any
     other reason (e.g. a preemption) gets the full yield_grace_seconds first,
     so it can wrap up (D6)."""
@@ -406,6 +409,9 @@ class ReapTests(unittest.TestCase):
         with mock.patch.object(ctx.led, "active_runs", return_value=[run]), \
                 mock.patch.object(runner, "alive", return_value=False), \
                 mock.patch.object(runner, "kill", side_effect=lambda p: order.append(("kill", p))), \
+                mock.patch.object(runner, "reap_run"), \
+                mock.patch.object(runner, "reap_run_worktree"), \
+                mock.patch.object(runner, "cleanup_cli_state"), \
                 mock.patch.object(watchdog, "finalize", side_effect=lambda c, r: order.append(("finalize",))), \
                 mock.patch.object(ctx, "policy", return_value={}):
             watchdog.watchdog(ctx)
@@ -751,6 +757,11 @@ class DetachedCleanupTests(unittest.TestCase):
 class FallbackVerificationTests(unittest.TestCase):
     """Real verifier processes must not monopolize the watchdog pass (#1617)."""
 
+    # Room for a busy host's real process scans, yet far below the `sleep 30`
+    # verifiers: a watchdog that waited for one would still exhaust the pass.
+    PASS_BUDGET = 5
+    FINISH_WAIT = 15        # several slow passes, still shorter than `sleep 30`
+
     def setUp(self):
         from tests.test_verify_fallback import VerifyFallbackTests
         fixture = VerifyFallbackTests()
@@ -776,11 +787,11 @@ class FallbackVerificationTests(unittest.TestCase):
         def action():
             watchdog.watchdog(self.ctx)
             completed.append(True)
-        scheduler.run_pass(self.ctx, "watchdog", action, budget=.5, reap=False)
+        scheduler.run_pass(self.ctx, "watchdog", action, budget=self.PASS_BUDGET, reap=False)
         self.assertEqual(completed, [True], "watchdog exhausted its pass budget")
 
     def finish(self):
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + self.FINISH_WAIT
         while self.led.run(self.f.run_id)["status"] != "ended" and time.monotonic() < deadline:
             time.sleep(.02)
             self.tick()
@@ -870,7 +881,7 @@ class FallbackVerificationTests(unittest.TestCase):
 
     def tick_after_interruption(self, start):
         scheduler.run_pass(self.ctx, "watchdog", lambda: watchdog.watchdog(self.ctx),
-                           budget=.5, reap=False)
+                           budget=self.PASS_BUDGET, reap=False)
         self.tick()
         self.tick()
         start.assert_called_once()
