@@ -958,11 +958,13 @@ class UnbuiltCloseTests(unittest.TestCase):
         self.ctx.ping = mock.Mock(return_value=True)
         self.closed = {}                 # number -> GitHub close reason
         self.listed = {1, 2, 3}          # what the open-issue listing returns
-        body = {1: "", 2: "Depends on: #1", 3: "Depends on: #1"}
+        self.body = {1: "", 2: "Depends on: #1", 3: "Depends on: #1"}
+        self.comments = {}               # number -> comments in that listing
         gh = self.gh
         gh.issues_changed.return_value = (True, "new-etag")
         gh.open_issues.side_effect = lambda: [
-            {"number": n, "title": f"Issue {n}", "body": body[n], "labels": [], "comments": [],
+            {"number": n, "title": f"Issue {n}", "body": self.body[n], "labels": [],
+             "comments": self.comments.get(n, []),
              "createdAt": iso(self.led.now()), "authorAssociation": "OWNER"}
             for n in sorted(self.listed)]
         gh.issue_state.side_effect = lambda n: "CLOSED" if n in self.closed else "OPEN"
@@ -970,9 +972,26 @@ class UnbuiltCloseTests(unittest.TestCase):
         gh.blocked_by_of.return_value = []
         gh.closing_prs.return_value = []
         gh.issue_comments.return_value = []
-        for n in body:
+        for n in self.body:
             self.led.upsert_item("x", n, state="ready",
                                  sorted_at=iso(self.led.now() - timedelta(days=1)))
+
+    def say_go(self, number, association="OWNER"):
+        at = self.led.now() + timedelta(minutes=len(self.comments.get(number, [])))
+        self.comments.setdefault(number, []).append(
+            {"body": "/mahler go", "createdAt": iso(at), "authorAssociation": association})
+
+    def report_wait(self, number, *on):
+        """A run of `number` ended BLOCKED waiting for `on`; the issue doesn't say so."""
+        self.body[number] = ""
+        self.led.set_kv(f"blocked-deps:x#{number}", json.dumps(on))
+
+    def later(self, **delta):
+        now = self.led.now() + timedelta(**delta)
+        self.led.now = lambda: now
+
+    def unchanged(self):
+        self.gh.issues_changed.return_value = (False, "new-etag")
 
     def close(self, reason):
         self.closed[1] = reason
@@ -1170,6 +1189,130 @@ class UnbuiltCloseTests(unittest.TestCase):
         self.ctx.dry_run = False
         self.assertEqual(self.tick(), [1])
         self.assertEqual(self.led.get_kv("etag:x"), "new-etag")
+
+    # ---------- the review findings in mahler#2446 ----------
+
+    def test_owner_go_drops_a_wait_only_a_run_reported(self):
+        self.report_wait(2, 1)
+        self.close("duplicate")
+        self.assertEqual(self.tick(), [])
+        self.assertEqual(self.held(), [(2, [1]), (3, [1])])
+        self.say_go(2, "COLLABORATOR")
+        self.assertEqual(self.tick(), [])
+        self.say_go(2)
+        self.assertEqual(self.tick(), [2])
+        self.unchanged()
+        self.assertEqual(self.tick(), [2])       # and it stays dropped
+        self.assertEqual(self.held(), [(3, [1])])
+
+    def test_owner_go_keeps_every_other_wait(self):
+        for declared in ("body", "native"):
+            with self.subTest(declared=declared):
+                self.setUp()
+                self.listed.add(4)
+                self.body[4] = ""
+                self.led.upsert_item("x", 4, state="working")
+                self.report_wait(2, 1, 4)
+                if declared == "body":
+                    self.body[2] = "Depends on: #1"
+                else:
+                    self.gh.blocked_by_of.side_effect = lambda n: [1] if n == 2 else []
+                self.close("not_planned")
+                self.tick()
+                self.say_go(2)
+                self.tick()
+                self.assertEqual(json.loads(self.led.get_kv("blocked-deps:x#2")), [4])
+                self.assertEqual(sorted(dict(self.held())[2]), [1, 4])
+
+    def test_blocker_finished_after_its_close_releases_dependents(self):
+        def merge_by_hand():
+            self.gh.pr_view.return_value = {"state": "MERGED"}
+
+        def correct_the_reason():
+            self.closed[1] = "completed"
+
+        for finish in (merge_by_hand, correct_the_reason):
+            for quiet in (True, False):
+                with self.subTest(finish=finish.__name__, unchanged_poll=quiet):
+                    self.setUp()
+                    self.led.upsert_item("x", 1, state="verifying", pr=88)
+                    self.gh.pr_view.return_value = {"state": "OPEN"}
+                    self.close("not_planned")
+                    self.tick()
+                    finish()
+                    if quiet:
+                        self.unchanged()
+                    self.assertEqual(self.tick(), [])          # read a moment ago
+                    self.assertEqual(self.gh.issue_close_reason.call_count, 1)
+                    self.later(minutes=31)
+                    self.assertEqual(self.tick(), [2, 3])
+                    self.assertEqual((self.state(), self.led.closed_unbuilt()), ("done", {}))
+
+    def test_recheck_ignores_a_reopened_blocker(self):
+        """GitHub's reason for a reopened issue isn't an unbuilt one either."""
+        self.close("not_planned")
+        self.tick()
+        self.unchanged()
+        self.reopen()
+        self.gh.issue_close_reason.side_effect = lambda n: None
+        self.later(minutes=31)
+        self.assertEqual(self.tick(), [])
+        self.assertEqual(self.led.get_kv("closed_reason:x:1"), "not_planned")
+
+    def test_recheck_is_throttled_even_when_it_fails(self):
+        self.close("not_planned")
+        self.tick()
+        self.unchanged()
+        self.closed[1] = "completed"
+        works = self.gh.issue_close_reason.side_effect
+        self.gh.issue_close_reason.side_effect = GHError("offline")
+        self.later(minutes=31)
+        self.assertEqual([self.tick(), self.tick()], [[], []])
+        self.assertEqual(self.gh.issue_close_reason.call_count, 2)
+        self.gh.issue_close_reason.side_effect = works
+        self.later(minutes=31)
+        self.assertEqual(self.tick(), [2, 3])
+
+    def test_recheck_reads_only_blockers_something_waits_for(self):
+        self.body.update({2: "", 3: ""})
+        self.close("not_planned")
+        self.tick()
+        self.later(hours=1)
+        self.assertEqual(self.tick(), [2, 3])
+        self.assertEqual(self.gh.issue_close_reason.call_count, 1)
+        # A repo-wide CI hold waits for its tracker without a `depends` entry.
+        self.led.set_kv("ci_blocker:x", json.dumps({"number": 1, "reason": "red"}))
+        self.assertEqual(self.tick(), [])
+        self.closed[1] = "completed"
+        self.later(hours=1)
+        self.assertEqual(self.tick(), [2, 3])
+
+    def test_dry_run_leaves_a_close_for_the_next_real_tick(self):
+        etag = ["open"]
+        self.gh.issues_changed.side_effect = lambda seen: (seen != etag[0], etag[0])
+        self.led.upsert_item("x", 1, state="verifying", pr=88)
+        self.gh.pr_view.return_value = {"state": "OPEN"}
+        self.tick()
+        self.close("not_planned")
+        etag[0] = "closed"
+        self.ctx.dry_run = True
+        self.tick()
+        self.assertEqual(self.state(), "verifying")
+        self.assertEqual([self.led.get_kv(k) for k in self.KEYS], [None] * 3)
+        self.ctx.ping.assert_not_called()
+        self.ctx.dry_run = False
+        self.assertEqual(self.tick(), [])
+        self.assertEqual(self.state(), "done")
+        self.assertEqual(self.titles(), ["x #1 closed, but PR #88 still open",
+                                         "x#1 closed as not planned, but others depend on it"])
+        # The same goes for a reopen: a dry run must not use up the poll that shows it.
+        self.reopen()
+        etag[0] = "reopened"
+        self.ctx.dry_run = True
+        self.tick()
+        self.ctx.dry_run = False
+        self.tick()
+        self.assertEqual(self.state(), "verifying")
 
 
 class SelfFiledRejectionSyncTests(unittest.TestCase):

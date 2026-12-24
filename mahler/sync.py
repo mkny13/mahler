@@ -510,6 +510,7 @@ def sync(ctx, project):
             led.set_kv(plan_key, "1")
         _record_backlog(ctx, project, None)
         reconcile_shipped(ctx, project)
+        _recheck_unbuilt_closes(ctx, project)
         _resume_dependency_waits(ctx, project)
         ctx.say(f"{project}: GitHub unchanged (304) — sync skipped")
         return
@@ -726,7 +727,10 @@ def sync(ctx, project):
             state = gh.issue_state(item["number"])
         except GHError:
             continue
-        if state == "CLOSED":
+        if state == "CLOSED" and ctx.dry_run:
+            # Settling it here would use up its one-time pings unsent (mahler#2446).
+            ctx.say(f"{project}#{item['number']}: closed on GitHub — left for a real tick")
+        elif state == "CLOSED":
             running = [r for r in led.active_runs(project) if r["number"] == item["number"]]
             # A run whose own merge closed the issue is usually still writing its
             # summary: give it the normal grace period; finalize marks it done.
@@ -771,8 +775,9 @@ def sync(ctx, project):
     # Ingest this poll's linked bugs and reopen signals before evaluating the
     # quiet window. A failed fetch must never complete from stale evidence.
     reconcile_shipped(ctx, project)
+    _recheck_unbuilt_closes(ctx, project)
     _resume_dependency_waits(ctx, project)
-    if poll_etag:
+    if poll_etag and not ctx.dry_run:       # a dry run leaves closes and reopens to a real tick
         led.set_kv(etag_key, poll_etag)
     led.set_kv(depends_key, "4")
     if not ctx.dry_run:
@@ -822,6 +827,47 @@ def record_close(led, project, number, close):
     return (f"{project} #{number} closed, but {refs} still open",
             f"{project}#{number} was closed as {close_words(reason)}, so nothing will ship {refs}. "
             "Close it, or reopen the issue to finish the work.")
+
+
+CLOSE_RECHECK = timedelta(minutes=30)
+CLOSE_RECHECK_BATCH = 5
+
+
+def _recheck_unbuilt_closes(ctx, project):
+    """Read an unbuilt close again while something still waits for it (mahler#2446).
+
+    The closed check never revisits a `done` item, yet the owner can finish one
+    afterwards: merge the PR it left open, or reopen it and close it as completed
+    between two polls. Runs on unchanged polls too, because a PR merged in another
+    repository doesn't change this one's issues."""
+    if ctx.dry_run:
+        return
+    led, gh = ctx.led, ctx.gh(project)
+    waited_on = {n for p, n in ci_blockers.unbuilt_dependents(ctx.cfg, led) if p == project}
+    hold = ci_blockers.active(led, project, clear=False) or {}
+    tracker = hold.get("number") or hold.get("parked_number")
+    if (project, tracker) in led.closed_unbuilt():
+        waited_on.add(tracker)
+    due = []
+    for n in waited_on:
+        checked = led.get_kv(f"closed_checked:{project}:{n}") or ""
+        if not checked or led.now() >= parse(checked) + CLOSE_RECHECK:
+            due.append((checked, n))
+    for _, n in sorted(due)[:CLOSE_RECHECK_BATCH]:
+        led.set_kv(f"closed_checked:{project}:{n}", iso(led.now()))   # a failed read waits its turn
+        try:
+            if gh.issue_state(n) != "CLOSED":
+                continue                  # reopened: a full poll takes it out of `done`
+            close = read_close(ctx, project, led.item(project, n))
+        except (GHError, ValueError) as exc:
+            ctx.say(f"{project}#{n}: close reason re-check failed — {exc}")
+            continue
+        with led._tx():
+            left_open = record_close(led, project, n, close)
+        if close[0] is None:
+            ctx.say(f"{project}#{n}: finished after its close — its dependents are free")
+        if left_open:
+            ctx.ping(*left_open, project, n, tags="warning")
 
 
 def _reopen_unbuilt(ctx, project, item):
@@ -1374,6 +1420,28 @@ def resume_item(led, project, number, why="you said go"):
                   sorted_at=iso(led.now() - timedelta(days=1)))
 
 
+def _drop_unbuilt_waits(ctx, project, number):
+    """The owner's go ends a wait that a run reported on an issue since closed as
+    not planned or duplicate. Sync adds that wait back on every poll and no issue
+    text shows it, so nothing else could clear it (mahler#2446). A dependency the
+    issue itself declares stays."""
+    led = ctx.led
+    recorded, unbuilt = ci_blockers.recorded(led, project, number), led.closed_unbuilt()
+    dropped = [n for n in recorded if (project, n) in unbuilt]
+    if not dropped:
+        return
+    item = led.item(project, number)
+    declared = depends_of(item["issue_body"]) + ctx.gh(project).blocked_by_of(number)
+    depends = [d for d in json.loads(item["depends"] or "[]")
+               if d not in dropped or d in declared]
+    with led._tx():
+        led.set_kv(f"blocked-deps:{project}#{number}",
+                   json.dumps([n for n in recorded if n not in dropped]))
+        led.upsert_item(project, number, depends=json.dumps(depends))
+    ctx.say(f"{project}#{number}: no longer waiting for "
+            + ", ".join(f"#{n}" for n in dropped) + ", closed without being built")
+
+
 def _apply_instruction(ctx, project, item, verb, arg, *, is_owner=False):
     led, n = ctx.led, item["number"]
     if verb == "stop":
@@ -1383,6 +1451,8 @@ def _apply_instruction(ctx, project, item, verb, arg, *, is_owner=False):
         if rejected.get("phase") == "rejected":
             _require_parent_evidence_review(led, project, n, rejected.get("claim_run"))
             led.set_kv(no_change.key(project, n), None)
+        if is_owner:
+            _drop_unbuilt_waits(ctx, project, n)
         resume_item(led, project, n)
     elif verb == "park":
         led.set_state(project, n, "parked", "you parked it")

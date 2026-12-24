@@ -1046,6 +1046,21 @@ class ProjectOverviewStateTests(unittest.TestCase):
                     self.cfg, [{"project": "groundwork", "number": 9, "on": on}], {}, self.led)
                 self.assertEqual(out["text"], text)
 
+    def test_dependency_hold_text_names_go_for_a_wait_only_a_run_reported(self):
+        self._closed("groundwork", 1, "not_planned")
+        self._closed("groundwork", 2, "duplicate")
+        self.led.upsert_item("groundwork", 9, state="ready", issue_body="Depends on: #2")
+        self.led.set_kv("blocked-deps:groundwork#9", "[1, 2]")
+        go = "omment /mahler go on groundwork#9 to stop waiting for "
+        for on, remedy in (
+                ([1], f" C{go}it, or reopen and finish it."),
+                ([1, 2], f" Remove the dependency on groundwork#2, c{go}groundwork#1, "
+                         "or reopen and finish it.")):
+            with self.subTest(on=on):
+                out, = state._dependency_hold_reasons(
+                    self.cfg, [{"project": "groundwork", "number": 9, "on": on}], {}, self.led)
+                self.assertTrue(out["text"].endswith(remedy), out["text"])
+
     def test_closed_dependency_is_not_folded_into_the_waiting_summary(self):
         self._closed("groundwork", 1, "not_planned")
         self.led.upsert_item("groundwork", 3, state="working")

@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import capacity, ci_blockers, cline_free, config, host_pressure, model_availability, launch_health, platforms, presence, prompt, review_stall, router, runner, ship_reserve, waits
 from .gh import GHError, close_words, dependency_target
-from .ledger import CONDUCTOR, FINISHED_STATES, iso, parse, resume_state, row_get
+from .ledger import CONDUCTOR, iso, parse, resume_state, row_get
 from .usage import compute_burst
 
 
@@ -414,25 +414,25 @@ def notify_closed_blockers(ctx):
     has no card move for this, so the ping is sent with a board configured as well."""
     led = ctx.led
     unbuilt = led.closed_unbuilt()
-    if not unbuilt:
-        return
-    enabled = config.enabled_projects(ctx.cfg)
-    dependents = defaultdict(list)
-    for p in enabled:
-        for it in led.items(p["name"]):
-            if it["state"] in FINISHED_STATES:
-                continue
-            for target in {dependency_target(d, p["name"], enabled)
-                           for d in json.loads(it["depends"] or "[]")}:
-                if target in unbuilt:
-                    dependents[target].append(f"{p['name']}#{it['number']}")
-    for (project, number), waiting in dependents.items():
+    for (project, number), waiting in ci_blockers.unbuilt_dependents(ctx.cfg, led).items():
         blocker = f"{project}#{number}"
+        declared, reported = [], []
+        for p, n in waiting:
+            only_run = ci_blockers.only_run_reported(ctx.cfg, led, p, n, (project, number))
+            (reported if only_run else declared).append(f"{p}#{n}")
+        stops, remedies = "No build that depends on it will start", []
+        if declared:
+            remedies.append("remove the dependency"
+                            + (f" from {', '.join(declared)}" if reported else ""))
+        if reported:
+            stops += " and no PR held on it will ship"
+            remedies.append(f"comment /mahler go on {', '.join(reported)} "
+                            "(a run reported that wait; the issue doesn't list it)")
         _parked_ping(ctx, f"dep_closed_ping:{project}:{number}",
                      f"{blocker} closed as {close_words(unbuilt[project, number])}, "
                      "but others depend on it",
-                     f"Waiting on it: {', '.join(waiting)}. No build that depends on it will "
-                     f"start until you remove the dependency, or reopen {blocker} and finish it.",
+                     f"Waiting on it: {', '.join(f'{p}#{n}' for p, n in waiting)}. {stops} until "
+                     f"you {', '.join(remedies)}, or reopen {blocker} and finish it.",
                      project, number, card=False)
 
 
@@ -536,6 +536,8 @@ def _candidates(ctx, projects):
                 continue
             work.append((p, "plan-check", it))
         blocker = ci_blockers.active(led, name, clear=not ctx.dry_run)
+        parked = blocker and (blocker.get("parked_number") or blocker.get("number"))
+        stalled = ci_blockers.stalled(led, name, parked) if parked else ""
         for it in led.items(name, ["ready"]):
             pending = pending_parks.get((name, it["number"]))
             if pending and pending.get("expect") == it["state"] and pending.get("since") == it["state_changed_at"]:
@@ -546,14 +548,20 @@ def _candidates(ctx, projects):
                 continue
             if ci_blockers.holds(blocker, it["number"]):
                 ctx.hold("ci_blocker", project=name, number=it["number"], on=ci_blockers.label(blocker))
-                parked = blocker.get("parked_number") or blocker.get("number")
-                target = led.item(name, parked) if parked else None
-                if target is not None and target["state"] in ci_blockers.PARKED_STATES:
-                    held = [f"#{i['number']}" for i in led.items(name, ["ready"])
-                            if ci_blockers.holds(blocker, i['number'])]
-                    _parked_ping(ctx, f"ci_blocker_parked_ping:{name}:{parked}",
-                                 f"{name}: queue held behind parked CI blocker #{parked}",
-                                 "Held items: " + ", ".join(held), name, parked)
+                if stalled:
+                    held = "Held items: " + ", ".join(
+                        f"#{i['number']}" for i in led.items(name, ["ready"])
+                        if ci_blockers.holds(blocker, i['number']))
+                    if stalled in ci_blockers.PARKED_STATES:
+                        _parked_ping(ctx, f"ci_blocker_parked_ping:{name}:{parked}",
+                                     f"{name}: queue held behind parked CI blocker #{parked}",
+                                     held, name, parked)
+                    else:       # closed unbuilt: no board card moves to announce it
+                        _parked_ping(ctx, f"ci_blocker_closed_ping:{name}:{parked}",
+                                     f"{name}: queue held behind CI blocker #{parked}, {stalled}",
+                                     f"{held}. Reopen #{parked} and finish it; the hold also "
+                                     "ends once CI on the base branch is green.",
+                                     name, parked, card=False)
                 continue
             if led.get_kv(f"unpushed_worktree:{name}#{it['number']}"):
                 ctx.hold("unpushed_work", project=name, number=it["number"])

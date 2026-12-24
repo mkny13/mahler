@@ -372,6 +372,25 @@ class DependencyTests(unittest.TestCase):
         call, = self.closed_blocker_pings(ctx)
         self.assertIn("ground#128 closed as duplicate", call.args[0])
 
+    def test_closed_blocker_ping_names_go_for_a_wait_only_a_run_reported(self):
+        """Such an issue has no dependency line to remove (mahler#2446)."""
+        ctx, led = self.setup_dependencies("")
+        ctx.dry_run = False
+        led.upsert_item("a", 125, state="done")
+        led.record_close_reason("a", 125, "duplicate")
+        led.upsert_item("a", 292, depends="[125]")
+        led.set_kv("blocked-deps:a#292", "[125]")
+        call, = self.closed_blocker_pings(ctx)
+        self.assertIn("comment /mahler go on a#292", call.args[1])
+        self.assertIn("or reopen a#125 and finish it", call.args[1])
+        self.assertNotIn("remove the dependency", call.args[1])
+        # Named in the issue as well, or by another issue: both remedies apply.
+        led.set_kv("dep_closed_ping:a:125", None)
+        led.upsert_item("a", 293, state="ready", depends="[125]", issue_body="Depends on: #125")
+        led.set_kv("blocked-deps:a#293", "[125]")
+        call, = self.closed_blocker_pings(ctx)
+        self.assertIn("remove the dependency from a#293, comment /mahler go on a#292", call.args[1])
+
     def test_closed_blocker_ping_waits_for_a_real_tick_and_survives_a_pause(self):
         ctx, led = self.setup_dependencies("Depends on: #125")
         item(led, "a", 125, state="done")

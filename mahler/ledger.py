@@ -2073,10 +2073,11 @@ class Ledger:
     # ---------- issues closed without being built (D4, mahler#2363) ----------
 
     def record_close_reason(self, project, number, reason):
-        """Remember why GitHub closed an unmerged issue. Only a reason in
-        UNBUILT_CLOSES is kept; any other close clears what was recorded."""
-        self.set_kv(f"closed_reason:{project}:{number}",
-                    reason if reason in UNBUILT_CLOSES else None)
+        """Remember why GitHub closed an unmerged issue, and when that was read.
+        Only a reason in UNBUILT_CLOSES is kept; any other close clears both."""
+        unbuilt = reason in UNBUILT_CLOSES
+        self.set_kv(f"closed_reason:{project}:{number}", reason if unbuilt else None)
+        self.set_kv(f"closed_checked:{project}:{number}", iso(self.now()) if unbuilt else None)
 
     def closed_unbuilt(self):
         """{(project, number): reason} for `done` items whose issue was closed as
@@ -2092,7 +2093,8 @@ class Ledger:
         let a later close report itself afresh."""
         self.con.executemany("DELETE FROM kv WHERE key=?", [
             (f"{name}:{project}:{number}",)
-            for name in ("closed_reason", "closed_open_pr", "dep_closed_ping")])
+            for name in ("closed_reason", "closed_checked", "closed_open_pr",
+                         "dep_closed_ping", "ci_blocker_closed_ping")])
 
     # ---------- leases ----------
 

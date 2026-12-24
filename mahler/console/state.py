@@ -2472,10 +2472,8 @@ def _project_hold_reason(cfg, h, pending, hot, led):
         if not blocker:
             return None
         number = blocker.get("number") or blocker.get("parked_number")
-        item = led.item(project, number) if number else None
-        parked = (f" ({item['state']})" if item is not None
-                  and item['state'] in ci_blockers.PARKED_STATES else "")
-        ref = f" #{number}{parked}" if number else ""
+        stalled = ci_blockers.stalled(led, project, number) if number else ""
+        ref = (f" #{number}" + (f" ({stalled})" if stalled else "")) if number else ""
         return {"text": f"{project} waits for CI blocker{ref}: "
                         f"{blocker.get('reason') or blocker.get('check') or 'repo-wide CI failure'}.",
                 "items": _reason_items(cfg, pending, [(project, i["number"])
@@ -2592,10 +2590,22 @@ def _dependency_hold_reasons(cfg, deps, pending, led=None):
             waiting.append(h)
             continue
         # Waiting won't clear this one, so it is never folded into the summary below.
-        text = (f"{_ref(project, h['number'])} is held: " + _join(
-            f"{dependency_ref(d, project)} was closed as {close_words(why)}" for d, why in shut)
-            + ". Remove the dependency, or reopen and finish it.")
         closed = [d for d, _why in shut]
+        ref, enabled = _ref(project, h["number"]), config.enabled_projects(cfg)
+        reported = [d for d in closed if ci_blockers.only_run_reported(
+            cfg, led, project, h["number"], dependency_target(d, project, enabled))]
+        declared = [d for d in closed if d not in reported]
+        remedies = []
+        if declared:
+            remedies.append("remove the dependency" + (
+                f" on {_join(dependency_ref(d, project) for d in declared)}" if reported else ""))
+        if reported:
+            remedies.append(f"comment /mahler go on {ref} to stop waiting for " + (
+                _join(dependency_ref(d, project) for d in reported) if declared else "it"))
+        remedy = ", ".join(remedies)
+        text = (f"{ref} is held: " + _join(
+            f"{dependency_ref(d, project)} was closed as {close_words(why)}" for d, why in shut)
+            + f". {remedy[0].upper()}{remedy[1:]}, or reopen and finish it.")
         if still_open := [d for d in h["on"] if d not in closed]:
             text += f" It also waits for {_join(label(d, project) for d in still_open)} to close."
         out.append({"text": text, "items": _reason_items(cfg, pending, [(project, h["number"])])})

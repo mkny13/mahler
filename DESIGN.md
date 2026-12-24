@@ -204,7 +204,11 @@ All of it is glue between adopted parts.
   planned or duplicate without a merged PR is also `done`, with the reason kept beside it, but
   satisfies no dependency: its dependents stay held with that reason shown, and one ping names
   them all. Reopening it takes it out of `done`; they stay held until it finishes. A PR it
-  leaves open is reported once. Unknown, disabled, unmanaged or ambiguous
+  leaves open is reported once. While anything waits, sync reads the close again every 30
+  minutes, so merging that PR by hand or correcting the reason releases them. A wait that only
+  a run reported is in no issue text, so the owner's `/mahler go` on the dependent drops it. A
+  repo-wide CI hold on such an issue is treated like one on a parked blocker.
+  Unknown, disabled, unmanaged or ambiguous
   repositories remain blocked; the scheduler never falls back to a local issue number or
   queries GitHub to resolve them. Sync drops references to the item itself or its known
   parent/ancestors, logging each correction once: a parent cannot finish until its children

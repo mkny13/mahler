@@ -1393,7 +1393,8 @@ class ClosedUnbuiltTests(unittest.TestCase):
         self.assertEqual(self.led.closed_unbuilt(), {("p/q", 2): "duplicate"})
 
     def test_leaving_done_forgets_the_close(self):
-        keys = [f"{name}:p:1" for name in ("closed_reason", "closed_open_pr", "dep_closed_ping")]
+        keys = [f"{name}:p:1" for name in ("closed_reason", "closed_checked", "closed_open_pr",
+                                           "dep_closed_ping", "ci_blocker_closed_ping")]
         for n in (1, 11):
             self.led.upsert_item("p", n, state="ready")
             self.led.record_close_reason("p", n, "not_planned")
@@ -1402,9 +1403,9 @@ class ClosedUnbuiltTests(unittest.TestCase):
         for key in keys[1:]:
             self.led.set_kv(key, "1")
         self.led.set_state("p", 1, "done", sorted_at=None)      # still done: keep it
-        self.assertEqual([bool(self.led.get_kv(key)) for key in keys], [True] * 3)
+        self.assertEqual([bool(self.led.get_kv(key)) for key in keys], [True] * len(keys))
         self.led.set_state("p", 1, "ready", "reopened")
-        self.assertEqual([self.led.get_kv(key) for key in keys], [None] * 3)
+        self.assertEqual([self.led.get_kv(key) for key in keys], [None] * len(keys))
         # A later real completion is not haunted by the old reason.
         self.led.set_state("p", 1, "done")
         self.assertEqual(self.led.closed_unbuilt(), {("p", 11): "not_planned"})
