@@ -9,11 +9,15 @@ import console_snapshot
 """The operator console (DESIGN D27): its state, its copy, its page, its writes."""
 
 import copy
+import gc
 import json
 import os
 import re
+import sqlite3
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 import tomllib
 import unittest
@@ -64,10 +68,34 @@ def enable_cline(cfg):
 def make_led(t=SAT_NOON):
     """An in-memory ledger that closes itself, for tests that don't. Ledger.__del__
     is not enough: when the ledger is in a reference cycle, the collector can
-    reach the still-open connection first, and the strict runner reports a leak."""
-    led = Ledger(":memory:", clock=Clock(t))
+    reach the still-open connection first, and the strict runner reports a leak.
+    The collector may run on a server thread, so any thread must be able to close."""
+    led = Ledger(":memory:", clock=Clock(t), thread_safe=True)
     weakref.finalize(led, led.con.close)
     return led
+
+
+class MakeLedCleanupTests(unittest.TestCase):
+    def test_ledger_collected_on_another_thread_closes_cleanly(self):
+        # The collector runs on whichever thread triggers it, console server
+        # threads included, so make_led's cleanup must work from any of them.
+        gc.collect()
+        was_enabled = gc.isenabled()
+        gc.disable()
+        self.addCleanup(gc.enable if was_enabled else gc.disable)
+        led = make_led()
+        con = led.con
+        self.addCleanup(con.close)
+        cycle = [led]
+        cycle.append(cycle)
+        del led, cycle
+        with mock.patch.object(sys, "unraisablehook") as hook:
+            collector = threading.Thread(target=gc.collect)
+            collector.start()
+            collector.join()
+        hook.assert_not_called()
+        with self.assertRaisesRegex(sqlite3.ProgrammingError, "closed database"):
+            con.execute("SELECT 1")
 
 
 def fresh(led, platform, window, pct, resets_in=timedelta(hours=3)):
