@@ -80,7 +80,11 @@ reads or edits them, and `move` refuses cards without that line. Entering `stuck
 its issue has finished and no required step is left unticked.
 
 Mahler's own cards: a builder step tagged `(optional)` is a check of something already
-shipped. Only untagged (required) steps put a finished card in Your move; a card with only
+shipped. An untagged step counts as optional too when its wording shows it is only a check:
+it starts with a check verb, or is an Open, Play, Rerun-the-tests or Repeat step that says
+what to confirm, with or without a leading "On the phone, …". A step that mentions a secret,
+approval, deploy, decision or similar, or that Mahler can't place, is required. Only required
+steps put a finished card in Your move; a card with only
 optional checks goes to Done with them listed in its description, and a Your move card
 moves to Done by itself once every `Your steps` item is ticked (DESIGN D57). From the work laptop run `ssh mac-mini 'mahler board …'`.
 If the mini is unreachable, append the card (title, source, repo, target list, steps) to

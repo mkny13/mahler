@@ -457,6 +457,18 @@ class RequiredVersusOptional(Base):
         self.tick()
         self.assertEqual(self.listname(1), "Done")
 
+    def test_existing_card_moves_to_done_when_its_step_is_now_a_check(self):
+        # mahler#2397: steps are classified on every reconcile, so stored steps and
+        # existing cards need no migration.
+        self.item(1, "shipped", manual_steps=f"1. {HOCKEY_211}")
+        with patch.object(handoff, "classify_step", lambda text: (False, text)):
+            self.tick()
+        self.assertEqual(self.listname(), "Your move")
+        self.pings.clear()
+        self.tick()
+        self.assertEqual(self.listname(), "Done")
+        self.assertEqual(self.pings, [])
+
     def test_ticking_every_required_step_moves_card_to_done(self):
         self.item(1, "shipped", manual_steps="1. Set secret A\n2. Set secret B\n"
                                              "3. (optional) Look at it")
@@ -521,7 +533,114 @@ class RequiredVersusOptional(Base):
         self.assertEqual(self.listname(), "Your move")
 
 
+# Real steps builders wrote for shipped work (mahler#2397).
+HOCKEY_211 = (
+    "Open `http://localhost:3333` from the main checkout after merge and step through a few "
+    "picks to confirm the advice cards and player table render as expected.")
+PHISH_973 = (
+    "On the phone, play an archive.org item (e.g. `stnickspicks2024.flac16`) and tap the Now "
+    "Playing heart. It should fill, survive an app restart, and the track should appear in "
+    "Library → Tracks with the show title as its subtitle.")
+PHISH_973_REPEAT = "Repeat with a track from an M3U playlist."
+STORED_CHECKS = {
+    "hockey#211": HOCKEY_211,
+    "hockey#213": (
+        "Rerun `npm test` on an idle machine to confirm all eleven files show `pass`. The "
+        "conductor's CI run will also cover this."),
+    "phish-in#916 (1)": (
+        "On the phone, open Library → Shows and check that a Phish show you've liked on your "
+        "account still shows its venue and city. Then long-press it: \"Remove from Library\" "
+        "should appear only if you also bookmarked it before this update."),
+    "phish-in#973 (1)": PHISH_973,
+    "phish-in#1021": (
+        "Optional UAT: with Volume Leveling enabled, play a leveled phish.in show, switch to an "
+        "M3U playlist or archive.org item, and confirm playback loudness returns to normal "
+        "(0 dB)."),
+    "phish-in#1022 (1)": (
+        "On the Android beta with Volume Leveling on, play an M3U playlist that mixes quiet and "
+        "loud tracks. Each track should even out shortly after it starts, with no clicks at "
+        "track boundaries."),
+    "phish-in#1022 (2)": "Play an archive.org item and check the same thing.",
+    "macrocosm#338": (
+        "Play a year and see whether you can tell when the Hunt Master's report and the baskets "
+        "disagree, and whether the camp feels like it grows and changes. This is the play-test "
+        "left on #289's list."),
+}
+OWNER_STEPS = (
+    "Paste the API token into Settings and check it works",
+    "Open the Launchpad portal and approve the request",
+    "In System Settings → Privacy & Security, grant Full Disk Access to `mahler-run`, then "
+    "confirm it is listed",
+    "Open the two mockups and choose the design you prefer",
+    "Open **Played markers settings** in Spotify, enter your ListenBrainz username, and save, "
+    "then confirm it shows",
+    "Re-run `launcher/install.sh` and confirm it finishes",
+    "Merge the PR and confirm CI passes",
+    # macrocosm#362 asks for a decision
+    "Play a game where a clan asks to join while a council office is free. Check that the "
+    "chief shows up as an appointment candidate backed by the joined clan's voice, and decide "
+    "whether that feels more politically interesting than the old direct seat.",
+)
+
+
 class StepClassification(unittest.TestCase):
+    def test_stored_checks_are_optional_and_owner_steps_required(self):
+        for name, text in STORED_CHECKS.items():
+            with self.subTest(step=name):
+                body = text.removeprefix("Optional UAT: ")
+                self.assertEqual(handoff.classify_step(text), (True, body))
+                self.assertEqual(handoff.normalize_step(text), f"(optional) {body}")
+        for text in OWNER_STEPS:
+            with self.subTest(step=text):
+                self.assertEqual(handoff.classify_step(text), (False, text))
+                self.assertEqual(handoff.normalize_step(text), text)
+
+    def test_check_wordings(self):
+        cases = {
+            "Optional check: open the app": True,
+            "**Optional test:** open the app": True,
+            "On the Mac, confirm the window opens": True,
+            "After this PR is merged to `main`, check the page": True,
+            "Rerun the smoke run and make sure it is green": True,
+            "Re-run `python3 -m unittest discover -s tests` and check it passes": True,
+            "Repeat on the tablet and verify the layout": True,
+            "Open the app and check that \"Save\" is greyed out": True,
+            # not a check, or not clearly one
+            "On the phone, open the app": False,
+            "On the Mac, restart the app and check it loads": False,
+            "Play the new build": False,
+            "Play Console: submit the build and check it goes live": False,
+            "Rerun `npm test`": False,
+            "Rerun the latest installer and confirm the tests pass": False,
+            "Rerun `./install-test.sh` and confirm it finishes": False,
+            "Open the page labelled \"check\"": False,
+            "Open Settings, turn Volume Leveling on, and check playback": False,
+            "Open the app, then **delete** the old show and confirm it is gone": False,
+            "Open the page after merge and approve it": False,
+            "Open the PR, merge it after merge checks pass, and confirm": False,
+            "Open `token.txt` and check it": False,
+            "Long-press a show and check the menu": False,
+        }
+        for text, optional in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(handoff.classify_step(text)[0], optional)
+
+    def test_bare_repeat_takes_the_class_of_the_step_before_it(self):
+        def classes(*steps):
+            text = "\n".join(f"{i}. {s}" for i, s in enumerate(steps, 1))
+            return [optional for optional, _ in handoff._classified({"manual_steps": text})]
+        self.assertEqual(classes(PHISH_973, PHISH_973_REPEAT), [True, True])
+        self.assertEqual(classes(PHISH_973_REPEAT), [False])
+        self.assertEqual(classes("Install the beta", PHISH_973_REPEAT), [False, False])
+        self.assertEqual(classes(PHISH_973, f"(required) {PHISH_973_REPEAT}"), [True, False])
+        self.assertEqual(classes(PHISH_973, "Repeat for the release build"), [True, False])
+        self.assertEqual(classes(PHISH_973, "Repeat, then delete the playlist"), [True, False])
+
+    def test_required_tag_beats_a_place_and_check_wording(self):
+        text = "(required) On the phone, open the app and check it loads"
+        self.assertFalse(handoff.classify_step(text)[0])
+        self.assertEqual(handoff.normalize_step(text), text)
+
     def test_tags(self):
         cases = {"(optional) Try it": (True, "Try it"),
                  "[Optional] Try it": (True, "Try it"),

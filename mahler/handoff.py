@@ -61,7 +61,7 @@ def _descendants(items, root):
 
 OPTIONAL_TAG = "(optional)"
 _OPTIONAL = re.compile(
-    r"(?:\(optional\)|\[optional\]|\**optional\**\s*:\**|\**optional\**\s+[-\u2013\u2014])\s*", re.I)
+    r"(?:\(optional\)|\[optional\]|\**optional(?:\s+(?:uat|check|test))?\**\s*:\**|\**optional\**\s+[-\u2013\u2014])\s*", re.I)
 _REQUIRED = re.compile(
     r"(?:\(required\)|\[required\]|\**required\**\s*:\**|\**required\**\s+[-\u2013\u2014])\s*", re.I)
 UNREADABLE_STEP = ("The builder's manual steps could not be parsed; "
@@ -74,13 +74,85 @@ _KEEP_REQUIRED = re.compile(
     r"credential|secret|token|password|api[\s_-]?key|\b2fa\b|payment|\bpay\b|billing|deploy|"
     r"release|publish|push|permission|full disk access|\bgrant|approv|decid|decision|"
     r"sign[\s-]?in|log[\s-]?in|\.env\b|\bdns\b|upload|merge", re.I)
+# The rest recognise a check worded another way (mahler#2397). They only ever read a
+# stripped copy of the step; anything they don't recognise stays required.
+_AFTER_MERGE = re.compile(          # when to look, not an instruction to merge
+    r"\b(?:after|once)\s+(?:(?:it|(?:this|the)(?:\s+(?:pr|pull\s+request|change|branch))?)\s+)?"
+    r"(?:(?:is|has\s+been)\s+)?(?:merge[sd]?|merging)\b(?!\s+conflict)"
+    r"(?:\s+(?:in)?to\s+(?:`main`|main\b))?", re.I)
+_PLACE = re.compile(r"(?=[^,]{1,80},)(?:on|in|from|with|using)\s[^,.;:]+,\s*", re.I)
+_QUOTED = re.compile(r"`[^`]*`|\"[^\"]*\"|\u201c[^\u201d]*\u201d|\u2018[^\u2019]*\u2019|"
+                     r"(?<!\w)'[^']*'(?!\w)")
+_CHECK_WORD = re.compile(
+    r"\b(?:confirm|check|verify|make\s+sure|see\s+(?:whether|if|that))\b", re.I)
+_SHOULD = re.compile(r"\bshould\b", re.I)
+_PLAY = re.compile(r"play\b(?!\s+(?:store|console)\b)", re.I)       # not Google Play
+_REPEAT = re.compile(r"repeat\b", re.I)
+_OPEN = re.compile(r"open\b", re.I)
+_CHANGE_VERBS = (r"(?:enter|save|set|add|remove|delete|enable|disable|install|paste|copy|"
+                 r"create|choose|pick|select|submit|change|update|replace|restart|"
+                 r"turn\s+(?:[^\s,.;:]+\s+){0,6}?(?:on|off))\b")
+_CHANGE = re.compile(
+    r"(?:^|[.,;:!?()&\u2013\u2014]|\s-\s|\b(?:and|then|or|to)\b)[\s*_]*"
+    r"(?:(?:then|also|please|now)\s+)?[*_]*" + _CHANGE_VERBS, re.I)
+# What is rerun: everything up to the next clause or preposition, commands kept whole.
+_RERUN = re.compile(
+    r"re-?run\s+((?:`[^`]*`|[^`])*?)"
+    r"(?=\s+(?:and|then|or|to|on|in|from|with|against|for|after|until)\b|[,.;:](?:\s|$)|$)",
+    re.I)
+_TEST_RUN = re.compile(             # `npm test`, "the smoke run"; not `launcher/install.sh`
+    r"(?<![\w.-])(?:unit|py)?tests?(?![\w-])[^`]*`(?:\s+(?:command|run|suite))?$|"
+    r"(?<![\w.-])(?:suite|smoke)(?![\w-])[^`]*`(?:\s+(?:command|run|suite))?$|"
+    r"\b(?:(?:unit)?tests?|suite|smoke|(?:test|suite|smoke)\s+runs?)[*_]*$", re.I)
+
+
+def _matching_copy(text):
+    """The step without merge timing or a leading place, or None if it must stay required."""
+    text = _AFTER_MERGE.sub("", text)
+    if _KEEP_REQUIRED.search(text):
+        return None
+    return _PLACE.sub("", text.lstrip(" ,"), count=1)
+
+
+def _is_check(text):
+    """Whether an untagged step only checks shipped work (D10, D57)."""
+    text = _matching_copy(text)
+    if text is None:
+        return False
+    if _VERIFY_START.match(text):
+        return True
+    prose = _QUOTED.sub("QUOTED", text)
+    checks = bool(_CHECK_WORD.search(prose))
+    if _PLAY.match(text):
+        return checks or bool(_SHOULD.search(prose))
+    if not checks:
+        return False
+    if _REPEAT.match(text):
+        return True
+    if _OPEN.match(text):
+        return not _CHANGE.search(prose)
+    rerun = _RERUN.match(text)
+    return bool(rerun and _TEST_RUN.search(rerun[1])
+                and not re.search(r"\b" + _CHANGE_VERBS, rerun[1], re.I))
+
+
+def _follows_previous(text):
+    """A bare "Repeat with ..." says nothing itself: it is whatever the step before it is."""
+    if _OPTIONAL.match(text) or _REQUIRED.match(text):
+        return False
+    text = _matching_copy(text)
+    if text is None or not _REPEAT.match(text):
+        return False
+    prose = _QUOTED.sub("QUOTED", text)
+    return not _CHECK_WORD.search(prose) and not _CHANGE.search(prose)
 
 
 def classify_step(text):
     """Return (optional, text) for one manual step (mahler#2065).
 
     A step is required unless tagged optional or it is verification-only (D10) with no
-    keep-required marker: an untagged step may be a secret or a deploy.
+    keep-required marker: an untagged step may be a secret or a deploy. The text comes
+    back in the builder's words, without its tag.
     """
     text = text.strip()
     m = _OPTIONAL.match(text)
@@ -89,9 +161,7 @@ def classify_step(text):
     m = _REQUIRED.match(text)
     if m and text[m.end():].strip():
         return False, text[m.end():].strip()
-    if _VERIFY_START.match(text) and not _KEEP_REQUIRED.search(text):
-        return True, text
-    return False, text
+    return _is_check(text), text
 
 
 def normalize_step(text):
@@ -117,7 +187,13 @@ def _classified(item):
              if (m := re.fullmatch(r"\d+\.\s+(\S.*)", line.strip()))]
     if not steps and text.strip().startswith("The builder's manual-steps section could not"):
         return [(True, UNREADABLE_STEP)]           # finalize.MANUAL_STEPS_UNREADABLE
-    return [classify_step(s) for s in steps]
+    out = []
+    for step in steps:
+        optional, body = classify_step(step)
+        if not optional and out and _follows_previous(step):
+            optional = out[-1][0]
+        out.append((optional, body))
+    return out
 
 
 def steps_of(item):
