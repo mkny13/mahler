@@ -15,7 +15,7 @@ from itertools import zip_longest
 from math import ceil
 from zoneinfo import ZoneInfo
 
-from .config import DEFAULT_ACCOUNT, account_of, account_mode_of, accounts_of, expand_route
+from .config import DEFAULT_ACCOUNT, account_of, account_mode_of, accounts_of, expand_route, is_enabled
 from .ledger import parse, row_get
 from . import cline_free, model_availability
 
@@ -226,7 +226,8 @@ def burst_status(cfg, led, name="claude"):
     sf = _ts(fiveh.get("sampled_at"))
     if not sw or not sf:
         return None
-    stale_after = timedelta(minutes=15)
+    stale_after = timedelta(
+        minutes=cfg.get("platforms", {}).get(name, {}).get("stale_minutes", 15))
     if sw < now - stale_after or sf < now - stale_after:
         return None
     weekly_reset = _ts(weekly.get("resets_at"))
@@ -483,6 +484,9 @@ def usage_state(led, name, pconf, burst_lines=None, role=None):
     if block:
         # Block new launches without stopping productive siblings. Genuine
         # hard quota limits still apply to already-running work (D8).
+        # A sign-out or empty credit balance is the more specific blocker.
+        if state in ("blocked", "no_credit"):
+            return state, detail
         return ("hard" if state == "hard" else "soft"), model_availability.GUIDANCE
     return state, detail
 
@@ -598,7 +602,7 @@ def _credit_names(cfg, accounts):
     from . import api_credits
     pool = api_credits.policy(cfg).get("account")
     return [n for n, pc in cfg["platforms"].items()
-            if pc.get("api_credits") and pc.get("enabled")
+            if pc.get("api_credits") and is_enabled(pc)
             and account_of(pc) == pool and account_of(pc) in accounts]
 
 
@@ -613,7 +617,7 @@ def _with_credits(cfg, order, accounts):
     accounts = set(accounts)
     first = next((i for i, n in enumerate(order)
                   if n in cfg["platforms"] and _is_claude(cfg, n)
-                  and cfg["platforms"][n].get("enabled")
+                  and is_enabled(cfg["platforms"][n])
                   and account_of(cfg["platforms"][n]) in accounts), None)
     if first is None:
         return order
@@ -630,7 +634,7 @@ def spend_credits_first(cfg, led, order, project=None):
     moved = []
     for n in order[first:]:
         pc = cfg["platforms"][n]
-        if (pc.get("api_credits") and pc.get("enabled") and not project_hold(led, project, n)
+        if (pc.get("api_credits") and is_enabled(pc) and not project_hold(led, project, n)
                 and _quota_usage_state(led, n, pc)[0] == "ok"):
             moved.append(n)
     if not moved:
@@ -653,7 +657,7 @@ def candidates(cfg, role, pin=None, burst_lines=None, account=DEFAULT_ACCOUNT,
     if not pin and _credits:
         order = _with_credits(cfg, order, [account])
     # a project only ever spends its own account's logins, pins included (D25)
-    return [n for n in order if n in cfg["platforms"] and cfg["platforms"][n].get("enabled")
+    return [n for n in order if n in cfg["platforms"] and is_enabled(cfg["platforms"][n])
             and account_of(cfg["platforms"][n]) == account]
 
 
@@ -703,7 +707,7 @@ def candidates_for_priority(cfg, role, accounts, routing, pin=None, burst_lines=
                     if platform_burst(n, cfg["platforms"].get(n, {}), burst_lines)]
         order = bursting + [n for n in order if n not in bursting]
     allowed = set(accounts)
-    kept = [n for n in order if n in cfg["platforms"] and cfg["platforms"][n].get("enabled")
+    kept = [n for n in order if n in cfg["platforms"] and is_enabled(cfg["platforms"][n])
             and account_of(cfg["platforms"][n]) in allowed]
     if not pin and route:
         kept = _with_credits(cfg, kept, allowed)
@@ -861,13 +865,13 @@ def pick(cfg, led, role, pin=None, busy=(), size=None, burst_lines=None,
             target = accts[0] if len(accts) == 1 else ", ".join(accts)
             reasons.append(f"{pin}: pinned, but it spends the "
                            f"{account_of(cfg['platforms'][pin])} account, not {target}")
-        elif not cfg["platforms"][pin].get("enabled"):
+        elif not is_enabled(cfg["platforms"][pin]):
             reasons.append(f"{pin}: {cfg['platforms'][pin].get('disabled_reason') or 'disabled'}")
     if not pin and candidate_order is None:
         routing_table = (cfg.get("accounts", {}).get(account, {}) if account != DEFAULT_ACCOUNT else cfg).get("routing", {})
         raw_order = expand_route(cfg, routing_table.get(role) or routing_table.get("build") or [])
         for name in raw_order:
-            if name in cfg["platforms"] and not cfg["platforms"][name].get("enabled") and account_of(cfg["platforms"][name]) in accts:
+            if name in cfg["platforms"] and not is_enabled(cfg["platforms"][name]) and account_of(cfg["platforms"][name]) in accts:
                 disabled_reason = cfg["platforms"][name].get("disabled_reason") or "disabled"
                 msg = f"{name}: {disabled_reason}"
                 if msg not in reasons:
@@ -915,7 +919,7 @@ def pick(cfg, led, role, pin=None, busy=(), size=None, burst_lines=None,
         if needs_github_read and not pconf.get("reads_github"):
             reasons.append(f"{name}: item requires needs:gh-read but platform does not declare reads_github")
             continue
-        if not pconf.get("enabled"):
+        if not is_enabled(pconf):
             reasons.append(f"{name}: {pconf.get('disabled_reason') or 'disabled'}")
             continue
         if pconf.get("approval") and name != pin:
@@ -1008,7 +1012,7 @@ def diagnose(cfg, led, pol, role, pin=None, busy=(), size=None, burst_lines=None
     out = {}
     for name, pconf in cfg["platforms"].items():
         why = []
-        if not pconf.get("enabled"):
+        if not is_enabled(pconf):
             why.append("disabled")
         else:
             try:
