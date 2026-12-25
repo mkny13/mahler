@@ -1,7 +1,9 @@
 """Explicit review tier floors agree across routing and capacity diagnostics."""
+import ast
 import copy
 import unittest
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest import mock
 
 import tests
@@ -233,6 +235,86 @@ class GithubReadRoutingTests(unittest.TestCase):
                         pin=item['pin'], size='s', item=item)
                     self.assertIsNone(selected)
                     self.assertTrue(any('needs:gh-read' in reason for reason in reasons))
+
+    def items(self):
+        """(labelled, unlabelled) items; agy-gemini reads GitHub, copilot does not."""
+        self.cfg['routing']['review'] = ['copilot', 'agy-gemini']
+        return (self.led.upsert_item('x', 1, state='ready', labels='["size:s", "needs:gh-read"]'),
+                self.led.upsert_item('x', 2, state='ready', labels='["size:s"]'))
+
+    def test_preference_check_applies_the_github_read_gate(self):
+        labelled, unlabelled = self.items()
+
+        def preferred(name, item, **kwargs):
+            return router.preferred_for_project(
+                self.cfg, self.led, self.pol, 'review', name, size='s', item=item, **kwargs)
+
+        with mock.patch.object(platforms, 'available', return_value=True):
+            for mode in ('order', 'priority'):
+                self.pol.update(account_mode=mode, routing={'review': ['copilot', 'agy-gemini']})
+                with self.subTest(mode=mode):
+                    self.assertIsNone(preferred('copilot', labelled))
+                    self.assertIsNone(preferred('copilot', labelled, pin='copilot'))
+                    self.assertEqual(preferred('agy-gemini', labelled), 'agy-gemini')
+                    for item in (unlabelled, None):
+                        self.assertEqual(preferred('copilot', item), 'copilot')
+                        self.assertEqual(preferred('agy-gemini', item), 'agy-gemini')
+
+    def test_capacity_recovery_counts_only_github_readers(self):
+        labelled, unlabelled = self.items()
+        soon, later = self.now + timedelta(hours=1), self.now + timedelta(hours=4)
+        self.led.record_usage('copilot', router.HOLD, 100, iso(soon))
+        self.led.record_usage('agy-gemini', router.HOLD, 100, iso(later))
+
+        def recovery(role, item, pin=None):
+            return router.capacity_recovery(
+                self.cfg, self.led, self.pol, role, pin, size='s', item=item)
+
+        with mock.patch.object(platforms, 'available', return_value=True):
+            for role in ('build', 'fix', 'review'):
+                with self.subTest(role=role):
+                    # The hold that lifts first is on a platform that can never serve the item.
+                    self.assertEqual(recovery(role, labelled), (['agy-gemini'], later, later))
+                    self.assertEqual(recovery(role, labelled, 'copilot'), ([], None, None))
+                    self.assertEqual(recovery(role, labelled, 'agy-gemini'),
+                                     (['agy-gemini'], later, later))
+                    for item in (unlabelled, None):
+                        self.assertEqual(recovery(role, item),
+                                         (['copilot', 'agy-gemini'], soon, soon))
+                        self.assertEqual(recovery(role, item, 'copilot'),
+                                         (['copilot'], soon, soon))
+
+    def test_stale_candidates_are_only_github_readers(self):
+        labelled, unlabelled = self.items()
+        self.led.clear_usage('copilot', ['monthly'])
+        self.led.clear_usage('agy-gemini', ['5h', 'weekly'])
+
+        def stale(item, pin=None):
+            return router.stale_candidates(
+                self.cfg, self.led, self.pol, 'review', pin, size='s', item=item)
+
+        with mock.patch.object(platforms, 'available', return_value=True):
+            self.assertEqual(stale(labelled), ['agy-gemini'])
+            self.assertEqual(stale(labelled, 'copilot'), [])
+            self.assertEqual(stale(labelled, 'agy-gemini'), ['agy-gemini'])
+            for item in (unlabelled, None):
+                self.assertEqual(stale(item), ['copilot', 'agy-gemini'])
+                self.assertEqual(stale(item, 'copilot'), ['copilot'])
+
+    def test_every_production_caller_passes_the_item(self):
+        """An omitted item silently skips the gate, so no caller may leave it out."""
+        names = ('preferred_for_project', 'capacity_recovery', 'stale_candidates')
+        seen = set()
+        for path in sorted(Path(router.__file__).parent.rglob('*.py')):
+            for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = getattr(node.func, 'attr', getattr(node.func, 'id', None))
+                if name in names:
+                    seen.add(name)
+                    with self.subTest(call=f'{path.name}:{node.lineno}', function=name):
+                        self.assertIn('item', [k.arg for k in node.keywords])
+        self.assertEqual(seen, set(names))
 
 
 class FailedSortRoutingTests(unittest.TestCase):

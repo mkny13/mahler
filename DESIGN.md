@@ -191,6 +191,7 @@ handoff protocol, the console, the MCP server, the shipment-evidence contract, a
 All of it is glue between adopted parts.
 
 ### D4 — GitHub Issues are the backlog
+**Status:** Amended (2026-12-24, mahler#2363): An issue closed as not planned or duplicate does not satisfy a dependency.
 **Status:** Amended by D39 (2026-10-06): A read-only, redacted secret-candidate check is permitted.
 
 - **One issue = one work item**, in the repo it concerns. Goals are parent issues with
@@ -199,7 +200,15 @@ All of it is glue between adopted parts.
   `owner/repo#12` names that exact repository. `repo#12` is shorthand only when exactly
   one enabled project has that repository basename. Qualified references retain their
   repository in the existing JSON dependency list and hold diagnostics. Builds wait until
-  every target is merged — `shipped` or `done` — in the local ledger. Unknown, disabled, unmanaged or ambiguous
+  every target is merged — `shipped` or `done` — in the local ledger. An issue closed as not
+  planned or duplicate without a merged PR is also `done`, with the reason kept beside it, but
+  satisfies no dependency: its dependents stay held with that reason shown, and one ping names
+  them all. Reopening it takes it out of `done`; they stay held until it finishes. A PR it
+  leaves open is reported once. While anything waits, sync reads the close again every 30
+  minutes, so merging that PR by hand or correcting the reason releases them. A wait that only
+  a run reported is in no issue text, so the owner's `/mahler go` on the dependent drops it. A
+  repo-wide CI hold on such an issue is treated like one on a parked blocker.
+  Unknown, disabled, unmanaged or ambiguous
   repositories remain blocked; the scheduler never falls back to a local issue number or
   queries GitHub to resolve them. Sync drops references to the item itself or its known
   parent/ancestors, logging each correction once: a parent cannot finish until its children
@@ -810,6 +819,7 @@ linked p1 bug with the note, attachment and shipment identity. No pass is needed
 The separate console walkthrough remains a software test practice, not a shipment gate.
 
 ### D11 — The agents' feedback loop
+**Status:** Amended (2026-12-24, mahler#2373): The automatic risk preference no longer waits for a Claude that cannot read GitHub when the item is labelled `needs:gh-read`.
 **Status:** Amended (2026-12-22, mahler#2327): scope/spec quotes fall back to the issue body without a Done-when heading, rejection is per finding and recorded, and held rejected reviews recover.
 **Status:** Amended (2026-11-21, mahler#1604): Explicit production targets are accepted under the detector identity rules.
 **Status:** Amended by D40 (2026-10-06): GUI-driving work is permitted through the desktop gate.
@@ -1195,7 +1205,9 @@ are best-effort and never gate finalization or prompt construction.
   blocked Claude observation (mahler#911), durably scoped to project/issue/PR/head.
   Claude returning remains preferred; after six hours normal routing may choose an
   independent tier-2+ reviewer. Builder/repeat-reviewer slot exclusions bypass the
-  preference immediately. Global concurrency alone does not start the clock.
+  preference immediately. So does a `needs:gh-read` item when `claude` does not declare
+  `reads_github`: it goes straight to a tier-2+ reviewer that does.
+  Global concurrency alone does not start the clock.
   Unknown or missing Claude is probed each tick without an early owner escalation;
   known retries are capped at the preference deadline. Failed launches retain the
   clock; successful fallback records durable reviewer/reason/wait evidence. Explicit
@@ -1449,7 +1461,8 @@ Source checkout paths are examples, not requirements.
   - code: `~/Mahler`
   - state: `~/.mahler/` (db, `runs/<id>/`, usage sidecars, logs)
   - worktrees: `~/.mahler/worktrees/<project>/<issue>-run<id>` by default, or the project's
-    `worktree_root`. The original plan put them at
+    `worktree_root`; fallback verification (D18) adds a temporary `<issue>-run<id>-verify`.
+    The original plan put them at
     `/Volumes/ExtSSD160/.mahler-worktrees/<project>/<issue>-<run>` (same volume as the
     repos, excluded from Backblaze); use `worktree_root` for that layout.
   - config: `~/.mahler/config.toml` (platforms, thresholds, caps) and per-repo
@@ -1543,6 +1556,8 @@ is still hand-installed: re-run `launcher/install.sh` to activate these changes.
 
 ### D18 — Agents build; the conductor ships
 **Status:** Amended (2026-12-23, mahler#2411): CI that GitHub refuses to start for billing reasons waits without a charge, a fix run or a repo-wide blocker.
+**Status:** Amended (2026-12-23, mahler#2350): the conductor also files the issue drafts a build or fix run leaves in its run directory.
+**Status:** Amended (2026-12-23, mahler#2362): the missing-STATUS fallback verifies a clean checkout of the saved commit, and a verify command that changes tracked files doesn't count as green.
 **Status:** Amended (2026-12-23, mahler#2348): a confirmed CI-RETRY whose rerun GitHub refuses (403) is not charged; one empty commit per head starts fresh CI, or the item waits.
 **Status:** Amended (2026-12-23, mahler#2329): parent-verification no-change claims get fresh review on a changed base, `/mahler go` clears rejected claims, and parked verification claims recover once after a base move.
 
@@ -1566,10 +1581,15 @@ on mahler#8 (run 23) pushed working commits, then ended on "Now opening the PR:"
 - **A missing STATUS line isn't the end of the story.** If the branch has commits ahead of
   base and the project's `verify` passes when Mahler runs it, the build counts as done. The PR
   goes up with a note that the agent didn't confirm it had finished; CI and review decide
-  from there. Saved work plus final words about verification in progress also permits
-  fallback for an unchanged replayed HEAD. If verification cannot confirm green, that
-  missing-STATUS run waits without an attempt charge (D52), preserving the work for
-  retry; ordinary dead runs without verification evidence still fail (mahler#1754).
+  from there. Mahler verifies the exact commit it saved, in a throwaway checkout beside the
+  run's worktree, prepared with the project's `link` files and `setup` command like any new
+  worktree. A pass there counts only if the tracked files still match that commit afterwards:
+  a command that fixes its own input would vouch for a commit that lacks the fix
+  (mahler#2362). Work that never reached a saved ref can't be verified this way. Saved work
+  plus final words about verification in progress also permits fallback for an unchanged
+  replayed HEAD. If verification cannot confirm green, that missing-STATUS run waits without
+  an attempt charge (D52), preserving the work for retry; ordinary dead runs without
+  verification evidence still fail (mahler#1754).
 - Red CI first gets one durable failed-job rerun allowance per project/issue/PR/head
   when the exact Actions workflow/job succeeded at the actual target tip, or a current
   CI-triggered fix reports `STATUS: BLOCKED CI-RETRY <evidence>` with a clean,
@@ -3424,7 +3444,8 @@ project.
   `issues: write`. PATs cannot be narrowed per role, so a `github_pats` project's runs
   keep the PAT's fixed permissions and still start. Every piece of agent-authored text
   reaches GitHub only through the conductor, passed through `redact.redact`: the
-  `NEEDS-YOU` question, and the `pr-body.md` and `manual_steps` text merged into PR bodies.
+  `NEEDS-YOU` question, the `pr-body.md` and `manual_steps` text merged into PR bodies, and
+  the issue drafts of Decision 2350.
 - **Copilot keeps its own login** (amended mahler#1211). Copilot CLI signs in with
   `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN` before its stored login, and it
   refuses an App installation token ("Access denied by policy settings"). So for a
@@ -3611,6 +3632,7 @@ showed for cross-spawn. Three days preserves a settling period for malicious
 releases while allowing existing packages' verified security fixes sooner.
 
 ### D57 — Handoff board lifecycle and monthly Done clearing (mahler#1874, #1878, #1879)
+**Status:** Amended (2026-12-23, mahler#2397): Untagged checks worded as Open, Play, Rerun or Repeat, or after a place phrase, are optional too.
 
 Each root ask has at most one Trello card, created from the ledger's durable mapping and
 moved only forward through `In flight`, `Stuck`, `Your move`, `Done`. Entering Stuck or
@@ -3626,11 +3648,40 @@ list enumerates empty, so a missed first day or a partial failure retries. Dry r
 mutate Trello nor advance the key. Setup is in docs/trello-handoff.md.
 
 Required versus optional steps (mahler#2065): explicit tags determine whether a step is
-required or optional. Untagged verification-only steps are optional unless they contain
-a keep-required marker; an unparseable-section placeholder is also optional. Only required steps put a finished card in Your move and fill
+required or optional (`Optional UAT:`, `Optional check:` and `Optional test:` count as
+tags). An untagged step is optional only when it contains no keep-required marker (a secret,
+deploy, approval, decision, merge and so on, quoted text included), it opens in one of these
+ways, and every clause of it is recognised as looking at something or describing what to
+expect (mahler#2452):
+
+- A check verb (check, confirm, verify, try, test and similar).
+- `Play …` with a check word (confirm, check, verify, make sure, see whether) or "should".
+- `Rerun …` of a test, suite or smoke run, with a check word.
+- `Open …` or `Repeat …` with a check word. Only a check can be repeated: "Repeat on the
+  iPad", never "Repeat the migration". A bare `Repeat …` is optional only when every
+  step before it is, and never when it names steps by number.
+
+One leading place phrase ("On the phone, …") made only of known place words is skipped, and
+merge timing such as "after merge" isn't a marker. The rule lists what is accepted, not what
+is refused, so an action nobody thought of keeps its step required. That is deliberate: a
+step kept by mistake costs one tick, and one hidden by mistake is never seen.
+
+What the rule doesn't check, so builders should tag steps:
+
+- It reads grammar, not meaning. An instruction worded exactly like a description, or made
+  only of accepted words, can still slip through.
+- It doesn't know what "it" is: "resume it" passes for a track and for a daemon alike.
+- A command in brackets straight after its noun ("an item (e.g. `…`)") is taken as an example,
+  so "Open Terminal (`…`)" passes with a check. A command anywhere else as its own clause
+  keeps the step required.
+- It never reads what is inside quotes or backticks, except for the marker words above and
+  installer file names.
+
+An
+unparseable-section placeholder is also optional. Only required steps put a finished card in Your move and fill
 its `Your steps` checklist; a finished item with only optional checks goes straight to Done
 with those checks listed in the description, so Your move holds only what blocks an
-outcome. Other untagged steps default to required because a missed secret or deploy costs
+outcome. Every other untagged step is required, because a missed secret or deploy costs
 more than an extra card (couch-tour#967).
 When every required checklist item is ticked, the next reconcile moves the card to Done.
 `mahler board move <id> done --force` lets a session close a Mahler-owned card only when
@@ -3737,3 +3788,35 @@ reservation is zero and sorts fill every slot.
 **A reservation, not a pass reorder.** Running `ship` first would break the
 candidate ordering and platform accounting that `schedule` shares across sorts,
 plan-checks and builds.
+
+### Decision 2350 — The conductor files the issue drafts a run leaves (mahler#2350)
+
+This amends D18. Runs hold no GitHub write access (D47), but some items need issues
+filed. On switchboard#56 five findings had complete drafts and no issues: four build or
+fix runs and two reviews ended over the missing links, and the item failed.
+
+**A run writes drafts to a file; the conductor files each one once.** A build or fix
+run writes a JSON list of `key`, `title` and `body` to `MAHLER_ISSUE_DRAFTS_FILE` in its
+run directory. A file, unlike the final message, is not truncated and can be validated
+before the conductor uses it. An invalid file is ignored whole and logged. An item gets at most ten drafted issues over all its runs. Titles and bodies
+are redacted, and the conductor's own markers and `Depends on:` lines are removed. So is
+`Part of #<source issue>`, which would make the source wait on its own draft.
+Drafts count when the run ended `DONE` or `BLOCKED`, when D18 accepted it on green checks
+without a STATUS line, or when quota or another capacity limit stopped it: the next run gets
+a new run directory and would never see them.
+
+- **Once.** Drafts merge by key in the ledger. The filing pass runs every tick, paused
+  or not, and checks the recorded URL, then a marker built from project, source issue
+  and key, before it creates an issue. One comment on the source issue lists the links,
+  and later build, fix and review prompts carry them.
+- **Waiting is free.** A run that ends BLOCKED because issues are not filed puts its item
+  in `waiting` with cause `issue_drafts` (D52), refunds a fix charge and counts no
+  attempt. It resumes as soon as every draft has a URL. A failed review also waits while
+  drafts are unfiled, whether it judged a PR or a no-change claim. That verdict was reached
+  without the links, so the same head or claim is reviewed again before anything is charged.
+- **Links reach the commit.** A resumed build or fix is told to commit any links the work
+  needs before it ends `DONE`, even if verify already passes on the replayed branch.
+- **No free loop.** The same BLOCKED reason with no drafts parks the item, uncharged. Once
+  every draft is filed it is an ordinary, charged BLOCKED.
+- **Depth cap.** An issue filed from a draft files no drafts of its own (as Decision 2132).
+  The ledger remembers such issues, because sorting can rewrite the marker away.

@@ -1238,6 +1238,9 @@ class SetProjectMaxParallelTests(unittest.TestCase):
 
 class AtlasConfigTests(unittest.TestCase):
     def test_defaults(self):
+        # Tests run with no scan roots (mahler#2344); check the shipped ones.
+        self.enterContext(patch.dict(
+            config.DEFAULTS["atlas"], scan_roots=tests.PRODUCTION_ATLAS_SCAN_ROOTS))
         cfg = config.load(Path(tempfile.gettempdir()) / "mahler-no-such.toml")
         self.assertEqual(config.atlas_policy(cfg), {
             "scan_roots": ["~/scripts", "/Volumes/ExtSSD160/scripts"], "ignore": [], "phase": {},

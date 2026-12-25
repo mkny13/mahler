@@ -125,7 +125,8 @@ class CodexRefreshTests(unittest.TestCase):
 
     def refresh(self, result=None):
         with mock.patch.object(platforms, "probe_codex", return_value=(
-                platforms._codex_usage(response()) if result is None else result)) as probe:
+                platforms._codex_usage(response()) if result is None else result)) as probe, \
+                mock.patch.object(platforms, "probe_agy", return_value=platforms.AgyUsage()):
             usage.refresh_usage(self.ctx, self.projects)
         return probe
 
@@ -521,7 +522,8 @@ class CodexResetSpendTests(unittest.TestCase):
         def probe(*args, **kwargs):
             return platforms._codex_usage(bodies[kwargs["env"]["CODEX_HOME"]])
 
-        with mock.patch.object(platforms, "probe_codex", side_effect=probe):
+        with mock.patch.object(platforms, "probe_codex", side_effect=probe), \
+                mock.patch.object(platforms, "probe_agy", return_value=platforms.AgyUsage()):
             usage.refresh_usage(self.ctx(), self.projects)
 
     def ctx(self, dry_run=False):

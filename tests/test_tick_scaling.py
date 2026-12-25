@@ -53,7 +53,6 @@ class TickScalingTests(unittest.TestCase):
                 cfg = copy.deepcopy(config.DEFAULTS)
                 cfg["projects"] = {"old": {"enabled": True, "repo": "example/old",
                                              "path": home, "worktree_root": home}}
-                cfg["atlas"]["scan_roots"] = []
                 ctx = scheduler.Ctx(cfg, led)
                 result = subprocess.CompletedProcess([], 0, stdout="", stderr="")
                 with mock.patch.dict(os.environ, {"MAHLER_HOME": home}), \
@@ -61,7 +60,6 @@ class TickScalingTests(unittest.TestCase):
                         mock.patch.object(config, "DB_PATH", db), \
                         mock.patch.object(config, "RUNS_DIR", runs), \
                         mock.patch.object(config, "DEFAULT_RUNS_DIR", runs), \
-                        mock.patch("mahler.atlas._history_dir", return_value=home), \
                         mock.patch.object(ctx, "gh") as gh, \
                         mock.patch("subprocess.run", return_value=result) as process, \
                         mock.patch.object(runner, "cleanup_cli_state",
