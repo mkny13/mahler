@@ -587,8 +587,9 @@ class BurstTests(unittest.TestCase):
         self.assertEqual(router.usage_state(led, "claude",
                          self.cfg["platforms"]["claude"], burst_lines=lines)[0], "hard")
 
-    def test_burst_build_order_moves_claude_first(self):
-        self.assertEqual(router.burst_build_order(self.cfg),
+    def test_burst_moves_claude_first_in_the_build_route(self):
+        lines = {"5h": (90, 97), "weekly": (90, 97)}
+        self.assertEqual(router.candidates(self.cfg, "build", burst_lines=lines),
                          ["claude-opus", "claude", "agy-claude", "agy-gemini",
                           "copilot", "copilot-high", "kilo"])
 
