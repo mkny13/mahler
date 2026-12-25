@@ -10,7 +10,6 @@ project without charging the item an attempt.
 import copy
 import json
 import os
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -19,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import tests
 from mahler import config, finalize, platforms, router, runner, scheduler, usage
 from mahler.ledger import Ledger, iso
 
@@ -58,6 +58,18 @@ class RunEnvTests(unittest.TestCase):
                                 clear=True):
             return runner.run_env(app_ctx(d, platform_conf), "mahler", 1123, platform, 42, 7)
 
+    def gh_login(self, d, env):
+        """Run a fake `gh` that prints every login the real one would find in `env`."""
+        fake = Path(d, "fake-bin", "gh")
+        fake.parent.mkdir(exist_ok=True)
+        fake.write_text('#!/bin/sh\n'
+                        'echo "GH_TOKEN=$GH_TOKEN GITHUB_TOKEN=$GITHUB_TOKEN"\n'
+                        'if [ -e "$GH_CONFIG_DIR/hosts.yml" ]; then cat "$GH_CONFIG_DIR/hosts.yml"; fi\n')
+        fake.chmod(0o755)
+        path = str(fake.parent) + os.pathsep + env["PATH"]
+        return subprocess.run(["gh", "auth", "token"], env={**env, "HOME": d, "PATH": path},
+                              capture_output=True, text=True, timeout=30)
+
     def test_work_copilot_on_app_project_keeps_its_own_login(self):
         with tempfile.TemporaryDirectory() as d:
             env = self.run_env(d, "work-copilot", {
@@ -74,10 +86,13 @@ class RunEnvTests(unittest.TestCase):
             self.assertEqual(env["GH_CONFIG_DIR"], gh_dir)
             self.assertEqual(os.stat(gh_dir).st_mode & 0o777, 0o700)
             self.assertEqual(os.listdir(gh_dir), [])
-            if shutil.which("gh"):
-                out = subprocess.run(["gh", "auth", "token"], env={**env, "HOME": d},
-                                     capture_output=True, text=True, timeout=30)
-                self.assertNotIn("ghs_scoped_agent_token_1211", out.stdout)
+            out = self.gh_login(d, env)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertNotIn("ghs_scoped_agent_token_1211", out.stdout + out.stderr)
+            # The fake does report a token that reaches it by either route.
+            self.assertIn("leaked", self.gh_login(d, {**env, "GH_TOKEN": "leaked"}).stdout)
+            Path(gh_dir, "hosts.yml").write_text("oauth_token: leaked\n")
+            self.assertIn("leaked", self.gh_login(d, env).stdout)
 
     def test_personal_copilot_without_stored_login_never_gets_the_app_token(self):
         with tempfile.TemporaryDirectory() as d:
@@ -421,7 +436,7 @@ class RouterTests(unittest.TestCase):
         self.assertIsNone(name)
         self.assertIsNone(router.preferred_for_project(
             self.cfg, self.led, mine, "build", "work-copilot", size="s"))
-        # diagnose also checks the CLI is installed; CI has no copilot binary
+        # diagnose also checks the CLI is installed
         with mock.patch.object(platforms, "available", return_value=True):
             self.assertIn("hold", router.diagnose(self.cfg, self.led, mine, "build", size="s")["work-copilot"])
             self.assertEqual(router.diagnose(self.cfg, self.led, acme, "build", size="s")["work-copilot"],

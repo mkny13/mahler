@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import tests
 from mahler import cli, config, scheduler, tick_health
 from mahler.ledger import Ledger, iso
 

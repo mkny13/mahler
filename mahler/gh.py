@@ -25,6 +25,7 @@ STATE_LABELS = {
 LABEL_STATES = {v: k for k, v in STATE_LABELS.items()}
 LABEL_STATES["mahler:tracking"] = "parent"  # backward compatibility
 TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+CLOSE_REASONS = ("completed", "not_planned", "duplicate")
 LABEL_COLORS = {
     "mahler:inbox": "ededed", "mahler:ready": "0e8a16", "mahler:plan-check": "fbca04", "mahler:working": "1d76db",
     "mahler:verifying": "00b8d9", "mahler:needs-you": "d93f0b", "mahler:waiting": "fbca04", "mahler:parked": "c5def5",
@@ -426,6 +427,14 @@ class GH:
         out = self._gh("issue", "view", str(number), "-R", self.repo, "--json", "state")
         return json.loads(out)["state"]          # OPEN | CLOSED
 
+    def issue_close_reason(self, number):
+        """One of CLOSE_REASONS, or None when GitHub records none (old closes).
+
+        Ask only after `issue_state` said CLOSED: a reopened issue has a reason too."""
+        out = self._gh("issue", "view", str(number), "-R", self.repo, "--json", "stateReason")
+        reason = (json.loads(out).get("stateReason") or "").lower()
+        return reason if reason in CLOSE_REASONS else None
+
     def issue_closed_by(self, number):
         """REST closure attribution, absent from some inventory payloads."""
         issue = json.loads(self._gh("api", f"repos/{self.repo}/issues/{int(number)}"))
@@ -520,8 +529,11 @@ class GH:
                 raise GHError("unsupported cross-repository sub-issue")
         return [row["number"] for row in rows]
 
-    def closing_prs(self, number):
-        """Include historical closed PRs and prove connection exhaustion."""
+    def closing_prs(self, number, *, local_only=False, include_cross_repo=False):
+        """Include historical closed PRs and prove connection exhaustion.
+
+        A PR in another repository is refused by default, left out with
+        `local_only`, or included with `include_cross_repo`."""
         owner, repo = self.repo.split("/")
         query = """query($owner:String!, $repo:String!, $number:Int!, $cursor:String) {
           repository(owner:$owner,name:$repo) { issue(number:$number) {
@@ -544,7 +556,10 @@ class GH:
             connection = result["data"]["repository"]["issue"]["closedByPullRequestsReferences"]
             for row in connection["nodes"]:
                 if row["repository"]["nameWithOwner"].lower() != self.repo.lower():
-                    raise GHError("unsupported cross-repository closing PR")
+                    if local_only:
+                        continue
+                    if not include_cross_repo:
+                        raise GHError("unsupported cross-repository closing PR")
                 rows.append(row)
             page = connection["pageInfo"]
             if page["hasNextPage"] is False:
@@ -1803,6 +1818,11 @@ def dependency_ref(dep, project):
     """Human-readable hold diagnostics, preserving the authored qualifier."""
     return (f"{project}#{dep}" if isinstance(dep, int) else
             f"{dep['repo']}#{dep['number']}")
+
+
+def close_words(reason):
+    """A close reason as prose, to follow "closed as": "not planned", "duplicate"."""
+    return reason.replace("_", " ")
 
 
 def part_of(body):

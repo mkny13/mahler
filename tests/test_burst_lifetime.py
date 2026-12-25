@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import tests
 from mahler import config, presence, router, runner, usage, watchdog
 from mahler.ledger import Ledger, iso
 try:

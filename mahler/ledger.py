@@ -457,6 +457,7 @@ STATES = ("inbox", "ready", "plan-check", "working", "verifying", "needs_you", "
 CONDUCTOR = "conductor"          # the lease holder that ships (DESIGN D18)
 
 FINISHED_STATES = ("shipped", "done")   # merged work; never claimed or resumed
+UNBUILT_CLOSES = ("not_planned", "duplicate")   # GitHub close reasons that shipped nothing (D4)
 
 
 def is_finished(item):
@@ -2028,8 +2029,11 @@ class Ledger:
             return cur
         if state != "working":
             extra.update(claim_prev_state=None, claim_prev_changed_at=None)
-        self.upsert_item(project, number, state=state,
-                         state_changed_at=iso(self.now()), **extra)
+        with self._tx():
+            self.upsert_item(project, number, state=state,
+                             state_changed_at=iso(self.now()), **extra)
+            if cur is not None and cur["state"] == "done" and state != "done":
+                self._forget_close(project, number)
         self.event("state", project, number,
                    f"{cur['state'] if cur else None} -> {state}" + (f" ({why})" if why else ""))
         if state == "done" and (cur is None or cur["state"] != "done"):
@@ -2054,6 +2058,32 @@ class Ledger:
                 "runs_count": len(runs),
             })
         return self.item(project, number)
+
+    # ---------- issues closed without being built (D4, mahler#2363) ----------
+
+    def record_close_reason(self, project, number, reason):
+        """Remember why GitHub closed an unmerged issue, and when that was read.
+        Only a reason in UNBUILT_CLOSES is kept; any other close clears both."""
+        unbuilt = reason in UNBUILT_CLOSES
+        self.set_kv(f"closed_reason:{project}:{number}", reason if unbuilt else None)
+        self.set_kv(f"closed_checked:{project}:{number}", iso(self.now()) if unbuilt else None)
+
+    def closed_unbuilt(self):
+        """{(project, number): reason} for `done` items whose issue was closed as
+        not planned or as a duplicate. `done` alone doesn't mean the work exists:
+        these satisfy no dependency."""
+        return {(r["project"], r["number"]): r["value"] for r in self.q(
+            "SELECT i.project, i.number, kv.value FROM items i JOIN kv "
+            "ON kv.key = 'closed_reason:' || i.project || ':' || i.number "
+            "WHERE i.state='done' AND kv.value != ''")}
+
+    def _forget_close(self, project, number):
+        """An item that leaves `done` is live again: drop why it was closed, and
+        let a later close report itself afresh."""
+        self.con.executemany("DELETE FROM kv WHERE key=?", [
+            (f"{name}:{project}:{number}",)
+            for name in ("closed_reason", "closed_checked", "closed_open_pr",
+                         "dep_closed_ping", "ci_blocker_closed_ping")])
 
     # ---------- leases ----------
 

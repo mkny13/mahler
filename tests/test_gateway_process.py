@@ -20,11 +20,10 @@ import tests  # noqa: F401 — points config at throwaway state before anything 
 from mahler import api_credits, config, finalize, runner, scheduler
 from mahler.ledger import Ledger, iso
 
-from test_api_credits import Ctx, load
+from test_api_credits import BASE_TOML, Ctx, load
 from test_verify_fallback import FakeGH
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TESTS = os.path.dirname(os.path.abspath(__file__))
 
 
 class TokenStoreTest(unittest.TestCase):
@@ -138,15 +137,17 @@ class EnsureGatewayProcessTest(unittest.TestCase):
 
 
 class GatewayOutlivesLauncherTest(unittest.TestCase):
-    """The regression itself: a real separate process, a launcher that exits."""
+    """The regression itself: a real separate process, a launcher that exits.
+
+    The scripts share the MAHLER_HOME they are given, so they must not import a test
+    module: that would move each one to its own throwaway state (mahler#2343)."""
 
     DRIVER = textwrap.dedent('''
         import json, os, subprocess, sys
+        from types import SimpleNamespace
         sys.path.insert(0, {repo!r})
-        sys.path.insert(0, {tests!r})
         from mahler import api_credits, config
         from mahler.ledger import Ledger
-        from test_api_credits import Ctx, load
 
         def spawn(name, log):
             # the same detachment _spawn_gateway uses, minus the keychain read
@@ -154,11 +155,11 @@ class GatewayOutlivesLauncherTest(unittest.TestCase):
                              stdout=open(log, "ab"), stderr=subprocess.STDOUT,
                              start_new_session=True, close_fds=True)
 
-        cfg = load()
+        cfg = config.load(config.CONFIG_PATH)
         led = Ledger(config.DB_PATH)
         name = "work-claude-api"
-        gw = api_credits.ensure_gateway_process(Ctx(cfg, led), name, cfg["platforms"][name],
-                                                spawn=spawn)
+        gw = api_credits.ensure_gateway_process(SimpleNamespace(cfg=cfg, led=led), name,
+                                                cfg["platforms"][name], spawn=spawn)
         print(json.dumps({{"port": gw.port, "token": gw.register(41)}}))
         led.close()
     ''')
@@ -166,11 +167,9 @@ class GatewayOutlivesLauncherTest(unittest.TestCase):
     SERVE = textwrap.dedent('''
         import sys
         sys.path.insert(0, {repo!r})
-        sys.path.insert(0, {tests!r})
         from unittest import mock
-        from mahler import api_credits
-        from test_api_credits import load
-        cfg = load()
+        from mahler import api_credits, config
+        cfg = config.load(config.CONFIG_PATH)
         with mock.patch.object(api_credits, "api_key_for_run", return_value="not-a-real-key"):
             api_credits.run_gateway_process(cfg, "work-claude-api", idle_seconds=3, poll=0.2)
     ''')
@@ -181,10 +180,12 @@ class GatewayOutlivesLauncherTest(unittest.TestCase):
         self.env = dict(os.environ, MAHLER_HOME=self.tmp.name)
         self.serve = os.path.join(self.tmp.name, "serve.py")
         self.driver = os.path.join(self.tmp.name, "driver.py")
+        with open(os.path.join(self.tmp.name, "config.toml"), "w") as fh:
+            fh.write(BASE_TOML)
         with open(self.serve, "w") as fh:
-            fh.write(self.SERVE.format(repo=REPO, tests=TESTS))
+            fh.write(self.SERVE.format(repo=REPO))
         with open(self.driver, "w") as fh:
-            fh.write(self.DRIVER.format(repo=REPO, tests=TESTS, serve=self.serve))
+            fh.write(self.DRIVER.format(repo=REPO, serve=self.serve))
         self.group = load()["platforms"]["work-claude-api"]["credit_pool"]["group"]
         with mock.patch.object(config, "STATE", self.tmp.name):
             self.state_path, _ = api_credits._gateway_files(self.group)

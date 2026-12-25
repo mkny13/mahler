@@ -8,6 +8,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import tests
 from mahler import config, janitor, ship
 from mahler.console import actions, outbox, page, state
 from mahler.gh import GH, GHError, _git

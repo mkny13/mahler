@@ -7,6 +7,7 @@ import unittest
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch, Mock
 
+import tests
 from mahler import config, platforms, scheduler, usage, warmup
 from mahler.ledger import Ledger, iso
 from mahler.scheduler import Ctx

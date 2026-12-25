@@ -27,7 +27,7 @@ or changing the file. See [Running more work safely](burst-safely.md).
 Drop these commands as a comment on an issue or PR to instruct the conductor. They take effect on the next tick.
 
 - `/mahler go`
-  Resumes work on a parked, waiting, or failed item. If the item has an open PR, it moves the state to `verifying` to resume verification, CI tracking, and review; otherwise it moves the issue to `ready` for quota-based agent scheduling. Clears active waits, clears launch failure records, resets the review cycle, and resets attempt and escalation counters (`attempts=0`, `setup_fails=0`, `esc_tier=0`, `esc_fails=0`).
+  Resumes work on a parked, waiting, or failed item. If the item has an open PR, it moves the state to `verifying` to resume verification, CI tracking, and review; otherwise it moves the issue to `ready` for quota-based agent scheduling. Clears active waits, clears launch failure records, resets the review cycle, and resets attempt and escalation counters (`attempts=0`, `setup_fails=0`, `esc_tier=0`, `esc_fails=0`). From the repository owner, it also drops a wait that only a run reported (`BLOCKED waiting for #N`) when `#N` has been closed as not planned or duplicate. A dependency the issue itself declares stays.
 
 - `/mahler park`
   Pauses work on an issue. Moves the state to `parked`, clears active waits, and interrupts any active agent runs on that issue. Can also be commented on an open PR to stop active runs and park the item.
