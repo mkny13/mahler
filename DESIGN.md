@@ -191,6 +191,7 @@ handoff protocol, the console, the MCP server, the shipment-evidence contract, a
 All of it is glue between adopted parts.
 
 ### D4 — GitHub Issues are the backlog
+**Status:** Amended (2026-12-24, mahler#2363): An issue closed as not planned or duplicate does not satisfy a dependency.
 **Status:** Amended by D39 (2026-10-06): A read-only, redacted secret-candidate check is permitted.
 
 - **One issue = one work item**, in the repo it concerns. Goals are parent issues with
@@ -199,7 +200,15 @@ All of it is glue between adopted parts.
   `owner/repo#12` names that exact repository. `repo#12` is shorthand only when exactly
   one enabled project has that repository basename. Qualified references retain their
   repository in the existing JSON dependency list and hold diagnostics. Builds wait until
-  every target is merged — `shipped` or `done` — in the local ledger. Unknown, disabled, unmanaged or ambiguous
+  every target is merged — `shipped` or `done` — in the local ledger. An issue closed as not
+  planned or duplicate without a merged PR is also `done`, with the reason kept beside it, but
+  satisfies no dependency: its dependents stay held with that reason shown, and one ping names
+  them all. Reopening it takes it out of `done`; they stay held until it finishes. A PR it
+  leaves open is reported once. While anything waits, sync reads the close again every 30
+  minutes, so merging that PR by hand or correcting the reason releases them. A wait that only
+  a run reported is in no issue text, so the owner's `/mahler go` on the dependent drops it. A
+  repo-wide CI hold on such an issue is treated like one on a parked blocker.
+  Unknown, disabled, unmanaged or ambiguous
   repositories remain blocked; the scheduler never falls back to a local issue number or
   queries GitHub to resolve them. Sync drops references to the item itself or its known
   parent/ancestors, logging each correction once: a parent cannot finish until its children
@@ -1449,7 +1458,8 @@ Source checkout paths are examples, not requirements.
   - code: `~/Mahler`
   - state: `~/.mahler/` (db, `runs/<id>/`, usage sidecars, logs)
   - worktrees: `~/.mahler/worktrees/<project>/<issue>-run<id>` by default, or the project's
-    `worktree_root`. The original plan put them at
+    `worktree_root`; fallback verification (D18) adds a temporary `<issue>-run<id>-verify`.
+    The original plan put them at
     `/Volumes/ExtSSD160/.mahler-worktrees/<project>/<issue>-<run>` (same volume as the
     repos, excluded from Backblaze); use `worktree_root` for that layout.
   - config: `~/.mahler/config.toml` (platforms, thresholds, caps) and per-repo
@@ -1542,6 +1552,7 @@ A newer `origin/main` remains eligible for the normal update checks. The launche
 is still hand-installed: re-run `launcher/install.sh` to activate these changes.
 
 ### D18 — Agents build; the conductor ships
+**Status:** Amended (2026-12-23, mahler#2362): the missing-STATUS fallback verifies a clean checkout of the saved commit, and a verify command that changes tracked files doesn't count as green.
 **Status:** Amended (2026-12-23, mahler#2348): a confirmed CI-RETRY whose rerun GitHub refuses (403) is not charged; one empty commit per head starts fresh CI, or the item waits.
 **Status:** Amended (2026-12-23, mahler#2329): parent-verification no-change claims get fresh review on a changed base, `/mahler go` clears rejected claims, and parked verification claims recover once after a base move.
 
@@ -1565,10 +1576,15 @@ on mahler#8 (run 23) pushed working commits, then ended on "Now opening the PR:"
 - **A missing STATUS line isn't the end of the story.** If the branch has commits ahead of
   base and the project's `verify` passes when Mahler runs it, the build counts as done. The PR
   goes up with a note that the agent didn't confirm it had finished; CI and review decide
-  from there. Saved work plus final words about verification in progress also permits
-  fallback for an unchanged replayed HEAD. If verification cannot confirm green, that
-  missing-STATUS run waits without an attempt charge (D52), preserving the work for
-  retry; ordinary dead runs without verification evidence still fail (mahler#1754).
+  from there. Mahler verifies the exact commit it saved, in a throwaway checkout beside the
+  run's worktree, prepared with the project's `link` files and `setup` command like any new
+  worktree. A pass there counts only if the tracked files still match that commit afterwards:
+  a command that fixes its own input would vouch for a commit that lacks the fix
+  (mahler#2362). Work that never reached a saved ref can't be verified this way. Saved work
+  plus final words about verification in progress also permits fallback for an unchanged
+  replayed HEAD. If verification cannot confirm green, that missing-STATUS run waits without
+  an attempt charge (D52), preserving the work for retry; ordinary dead runs without
+  verification evidence still fail (mahler#1754).
 - Red CI first gets one durable failed-job rerun allowance per project/issue/PR/head
   when the exact Actions workflow/job succeeded at the actual target tip, or a current
   CI-triggered fix reports `STATUS: BLOCKED CI-RETRY <evidence>` with a clean,
@@ -3592,6 +3608,7 @@ showed for cross-spawn. Three days preserves a settling period for malicious
 releases while allowing existing packages' verified security fixes sooner.
 
 ### D57 — Handoff board lifecycle and monthly Done clearing (mahler#1874, #1878, #1879)
+**Status:** Amended (2026-12-23, mahler#2397): Untagged checks worded as Open, Play, Rerun or Repeat, or after a place phrase, are optional too.
 
 Each root ask has at most one Trello card, created from the ledger's durable mapping and
 moved only forward through `In flight`, `Stuck`, `Your move`, `Done`. Entering Stuck or
@@ -3607,11 +3624,40 @@ list enumerates empty, so a missed first day or a partial failure retries. Dry r
 mutate Trello nor advance the key. Setup is in docs/trello-handoff.md.
 
 Required versus optional steps (mahler#2065): explicit tags determine whether a step is
-required or optional. Untagged verification-only steps are optional unless they contain
-a keep-required marker; an unparseable-section placeholder is also optional. Only required steps put a finished card in Your move and fill
+required or optional (`Optional UAT:`, `Optional check:` and `Optional test:` count as
+tags). An untagged step is optional only when it contains no keep-required marker (a secret,
+deploy, approval, decision, merge and so on, quoted text included), it opens in one of these
+ways, and every clause of it is recognised as looking at something or describing what to
+expect (mahler#2452):
+
+- A check verb (check, confirm, verify, try, test and similar).
+- `Play …` with a check word (confirm, check, verify, make sure, see whether) or "should".
+- `Rerun …` of a test, suite or smoke run, with a check word.
+- `Open …` or `Repeat …` with a check word. Only a check can be repeated: "Repeat on the
+  iPad", never "Repeat the migration". A bare `Repeat …` is optional only when every
+  step before it is, and never when it names steps by number.
+
+One leading place phrase ("On the phone, …") made only of known place words is skipped, and
+merge timing such as "after merge" isn't a marker. The rule lists what is accepted, not what
+is refused, so an action nobody thought of keeps its step required. That is deliberate: a
+step kept by mistake costs one tick, and one hidden by mistake is never seen.
+
+What the rule doesn't check, so builders should tag steps:
+
+- It reads grammar, not meaning. An instruction worded exactly like a description, or made
+  only of accepted words, can still slip through.
+- It doesn't know what "it" is: "resume it" passes for a track and for a daemon alike.
+- A command in brackets straight after its noun ("an item (e.g. `…`)") is taken as an example,
+  so "Open Terminal (`…`)" passes with a check. A command anywhere else as its own clause
+  keeps the step required.
+- It never reads what is inside quotes or backticks, except for the marker words above and
+  installer file names.
+
+An
+unparseable-section placeholder is also optional. Only required steps put a finished card in Your move and fill
 its `Your steps` checklist; a finished item with only optional checks goes straight to Done
 with those checks listed in the description, so Your move holds only what blocks an
-outcome. Other untagged steps default to required because a missed secret or deploy costs
+outcome. Every other untagged step is required, because a missed secret or deploy costs
 more than an extra card (couch-tour#967).
 When every required checklist item is ticked, the next reconcile moves the card to Done.
 `mahler board move <id> done --force` lets a session close a Mahler-owned card only when

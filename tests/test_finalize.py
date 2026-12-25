@@ -21,6 +21,7 @@ from mahler import platforms, model_availability, config, desktop, failures, fin
 from mahler import gh as gh_module
 from mahler.ledger import Ledger, RoutedLedger, iso, remote_lease_operation
 from tests.test_platforms import provider_error_events
+from tests.test_verify_fallback import init_repo
 
 NOW = datetime(2026, 9, 12, 12, 0, tzinfo=timezone.utc)
 
@@ -46,9 +47,17 @@ class FakeGH:
         self.head = "a" * 40
         self.pr_state = "OPEN"
         self.body = "## Done when\n- [ ] all checks pass\n"
+        self.close_reason = "completed"
+        self.linked_prs = []
 
     def issue_state(self, number):
         return self.state
+
+    def issue_close_reason(self, number):
+        return self.close_reason
+
+    def closing_prs(self, number, *, local_only=False, include_cross_repo=False):
+        return self.linked_prs
 
     def issue_comments(self, number):
         return [{"body": body} for body in self.comments]
@@ -882,18 +891,21 @@ class RunTests(unittest.TestCase):
 
     def test_verify_failure_records_actual_output(self):
         self.led.upsert_item("x", 5, attempts=2)
-        self.cfg["projects"]["x"]["verify"] = "printf 'verification assertion failed'; exit 1"
-        self.run["worktree"] = self.tmp
+        repo = os.path.join(self.tmp, "repo")
+        head = init_repo(repo)
+        self.cfg["projects"]["x"].update(
+            path=repo, worktree_root=self.tmp,
+            verify="printf 'verification assertion failed'; exit 1")
         with open(self.log, "w") as stream:
             stream.write("agent stopped")
         with mock.patch.object(runner, "commits_ahead", return_value=1), \
                 mock.patch.object(runner, "exit_code", return_value=1):
             self.addCleanup(finalize.cancel_fallback_verify, self.ctx, self.run)
-            self.finalize()
-            deadline = time.monotonic() + 3
+            self.finalize(head_sha=head)
+            deadline = time.monotonic() + 20
             while self.led.get_kv(f"fallback_verify:{self.run['id']}") and time.monotonic() < deadline:
                 time.sleep(.02)
-                self.finalize()
+                self.finalize(head_sha=head)
         body = self.gh.comments[-1]
         self.assertIn("class=verify_failed", body)
         self.assertIn("verification assertion failed", body)
@@ -1025,13 +1037,69 @@ class RunTests(unittest.TestCase):
                                                             kind="exposed"), {})
         self.assertEqual(self.led.lesson_usage_stats("x", "cline-free", kind="exposed"), {})
 
-    def finalize(self):
-        saved = {"ref": "mahler/snapshot/5-run7", "sha": "abc123", "ahead": 1, "stat": None}
+    def finalize(self, **snapshot):
+        saved = {"ref": "mahler/snapshot/5-run7", "sha": "abc123", "ahead": 1, "stat": None,
+                 **snapshot}
         with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
                 mock.patch.object(runner, "snapshot", return_value=saved) as snap, \
                 mock.patch.object(runner, "remove_worktree") as rm:
             finalize.finalize(self.ctx, self.run)
         return snap, rm
+
+    def finalize_closed(self, reason, status="STATUS: MERGED\n", **fields):
+        """End the live run on an issue closed for `reason`; #6 depends on it."""
+        self.gh.state, self.gh.close_reason = "CLOSED", reason
+        self.cfg["projects"]["x"]["enabled"] = True
+        self.led.upsert_item("x", 5, title="The work", **fields)
+        self.led.upsert_item("x", 6, state="ready", depends="[5]",
+                             sorted_at=iso(NOW - timedelta(days=1)))
+        Path(self.log).write_text(status)
+        with mock.patch.object(self.ctx, "ping") as ping:
+            snap, _ = self.finalize()
+        self.ctx.holds = []
+        free = [it["number"] for _p, _role, it in tick._candidates(
+            self.ctx, config.enabled_projects(self.cfg))]
+        return snap, free, [c.args[0] for c in ping.call_args_list]
+
+    def test_live_run_on_an_unbuilt_close_keeps_dependents_held(self):
+        for reason, words in (("not_planned", "not planned"), ("duplicate", "duplicate")):
+            with self.subTest(reason=reason):
+                self.setUp()
+                snap, free, pings = self.finalize_closed(reason)
+                self.assertEqual(self.led.item("x", 5)["state"], "done")
+                self.assertEqual(self.led.get_kv("closed_reason:x:5"), reason)
+                self.assertEqual(free, [])
+                self.assertIn({"kind": "deps", "project": "x", "number": 6, "on": [5]},
+                              self.ctx.holds)
+                self.assertEqual(pings, [])                    # never "Shipped"
+                event = self.led.q("SELECT detail FROM events WHERE kind='state' AND number=5 "
+                                   "ORDER BY id DESC LIMIT 1")[0]["detail"]
+                self.assertIn(f"closed on GitHub as {words}", event)
+                snap.assert_not_called()
+
+    def test_live_run_on_a_completed_close_releases_dependents(self):
+        _, free, pings = self.finalize_closed("completed")
+        self.assertEqual(self.led.item("x", 5)["state"], "done")
+        self.assertFalse(self.led.get_kv("closed_reason:x:5"))
+        self.assertEqual(free, [6])
+        self.assertEqual(pings, ["Shipped — x #5"])
+
+    def test_live_run_on_an_unbuilt_close_reports_its_open_pr_once(self):
+        self.gh.linked_prs = [{"number": 13, "state": "OPEN"}]
+        _, free, pings = self.finalize_closed("not_planned", pr=12)
+        self.assertEqual(free, [])
+        self.assertEqual(pings, ["x #5 closed, but PR #12, PR #13 still open"])
+        event, = self.led.q("SELECT detail FROM events WHERE kind='closed_open_pr'")
+        self.assertEqual(json.loads(event["detail"]), {"reason": "not_planned", "prs": [12, 13]})
+
+    def test_live_run_treats_an_unread_close_reason_as_an_unread_close(self):
+        self.led.set_kv("etag:x", "current")
+        with mock.patch.object(self.gh, "issue_close_reason", side_effect=gh_module.GHError("offline")):
+            snap, free, _ = self.finalize_closed("not_planned", "STATUS: DONE built\n")
+        self.assertNotEqual(self.led.item("x", 5)["state"], "done")
+        self.assertNotIn(6, free)
+        self.assertEqual(self.led.get_kv("etag:x"), "")        # sync polls in full and settles it
+        snap.assert_called_once()                              # the work is kept meanwhile
 
     def test_zero_turn_template_output_retries_without_charging_attempts(self):
         self.run["platform"] = "claude"

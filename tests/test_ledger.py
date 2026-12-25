@@ -1376,6 +1376,42 @@ class StateTests(unittest.TestCase):
                 led.upsert_item("p", 3, state=state)
 
 
+class ClosedUnbuiltTests(unittest.TestCase):
+    def setUp(self):
+        self.led = Ledger(":memory:")
+        self.addCleanup(self.led.close)
+
+    def test_only_done_items_with_an_unbuilt_reason_are_listed(self):
+        for n, reason in enumerate(("not_planned", "duplicate", "completed", None), start=1):
+            self.led.record_close_reason("p/q", n, reason)
+            self.led.upsert_item("p/q", n, state="done")
+        self.led.record_close_reason("p/q", 5, "not_planned")
+        self.led.upsert_item("p/q", 5, state="shipped")
+        self.led.upsert_item("other", 1, state="done")
+        self.assertEqual(self.led.closed_unbuilt(),
+                         {("p/q", 1): "not_planned", ("p/q", 2): "duplicate"})
+        self.led.record_close_reason("p/q", 1, "completed")
+        self.assertEqual(self.led.closed_unbuilt(), {("p/q", 2): "duplicate"})
+
+    def test_leaving_done_forgets_the_close(self):
+        keys = [f"{name}:p:1" for name in ("closed_reason", "closed_checked", "closed_open_pr",
+                                           "dep_closed_ping", "ci_blocker_closed_ping")]
+        for n in (1, 11):
+            self.led.upsert_item("p", n, state="ready")
+            self.led.record_close_reason("p", n, "not_planned")
+        self.led.set_state("p", 1, "done")
+        self.led.set_state("p", 11, "done")
+        for key in keys[1:]:
+            self.led.set_kv(key, "1")
+        self.led.set_state("p", 1, "done", sorted_at=None)      # still done: keep it
+        self.assertEqual([bool(self.led.get_kv(key)) for key in keys], [True] * len(keys))
+        self.led.set_state("p", 1, "ready", "reopened")
+        self.assertEqual([self.led.get_kv(key) for key in keys], [None] * len(keys))
+        # A later real completion is not haunted by the old reason.
+        self.led.set_state("p", 1, "done")
+        self.assertEqual(self.led.closed_unbuilt(), {("p", 11): "not_planned"})
+
+
 class QuietCompletionTests(unittest.TestCase):
     def setUp(self):
         self.led = Ledger(":memory:", clock=lambda: datetime(2026, 9, 20, tzinfo=timezone.utc))
