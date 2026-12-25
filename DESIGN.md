@@ -488,6 +488,7 @@ With explicit leases, "nobody's picked this up in an hour" stops being a judgeme
 `ready` item is simply available.
 
 ### D8 — Platforms, quota sensing and routing
+**Status:** Amended (2026-12-23, mahler#2388): Build order and tiers are recorded only in settings, and platform investigations are in `docs/platforms/investigations.md`.
 **Status:** Amended (2026-12-23, mahler#2347): The scheduled Claude and Kiro reads alert when the reply changes shape.
 **Status:** Amended (2026-12-04, mahler#1927): Eligible API credits go before Claude subscriptions.
 **Status:** Amended by D33 (2026-09-23): Measured routing can change the fixed build order.
@@ -495,98 +496,38 @@ With explicit leases, "nobody's picked this up in an hour" stops being a judgeme
 | Platform | Headless runner | Usage signal (verified 2026-09-12) | Role |
 |---|---|---|---|
 | **Claude Code** (Pro) | `claude -p --output-format stream-json --verbose --permission-mode bypassPermissions` (+ denylist) | Every headless run emits a `rate_limit_event` with `unifiedWindows.five_hour` / `seven_day.utilization`. When no run is live, a lean probe gives the same reading for ~700 tokens (`--model haiku --tools "" --strict-mcp-config --setting-sources ""`). Not `--bare`: it skips OAuth. `claude --help` verified effort levels on 2026-09-25; the new Opus/Sonnet candidate availability remains unverified on the personal login. | **Planner** (sorting, specs, splitting, hard-bug diagnosis) always. **Builder** only after the free tiers are spent, and under the reserve |
-| **Antigravity: Claude/GPT pool** (free) | `agy -p … --add-dir <worktree> --model claude-opus-4-6-thinking --dangerously-skip-permissions --output-format stream-json` | `agy -p /usage --output-format json`, which costs nothing and reports `remaining_fraction` + `reset_time` per pool and window | **First-choice builder**. Verified 2026-09-12 (Antigravity test results, below). |
-| **Antigravity: Gemini pool** (free) | same, `--model gemini-4-hydrogen-medium` (`agy-gemini`) | same probe, separate pool | Fast triage and builder (`agy-gemini`, tier 2); escalation sibling (`agy-gemini-pro`, tier 3). `gemini-3.1-pro-high` left the `agy models` catalog by 2026-11-23 (mahler#1706); the Gemini 4 Hydrogen, Neon and Orchestrator (Neon) candidates share this pool. Verified 2026-09-12 (Antigravity test results, below); `agy --help` verified `--effort low|medium|high` and the zero-cost `agy models` listing verified Gemini Flash low/medium IDs on 2026-09-25. |
+| **Antigravity: Claude/GPT pool** (free) | `agy -p … --add-dir <worktree> --model claude-opus-4-6-thinking --dangerously-skip-permissions --output-format stream-json` | `agy -p /usage --output-format json`, which costs nothing and reports `remaining_fraction` + `reset_time` per pool and window | Builder. Verified 2026-09-12 ([test results](docs/platforms/investigations.md#antigravity-test-results-2026-09-12)). |
+| **Antigravity: Gemini pool** (free) | same, `--model gemini-4-hydrogen-medium` (`agy-gemini`) | same probe, separate pool | Fast triage and builder (`agy-gemini`); escalation sibling (`agy-gemini-pro`). `gemini-3.1-pro-high` left the `agy models` catalog by 2026-11-23 (mahler#1706); the Gemini 4 Hydrogen, Neon and Orchestrator (Neon) candidates share this pool. Verified 2026-09-12 ([test results](docs/platforms/investigations.md#antigravity-test-results-2026-09-12)); `agy --help` verified `--effort low|medium|high` and the zero-cost `agy models` listing verified Gemini Flash low/medium IDs on 2026-09-25. |
 | **Antigravity: retired Argon slot** | Disabled compatibility definition (`agy-argon`), no default model or variants | Retains shared Gemini pool/quota settings for explicit overrides | Removed from shipped routes/groups after the admitted December 1 rejection of Argon medium/high. Orchestrator (Argon)'s canonical ID and price are not assumed. Historical prices remain for accounting. |
 | **Cline** (hosted free models) | Retired `cline-free` compatibility definition; disabled and absent from default routes | Historically unmetered, with a daily cap and backoff on rate-limit errors | Retired 2026-12-16: [Cline's announcement](https://cline.bot/announcement) says credits and ClinePass last until 2027-01-15, when the hosted provider is expected to stop. `kind = "cline"` remains for BYO `openai-compatible` Jetstream. On the mini, npm globally installed Cline 3.0.76; npm global packages do not auto-update, so it remains at that version unless manually upgraded. Verified 2026-09-12 (S3); provider rechecked 2026-09-27. |
-| **Copilot CLI** (`@github/copilot`, GitHub Education license) | `copilot -p <prompt> -C <worktree> --allow-all-tools --output-format json` | Unlike Cline/Kilo, has a real cap: GitHub bills Copilot in **AI Credits** (mahler#38), Pro/Education include 1500/month. No cheap CLI-level probe, but `gh api /users/<login>/settings/billing/ai_credit/usage` (needs the `user` OAuth scope) reports the month's consumption, so it's routed as a normal **metered** platform with a single `monthly` window instead of 5h/weekly | D33 candidates (mahler#908), incumbent first: personal `[auto, claude-sonnet-5.5]`; opt-in work override `[auto, gpt-6.1-sol, claude-sonnet-5.5]`. Copilot CLI 1.0.84-6 probes on 2026-10-10 accepted Sonnet on personal and work and GPT-6.1 Sol on work; personal GPT was rejected. Without the explicit override, work inherits only auto and Sonnet. The owner applies the live-config overrides after merge (see `config.example.toml`); default routes remain unchanged. Builder, size `s` only, ahead of Kilo — it runs real frontier models (verified: `claude-sonnet-5`), despite the smaller monthly allowance. CLI flags verified end-to-end 2026-09-13 (mahler#25); the AI-credits billing probe verified 2026-09-12 (mahler#38). Escalation sibling **`copilot-high`** (mahler#192): same CLI, same account and monthly AI-credits cap (`quota_group: copilot`, one run slot), model `gpt-5.3-codex` (live-verified 2026-09-14 with the `--model` fast-fail check), tier 3 and gated `min_size: "l"`, so it only enters via D8 rule-4 escalation on size:l items; in the default build route right after `copilot` |
-| **Codex CLI** (ChatGPT account) | `codex exec --ephemeral --dangerously-bypass-approvals-and-sandbox --color never --json -C <worktree> <prompt>` | Metered through the zero-token app-server `account/rateLimits/read` API (mahler#276), once per account/quota group every 15 minutes. Default soft/hard lines are 70/90%. Exact 300/10080-minute windows map to 5h/weekly; as an exception (mahler#801), exactly one reported window longer than weekly (for example, 43200m / 30 days) is recognized as the account's quota window and routed using fallback 70% soft and 90% hard thresholds. Other unfamiliar, incomplete, or multi-window shapes remain visible with their actual duration, cannot establish headroom, and fail closed as stale; a stable unsupported shape continuously fresh for 4 hours sends a deduplicated high-priority ntfy alert, cleared on recovery. An explicit account block is hard even with low percentages. D35 permits bounded consumption of provably banked, expiring free resets; purchased or undated resets are never spent. Quota refresh sends a deduplicated high-priority ntfy alert if Codex hits 100% quota or is blocked, cleared on recovery (mahler#349). | Opt-in for plan, sort, or build roles; absent from default routes so Mahler never spends the ChatGPT account implicitly. The personal built-ins are `codex-low` (Luna, tier 1), `codex` (Terra, tier 2), and `codex-high` (Sol, tier 3); all share one quota group and run slot. The unattended flag removes Codex's sandbox, so Mahler relies on the same isolated worktree, lease environment, and fenced git hooks used for every runner. Verified end-to-end 2026-09-13 (mahler#157); GPT-6 Luna/Sol candidates are unverified on the personal login as of 2026-09-25 because this run used the separate work Codex login. Account-specific names are general-to-specific: the GPT1 work login has `work-codex-gpt1-low`, `work-codex-gpt1-medium`, `work-codex-gpt1-high` (Sol, tier 4), and verified `work-codex-gpt1-astra` (GPT-6 Astra, tier 5); the Makastel login has the corresponding low/medium/high slots. Each account's slots share only that login's quota group, and all remain opt-in per project. |
-| **Kilo** (`@kilocode/cli`, kilo.ai account, model `kilo/kilo-auto/free`) | `kilo run <prompt> --dir <worktree> --auto --format json -m kilo/kilo-auto/free` | None: usage is per-account credits with no cheap probe, so it's **unmetered** like Cline | Builder, size `s` only, last among the free tiers — `kilo-auto` draws from a grab-bag of smaller/niche `:free` models of unverified quality. Needs `kilo auth login` (a one-time browser flow only the account owner can do), **and** `"small_model": "kilo/kilo-auto/free"` set in `~/.config/kilo/kilo.jsonc` — Kilo's background tasks (session titling, context-window summarization) read `small_model`, not the `-m` flag, so without it they fall through to a paid default model and fail on a $0 balance. The default (non-`:free`) model 402s immediately ("Add credits to continue") — no "quota" in the text, so `QUOTA_WORDS` covers "credit" and `usage_limit_exceeded` too. Verified end-to-end 2026-09-13 (mahler#29) |
-| **Kiro** (`kiro-cli`, Kiro CLI, model `auto`) | `kiro-cli chat <prompt> --output-format stream-json --no-interactive --trust-tools read,write,glob,grep` (cwd = worktree) | Metered through a zero-cost `/usage` probe: `kiro-cli chat /usage --output-format stream-json` parses Kiro's credit-line text ("Credits (X of Y covered in plan), Z.Z%", "resets on YYYY-MM-DD"). KIRO FREE = 50 credits/month, single `monthly` window. No deny-list flag — the `--trust-tools` allow-list omits `shell`, so DENY_STEMS are unreachable (mahler#77). Auth-failure prints a plaintext `error:` line to stderr; model-rejection surfaces as a `runError` event whose message contains "is not available". Verified 2026-10-01 (mahler#622) | **Opt-in only** — disabled by default (`enabled: false`), absent from default routes. Size `s` only, tier 2, monthly window with 80/95% soft/hard lines. A project must explicitly enable it to spend Kiro credits. |
+| **Copilot CLI** (`@github/copilot`, GitHub Education license) | `copilot -p <prompt> -C <worktree> --allow-all-tools --output-format json` | Unlike Cline/Kilo, has a real cap: GitHub bills Copilot in **AI Credits** (mahler#38), Pro/Education include 1500/month. No cheap CLI-level probe, but `gh api /users/<login>/settings/billing/ai_credit/usage` (needs the `user` OAuth scope) reports the month's consumption, so it's routed as a normal **metered** platform with a single `monthly` window instead of 5h/weekly | D33 candidates (mahler#908), incumbent first: personal `[auto, claude-sonnet-5.5]`; opt-in work override `[auto, gpt-6.1-sol, claude-sonnet-5.5]`. Copilot CLI 1.0.84-6 probes on 2026-10-10 accepted Sonnet on personal and work and GPT-6.1 Sol on work; personal GPT was rejected. Without the explicit override, work inherits only auto and Sonnet. The owner applies the live-config overrides after merge (see `config.example.toml`); default routes remain unchanged. Builder, size `s` only — it runs real frontier models (verified: `claude-sonnet-5`). CLI flags verified end-to-end 2026-09-13 (mahler#25); the AI-credits billing probe verified 2026-09-12 (mahler#38). Escalation sibling **`copilot-high`** (mahler#192): same CLI, same account and monthly AI-credits cap (`quota_group: copilot`, one run slot), model `gpt-5.3-codex` (live-verified 2026-09-14 with the `--model` fast-fail check), gated `min_size: "l"`, so it only enters via D8 rule-4 escalation on size:l items; in the default build route |
+| **Codex CLI** (ChatGPT account) | `codex exec --ephemeral --dangerously-bypass-approvals-and-sandbox --color never --json -C <worktree> <prompt>` | Metered through the zero-token app-server `account/rateLimits/read` API (mahler#276), once per account/quota group every 15 minutes. Default soft/hard lines are 70/90%. Exact 300/10080-minute windows map to 5h/weekly; as an exception (mahler#801), exactly one reported window longer than weekly (for example, 43200m / 30 days) is recognized as the account's quota window and routed using fallback 70% soft and 90% hard thresholds. Other unfamiliar, incomplete, or multi-window shapes remain visible with their actual duration, cannot establish headroom, and fail closed as stale; a stable unsupported shape continuously fresh for 4 hours sends a deduplicated high-priority ntfy alert, cleared on recovery. An explicit account block is hard even with low percentages. D35 permits bounded consumption of provably banked, expiring free resets; purchased or undated resets are never spent. Quota refresh sends a deduplicated high-priority ntfy alert if Codex hits 100% quota or is blocked, cleared on recovery (mahler#349). | Opt-in for plan, sort, or build roles; absent from default routes so Mahler never spends the ChatGPT account implicitly. The personal built-ins are `codex-low` (Luna), `codex` (Terra), and `codex-high` (Sol); all share one quota group and run slot. The unattended flag removes Codex's sandbox, so Mahler relies on the same isolated worktree, lease environment, and fenced git hooks used for every runner. Verified end-to-end 2026-09-13 (mahler#157); GPT-6 Luna/Sol candidates are unverified on the personal login as of 2026-09-25 because this run used the separate work Codex login. Account-specific names are general-to-specific: the GPT1 work login has `work-codex-gpt1-low`, `work-codex-gpt1-medium`, `work-codex-gpt1-high` (Sol), and verified `work-codex-gpt1-astra` (GPT-6 Astra); the Makastel login has the corresponding low/medium/high slots. Each account's slots share only that login's quota group, and all remain opt-in per project. |
+| **Kilo** (`@kilocode/cli`, kilo.ai account, model `kilo/kilo-auto/free`) | `kilo run <prompt> --dir <worktree> --auto --format json -m kilo/kilo-auto/free` | None: usage is per-account credits with no cheap probe, so it's **unmetered** like Cline | Builder, size `s` only — `kilo-auto` draws from a grab-bag of smaller/niche `:free` models of unverified quality. Needs `kilo auth login` (a one-time browser flow only the account owner can do), **and** `"small_model": "kilo/kilo-auto/free"` set in `~/.config/kilo/kilo.jsonc` — Kilo's background tasks (session titling, context-window summarization) read `small_model`, not the `-m` flag, so without it they fall through to a paid default model and fail on a $0 balance. The default (non-`:free`) model 402s immediately ("Add credits to continue") — no "quota" in the text, so `QUOTA_WORDS` covers "credit" and `usage_limit_exceeded` too. Verified end-to-end 2026-09-13 (mahler#29) |
+| **Kiro** (`kiro-cli`, Kiro CLI, model `auto`) | `kiro-cli chat <prompt> --output-format stream-json --no-interactive --trust-tools read,write,glob,grep` (cwd = worktree) | Metered through a zero-cost `/usage` probe: `kiro-cli chat /usage --output-format stream-json` parses Kiro's credit-line text ("Credits (X of Y covered in plan), Z.Z%", "resets on YYYY-MM-DD"). KIRO FREE = 50 credits/month, single `monthly` window. No deny-list flag — the `--trust-tools` allow-list omits `shell`, so DENY_STEMS are unreachable (mahler#77). Auth-failure prints a plaintext `error:` line to stderr; model-rejection surfaces as a `runError` event whose message contains "is not available". Verified 2026-10-01 (mahler#622) | **Opt-in only** — disabled by default (`enabled: false`), absent from default routes. Size `s` only, monthly window with 80/95% soft/hard lines. A project must explicitly enable it to spend Kiro credits. |
 | **Mistral Vibe** (`vibe`, `mistral-vibe` 2.25.8, model `codestral-latest`) | `vibe --prompt <p> --workdir <wt> --output streaming --trust --auto-approve --max-price 0 --max-turns N`; resume with `--resume <sessionId>`. Model has no flag: a per-run `VIBE_HOME/config.toml` pins it, and `MISTRAL_API_KEY` comes from the env or `~/.vibe/.env` | Unmetered: chat responses carry only per-minute `x-ratelimit-*` headers, so 429 triggers a 60-minute backoff (as Kilo/Cline). On the free plan only `codestral-latest` (125 req/min) and open models work; the default `mistral-medium-3.5` 429s with a 0 req/min limit. Streaming NDJSON carries `sessionId`. No bash deny-list under `--auto-approve`: accepted guardrail gap (mahler#77). Verified 2026-10-01 (mahler#623) | **Opt-in only** — disabled by default, absent from default routes. Builder, size `s` only. Never enable pay-as-you-go on the Mistral workspace. |
 | **Team API credits** (`claude-api` / `work-claude-api`; `api_credits.Gateway`, a standard-library proxy that reserves each request's worst-case cost before forwarding with the real key) | Harness is the Agent SDK runner (`kind = "agent-sdk"`, `sdk_runner/`, hand-installed); live end-to-end trial passed 2026-10-11 (D41). Cline was ruled out 2026-10-10 | Dollars, not percentages: the ledger's reservation exposure, Mahler's priced runs and the Admin Cost API's org/workspace spend, against the current grant (hand-entered, else synthesized; D41). A stale org reading means allowance only | **Work account only, opt-in**: eligible credits route before Claude subscriptions even when absent from the route list; pins and account and spending gates still apply. The grant-derived allowance replaces the fixed $20 (2026-12-04); fresh org spend and the safety margin limit available headroom (D41) |
 | OpenCode | — | — | Later backend (Phase 8) |
 
-**MiMo Code investigation: free MiMo Auto retired (mahler#721, 2026-10-07).**
-No adapter or route is added. npm reports `@mimo-ai/cli` **0.1.15** as latest;
-upstream tag `v0.1.15` resolves to `14dfe68a1c121f859544ba810b3c308e8501bfb2`.
-Its [sunset definition](https://github.com/XiaomiMiMo/MiMo-Code/blob/14dfe68a1c121f859544ba810b3c308e8501bfb2/packages/opencode/src/util/free-api-sunset.ts)
-ends the `mimo/mimo-auto` free channel at **2026-07-26 10:00 UTC**. The shared
-[provider implementation](https://github.com/XiaomiMiMo/MiMo-Code/blob/14dfe68a1c121f859544ba810b3c308e8501bfb2/packages/opencode/src/provider/provider.ts#L1787-L1790)
-rejects that model after the cutoff, before SDK resolution, with
-`MiMo free API service has ended. Sign in or configure a third-party API.`
-This applies beyond the interactive UI. The
-[launch announcement](https://mimo.mi.com/docs/en-US/news/latest/mimocode), updated
-June 15, still advertises limited-time anonymous access; it does not establish
-current availability. #719 remained open when checked, so redundancy was not
-the reason to reject this integration.
+**Order and tiers live in settings, not here.** The shipped values are `DEFAULTS["routing"]` and
+each platform's `tier` in [`mahler/config.py`](mahler/config.py). `~/.mahler/config.toml` overrides
+both, and an account or project can set its own `routing` (D25, D26).
 
-Verification was **source-derived**, not a live inference: Node 25.6.0 executed
-the pinned sunset helper and the exact shared-provider rejection guard, checking
-the instant before/at cutoff, the investigation date, and model identity; all
-assertions passed. No CLI was installed and no account, consent, payment, or
-project-code transmission was attempted. Daily/request limits and observed
-quota remain unknown; headless success, approval/output flags, exit codes,
-resume, and a live size:s code/test/commit trial were not verified because the
-requested free channel has ended. Authenticated Xiaomi access or third-party
-providers are not established zero-cost substitutes. The owner's approval
-remains **public personal code only**; applicable overseas terms and training
-consent remain unverified. Any future offer needs a new availability and terms
-check before integration. This is the issue's free-offer-ended outcome.
+**Antigravity runs.** Without `--add-dir <path>`, agy ignores the directory it's started in, so
+every Mahler invocation passes `--add-dir` and names the worktree in the prompt. The free account's
+two independent quota pools count as two platforms for routing. Mahler probes before starting, and
+treats any result `status` other than `SUCCESS` as a failed run. Evidence:
+[test results](docs/platforms/investigations.md#antigravity-test-results-2026-09-12) and the
+[catalog log](docs/platforms/investigations.md#catalog-log).
 
-**Hermes Agent + Nous Portal investigation: free CLI builder ineligible (mahler#1115, 2026-10-20).**
-No adapter or route is added. Upstream tag `v0.22.2` (released 2026-10-15) resolves to commit
-`d923a5eb487a17c0a68801bba9ef0f56c81040a8` at https://github.com/NousResearch/hermes-agent.
-Investigation evaluated Hermes Agent CLI and Nous Portal against Mahler's unattended builder
-contract across six core areas:
-
-| Contract area | Upstream source / doc citation | Verified behavior | Unknown / unverified behavior |
-|---|---|---|---|
-| **Finite invocation, output & exit** | [`hermes_cli/_parser.py`](https://github.com/NousResearch/hermes-agent/blob/d923a5eb487a17c0a68801bba9ef0f56c81040a8/hermes_cli/_parser.py), [`hermes_cli/oneshot.py`](https://github.com/NousResearch/hermes-agent/blob/d923a5eb487a17c0a68801bba9ef0f56c81040a8/hermes_cli/oneshot.py), [`cli-commands.md`](https://hermes-agent.nousresearch.com/docs/reference/cli-commands) | Supports non-interactive runs via `hermes chat -q "<prompt>" --format stream-json --in <worktree>` (or `-z "<prompt>" --in <worktree>`). Streaming JSONL delivers events. Process exit status is mapped by `_oneshot_exit_code`: `0` on success, `1` on empty output, `2` on failure or partial output, `130` on interrupt/SIGINT. | Exact stream event payload format under network errors; unverified live in headless execution without valid credentials. |
-| **Approvals & deny rules** | [`tools/approval_floors.py`](https://github.com/NousResearch/hermes-agent/blob/d923a5eb487a17c0a68801bba9ef0f56c81040a8/tools/approval_floors.py), [`tools/approval_context.py`](https://github.com/NousResearch/hermes-agent/blob/d923a5eb487a17c0a68801bba9ef0f56c81040a8/tools/approval_context.py) | `approvals.single_query_mode: approve` permits unattended execution. `approvals.deny` specifies unconditional fnmatch glob patterns evaluated in `_floor_block` via `_match_user_deny_rule` before any approval mode bypass; achieves full parity with Mahler's `DENY_STEMS` (e.g. `git push --force*`, `git push -f*`, `git reset --hard*`, `gh repo delete*`, `rm -rf /*`). | Whether complex shell syntax like command chaining (e.g. `foo && git push -f`) bypasses `_match_user_deny_rule` without bash AST inspection. |
-| **Free models, rates, usage & quota errors** | [`hermes_cli/anon_auth.py`](https://github.com/NousResearch/hermes-agent/blob/d923a5eb487a17c0a68801bba9ef0f56c81040a8/hermes_cli/anon_auth.py), [`hermes_cli/models_catalog_static.py`](https://github.com/NousResearch/hermes-agent/blob/d923a5eb487a17c0a68801bba9ef0f56c81040a8/hermes_cli/models_catalog_static.py), [`tool-gateway.md`](https://hermes-agent.nousresearch.com/docs/user-guide/tool-gateway) | Anonymous free tier (`nous/welcome` on `welcome-api.nousresearch.com`) is strictly restricted to local desktop app surfaces (`client_surface() == "desktop" and is_local_desktop_backend()`); CLI surface (`client_surface() == "cli"`) has `free_inference_active() == False` and fails with `AuthError("Hermes is not logged into Nous Portal.", code="nous_auth_missing")`. Curated `nous` catalog explicitly filters out free models (`not mid.endswith(":free")`). Tool Gateway is paywalled to paid plans ($20–$200/mo). No zero-cost CLI usage probe exists; unmetered with 429 backoff matching `QUOTA_WORDS`. | Quota reset cadence and rate limits for an authenticated $0 account (unverified without live account creation). |
-| **Login & state isolation (D25)** | [`hermes_constants.py`](https://github.com/NousResearch/hermes-agent/blob/d923a5eb487a17c0a68801bba9ef0f56c81040a8/hermes_constants.py), [`agent/credential_sources.py`](https://github.com/NousResearch/hermes-agent/blob/d923a5eb487a17c0a68801bba9ef0f56c81040a8/agent/credential_sources.py) | External credential borrowing is enabled by default (`auth.adopt_external_logins: true` reads `~/.codex/auth.json` and Claude Code state), but setting `auth.adopt_external_logins: false` in config fully prevents borrowing (`adopt_external_logins_enabled() == False`). Setting `HERMES_HOME=<path>` env var relocates all config, environment, database, and scratch paths away from `~/.hermes/`. | None; state and credential isolation behavior is completely verifiable from source. |
-| **Background side effects** | [`hermes_cli/config.py`](https://github.com/NousResearch/hermes-agent/blob/d923a5eb487a17c0a68801bba9ef0f56c81040a8/hermes_cli/config.py), [`hermes_cli/subcommands/curator.py`](https://github.com/NousResearch/hermes-agent/blob/d923a5eb487a17c0a68801bba9ef0f56c81040a8/hermes_cli/subcommands/curator.py) | Background review fork is disabled via `auxiliary.background_review.enabled: false`; memory persistence is disabled via `memory.memory_enabled: false` and `memory.user_profile_enabled: false` (or `--ignore-rules`); curator background tasks disabled via `curator.enabled: false`; telemetry is off by default (`telemetry.shared_metrics.enabled: false`); fallback chains disabled via `fallback_providers: []`. | Long-running cache or session file retention inside isolated `HERMES_HOME`. |
-| **D33 qualification** | [`ROADMAP.md`](https://github.com/mkny13/mahler/blob/main/ROADMAP.md), [`portal.nousresearch.com`](https://portal.nousresearch.com) | Disqualified as an unattended free builder. Hermes cannot run free inference from the CLI surface and Tool Gateway is paid-only. | Real-world coding benchmark pass rates against Kilo / GLM-5.3-flash on size:s items (untested due to lack of a functional free CLI tier). |
-
-**Blocking contract facts:**
-1. *Free anonymous inference is blocked on CLI:* In `hermes_cli/anon_auth.py:210-216`, `free_inference_active()` requires `client_surface() == "desktop" and is_local_desktop_backend()`. Any headless CLI invocation (`client_surface() == "cli"`) returns `False`, causing runs without Portal credentials to raise `AuthError("Hermes is not logged into Nous Portal.", code="nous_auth_missing")`.
-2. *Curated Nous catalog excludes free models:* `_PROVIDER_MODELS["nous"]` in `hermes_cli/models_catalog_static.py:174` filters out models ending in `:free`.
-3. *Tool Gateway is paid-tier only:* Web browsing, code search, and file tools provided by the Nous Tool Gateway require an active paid Portal plan ($20, $100, or $200/month; `tool-gateway.md`).
-4. *Authenticated $0 tier is unestablished for unattended CLI:* Live testing an authenticated $0 account requires creating and authenticating a live Nous Portal account, which requires unprovisioned owner credentials and is out of scope. Free-tier contract facts cannot be assumed from marketing copy.
-
-**Executable pinned-source verification:**
-Verification is **source-derived**, reproducible directly from this repository: Python 3.12+ standard library executed against the pinned upstream source (commit `d923a5eb487a17c0a68801bba9ef0f56c81040a8`, NousResearch/hermes-agent tag `v0.22.2`), resolved via `--src PATH` or `HERMES_PINNED_SRC` (falling back to a shallow git fetch of the pinned tag into a temporary directory). The script verifies `HERMES_HOME` path isolation, CLI argument parser options (`-q`, `--format stream-json`, `--in`, `-z`), `_oneshot_exit_code` process exit code mappings, unconditional `approvals.deny` glob matching against Mahler `DENY_STEMS`, `auth.adopt_external_logins: false` disabling credential borrowing, and `free_inference_active()` refusing anonymous execution on CLI surfaces.
-Command:
-```bash
-python3 tests/verify_hermes_contract.py
-```
-Exit status: `0`.
-Sanitized output:
-```text
-PASS: HERMES_HOME environment redirection isolates paths.
-PASS: CLI parser accepts -q, --format stream-json, --in, and -z.
-PASS: Finite turn exit codes verified (0=ok, 1=empty, 2=failed, 130=SIGINT).
-PASS: Unconditional approvals.deny rule matching against DENY_STEMS verified.
-PASS: auth.adopt_external_logins: false prevents external login adoption.
-PASS: Anonymous guest inference restricted to desktop backend (rejected on CLI).
-ALL PINNED-SOURCE CONTRACT CHECKS PASSED (exit code 0).
-```
-No Nous Portal account was created or used, no paid tier or credits were enabled, no existing Claude or Codex credentials were read or adopted, and no global Hermes install or `~/.hermes` state modification occurred.
-
-**Antigravity test results (2026-09-12).**
-- `agy` 1.1.23 was already installed at `~/.local/bin/agy` and signed in. dispatch only
-  searched the app bundle, which is why NOTES.md says Antigravity has no CLI.
-- Headless runs edit, run commands and commit unattended, and exit 0 with `status: SUCCESS`.
-- **Trap:** without `--add-dir <path>`, agy ignores the directory it's started in and works in
-  `~/.gemini/antigravity-cli/scratch`. Every Mahler invocation passes `--add-dir` and names
-  the worktree in the prompt.
-- The free account has **two independent quota pools**: Gemini models, and Claude
-  Opus/Sonnet 4.6 + GPT-OSS. Each has a 5-hour and a weekly window. So Antigravity counts as
-  two platforms for routing.
-- Not yet observed: what quota exhaustion looks like mid-run. Mahler probes before starting,
-  and treats any result `status` other than `SUCCESS` as a failed run.
-- Manual clipboard handoff to the Antigravity IDE is no longer needed.
+**Rejected platforms.** The free-only rules are that Mahler never spends money: no card on file, no
+pay-as-you-go, no auto top-up. These were investigated as free builders and are ineligible, so none
+has an adapter or route:
+- **MiMo Code** (mahler#721): its free `mimo/mimo-auto` channel ended on 2026-07-26; any future offer
+  needs a new availability and terms check. [Evidence](docs/platforms/investigations.md#mimo-code-mahler721-2026-10-07)
+- **Hermes Agent + Nous Portal** (mahler#1115): the CLI refuses free inference, and the Tool Gateway
+  is paid-only. [Evidence](docs/platforms/investigations.md#hermes-agent--nous-portal-mahler1115-2026-10-20)
+- **Kimi Code** (mahler#722): its free tier has no coding quota.
+  [Evidence](docs/platforms/investigations.md#kimi-code-cli-mahler722-2026-10-07)
 
 **Cline and macOS privacy (mahler#12, 2026-09-12).** Cline reads `~/Documents/Cline/` (global
 rules, hooks, workflows) every time it starts, and nothing relocates it except `HOME`. When
@@ -612,20 +553,22 @@ Claude may build, but keep headroom for me*):
 1. **Sorting and planning runs go to Claude.** They're short and high-leverage. If Claude is
    over the reserve, sorting falls back to Antigravity rather than waiting. Planning goals,
    audits and `size:l` items is the exception: it waits for Opus (D21).
-2. **Build runs, in order:**
-   - Antigravity's Claude/GPT pool, then its Gemini pool, then Copilot CLI,
-     then Kilo. Each is used while it has headroom and fits the item's size (`s` → any;
-     `m` → Antigravity or Claude; `l` → split first). Copilot and Kilo are size `s` only,
-     Copilot goes first for its model quality, Kilo last since its free
-     route is a grab-bag of smaller models.
+2. **Build runs go to the free platforms first**, in the order `routing.build` sets:
+   - Each is used while it has headroom and fits the item's size (`s` → any; `m` → Antigravity
+     or Claude; `l` → split first). Copilot and Kilo are size `s` only.
    - Then Claude, only while the **5-hour window is under 60% and the weekly under 70%**.
    - A `platform:` label overrides the order.
-   - December 2026 recovery (mahler#1872): `agy-gemini` defaults to Hydrogen medium; Flash variants are removed and the separate Argon slot is disabled and removed from default routing. A rejected agy base pin exposes only configured siblings named by a bounded, unambiguous advertised display list, in configured order, through ordinary eligibility gates. The rejection remains durable across restarts, including synthetic duplicates in the same account/slot. A synthetic pin remains strict; a base pin can recover within its slot. No owner configuration is rewritten and no unknown Argon ID or Hydrogen price is invented. The once-per-rejection notification names the pin, fallback or lack of one, and repair key. Catalog auditing still flags the effective missing pin even when runtime fallback works; failed/empty probes remain unknown.
-   - The 2026-11-23 Antigravity catalog check (mahler#1706, agy 1.5.15) found the Gemini 4 family and lost `gemini-3.1-pro-high`. `agy-gemini` then pinned `gemini-3.8-flash-high` with Gemini 4 Hydrogen (Google's Flash successor), Gemini 4 Neon and Orchestrator (Neon) as D33 candidate variants; Neon and the Orchestrator rank as tier 3. `agy-claude` gains Sonnet 5.5 medium as a candidate, which spends its token-cost-proportional pool more slowly than Opus. The `agy-argon` slot originally spent a separate Argon pool; agy 1.5.18 folded it into "Gemini Models", so it now shares both 5h and weekly limits and `quota_group: "agy-gemini"` (mahler#1789). Agy variants name exact catalog IDs, which carry their effort, never `model@effort`. The Orchestrator splits planning and editing inside one run, so it is a variant like any other and does not overlap Mahler's plan role, which splits issues across runs. Antigravity removes GPT-OSS-120B and the Claude 4.6 models on 2026-11-30; no slot uses them.
-   - **2026-11-29 catalog update:** `agy models` (agy 1.5.20) lists Carbon medium/high and `gemini-pro-orchestrator` (Orchestrator (Carbon)); all three join `agy-gemini` as tier-3 D33 candidates, alongside the existing Neon and Neon Orchestrator. The Carbon orchestrator has no published list price. Antigravity's in-app notice says Argon and Carbon remain in the whole Gemini entitlement, so Argon stays in that shared pool; its post-promo price basis is unchanged.
-   - The 2026-09-27 Cline check found no free Gemini 3.8 Flash slot; no `cline-gemini` platform was added. `cline-free` was retired on 2026-12-16 following [Cline's announcement](https://cline.bot/announcement) that credits and ClinePass end 2027-01-15. It remains disabled for compatibility; BYO Jetstream still uses the Cline CLI.
-   - The 2026-10-07 Moonshot Kimi Code CLI investigation (mahler#722) found that official membership documentation (https://www.kimi.com/code/docs/en/kimi-code/membership.html) restricts Kimi Code to paid subscription plans (Plus $19/mo and higher); the free Go/Adagio tier provides 0 coding quota. Third-party reports of a 7-day recurring free starter quota were unsubstantiated rumors that conflated legacy paid plans with a free tier. Per D8 free-only rules (Mahler never spends money; no card on file, no pay-as-you-go, no auto top-up), Kimi Code is ineligible as a free builder; no platform adapter is added.
-   - The 2026-10-20 Hermes Agent + Nous Portal investigation (mahler#1115) found that Nous Research's Hermes Agent (v0.22.2, commit `d923a5eb487a17c0a68801bba9ef0f56c81040a8`) restricts its $0 anonymous inference channel (`welcome-api.nousresearch.com`) exclusively to local desktop application backends (`client_surface() == "desktop"`); headless CLI execution (`client_surface() == "cli"`) refuses anonymous access with `AuthError(code="nous_auth_missing")`. Furthermore, the curated Nous catalog (`_PROVIDER_MODELS["nous"]`) excludes free models, and Tool Gateway features are restricted to paid subscriptions ($20-$200/mo). Per D8 free-only rules and D25 credential isolation constraints, Hermes Agent is ineligible as an unattended free builder; no platform adapter is added.
+   - Agy variants name exact catalog IDs, which carry their effort, never `model@effort`. The
+     Orchestrator splits planning and editing inside one run, so it is a variant like any other
+     and does not overlap Mahler's plan role, which splits issues across runs.
+   - **Rejected agy pins** (mahler#1872). A rejected agy base pin exposes only configured
+     siblings named by a bounded, unambiguous advertised display list, in configured order,
+     through ordinary eligibility gates. The rejection remains durable across restarts,
+     including synthetic duplicates in the same account/slot. A synthetic pin remains strict; a
+     base pin can recover within its slot. No owner configuration is rewritten and no unknown
+     Argon ID or Hydrogen price is invented. The once-per-rejection notification names the pin,
+     fallback or lack of one, and repair key. Catalog auditing still flags the effective
+     missing pin even when runtime fallback works; failed/empty probes remain unknown.
 3. **Nothing autonomous ever runs into paid extra usage.** At or above 100%, Claude is marked
    exhausted until `resets_at`.
 4. **Escalation:** two failed verify rounds on a weaker platform → the item is retried a tier
@@ -664,11 +607,10 @@ unavailable until the reset time, parsed or with a backoff default. All of these
 one flat global ceiling: an expensive Claude Opus run and three cheap Cline/Kilo runs compete
 for the exact same pool of slots. `concurrency.by_tier` (optional) layers a second, finer cap
 underneath it, reusing the `tier` field every platform already carries for D8 rule-4 escalation
-(`router.tier_of`): tier 1 = cline-free (retired), kilo, claude-low, codex-low; tier 2 = agy-claude, agy-gemini, agy-argon, codex, copilot; tier 3 =
-agy-gemini-pro, claude, codex-high, copilot-high; tier 4 = claude-opus, work-codex-gpt1-high; tier 5 = work-codex-gpt1-astra. `tier` is the closest
-existing signal to "how scarce/strong is this platform" — not a perfect proxy for cost
-(`agy-claude`/`agy-gemini` are tier 2 but free; `agy-gemini-pro` is tier 3 but free; `copilot-high` is tier 3 but spends real AI
-credits; `work-codex-gpt1-high`/`work-codex-gpt1-astra` are tier 4/5 on the GPT1 Work Business plan) — refining that further is its own project, not worth blocking this on. An entry
+(`router.tier_of`). Each platform's tier is in settings. `tier` is the closest
+existing signal to "how scarce/strong is this platform" — not a perfect proxy for cost (some
+higher-tier slots are free, while others spend real AI credits or a work plan) — refining that
+further is its own project, not worth blocking this on. An entry
 `by_tier = { 1 = 3, 2 = 2 }` caps tier 1 (and above) at 3 concurrent runs, and tier 2 (and above)
 at 2; tiers 3 and 4 stay unrestricted, still bounded by `total`. **Budgets are "at or above,"
 not "exactly":** a tier-4 run also counts against a tier-"2 and up" budget, so a scarce platform
@@ -1931,6 +1873,7 @@ trustworthy list-price evidence. This is a documentation judgment only: no check
 tiers, size gates, model pins, prices, or routes change.
 
 ### D21 — Opus plans; the free tiers build what it planned
+**Status:** Amended (2026-12-23, mahler#2388): Platform tiers are recorded only in settings.
 **Status:** Amended by D33 (2026-09-23): Planning candidates are measured with Opus as incumbent.
 
 Decided 2026-09-13. The research agrees on the split and on its limits:
@@ -1967,8 +1910,8 @@ never run.
   split again.
 - **The smallest useful piece is one mergeable PR with its own test.** Don't split below it.
 - **Opus builds only by escalation** (D8 rule 4, now built): two failed attempts on a tier move
-  the item up a tier. Each platform has a `tier`: Cline and Kilo 1, agy-claude and Copilot 2,
-  agy-gemini and Claude 3, Claude Opus 4. Fix runs never route to Opus by size alone.
+  the item up a tier. Each platform's `tier` is in settings (D8). Fix runs never route to Opus by
+  size alone.
 - **Claude has low/medium/high slots.** `claude-low` selects Haiku for `size:s`, `claude`
   selects Sonnet through `size:m`, and `claude-opus` selects Opus for `size:l`; they are
   opt-in routing choices, not extra quota.
@@ -1996,7 +1939,9 @@ evidence settles.
 **Status:** Amended (2026-12-21, mahler#2302): Burst overrides can target Claude quota groups without changing other groups' normal bursts.
 **Status:** Amended (2026-12-04, mahler#1927): Eligible API credits go before Claude subscriptions.
 
-D23's burst order is otherwise unchanged. Eligible Team API credits (`api_credits` platforms on the pool's account, within the project's allowed accounts, pool state `ok`) now go immediately before the first Claude subscription (`kind == "claude"`, any account) for every role (build, fix, review, sort, plan) after measured ranking, D23 promotion and escalation filtering, whenever the pool is `ok`, not only near expiry. This is an authorized exception to route-list opt-in: an unpinned route containing a permitted Claude slot gains missing credits candidates just before it (also across a project's merged accounts). Routes with no Claude slot, pins, and omitted priority roles gain nothing; non-Claude candidates ahead of the first Claude stay ahead. Allowance, grant, credential, tier, hold and size gates remain authoritative; `claude-api` `max_size` is now `l`. Pool enablement and spending limits are unchanged.
+D23's burst order is otherwise unchanged. Eligible API credits go immediately before the first
+Claude subscription at any time, not only near expiry: [D41](#d41--team-plan-api-credits-credits-first-with-grant-derived-allowance-mahler903)
+holds the rule.
 
 Decided 2026-09-13 (your call). The reserve (D8) keeps Claude quota back for you. In the last
 hours before a window resets, whatever is still in reserve expires unused. On 2026-09-13 the
@@ -2147,7 +2092,9 @@ a personal project must never spend a work login.
 **Status:** Amended (2026-09-14, mahler#209): Equal mode interleaves account candidates.
 
 This amends D14's original GitHub authentication assumption.
-Account order is kept except for this credits-before-Claude preference. Eligible Team API credits (`api_credits` platforms on the pool's account, within the project's allowed accounts, pool state `ok`) now go immediately before the first Claude subscription (`kind == "claude"`, any account) for every role (build, fix, review, sort, plan) after measured ranking, D23 promotion and escalation filtering, whenever the pool is `ok`, not only near expiry. This is an authorized exception to route-list opt-in: an unpinned route containing a permitted Claude slot gains missing credits candidates just before it (also across a project's merged accounts). Routes with no Claude slot, pins, and omitted priority roles gain nothing; non-Claude candidates ahead of the first Claude stay ahead. Allowance, grant, credential, tier, hold and size gates remain authoritative; `claude-api` `max_size` is now `l`. Pool enablement and spending limits are unchanged.
+Account order is kept except for the credits-before-Claude preference, which also applies across
+a project's merged accounts: [D41](#d41--team-plan-api-credits-credits-first-with-grant-derived-allowance-mahler903)
+holds the rule.
 
 Decided 2026-09-13. Mahler-the-project is worked by Mahler-the-daemon, and Mike wants it built
 with both his personal and his work Claude logins — work projects will depend on it too, so it
@@ -2493,7 +2440,9 @@ Decided 2026-09-17 (mahler#358). Managed apps consume release notes via an HTTP 
 
 Recipe versions are recorded for reporting only; they do not change variant identity or routing.
 
-Measured ranking is unchanged but credits are spent first. Eligible Team API credits (`api_credits` platforms on the pool's account, within the project's allowed accounts, pool state `ok`) now go immediately before the first Claude subscription (`kind == "claude"`, any account) for every role (build, fix, review, sort, plan) after measured ranking, D23 promotion and escalation filtering, whenever the pool is `ok`, not only near expiry. This is an authorized exception to route-list opt-in: an unpinned route containing a permitted Claude slot gains missing credits candidates just before it (also across a project's merged accounts). Routes with no Claude slot, pins, and omitted priority roles gain nothing; non-Claude candidates ahead of the first Claude stay ahead. Allowance, grant, credential, tier, hold and size gates remain authoritative; `claude-api` `max_size` is now `l`. Pool enablement and spending limits are unchanged.
+Measured ranking is unchanged but eligible API credits are spent first:
+[D41](#d41--team-plan-api-credits-credits-first-with-grant-derived-allowance-mahler903)
+holds the rule.
 
 Decided 2026-09-23 (your call). Amends D8's fixed build order and amends D21's "planning waits for Opus", and changes the Claude slots' use of model aliases.
 
