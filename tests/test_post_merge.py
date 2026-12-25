@@ -154,6 +154,12 @@ class PostMergeTests(unittest.TestCase):
         self.projects = [{"name": "p"}]
         self.register()
 
+    def test_an_agent_step_follow_up_merge_is_still_checked(self):
+        self.led.con.execute("DELETE FROM post_merge_checks")
+        self.led.upsert_item("p", 1, title="Post-merge steps from #9: Reload the job")
+        self.register("b" * 40)
+        self.assertIsNotNone(self.led.post_merge_check("p", 1, "b" * 40))
+
     def register(self, sha=SHA):
         post_merge.register(self.ctx, "p", 1, {"state": "MERGED", "mergeCommit": {"oid": sha}})
 

@@ -11,7 +11,7 @@ import json
 import re
 from datetime import timedelta
 
-from . import config, redact, trello
+from . import config, issue_drafts, redact, trello
 from .gh import dependency_target
 from .ledger import iso, parse
 
@@ -586,6 +586,11 @@ def render(ctx, root, descendants, need, settled=None):
         if cleared:
             lines.append("Cleared (no longer needed):")
             lines += [f"- {_one_line(s, 300)} \u2014 {settled[s]}" for s in cleared]
+    for item in [root, *descendants]:
+        if item["state"] in FINISHED:
+            follow_up = issue_drafts.follow_up(ctx.led, item["project"], item["number"])
+            if follow_up:
+                lines.append(f"Agent follow-up: {follow_up}")
     lines.append(marker(url))
     name = _one_line(root["title"] or f"#{root['number']}", 150)
     return f"{name} ({root['project']}#{root['number']})", "\n".join(lines)

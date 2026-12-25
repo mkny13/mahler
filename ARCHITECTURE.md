@@ -48,7 +48,7 @@ the standard library only. It shells out to `git`, `gh` and the agent CLIs.
 | CLI | `mahler/cli.py`, `bin/mahler`, `mahler/hooks.py`, `mahler/version.py`, `mahler/console_walkthrough.py` | Operator commands; Claude hook management, local version reporting and a fixture console walkthrough. |
 | Maintenance | `mahler/backup.py`, `mahler/digest.py`, `mahler/janitor.py`, `mahler/releases.py`, `mahler/notify.py`, `mahler/board.py`, `mahler/presence.py`, `mahler/launch_health.py`, `mahler/repo_guard.py` | Backups, daily digest, cleanup, release ledger, ntfy pings, session presence, launch circuit breaker, CI repo guard. |
 | Waits and holds | `mahler/waits.py`, `mahler/holds.py`, `mahler/ci_blockers.py` | External waits with wake/backoff records, typed scheduling holds and repository CI blockers. |
-| Completion and failures | `mahler/post_merge.py`, `mahler/failures.py`, `mahler/no_change.py`, `mahler/review.py`, `mahler/issue_drafts.py` | Post-merge evidence, linked failure fixes, independently verified no-change claims, head-bound review verdicts and issues filed from a run's drafts (Decision 2350). |
+| Completion and failures | `mahler/post_merge.py`, `mahler/failures.py`, `mahler/no_change.py`, `mahler/review.py`, `mahler/issue_drafts.py` | Post-merge evidence, linked failure fixes, independently verified no-change claims, head-bound review verdicts, issues filed from a run's drafts (Decision 2350) and one follow-up issue for a merged item's agent steps (D57). |
 | Discussions and API credits | `mahler/discuss.py`, `mahler/discuss_tools.py`, `mahler/discuss_credits.py`, `mahler/api_credits.py`, `sdk_runner/` | Operator-started issue-only workers; credits-first gateway with reservations, spending against a hand-entered or synthesized grant (`grant_source` in the snapshot). The optional SDK runner is separately installed and has its own dependencies. |
 | GitHub identity | `mahler/github_app.py`, `mahler/github_pat.py` | Repository-scoped credentials; no ambient fallback for required scoped identities. |
 | Screenshots | `mahler/screenshots.py`, `mahler/screenshot_delivery.py`, `mahler/desktop.py` | Capture/delivery evidence and the exclusive desktop gate. |
@@ -108,7 +108,7 @@ passes in order, each exception-safe per project:
    replies, labels, dependencies and parents (D46). One project's failure is isolated.
 4. Run the watchdog again, backfill failure links and needs-you comments, flush pending
    plan-check comments (D59), expire leases, recheck blocked work and external waits
-   (D52), post parent evidence, file runs' issue drafts (Decision 2350), close finished
+   (D52), post parent evidence, file runs' issue drafts (Decision 2350) and post-merge follow-ups (D57), close finished
    parents, check dependency cycles, then report issues closed as not planned or
    duplicate that others still depend on (D4).
 5. Unless paused: refresh usage, spend banked resets, learn warm-up times (report-only),

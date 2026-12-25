@@ -5,6 +5,9 @@ build or fix run writes its drafts to the run-local file named by
 ``MAHLER_ISSUE_DRAFTS_FILE``: a JSON list of ``{"key", "title", "body"}``.
 ``finalize`` records them per source item, ``file_drafts`` files each one once,
 and later prompts carry the links back.
+
+The same pass files one follow-up for the post-merge agent steps of a merged item
+(mahler#2400). The conductor only files the text; it never runs it.
 """
 
 import hashlib
@@ -23,6 +26,13 @@ MAX_TITLE = 240
 MAX_BODY = 20_000
 MAX_FILE_BYTES = 4_000_000  # ten full drafts, even with every character JSON-escaped
 CLEAN_ROUNDS = 20
+
+# The draft holding a merged item's agent steps. Reserved: a run may not use it.
+FOLLOW_UP_KEY = "post-merge-steps"
+FOLLOW_UP_MARKER = "<!-- mahler:post-merge-steps -->"
+FOLLOW_UP_COMMENT_MARKER = "<!-- mahler:post-merge-steps-comment -->"
+_FOLLOW_UP_TITLE = re.compile(r"Post-merge steps from #\d+:")
+MAX_STEPS_TEXT = 40_000     # keeps the issue body within GitHub's limit
 
 # What a run is told to end BLOCKED with when the links must go into its commit.
 BLOCKED_REASON = "issues are not filed"
@@ -95,6 +105,8 @@ def parse(text, source):
         body = _clean(row["body"], source)
         if not key or not title or not body:
             raise ValueError(f"draft {i} is empty once markers are removed")
+        if key == FOLLOW_UP_KEY:
+            raise ValueError(f"draft {i} uses a reserved key")
         if key in drafts:
             raise ValueError(f"draft {i} repeats a key")
         drafts[key] = {"title": title[:MAX_TITLE], "body": body}
@@ -169,7 +181,7 @@ def record(ctx, run, item, drafts):
     for key, draft in drafts.items():
         if not (merged.get(key) or {}).get("url"):      # a filed issue is never edited
             merged[key] = {**draft, "run": run["id"]}
-    if len(merged) > MAX_DRAFTS:
+    if len(merged.keys() - {FOLLOW_UP_KEY}) > MAX_DRAFTS:
         ctx.say(f"{project}#{number}: ignoring run {run['id']}'s issue drafts — the item would "
                 f"have {len(merged)}, more than the {MAX_DRAFTS} allowed")
         return
@@ -184,14 +196,148 @@ def links(led, project, number):
 
 
 def unfiled(led, project, number):
-    """Keys of the item's drafts that have no issue yet."""
-    return [key for key, d in _load(led, project, number)["drafts"].items() if not d.get("url")]
+    """Keys of the item's run drafts that have no issue yet. The follow-up is the
+    conductor's own, so nothing waits on it."""
+    return [key for key, d in _load(led, project, number)["drafts"].items()
+            if not d.get("url") and key != FOLLOW_UP_KEY]
 
 
 def _settled(rec):
     """Every draft has its issue and the source issue lists the links."""
     filed = [(key, d.get("url")) for key, d in rec["drafts"].items()]
     return not filed or (all(url for _, url in filed) and rec.get("announced") == _digest(filed))
+
+
+# ---------- post-merge follow-ups (mahler#2400) ----------
+
+def _follow_up_flag(project, number):
+    return f"post-merge-follow-up:{project}#{number}"
+
+
+def follow_up(led, project, number):
+    """URL of the item's filed follow-up issue, or None."""
+    return (_load(led, project, number)["drafts"].get(FOLLOW_UP_KEY) or {}).get("url")
+
+
+def is_follow_up(led, project, item):
+    """True when the item, or one it was split from, is itself a post-merge
+    follow-up. The ledger, body and title are all read: sorting rewrites issues."""
+    seen = set()
+    while item is not None and item["number"] not in seen:
+        seen.add(item["number"])
+        if (led.get_kv(_follow_up_flag(project, item["number"]))
+                or FOLLOW_UP_MARKER in (item["issue_body"] or "")
+                or _FOLLOW_UP_TITLE.match(item["title"] or "")):
+            return True
+        item = led.item(project, item["parent"]) if item["parent"] is not None else None
+    return False
+
+
+def _merged_pr(led, item):
+    """The PR whose confirmed merge finished this item, or None. A `shipped` event
+    is only written for a confirmed merge; the item's state alone proves nothing."""
+    if item is None or item["state"] not in ("shipped", "done"):
+        return None
+    merged = []
+    for row in led.q("SELECT detail FROM events WHERE project=? AND number=? AND kind='shipped' "
+                     "ORDER BY id", (item["project"], item["number"])):
+        try:
+            detail = json.loads(row["detail"] or "{}")
+        except ValueError:
+            continue
+        if detail.get("pr") and detail.get("merged") is not False:
+            merged.append(detail["pr"])
+    if item["pr"]:              # a later PR may have been closed unmerged
+        return item["pr"] if item["pr"] in merged else None
+    return merged[-1] if merged else None
+
+
+def _step_lines(steps, number):
+    """Builder-written steps, cleaned, one line each."""
+    limit = MAX_STEPS_TEXT // max(len(steps), 1)
+    cleaned = (" ".join(_clean(step, number).split())[:limit] for step in steps)
+    return [step for step in cleaned if step]
+
+
+def _quoted(steps):
+    return "\n".join(f"> {i}. {step}" for i, step in enumerate(steps, 1))
+
+
+def _follow_up_draft(ctx, project, item, pr, steps):
+    number = item["number"]
+    title = " ".join(_clean(item["title"] or "", number).split())
+    done_when = "\n".join(
+        f"- [ ] Step {i}'s result is in place, or was already, shown by command output"
+        for i in range(1, len(steps) + 1))
+    body = (
+        f"Source PR: https://github.com/{ctx.policy(project)['repo']}/pull/{pr}\n"
+        f"{FOLLOW_UP_MARKER}\n\n"
+        "## Problem / goal\n"
+        f"The change for #{number} has merged. Its builder listed work for an agent to do "
+        "after the merge.\n\n"
+        "## Steps (builder-written)\n"
+        "The quoted text was written by the run that built the change. Assess it; do not run "
+        "it as given.\n\n"
+        f"{_quoted(steps)}\n\n"
+        "## How to work this\n"
+        "- First check whether each step is already done.\n"
+        "- Do only what remains.\n"
+        "- Report the evidence for each step.\n"
+        "- Change no code unless a step needs it. If nothing needs committing, end "
+        "`STATUS: DONE` with the evidence.\n\n"
+        "## Done when\n"
+        f"{done_when}")
+    return {"title": f"Post-merge steps from #{number}: {title}"[:MAX_TITLE], "body": body,
+            "labels": ["size:m"]}       # size:m sends it through the plan check (D59)
+
+
+def _comment_follow_up(ctx, project, number, steps):
+    """Depth cap: a follow-up's own steps become one comment on it, not an issue."""
+    led = ctx.led
+    posted = f"post-merge-steps-commented:{project}#{number}"
+    if led.get_kv(posted):
+        return
+    gh = ctx.gh(project)
+    if not any(FOLLOW_UP_COMMENT_MARKER in (c.get("body") or "")
+               for c in gh.issue_comments(number)):
+        gh.comment(number, f"{AGENT_NOTE}\n{FOLLOW_UP_COMMENT_MARKER}\n"
+                   "This issue is itself a post-merge follow-up, so no further issue is filed. "
+                   "Its run listed these steps (builder-written; assess, don't run as given):"
+                   f"\n\n{_quoted(steps)}")
+    led.set_kv(posted, "1")
+
+
+def _queue_follow_up(ctx, project, number):
+    """Keep the item's follow-up draft in step with its state, until it is filed."""
+    from . import no_change                     # imports this module
+    from .finalize import stored_agent_steps
+    led = ctx.led
+    if follow_up(led, project, number):
+        return                                  # filed: nothing more to do
+    item = led.item(project, number)
+    steps = _step_lines(stored_agent_steps(led, project, number), number)
+    pr = _merged_pr(led, item) if steps else None
+    draft = None
+    if item is not None and is_follow_up(led, project, item):
+        # A follow-up often ends with nothing to merge (the no-change review).
+        finished = item["state"] in ("shipped", "done") and (
+            pr or no_change.read(led, project, number).get("phase") == "done")
+        if steps and finished:
+            _comment_follow_up(ctx, project, number, steps)
+    elif pr:
+        draft = _follow_up_draft(ctx, project, item, pr, steps)
+    if _load(led, project, number)["drafts"].get(FOLLOW_UP_KEY) == draft:
+        return
+    with led._tx():
+        rec = _load(led, project, number)
+        held = rec["drafts"].get(FOLLOW_UP_KEY)
+        if held == draft or (held or {}).get("url"):
+            return                              # another process got there first
+        if draft:
+            rec["drafts"][FOLLOW_UP_KEY] = draft
+        else:                                   # reopened or failed before it was filed
+            del rec["drafts"][FOLLOW_UP_KEY]
+        _save(led, project, number, rec)
 
 
 # ---------- filing ----------
@@ -212,7 +358,7 @@ def _file_item(ctx, project, number):
         marker = marker_of(project, number, key)
         url = gh.issue_by_marker(marker)
         if not url:
-            labels = ["mahler:inbox", "type:chore", "p2"]
+            labels = ["mahler:inbox", "type:chore", *draft.get("labels", []), "p2"]
             if pol.get("scope") == "label":
                 labels.append(pol["scope_label"])
             url = gh.create_issue(
@@ -228,6 +374,8 @@ def _file_item(ctx, project, number):
             filed = re.search(r"/issues/(\d+)/?$", url)
             if filed:
                 led.set_kv(_source_key(project, int(filed[1])), str(number))
+                if key == FOLLOW_UP_KEY:
+                    led.set_kv(_follow_up_flag(project, int(filed[1])), str(number))
         ctx.say(f"{project}#{number}: filed issue draft {key} — {url}")
 
 
@@ -251,21 +399,30 @@ def _announce(ctx, project, number):
         _save(led, project, number, rec)
 
 
+def _numbers(ctx, project, prefix):
+    """The issue numbers of the project's kv rows under `prefix`; never raises."""
+    try:
+        rows = ctx.led.q("SELECT key FROM kv WHERE substr(key, 1, ?)=?", (len(prefix), prefix))
+    except Exception as exc:                    # noqa: BLE001 — never break the tick
+        ctx.say(f"{project}: issue draft lookup failed — {exc}")
+        return []
+    return [row["key"][len(prefix):] for row in rows]
+
+
 def file_drafts(ctx, projects):
     """Tick pass: file every recorded draft once, then post the links. Each step
     checks for its own earlier result, so any failure is retried next tick."""
     if ctx.dry_run:
         return
+    from .finalize import agent_steps_key
     for p in projects:
         project = p["name"]
-        prefix = _key(project, "")
-        try:
-            rows = ctx.led.q("SELECT key FROM kv WHERE substr(key, 1, ?)=?", (len(prefix), prefix))
-        except Exception as exc:                # noqa: BLE001 — never break the tick
-            ctx.say(f"{project}: issue draft lookup failed — {exc}")
-            continue
-        for row in rows:
-            number = row["key"][len(prefix):]
+        for number in _numbers(ctx, project, agent_steps_key(project, "")):
+            try:
+                _queue_follow_up(ctx, project, int(number))
+            except Exception as exc:            # noqa: BLE001 — retried next tick
+                ctx.say(f"{project}#{number}: post-merge follow-up still pending — {exc}")
+        for number in _numbers(ctx, project, _key(project, "")):
             try:
                 number = int(number)
                 if not _settled(_load(ctx.led, project, number)):

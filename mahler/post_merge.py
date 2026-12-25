@@ -176,7 +176,7 @@ def register(ctx, project, number, view):
         item = ctx.led.item(project, number)
         if (ctx.led.get_kv(f"is-post-merge-bug:{project}:{number}") == "1"
                 or (item and ("<!-- mahler:post-merge-failure" in (row_get(item, "issue_body", "") or "")
-                              or (row_get(item, "title", "") or "").startswith("Post-merge ")))):
+                              or re.match(r"^Post-merge .+ fail:", row_get(item, "title", "") or "")))):
             return
         sha = (view.get("mergeCommit") or {}).get("oid") or ""
         ctx.led.create_post_merge_check(project, number, sha, ctx.policy(project), tag=sha)
