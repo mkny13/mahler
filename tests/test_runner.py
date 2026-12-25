@@ -199,7 +199,8 @@ class SnapshotTests(unittest.TestCase):
 
     def _blob(self, ref, rel):
         """The exact bytes of `rel` on the remote, or None when it isn't there."""
-        r = subprocess.run(["git", "-C", self.remote, "cat-file", "blob", f"{ref}:{rel}"],
+        # Name the bare repository outright: safe.bareRepository=explicit refuses discovery.
+        r = subprocess.run(["git", f"--git-dir={self.remote}", "cat-file", "blob", f"{ref}:{rel}"],
                            capture_output=True)
         return r.stdout if r.returncode == 0 else None
 

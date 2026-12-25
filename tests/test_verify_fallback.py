@@ -811,7 +811,7 @@ class SavedCommitVerifyTests(unittest.TestCase):
         self.assert_cleaned_up()
 
     def shipped(self, *args):
-        return sh(self.remote, "git", *args[:-1],
+        return sh(self.remote, "git", f"--git-dir={self.remote}", *args[:-1],
                   f"refs/heads/mahler/snapshot/5-run{self.run_id}{args[-1]}")
 
     def test_green_verifier_promotes_the_exact_saved_commit(self):
