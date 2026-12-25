@@ -194,7 +194,6 @@ def _wake_ci_billing(ctx, project, item, record):
     tried = rec.setdefault(reason, {"tries": 0, "runs": []})
     if tried.get("done") or tried["tries"] >= BILLING_RERUN_TRIES:
         return False, "CI was already rerun and billing refused it again"
-    end_spell()
     # Reserve before POST: a crash or lost response spends a try.
     tried["tries"] += 1
     rec["at"] = iso(led.now())

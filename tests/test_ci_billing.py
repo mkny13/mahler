@@ -258,6 +258,32 @@ class BillingTests(unittest.TestCase):
             self.ship()
         red.assert_called_once()
 
+    def test_mixed_failures_do_not_fetch_the_missing_billing_log_or_rerun_it(self):
+        self.gh.jobs[8] = STEP_FAILED
+        self.gh.rollups[88].append(check(43, 8, "lint"))
+        self.gh.ci_retry_runs = mock.Mock(return_value=[
+            {"id": 42, "attempt": 1}, {"id": 43, "attempt": 1}])
+        self.gh.failed_job_logs = mock.Mock(side_effect=gh_module.GHError("log not found"))
+        self.gh.rerun_failed_jobs = mock.Mock()
+        with mock.patch.object(ship, "_red_ci") as red:
+            self.ship()
+            self.ship()
+        self.assertEqual(red.call_count, 2)
+        self.gh.failed_job_logs.assert_not_called()
+        self.gh.rerun_failed_jobs.assert_not_called()
+        self.assertEqual(self.item()["state"], "verifying")
+
+    def test_mixed_failures_with_no_retry_candidates_reach_real_failure(self):
+        self.gh.jobs[8] = STEP_FAILED
+        self.gh.rollups[88] = [check(43, 8, "lint"), check()]
+        self.gh.ci_retry_runs = mock.Mock(return_value=[])
+        self.gh.failed_job_logs = mock.Mock(side_effect=gh_module.GHError("log not found"))
+        with mock.patch.object(ship, "_red_ci") as red:
+            self.ship()
+            self.ship()
+        self.assertEqual(red.call_count, 2)
+        self.gh.failed_job_logs.assert_not_called()
+
     def test_real_shared_failure_still_files_the_repo_wide_issue(self):
         self.add(6, 89)
         self.gh.jobs.update({7: STEP_FAILED, 8: STEP_FAILED})
@@ -318,13 +344,14 @@ class BillingTests(unittest.TestCase):
         self.recheck_at(datetime(2027, 1, 1, 6, 0, tzinfo=timezone.utc))
         self.assertEqual(self.gh.reruns, [42])
         self.assertEqual(self.item()["state"], "verifying")
-        self.assertFalse(self.led.get_kv("ci-billing:x"))
+        self.assertTrue(self.led.get_kv("ci-billing:x"))
         self.ship()     # GitHub still shows the old refusal
         self.assertEqual((self.item()["state"], self.gh.reruns), ("verifying", [42]))
-        self.gh.rollups[88] = [check(conclusion="SUCCESS")]
+        self.gh.rollups[88] = [check(conclusion="SUCCESS", at="2027-01-01T06:01:00Z")]
         with mock.patch.object(ship, "_review_gate") as gate:
             self.ship()
         gate.assert_called_once()
+        self.assertFalse(self.led.get_kv("ci-billing:x"))
         self.ping.assert_called_once()
 
     def test_the_wait_does_not_count_as_slow_ci(self):
@@ -362,7 +389,7 @@ class BillingTests(unittest.TestCase):
         self.ship()
         self.assert_held(5)
         self.assert_held(6)
-        self.assertEqual(self.ping.call_count, 2)   # one per spell, not one per PR
+        self.assertEqual(self.ping.call_count, 1)
         for _ in range(5):
             self.recheck(hours=7)
         self.assertEqual(self.gh.reruns, [42, 43])

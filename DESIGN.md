@@ -1629,9 +1629,11 @@ on mahler#8 (run 23) pushed working commits, then ended on "Now opening the PR:"
   no steps and a billing annotation. Only that full signature counts
   (`ci_failures.is_billing_stop`); a job that started is ordinary red. The item waits (D52,
   cause `ci_billing`) with no charge, no fix run and no rerun, and such a check never makes a
-  "Repo-wide CI failure", nor does a job cancelled alongside it (mahler#2442). The owner gets
+  "Repo-wide CI failure", nor does a job cancelled alongside it (mahler#2442). Mixed real and
+  billing failures go to the normal fix path without rerunning or fetching whole-workflow logs
+  that may contain the unstarted job. The owner gets
   one ping per project spell (`ci-billing:<project>`). A spell ends when a held PR's CI
-  passes, really fails or is rerun, or when a green or merged PR has an Actions job that
+  passes or really fails, or when a green or merged PR has an Actions job that
   started after the spell did and passed. Rechecks are 6 hours apart. After the next monthly
   reset (the 1st, UTC), or once the repo is public, the conductor reruns the refused runs once
   per head. GitHub accepts reruns only within 30 days of the first attempt; if it refuses, the

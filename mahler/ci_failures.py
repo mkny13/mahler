@@ -854,13 +854,14 @@ def _month(when):
     return when.astimezone(timezone.utc).strftime("%Y-%m")
 
 
-def billing_stop(gh, rollup, required=None):
+def billing_stop(gh, rollup, required=None, *, include_mixed=False):
     """``{"runs", "month"}`` when CI is red only because of billing stops, else None.
 
     ``month`` is when GitHub last refused, not when Mahler noticed. A job that was
     cancelled alongside (matrix fail-fast) has no code cause either, so it does not
-    make this a real failure; any other bad check does."""
-    runs, times, refused = set(), [], False
+    make this a real failure; any other bad check does. With ``include_mixed``,
+    return billing evidence with ``mixed`` set when a real failure is also present."""
+    runs, times, refused, mixed = set(), [], False, False
     for check in gh_module._effective_checks(rollup):
         if required and not (check.get("name") in required
                              or check.get("context") in required):
@@ -870,16 +871,22 @@ def billing_stop(gh, rollup, required=None):
         url = check.get("detailsUrl") or check.get("targetUrl") or ""
         if (check.get("conclusion") or check.get("state") or "").upper() != "CANCELLED":
             if not is_billing_stop(gh, url):
-                return None
-            refused = True
-            times.append(_check_time(check))
+                if not include_mixed:
+                    return None
+                mixed = True
+            else:
+                refused = True
+                times.append(_check_time(check))
         run = gh_module._RUN_URL.search(url)
         if run:
             runs.add(int(run[1]))
     if not refused:
         return None
     times = [t for t in times if t]
-    return {"runs": sorted(runs), "month": _month(max(times)) if times else None}
+    result = {"runs": sorted(runs), "month": _month(max(times)) if times else None}
+    if mixed:
+        result["mixed"] = True
+    return result
 
 
 def billing_stop_run(gh, run):
@@ -928,18 +935,22 @@ def _ci_billing(ctx, project, item, pr, view, required=None):
     No code change can fix it, so it charges no attempt, starts no fix run and is not
     rerun here: the item waits (D52, cause ``ci_billing``) and `waits._wake_ci_billing`
     reruns it once the allowance is back. The project keeps one record per blocked
-    spell, so the owner hears about it once, not once per PR. True when handled."""
+    spell, so the owner hears about it once, not once per PR. Returns "mixed" when
+    a real failure also needs handling, True when held, and False otherwise."""
     if ctx.dry_run or checks_state(view.get("statusCheckRollup"), required=required) != "red":
         return False
     led, n, sha = ctx.led, item["number"], view.get("headRefOid") or ""
     try:
-        stop = billing_stop(ctx.gh(project), view.get("statusCheckRollup"), required)
+        stop = billing_stop(ctx.gh(project), view.get("statusCheckRollup"), required,
+                            include_mixed=True)
     except (GHError, ValueError, TypeError) as exc:
         _ship()._ci_pending(ctx, project, item, pr, view,
                             reason=f"Actions billing lookup uncertain: {exc}")
         return True
     if not stop:
         return False
+    if stop.get("mixed"):
+        return "mixed"
     now = led.now()
     requested = _ship()._kv_json(led, billing_rerun_key(project, n, pr, sha)).get("at")
     if requested and now - parse(requested) < timedelta(minutes=RERUN_ATTEMPT_GRACE_MINUTES):

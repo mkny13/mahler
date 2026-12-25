@@ -740,13 +740,16 @@ def _watch_pr(ctx, project, item, pr):
                     reason="PR branch updated; its CI has not started")
         return
     # Before anything that reruns or pushes: billing would refuse that CI as well.
-    if _ci_billing(ctx, project, item, pr, view, req):
+    billing = _ci_billing(ctx, project, item, pr, view, req)
+    if billing and billing != "mixed":
         return
     if _stale_red_behind_base(ctx, project, item, pr, view, req):
         return
-    if _ci_rerun(ctx, project, item, pr, view, req):
+    # A mixed rollup still needs a fix for its real failure, but rerunning or
+    # fetching logs for whole workflows can hit the billing-refused job.
+    if billing != "mixed" and _ci_rerun(ctx, project, item, pr, view, req):
         return
-    if _ci_infra_rerun(ctx, project, item, pr, view, req):
+    if billing != "mixed" and _ci_infra_rerun(ctx, project, item, pr, view, req):
         return
     if _ci_cancelled(ctx, project, item, pr, view, req):
         return
@@ -758,7 +761,7 @@ def _watch_pr(ctx, project, item, pr):
     if _body_rerun_pending(ctx, project, item, pr, view, req):
         return
     body_failure = None
-    if state == "red":
+    if state == "red" and billing != "mixed":
         body_failure = _pr_body_failure_runs(gh, view, req)
         if _rerun_pr_body_failure(
                 ctx, project, item, pr, view, req, failure=body_failure):
