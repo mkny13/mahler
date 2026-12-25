@@ -6,7 +6,8 @@ things behind. Once a day the tick sweeps, per project:
 
   * worktrees named `<item>-run<id>` under *this project's* worktree root
     whose run has ended at least `worktree_grace_hours` ago — the grace
-    protects kept worktrees (needs-you handoffs) a human may still be in;
+    protects kept worktrees (needs-you handoffs) a human may still be in, and
+    one holding the only copy of a run's work stays longer (`_holds_unsaved_work`);
   * `git worktree prune`, so stale admin entries go too;
   * remote `mahler/snapshot/*` and `mahler/abandoned/*` branches older than
     `retention_days` (D12) whose item is `done` in the ledger;
@@ -527,29 +528,37 @@ def _stale_worktrees(ctx, pol):
             branch = branch if branch and branch.endswith(f"-r{run['id']}") else None
         else:
             branch = run["branch"]
-        if _holds_unpushed_work(ctx, pol, run, wt):
-            continue                             # finished commits never reached the remote
+        if _holds_unsaved_work(ctx, pol, run, wt):
+            continue                             # the only copy of finished or staged work
         out.append((wt, branch, run["id"], run["number"]))
     return out
 
 
-def _holds_unpushed_work(ctx, pol, run, wt):
+def _holds_unsaved_work(ctx, pol, run, wt):
     """True while the item's push-failure record (finalize.unpushed_key) points
-    at this worktree and its work is not on the remote (mahler#2323). A done
-    item, or a HEAD already on a remote branch with a clean tree, releases it."""
+    at this worktree and its work is not on the remote (mahler#2323), or while the
+    run's index could not be saved (runner.unsaved_index_key, mahler#2444). A done
+    item releases either. A HEAD already on a remote branch with a clean tree
+    releases only the first: an index that wasn't saved is in no commit."""
     led = ctx.led
     key = f"unpushed_worktree:{pol['name']}#{run['number']}"
     try:
         rec = json.loads(led.get_kv(key) or "{}")
     except ValueError:
         rec = {}
-    if not rec or rec.get("run") != run["id"]:
+    index_key = runner.unsaved_index_key(run["id"])
+    held = [name for name, holds in ((key, bool(rec) and rec.get("run") == run["id"]),
+                                     (index_key, led.get_kv(index_key))) if holds]
+    if not held:
         return False
     item = led.item(pol["name"], run["number"])
     if item is not None and item["state"] == "done":
         if not ctx.dry_run:
-            led.set_kv(key, None)
+            for name in held:
+                led.set_kv(name, None)
         return False
+    if index_key in held:
+        return True
     env = config.run_env(ctx.cfg, config.gh_account_of(pol))
     try:
         if runner.git(wt, "status", "--porcelain", env=env).strip():

@@ -309,6 +309,22 @@ class WorktreeTests(Base):
         self.assertFalse(os.path.isdir(wt))
         self.assertIsNone(self.led.get_kv("unpushed_worktree:t#32"))
 
+    def test_worktree_with_an_unsaved_index_is_kept_until_the_item_is_done(self):
+        """mahler#2444. Unlike unpushed work, a HEAD on the remote does not release it:
+        what was staged isn't in any commit."""
+        run_id, other = self.make_run(33), self.make_run(33, branch="mahler/33-again")
+        self.led.upsert_item("t", 33, state="ready")
+        key = runner.unsaved_index_key(run_id)
+        self.led.set_kv(key, "1")
+        wt, unrelated = (os.path.join(self.wtroot, "t", f"33-run{n}") for n in (run_id, other))
+        janitor.sweep(self.ctx, self.ctx.policy("t"))
+        self.assertEqual((os.path.isdir(wt), os.path.isdir(unrelated)), (True, False))
+        self.led.set_state("t", 33, "done")
+        janitor.sweep(Ctx(self.cfg, self.led, dry_run=True), self.ctx.policy("t"))
+        self.assertEqual((os.path.isdir(wt), self.led.get_kv(key)), (True, "1"))
+        janitor.sweep(self.ctx, self.ctx.policy("t"))
+        self.assertEqual((os.path.isdir(wt), self.led.get_kv(key)), (False, None))
+
     def test_worktree_removal_backstop_reaps_and_logs_with_run_id(self):
         run_id = self.make_run(20)
         wt = os.path.join(self.wtroot, "t", f"20-run{run_id}")
