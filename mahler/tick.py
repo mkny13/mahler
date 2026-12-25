@@ -701,7 +701,8 @@ def _init_schedule_state(ctx, projects):
     active = led.active_runs()
     in_project, per_group = {}, {}
     for r in active:
-        in_project[r["project"]] = in_project.get(r["project"], 0) + 1
+        if r["role"] != "sort":      # sorts take no project build slot (D19)
+            in_project[r["project"]] = in_project.get(r["project"], 0) + 1
         group = cfg["platforms"].get(r["platform"], {}).get("quota_group", r["platform"])
         per_group[group] = per_group.get(group, 0) + 1
     busy = busy_platforms(cfg, active)
@@ -816,7 +817,7 @@ def _check_eligible(ctx, p, role, it, st):
     item_files are passed through to _account_start on success.
     """
     led, name, n = ctx.led, p["name"], it["number"]
-    if st["in_project"].get(name, 0) >= p["max_parallel"]:
+    if role != "sort" and st["in_project"].get(name, 0) >= p["max_parallel"]:
         if name not in st["said"]:
             st["said"].add(name)
             holders = [{"number": r["number"], "label": router.lease_label(led, lease)}
@@ -1017,11 +1018,12 @@ def _route(ctx, p, role, it, st):
     return platform, explore, effective_size
 
 
-def _account_start(cfg, platform, name, area, item_files, st):
+def _account_start(cfg, platform, name, area, item_files, st, role="build"):
     """Update quota-group, tier, project, area, and file occupancy after a
     successful (or dry-run) start — one place for all post-start bookkeeping."""
     st["total"] += 1
-    st["in_project"][name] = st["in_project"].get(name, 0) + 1
+    if role != "sort":
+        st["in_project"][name] = st["in_project"].get(name, 0) + 1
     if area:
         st["busy_areas"][name].add(area)
     st["busy_files"][name].update(item_files)
@@ -1195,7 +1197,7 @@ def _schedule_background(ctx, background, st, cap, held, skipped, visit=None):
             capacity.of(ctx).add_blocker(name, n, role, "start_failed",
                                          unknown_platform=platform)
             continue
-        _account_start(cfg, platform, name, area, item_files, st)
+        _account_start(cfg, platform, name, area, item_files, st, role=role)
 
 
 def schedule(ctx, projects, *, visit=None, prepared=None, limit=None):
@@ -1275,7 +1277,7 @@ def schedule(ctx, projects, *, visit=None, prepared=None, limit=None):
                 capacity.of(ctx).add_blocker(name, n, role, "start_failed",
                                              unknown_platform=platform)
                 continue
-            _account_start(cfg, platform, name, area, item_files, st)
+            _account_start(cfg, platform, name, area, item_files, st, role=role)
             started.add(name)
     if background:
         _schedule_background(ctx, background, st, cap, held, skipped, visit=visit)
