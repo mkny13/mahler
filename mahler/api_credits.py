@@ -242,13 +242,6 @@ def validate_model_pricing(pricing):
                                  "a non-negative number")
 
 
-def _bounds(pool, now):
-    """(start, end) for whatever's active: a confirmed grant, or — with
-    none — the forecast window, for display and cache-keying only."""
-    grant = current_grant(pool, now)
-    return grant["start"], grant["end"]
-
-
 def current_grant(pol, now):
     """The grant in force at `now`: a hand-entered one covering it (source
     "hand-entered"), else a presumed monthly grant on the anchor cycle
@@ -668,13 +661,11 @@ def _countdown(delta):
     return f"{days}d {hours}h" if days else f"{hours}h {mins}m" if hours else f"{mins}m"
 
 
-GRANT_SOURCE_TEXT = {"synthesized": "synthesized", "hand-entered": "hand-entered"}
-
-
 def grant_source_text(snap):
     """Human-readable provenance from the snapshot's authoritative
     `grant_source`; None when there is no active grant (never inferred)."""
-    return GRANT_SOURCE_TEXT.get((snap or {}).get("grant_source"))
+    source = (snap or {}).get("grant_source")
+    return source if source in ("synthesized", "hand-entered") else None
 
 
 def policy_text(snap):
@@ -730,19 +721,6 @@ def usage_state(led, name, pconf, role=None):
             return "hard", (f"{model} has no complete pricing (input, output, cache_write, "
                             f"cache_read) — {role} refused; set [api_credits.model_pricing]")
     return state, detail
-
-
-def bursting(led, name, pconf):
-    if not is_credit_platform(pconf) or not pconf.get("credit_pool"):
-        return False
-    snap = snapshot(led, name, pconf)
-    return snap["burst"] and snap["state"] == "ok"
-
-
-def promote(cfg, led, order):
-    """A bursting pool's platforms go first in a build route, like D23."""
-    first = [n for n in order if bursting(led, n, cfg["platforms"].get(n, {}))]
-    return first + [n for n in order if n not in first] if first else order
 
 
 # ---------- key expiry ----------
@@ -806,7 +784,7 @@ def _refresh_group(ctx, group, name, run, opener):
     if not pool["enabled"] or ctx.dry_run:
         return
     now = led.now()
-    start, end = _bounds(pool, now)
+    start = current_grant(pool, now)["start"]
 
     # 1. Can the daemon read the workspace key? (one `security` call per 15m)
     key_state = _kv_json(led, _key("key", group))
@@ -1018,7 +996,6 @@ MODEL_PRICING = {
     "claude-opus-5": {"input": 10.0, "output": 50.0, "cache_write": 12.5, "cache_read": 0.50},
     "claude-haiku-4-5": {"input": 0.53, "output": 2.67, "cache_write": 0.67, "cache_read": 0.027},
 }
-DEFAULT_PRICING = MODEL_PRICING["claude-sonnet-5-6"]
 
 # Worst-case input: the whole serialized request body (system prompt, tool
 # definitions, tool calls and tool results, not just message text) at one
@@ -1470,11 +1447,6 @@ class Gateway:
             conn.close()
 
 
-
-_GATEWAYS = {}
-_GATEWAYS_LOCK = threading.Lock()
-
-
 def _open_gateway_ledger(path, clock):
     from .ledger import Ledger        # deferred: ledger imports config, config imports us
     return Ledger(path, clock=clock, thread_safe=True)
@@ -1503,27 +1475,6 @@ def _build_gateway(led, name, pconf, ping, now=None):
 
     gateway.discussion_ready = discussion_ready
     return gateway
-
-
-def ensure_gateway(ctx, name, pconf, open_ledger=None):
-    """The group's gateway *in this process*, starting it on first use.
-    Idempotent: a platform sharing a quota_group with another credits platform
-    reuses the same running gateway and its registered tokens stay namespaced
-    by run_id. Only for processes that outlive their runs (tests, the trial
-    scripts); `gateway_for_run` is what a launch uses (mahler#951)."""
-    pool = pconf.get("credit_pool")
-    if not pool:
-        raise RuntimeError("API credits are not configured for this platform")
-    group = pool["group"]
-    with _GATEWAYS_LOCK:
-        gw = _GATEWAYS.get(group)
-        if gw is not None:
-            return gw
-        led = _SerializedLedger((open_ledger or _open_gateway_ledger)(ctx.led.path, ctx.led.now))
-        gw = _build_gateway(led, name, pconf, ctx.ping)
-        gw.start(pool["gateway_host"])
-        _GATEWAYS[group] = gw
-        return gw
 
 
 # -- the out-of-process gateway (mahler#951) --
@@ -1630,11 +1581,8 @@ def ensure_gateway_process(ctx, name, pconf, spawn=None, healthy=None, sleep=tim
 
 
 def gateway_for_run(ctx, name, pconf):
-    """The gateway a launch should point its run at. An in-memory ledger (the
-    unit tests) cannot be shared with another process, so it keeps the
-    in-process gateway; everything real uses the detached one."""
-    if ctx.led.path == ":memory:":
-        return ensure_gateway(ctx, name, pconf)
+    """The gateway a launch should point its run at: always the detached
+    process, because a run outlives the tick that starts it (mahler#951)."""
     return ensure_gateway_process(ctx, name, pconf)
 
 
@@ -1696,26 +1644,11 @@ def run_gateway_process(cfg, name, idle_seconds=GATEWAY_IDLE_EXIT_SECONDS,
         gw_led.close()
 
 
-def revoke_run_token(pconf, run_id, led=None):
+def revoke_run_token(pconf, run_id, led):
     """Forget one run's local token once it has ended (finalize.py)."""
     pool = pconf.get("credit_pool")
-    if not pool:
-        return
-    gw = _GATEWAYS.get(pool["group"])
-    if gw is not None:
-        gw.revoke(run_id)
-    elif led is not None:
+    if pool:
         _TokenStore(led, pool["group"]).revoke(run_id)
-
-
-def shutdown_gateways():
-    """Stop every running gateway: daemon shutdown, or test cleanup."""
-    with _GATEWAYS_LOCK:
-        for gw in _GATEWAYS.values():
-            gw.stop()
-            if gw.led is not None and gw.led.path != ":memory:":
-                gw.led.close()
-        _GATEWAYS.clear()
 
 
 def console_text_spend(led, now=None, hours=24):

@@ -27,6 +27,15 @@ PASS_FUNCS = ("host_pressure.evaluate", "reconcile_priority_boost", "trello_poll
               "janitor.maybe_run", "backup.run")
 
 
+def stored_ticks(led):
+    """Every retained tick row, oldest first, with its JSON columns decoded."""
+    rows = [dict(r) for r in led.q("SELECT * FROM tick_health ORDER BY id")]
+    for row in rows:
+        for column in ("stalls", "skipped_passes", "passes"):
+            row[column] = json.loads(row[column])
+    return rows
+
+
 class OverBudgetTests(unittest.TestCase):
     """Whole-tick ceiling driven through the real _tick with a fake clock."""
     def setUp(self):
@@ -69,7 +78,7 @@ class OverBudgetTests(unittest.TestCase):
 
     def records(self):
         with closing(Ledger(self.path)) as led:
-            return led.tick_health_state(), led.tick_health_records()
+            return led.tick_health_state(), stored_ticks(led)
 
     def test_crossing_skips_optional_passes_but_keeps_essential_tail(self):
         self.slow = {"outbox.drain", "compute_burst", "trello_poll_fallback"}     # 900 s > 600 s
@@ -142,7 +151,7 @@ class TickHealthTests(unittest.TestCase):
 
     def state(self):
         with closing(Ledger(self.path)) as led:
-            return led.tick_health_state(), led.tick_health_records()
+            return led.tick_health_state(), stored_ticks(led)
 
     def test_slow_episode_survives_reopen_and_recovers_once(self):
         for duration in (601, 602, 603, 604):
@@ -661,13 +670,13 @@ class SlowestPassTests(unittest.TestCase):
         self.add({"ancient": 1})
         later = self.start + timedelta(days=8)
         self.led.record_tick_health(pass_record(later, {"ship": 2}), 600)
-        self.assertEqual([r["passes"] for r in self.led.tick_health_records()], [{"ship": 2}])
+        self.assertEqual([r["passes"] for r in stored_ticks(self.led)], [{"ship": 2}])
         self.led.con.executemany(
             "INSERT INTO tick_health (started_at, completed_at, elapsed_seconds, status, "
             "stalls, skipped_passes, loadavg, passes) VALUES (?, ?, 1, 'completed', '[]', "
             "'[]', NULL, '{}')", [(iso(later), iso(later))] * 10080)
         self.led.record_tick_health(pass_record(later, {"ship": 3}), 600)
-        self.assertEqual(len(self.led.tick_health_records()), 10080)
+        self.assertEqual(len(stored_ticks(self.led)), 10080)
 
 
 class PassColumnMigrationTests(unittest.TestCase):
@@ -684,11 +693,15 @@ class PassColumnMigrationTests(unittest.TestCase):
                         (iso(start), iso(start)))
             con.commit()
         with closing(Ledger(path)) as led:
-            self.assertEqual(led.tick_health_records()[0]["passes"], {})
+            self.assertIsNone(led.q1("SELECT passes FROM tick_health WHERE id=1")["passes"])
+            self.assertEqual(led.tick_pass_history(20), [])
             self.assertEqual(tick_health.slowest_passes(led), [])
             led.record_tick_health(pass_record(start, {"ship": 2}), 600)
         with closing(Ledger(path)) as led:
-            self.assertEqual([r["passes"] for r in led.tick_health_records()], [{}, {"ship": 2}])
+            self.assertEqual([r["passes"] for r in led.q("SELECT passes FROM tick_health ORDER BY id")],
+                             [None, '{"ship": 2}'])
+            self.assertEqual(led.tick_pass_history(20), ['{"ship": 2}'])
+            self.assertEqual([p["pass"] for p in tick_health.slowest_passes(led)], ["ship"])
 
 
 if __name__ == "__main__":

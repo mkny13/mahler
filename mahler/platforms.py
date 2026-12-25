@@ -1454,11 +1454,6 @@ def codex_default_model(account=None, cfg=None, env=None, home=None):
     return None
 
 
-
-
-codex_models = codex_offered_models
-
-
 def probe_claude(env=None):
     exe = claude_exe()
     if not exe:

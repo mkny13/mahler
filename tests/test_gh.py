@@ -882,17 +882,6 @@ class TestGH(unittest.TestCase):
                           "totalCount": len(blocked_by)},
         })
 
-    def test_blocking_of_empty_single_and_multiple(self):
-        for numbers in ([], [12], [12, 34, 56]):
-            with self.subTest(numbers=numbers):
-                self.gh._relationships.clear()
-                self.gh._gh.reset_mock()
-                self.gh._gh.return_value = self.relationship_result(blocking=numbers)
-                self.assertEqual(self.gh.blocking_of(7), numbers)
-                self.gh._gh.assert_called_once_with(
-                    "issue", "view", "7", "-R", "mkny13/mahler",
-                    "--json", "blocking,blockedBy")
-
     def test_blocked_by_of_empty_single_and_multiple(self):
         for numbers in ([], [12], [12, 34, 56]):
             with self.subTest(numbers=numbers):
@@ -918,7 +907,7 @@ class TestGH(unittest.TestCase):
         self.gh._gh.return_value = json.dumps(
             {"blocking": self.CROSS_REPO_NODES, "blockedBy": self.CROSS_REPO_NODES})
         self.assertEqual(self.gh.blocked_by_of(7), self.CROSS_REPO_REFS)
-        self.assertEqual(self.gh.blocking_of(7), self.CROSS_REPO_REFS)
+        self.assertEqual(self.gh._relationships_of(7)["blocking"], self.CROSS_REPO_REFS)
 
     def test_open_issues_qualifies_cross_repo_relationships(self):
         self.gh._gh.return_value = json.dumps([
@@ -926,7 +915,7 @@ class TestGH(unittest.TestCase):
              "blockedBy": self.CROSS_REPO_NODES}])
         self.gh.open_issues()
         self.assertEqual(self.gh.blocked_by_of(7), self.CROSS_REPO_REFS)
-        self.assertEqual(self.gh.blocking_of(7), self.CROSS_REPO_REFS)
+        self.assertEqual(self.gh._relationships_of(7)["blocking"], self.CROSS_REPO_REFS)
         self.gh._gh.assert_called_once()
 
     def test_open_issues_grows_limit_until_complete(self):
@@ -978,7 +967,7 @@ class TestGH(unittest.TestCase):
                  "blockedBy": {"nodes": [{"number": 6}]}}
         self.gh._gh.return_value = json.dumps([issue])
         self.assertEqual(self.gh.open_issues(), [{**issue, "authorLogin": None}])
-        self.assertEqual(self.gh.blocking_of(7), [8])
+        self.assertEqual(self.gh._relationships_of(7), {"blocking": [8], "blockedBy": [6]})
         self.assertEqual(self.gh.blocked_by_of(7), [6])
         self.gh._gh.assert_called_once()
 
