@@ -3584,6 +3584,7 @@ releases while allowing existing packages' verified security fixes sooner.
 
 ### D57 — Handoff board lifecycle and monthly Done clearing (mahler#1874, #1878, #1879)
 **Status:** Amended (2026-12-24, mahler#2399): A required step that waits on an issue clears once that issue closes.
+**Status:** Amended (2026-12-23, mahler#2398): The builder contract names which steps are the owner's; post-merge agent steps are recorded apart.
 **Status:** Amended (2026-12-23, mahler#2397): Untagged checks worded as Open, Play, Rerun or Repeat, or after a place phrase, are optional too.
 
 Each root ask has at most one Trello card, created from the ledger's durable mapping and
@@ -3638,6 +3639,19 @@ more than an extra card (couch-tour#967).
 When every required checklist item is ticked, the next reconcile moves the card to Done.
 `mahler board move <id> done --force` lets a session close a Mahler-owned card only when
 its issue has finished and no required step is left unticked.
+
+Whose step it is (mahler#2398): a step is the owner's only if it needs a password, token or
+2FA; a payment; a macOS or account permission; a physical device or place; or a product
+decision. Installing, copying, restarting, loading a job, commenting and pushing are not
+owner steps. The one exception is a step the repo's own rules forbid agents to run (such as
+`launcher/install.sh` here): it stays with the owner, tagged `(required)` and naming the rule,
+because otherwise it would reach nobody. Builders check that a step is possible and not
+already done before listing it. Work an agent must do after the merge goes under an optional
+`## Post-merge steps for an agent` section. It is stored, redacted, in the ledger as
+`agent_steps:<project>#<n>` and added to the PR body for the independent reviewer. It never
+enters `manual_steps`, so it can't hold a card in Your move. A later run that omits the
+section keeps the earlier steps; one that includes it replaces them. An unreadable section
+is logged and ignored: it never costs an attempt.
 
 Steps an issue settles (mahler#2399): a required step that waits on an issue stops holding
 its card once that issue closes, even when it is tagged `(required)`: the tag says who acts,

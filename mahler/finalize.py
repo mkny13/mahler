@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import ci_blockers, cline_free, config, desktop, failures, handoff, issue_drafts, no_change, plan_check, platforms, prompt, review, router, runner, waits
 from .redact import redact
-from .gh import GHError, checks_state, close_words
+from .gh import GHError, checks_state, close_words, merge_pr_body
 from .ledger import CONDUCTOR, iso, parse, row_get
 from .usage import quota_peers, record_claude_usage
 
@@ -67,6 +67,7 @@ def _read_pr_body_content(ctx, run):
 
 
 MANUAL_STEPS_HEADING = "## Manual steps for the owner"
+AGENT_STEPS_HEADING = "## Post-merge steps for an agent"
 MANUAL_STEPS_UNREADABLE = ("The builder's manual-steps section could not be read "
                            "\u2014 see the run log.")
 _TIME_ESTIMATE = re.compile(
@@ -74,8 +75,9 @@ _TIME_ESTIMATE = re.compile(
     r"fifteen|twenty|thirty|sixty|a|an|half|couple|few|several)[\s-]*"
     r"(?:[-\u2013]\s*\d+\s*)?(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?)\b"
     r"|\b(?:ETA|time estimate|estimated time)\b", re.I)
-_HEADER = re.compile(
-    r"^\s*(?:#{1,6}\s+)?(\*\*)?manual steps for the owner(:)?(?:\*\*)?(:)?\s*(.*)$", re.I)
+_HEADER, _AGENT_HEADER = (
+    re.compile(r"^\s*(?:#{1,6}\s+)?(\*\*)?" + title + r"(:)?(?:\*\*)?(:)?\s*(.*)$", re.I)
+    for title in ("manual steps for the owner", r"post-merge steps for an agent"))
 _NONE_SENTINEL = re.compile(r"(?:[-*+]\s+)?\**(?:none|n/a)\.?\**", re.I)
 
 
@@ -90,21 +92,21 @@ def _has_time_estimate(text):
     return False
 
 
-def parse_manual_steps(report):
-    """Validate the one builder-authored section; return normalized Markdown.
-
-    No issue-body fallback and no interpretation or execution of directions.
-    Fenced examples are not handoffs.
-    """
-    lines = report.splitlines()
-    headings = []
+def _sections(lines, header):
+    found = []
     for i, line in enumerate(lines):
-        m = _HEADER.match(line)
+        m = header.match(line)
         if m and (not m[4] or m[2] or m[3]):
-            headings.append((i, m[4].strip()))
-    if len(headings) != 1:
-        raise ValueError("expected exactly one " + MANUAL_STEPS_HEADING)
-    start, inline = headings[0]
+            found.append((i, m[4].strip()))
+    return found
+
+
+def _section_steps(lines, heading, name):
+    """The numbered steps under one report section; [] for `None`. Raises ValueError.
+
+    No interpretation or execution of directions. Fenced examples are not handoffs.
+    """
+    start, inline = heading
     fence = None
     for line in lines[:start]:
         marker = re.match(r"^\s*(`{3,}|~{3,})", line)
@@ -112,11 +114,12 @@ def parse_manual_steps(report):
             char = marker[1][0]
             fence = None if fence == char else char
     if fence:
-        raise ValueError("manual steps must not be fenced")
+        raise ValueError(f"{name} must not be fenced")
     content = [inline] if inline else []
     blank_before = False
     for line in lines[start + 1:]:
-        if re.match(r"^#{1,6}\s|^STATUS:", line):
+        if re.match(r"^#{1,6}\s|^STATUS:", line) or any(
+                _sections([line], header) for header in (_HEADER, _AGENT_HEADER)):
             break
         if line.strip():
             first = next((c for c in content if c.strip()), None)
@@ -131,9 +134,9 @@ def parse_manual_steps(report):
         content.append(line.rstrip())
     text = "\n".join(content).strip()
     if _NONE_SENTINEL.fullmatch(text):
-        return "None"
-    if not text or _has_time_estimate(text):
-        raise ValueError("manual steps must be None or a numbered list with no time estimates")
+        return []
+    if not text:
+        raise ValueError(f"{name} must be None or a numbered list")
     steps = []
     for line in content:
         if not line.strip():
@@ -141,29 +144,103 @@ def parse_manual_steps(report):
         match = re.fullmatch(r"(\d+)\.\s+(\S.*)", line.strip() if not steps else line)
         if match:
             if int(match[1]) != len(steps) + 1:
-                raise ValueError("manual steps must be consecutively numbered from 1")
+                raise ValueError(f"{name} must be consecutively numbered from 1")
             steps.append(match[2].strip())
         elif steps and line.startswith(("  ", "\t")) and not re.match(
                 r"\s*(?:[-*+] |\d+[.)]|[#`~])", line):
             steps[-1] += " " + line.strip()
         else:
-            raise ValueError("manual steps contain a malformed numbered action")
+            raise ValueError(f"{name} contain a malformed numbered action")
+    return steps
+
+
+def parse_manual_steps(report):
+    """Validate the one builder-authored section; return normalized Markdown.
+
+    No issue-body fallback.
+    """
+    lines = report.splitlines()
+    headings = _sections(lines, _HEADER)
+    if len(headings) != 1:
+        raise ValueError("expected exactly one " + MANUAL_STEPS_HEADING)
+    steps = _section_steps(lines, headings[0], "manual steps")
+    if any(_has_time_estimate(step) for step in steps):
+        raise ValueError("manual steps must be None or a numbered list with no time estimates")
     if not steps:
-        raise ValueError("manual steps list is empty")
+        return "None"
     return "\n".join(f"{i}. {handoff.normalize_step(step)}" for i, step in enumerate(steps, 1))
+
+
+def _read_agent_steps(report):
+    """The agent section's steps, or None when the report has no such section."""
+    lines = report.splitlines()
+    headings = _sections(lines, _AGENT_HEADER)
+    if not headings:
+        return None
+    if len(headings) > 1:
+        raise ValueError("expected at most one " + AGENT_STEPS_HEADING)
+    return _section_steps(lines, headings[0], "agent steps")
+
+
+def parse_agent_steps(report, say=lambda line: None):
+    """Steps an agent must do after the merge (mahler#2398), as a list.
+
+    The section is optional and never worth an attempt: anything unreadable is
+    logged through `say` and read as no steps.
+    """
+    try:
+        return _read_agent_steps(report) or []
+    except ValueError as exc:
+        say(f"post-merge agent steps ignored \u2014 {exc}")
+        return []
+
+
+def agent_steps_key(project, n):
+    return f"agent_steps:{project}#{n}"
+
+
+def stored_agent_steps(led, project, n):
+    try:
+        steps = json.loads(led.get_kv(agent_steps_key(project, n)) or "[]")
+    except ValueError:
+        return []
+    return [s for s in steps if isinstance(s, str)] if isinstance(steps, list) else []
+
+
+def _record_agent_steps(e, report):
+    """Keep the agent steps apart from the owner's, and put them on the PR."""
+    before = stored_agent_steps(e.led, e.project, e.number)
+    unreadable = []
+    steps = parse_agent_steps(report, unreadable.append)
+    for line in unreadable:
+        e.ctx.say(f"{e.project}#{e.number}: {line}")
+    if unreadable or not _sections(report.splitlines(), _AGENT_HEADER):
+        steps = before                          # says nothing new: keep the earlier run's
+    else:
+        steps = [redact(step) for step in steps]
+        e.led.set_kv(agent_steps_key(e.project, e.number), json.dumps(steps) if steps else None)
+    if not steps and not before:
+        return
+    # The independent reviewer reads the PR body. Merge, so that an earlier run's
+    # stored text survives and a replaced list doesn't linger.
+    section = "\n".join(f"{i}. {step}" for i, step in enumerate(steps, 1)) or "None"
+    key = f"pr-body:{e.project}#{e.number}"
+    e.led.set_kv(key, merge_pr_body(e.led.get_kv(key) or "", f"{AGENT_STEPS_HEADING}\n{section}"))
 
 
 def _manual_steps_recorded(e):
     report = e.log.get("terminal_report", e.log.get("final") or "")
     # Both sources belong to this run. Never reuse an earlier run's PR-body KV.
+    report += "\n\n" + (e.pr_body or "")
     try:
-        steps = parse_manual_steps(report + "\n\n" + (e.pr_body or ""))
+        steps = parse_manual_steps(report)
     except ValueError as exc:
         # The code is finished and verified; an unreadable handoff must not
         # cost an attempt or escalate (mahler#1920). Ship with a sentinel.
         e.ctx.say(f"{e.project}#{e.number}: manual owner handoff unreadable \u2014 {exc}")
         steps = MANUAL_STEPS_UNREADABLE
     e.led.upsert_item(e.project, e.number, manual_steps=steps)
+    _record_agent_steps(e, report)
     return True
 
 
