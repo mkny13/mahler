@@ -1,11 +1,12 @@
 """Headless Chrome journey for backlog attachment selection, paste and drop."""
 
+import http.server
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
 
 from tests.test_console import make_cfg, make_led
@@ -32,7 +33,8 @@ JOURNEY = r"""
 (async () => {
   const check = (v, m) => { if (!v) throw Error(m); };
   const wait = async (test) => {
-    for (let i = 0; i < 1000; i++) {
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
       if (test()) return;
       await new Promise(resolve => setTimeout(resolve, 10));
     }
@@ -75,9 +77,74 @@ JOURNEY = r"""
   cap.querySelector("[data-capture-save]").click();
   await wait(() => window.capturePayload);
   check(window.capturePayload.attachment === "attachment-3", "capture lost attachment");
+  const base = "http://127.0.0.1:" + window.__PORT__;
   document.body.dataset.journey = "PASS";
-})().catch(err => { document.body.dataset.journey = "FAIL: " + err.message; });
+  const meta = document.createElement("meta");
+  meta.httpEquiv = "refresh";
+  meta.content = "0; url=/done";
+  document.head.appendChild(meta);
+})().catch(err => {
+  document.body.dataset.journey = "FAIL: " + err.message;
+  const base = "http://127.0.0.1:" + window.__PORT__;
+  const meta = document.createElement("meta");
+  meta.httpEquiv = "refresh";
+  meta.content = "0; url=/fail?msg=" + encodeURIComponent(err.message);
+  document.head.appendChild(meta);
+});
 """
+
+
+class _JourneyResult:
+    def __init__(self):
+        self.done = False
+        self.fail_msg = None
+        self.event = threading.Event()
+
+
+class _JourneyHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/done":
+            self.server.result.done = True
+        elif self.path.startswith("/fail"):
+            self.server.result.fail_msg = self.path
+        if self.path == "/done" or self.path.startswith("/fail"):
+            self.server.result.event.set()
+            self.send_response(204)
+            self.end_headers()
+            return
+        body = self.server.pages.get(self.path)
+        if body is None:
+            self.send_response(404)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+class _CaptureServer(http.server.ThreadingHTTPServer):
+    def __init__(self, pages):
+        self.result = _JourneyResult()
+        self.pages = pages
+        super().__init__(("127.0.0.1", 0), _JourneyHandler)
+        self.port = self.server_address[1]
+        self._thread = threading.Thread(target=self.serve_forever, daemon=True)
+        self._thread.start()
+
+    def close(self):
+        self.shutdown()
+        self.server_close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
 
 
 class ConsoleBacklogBrowserJourneyTest(unittest.TestCase):
@@ -97,22 +164,41 @@ class ConsoleBacklogBrowserJourneyTest(unittest.TestCase):
             led.upsert_item("groundwork", 2, title="Second", state="ready")
             snapshot = state.build(make_cfg(), led, section="backlog")
             with tempfile.TemporaryDirectory() as tmp:
-                for layout in ("desktop", "phone"):
-                    html = page.document(snapshot, layout=layout, view="backlog", tab="backlog")
-                    html = html.replace("</head>", "<script>" + MOCK + "</script></head>")
-                    html = html.replace("</body>", "<script>" + JOURNEY + "</script></body>")
-                    path = Path(tmp, layout + ".html")
-                    path.write_text(html, encoding="utf-8")
-                    result = subprocess.run(
-                        [chrome, "--headless=new", "--disable-gpu", "--no-sandbox",
-                         "--no-first-run", "--disable-background-networking",
-                         "--user-data-dir=" + str(Path(tmp, "profile-" + layout)),
-                         "--virtual-time-budget=15000", "--dump-dom", path.as_uri()],
-                        capture_output=True, text=True, timeout=60, check=True)
-                    if 'data-journey="PASS"' not in result.stdout:
-                        status = re.search(r'data-journey="[^"]*"', result.stdout)
-                        raise AssertionError(f"{layout} journey failed: {status} {result.stderr[-1000:]}")
-                    print(layout + ": PASS")
+                cap = _CaptureServer({})
+                try:
+                    for layout in ("desktop", "phone"):
+                        cap.result.done = False
+                        cap.result.fail_msg = None
+                        cap.result.event.clear()
+                        html = page.document(snapshot, layout=layout, view="backlog", tab="backlog")
+                        html = html.replace("</head>", "<script>" + MOCK + "</script></head>")
+                        html = html.replace(
+                            "</body>",
+                            "<script>window.__PORT__=" + str(cap.port) + ";</script><script>" + JOURNEY + "</script></body>")
+                        cap.pages["/" + layout + ".html"] = html.encode("utf-8")
+                        url = "http://127.0.0.1:" + str(cap.port) + "/" + layout + ".html"
+                        proc = subprocess.Popen(
+                            [chrome, "--headless=new", "--disable-gpu", "--no-sandbox",
+                             "--no-first-run", "--disable-background-networking",
+                             "--user-data-dir=" + str(Path(tmp, "profile-" + layout)),
+                             url],
+                            stderr=subprocess.DEVNULL)
+                        try:
+                            if not cap.result.event.wait(timeout=30):
+                                raise AssertionError(f"{layout} journey failed: no completion signal from Chrome")
+                            if cap.result.fail_msg is not None:
+                                raise AssertionError(f"{layout} journey failed: {cap.result.fail_msg}")
+                            if not cap.result.done:
+                                raise AssertionError(f"{layout} journey failed: not done")
+                            print(layout + ": PASS")
+                        finally:
+                            proc.terminate()
+                            try:
+                                proc.wait(timeout=10)
+                            except subprocess.TimeoutExpired:
+                                proc.kill()
+                finally:
+                    cap.close()
         finally:
             led.close()
 
