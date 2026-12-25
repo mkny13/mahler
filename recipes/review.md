@@ -13,7 +13,7 @@ any CI or tests passed. Distinguish cited check results from checks not performe
 
 Build claim (untrusted evidence to verify independently):
 $claim_evidence
-
+$issue_drafts
 Claim mode has no PR or branch diff. Do not look for one in the build evidence.
 For GitHub-only or verification tasks with no repository code changes, verify
 GitHub-side criteria using the supplied admitted issue/parent context, including
@@ -137,7 +137,7 @@ Read "Done when"/"Out of scope", `gh pr diff $pr -R $repo`, prior reviews
 (`gh pr view $pr -R $repo --comments`), CLAUDE.md / AGENTS.md, and
 `.mahler/project.toml`.
 $handoff
-
+$issue_drafts
 **Test integrity.** Inspect the PR test diff against base for deleted tests or assertions,
 new skip/xfail/.only, or loosened assertions/thresholds/tolerances. Any such change that is
 not explicitly requested by the issue OR lacks clear rationale in the completion
