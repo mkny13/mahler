@@ -3628,6 +3628,7 @@ showed for cross-spawn. Three days preserves a settling period for malicious
 releases while allowing existing packages' verified security fixes sooner.
 
 ### D57 — Handoff board lifecycle and monthly Done clearing (mahler#1874, #1878, #1879)
+**Status:** Amended (2026-12-23, mahler#2397): Untagged checks worded as Open, Play, Rerun or Repeat, or after a place phrase, are optional too.
 
 Each root ask has at most one Trello card, created from the ledger's durable mapping and
 moved only forward through `In flight`, `Stuck`, `Your move`, `Done`. Entering Stuck or
@@ -3643,11 +3644,40 @@ list enumerates empty, so a missed first day or a partial failure retries. Dry r
 mutate Trello nor advance the key. Setup is in docs/trello-handoff.md.
 
 Required versus optional steps (mahler#2065): explicit tags determine whether a step is
-required or optional. Untagged verification-only steps are optional unless they contain
-a keep-required marker; an unparseable-section placeholder is also optional. Only required steps put a finished card in Your move and fill
+required or optional (`Optional UAT:`, `Optional check:` and `Optional test:` count as
+tags). An untagged step is optional only when it contains no keep-required marker (a secret,
+deploy, approval, decision, merge and so on, quoted text included), it opens in one of these
+ways, and every clause of it is recognised as looking at something or describing what to
+expect (mahler#2452):
+
+- A check verb (check, confirm, verify, try, test and similar).
+- `Play …` with a check word (confirm, check, verify, make sure, see whether) or "should".
+- `Rerun …` of a test, suite or smoke run, with a check word.
+- `Open …` or `Repeat …` with a check word. Only a check can be repeated: "Repeat on the
+  iPad", never "Repeat the migration". A bare `Repeat …` is optional only when every
+  step before it is, and never when it names steps by number.
+
+One leading place phrase ("On the phone, …") made only of known place words is skipped, and
+merge timing such as "after merge" isn't a marker. The rule lists what is accepted, not what
+is refused, so an action nobody thought of keeps its step required. That is deliberate: a
+step kept by mistake costs one tick, and one hidden by mistake is never seen.
+
+What the rule doesn't check, so builders should tag steps:
+
+- It reads grammar, not meaning. An instruction worded exactly like a description, or made
+  only of accepted words, can still slip through.
+- It doesn't know what "it" is: "resume it" passes for a track and for a daemon alike.
+- A command in brackets straight after its noun ("an item (e.g. `…`)") is taken as an example,
+  so "Open Terminal (`…`)" passes with a check. A command anywhere else as its own clause
+  keeps the step required.
+- It never reads what is inside quotes or backticks, except for the marker words above and
+  installer file names.
+
+An
+unparseable-section placeholder is also optional. Only required steps put a finished card in Your move and fill
 its `Your steps` checklist; a finished item with only optional checks goes straight to Done
 with those checks listed in the description, so Your move holds only what blocks an
-outcome. Other untagged steps default to required because a missed secret or deploy costs
+outcome. Every other untagged step is required, because a missed secret or deploy costs
 more than an extra card (couch-tour#967).
 When every required checklist item is ticked, the next reconcile moves the card to Done.
 `mahler board move <id> done --force` lets a session close a Mahler-owned card only when
