@@ -106,10 +106,16 @@ def render(recipe, **vars):
     vars["manual_steps_contract"] = (
         "DONE: exactly one `## Manual steps for the owner` section in the "
         "final report or MAHLER_PR_BODY_FILE: `None` or a numbered list of "
-        "phone actions (taps, URLs); no time estimates. Manual steps are "
-        "only actions Mike must take himself. Never list checks or UAT of "
-        "shipped work (D10); verification belongs in tests/smoke evidence. "
-        "Fixes replace prior steps."
+        "phone actions (taps, URLs); no time estimates. A step is Mike's only if "
+        "it needs a password, token or 2FA; a payment; a macOS or account "
+        "permission; a physical device or place; or a product decision. "
+        "Installing, copying, restarting, loading a job, commenting and pushing "
+        "are not owner steps; if repo rules forbid agents one, list it as "
+        "`(required)` and name the rule. First check a step is possible and not "
+        "already done. Never list checks or UAT of shipped work (D10); "
+        "verification belongs in tests/smoke evidence. Fixes replace prior steps.\n"
+        "Work an agent must do after the merge goes, once, under an optional "
+        "`## Post-merge steps for an agent`: a numbered list, no secrets."
     )
     text = template_text(recipe, vars.get("claim_mode", False))
     return RenderedPrompt(string.Template(text).safe_substitute(**vars), _template_sha(text))
