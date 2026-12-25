@@ -74,7 +74,9 @@ leaks and unraisable exceptions into failures.
 
 Tests must be fully isolated (mahler#93): no test may leak env vars, module globals,
 files, or SQLite state that another test depends on, and no test may touch the real
-`~/.mahler` state — use `Ledger(':memory:')` or temp dirs. Pass the randomized runner's
+`~/.mahler` state — use `Ledger(':memory:')` or temp dirs. Import `tests` before importing
+Mahler or helpers that load it, so the test harness isolates state and blocks live CLIs.
+Use a test fake when a test needs one of those commands. Pass the randomized runner's
 printed seed back to `python3 tests/run_random.py <seed>` to reproduce a failure.
 
 ## Reuse past evidence
@@ -111,9 +113,12 @@ The private Trello board "Builds" (https://trello.com/b/8duQzPiI/builds; lists: 
 Stuck, Your move, Done) has one card per thing Mike asked for. Handle your own card with
 `mahler board find "<text>"`, `mahler board add "<outcome>" --source ... --repo ...` and
 `mahler board move <id> stuck|your-move|done`, over ssh to the mini when you are not on it.
-Never use a Trello connector. Never touch cards that contain a "Mahler issue:" link, and
-never write that phrase in a card description. Never archive cards: Mahler clears Done
-monthly.
+On the mini only, a Trello connector may read cards and tick verified `Your steps`
+items, including on Mahler-owned cards. Once every step is ticked, close eligible
+Mahler-owned cards with `mahler board move <id> done --force`. Keep other edits to
+session-owned cards, and never write `Mahler issue:` in a card description. Leave
+archiving to Mahler, which clears Done monthly. See the
+[Builds handoff guide](docs/trello-handoff.md#5-rule-for-external-claude-sessions).
 
 ## Finishing a task
 When you finish a build or any multi-step task, end your final message with a "Manual steps for the owner" section: a numbered list of anything Mike still has to do (commit, push, deploy, decide, test), or "None".
