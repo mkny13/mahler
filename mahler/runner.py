@@ -20,7 +20,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import cline_free, config, github_app, github_pat, lessons as lessons_mod, platforms, redact, router
+from . import cline_free, config, github_app, github_pat, issue_drafts, lessons as lessons_mod, platforms, redact, router
 from .ledger import row_get
 
 HOOK_NAMES = ("applypatch-msg", "commit-msg", "post-checkout", "post-commit", "post-merge",
@@ -1093,6 +1093,7 @@ def run_env(ctx, project, number, platform, run_id, epoch, *, reuse_cli_state=Fa
                MAHLER_ISSUE=str(number), MAHLER_EPOCH=str(epoch),
                MAHLER_HOME=config.STATE, MAHLER_RUNS_DIR=config.RUNS_DIR,
                MAHLER_PR_BODY_FILE=os.path.join(run_dir, "pr-body.md"),
+               MAHLER_ISSUE_DRAFTS_FILE=os.path.join(run_dir, issue_drafts.FILENAME),
                **git_config)
     if pconf["kind"] == "vibe":
         env.update(platforms.vibe_env(pconf, run_dir, env))

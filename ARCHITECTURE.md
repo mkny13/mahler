@@ -3,7 +3,7 @@
 A map of the system as shipped. It describes what the code does today and points to the
 records that explain why. It does not repeat them:
 
-- [DESIGN.md](DESIGN.md) is the decision record (D1–D2132), with sparse IDs. It keeps history, so older
+- [DESIGN.md](DESIGN.md) is the decision record (D1–D2350), with sparse IDs. It keeps history, so older
   sections may describe a target that later decisions amended.
 - [ROADMAP.md](ROADMAP.md) says what is done, in progress, and planned.
 - [README.md](README.md) covers setup and operation.
@@ -48,7 +48,7 @@ the standard library only. It shells out to `git`, `gh` and the agent CLIs.
 | CLI | `mahler/cli.py`, `bin/mahler`, `mahler/hooks.py`, `mahler/version.py`, `mahler/console_walkthrough.py` | Operator commands; Claude hook management, local version reporting and a fixture console walkthrough. |
 | Maintenance | `mahler/backup.py`, `mahler/digest.py`, `mahler/janitor.py`, `mahler/releases.py`, `mahler/notify.py`, `mahler/board.py`, `mahler/presence.py`, `mahler/launch_health.py`, `mahler/repo_guard.py` | Backups, daily digest, cleanup, release ledger, ntfy pings, session presence, launch circuit breaker, CI repo guard. |
 | Waits and holds | `mahler/waits.py`, `mahler/holds.py`, `mahler/ci_blockers.py` | External waits with wake/backoff records, typed scheduling holds and repository CI blockers. |
-| Completion and failures | `mahler/post_merge.py`, `mahler/failures.py`, `mahler/no_change.py`, `mahler/review.py` | Post-merge evidence, linked failure fixes, independently verified no-change claims and head-bound review verdicts. |
+| Completion and failures | `mahler/post_merge.py`, `mahler/failures.py`, `mahler/no_change.py`, `mahler/review.py`, `mahler/issue_drafts.py` | Post-merge evidence, linked failure fixes, independently verified no-change claims, head-bound review verdicts and issues filed from a run's drafts (Decision 2350). |
 | Discussions and API credits | `mahler/discuss.py`, `mahler/discuss_tools.py`, `mahler/discuss_credits.py`, `mahler/api_credits.py`, `sdk_runner/` | Operator-started issue-only workers; credits-first gateway with reservations, spending against a hand-entered or synthesized grant (`grant_source` in the snapshot). The optional SDK runner is separately installed and has its own dependencies. |
 | GitHub identity | `mahler/github_app.py`, `mahler/github_pat.py` | Repository-scoped credentials; no ambient fallback for required scoped identities. |
 | Screenshots | `mahler/screenshots.py`, `mahler/screenshot_delivery.py`, `mahler/desktop.py` | Capture/delivery evidence and the exclusive desktop gate. |
@@ -109,8 +109,9 @@ passes in order, each exception-safe per project:
    replies, labels, dependencies and parents (D46). One project's failure is isolated.
 4. Run the watchdog again, backfill failure links and needs-you comments, flush pending
    plan-check comments (D59), expire leases, recheck blocked work and external waits
-   (D52), close finished parents, check dependency cycles, then report issues closed
-   as not planned or duplicate that others still depend on (D4).
+   (D52), post parent evidence, file runs' issue drafts (Decision 2350), close finished
+   parents, check dependency cycles, then report issues closed as not planned or
+   duplicate that others still depend on (D4).
 5. Unless paused: refresh usage, spend banked resets, learn warm-up times (report-only),
    run warm-ups, queue maintenance, platform and practices audits, the CI-duration check,
    then schedule.
@@ -161,6 +162,9 @@ names a different, launch-proven commit (D17).
    pushed ref, posts the issue handoff, and dispatches the result to retry, `needs_you`,
    `waiting`, `parked`, `failed`, or shipping. Only this path has D18's fallback that accepts a missing
    `STATUS:` line when the branch has changes and Mahler's verify command passes.
+   `finalize` also records the issue drafts a run left in its run directory
+   (`kv: issue-drafts:<project>#<n>`) if it ended `DONE` or `BLOCKED`, passed that fallback,
+   or was stopped by a capacity limit.
 6. Build, fix, and review take run capacity; sort does not (D19). Work is bounded by project
    and platform caps, attempts, and escalation tiers. Launch failures feed a persistent
    circuit breaker (D17). Runs may also report `waiting` for an external wait (D52).

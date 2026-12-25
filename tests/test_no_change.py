@@ -167,6 +167,43 @@ class ClaimTests(unittest.TestCase):
         self.assertIn("module.py:12", self.comments[0])
         self.gh.close_issue.assert_not_called()
 
+    def test_failed_review_waits_uncharged_while_issue_drafts_are_unfiled(self):
+        """An audit whose only output is issues has no PR, so review_gate never sees it
+        (mahler#2441)."""
+        drafts = {"F1": {"title": "Finding F1", "body": "Details."}}
+        self.led.set_kv("issue-drafts:x#5", json.dumps({"drafts": drafts}))
+        self.record["practices_evidence"] = ["from the discarded review"]
+        self.verdict("fail")
+        self.advance()
+        item = self.led.item("x", 5)
+        self.assertEqual((item["state"], item["attempts"]), ("waiting", 0))
+        wait = waits.load(self.led, "x", 5)
+        self.assertEqual((wait["cause"], wait["resume"]), ("issue_drafts", "verifying"))
+        self.assertIn("F1", wait["reason"])
+        self.assertIsNone(self.led.lease("x", 5))
+        self.assertEqual(self.read()["phase"], "waiting")
+        for field in ("verdict", "run_id", "practices_evidence"):
+            self.assertNotIn(field, self.read())
+
+        # Once the draft has its issue, the same claim gets a fresh review ...
+        drafts["F1"]["url"] = "https://github.com/x/y/issues/9"
+        self.led.set_kv("issue-drafts:x#5", json.dumps({"drafts": drafts}))
+        waits.recheck(self.ctx, "x")
+        self.assertEqual(self.led.item("x", 5)["state"], "verifying")
+        with mock.patch.object(ship, "_review_route", return_value=(None, "m", set())), \
+                mock.patch.object(no_change.router, "capacity_recovery", return_value=(True, None, None)), \
+                mock.patch.object(no_change.router, "pick_for_project", return_value=("claude", [])), \
+                mock.patch.object(ship, "start", return_value=True) as start:
+            self.advance()
+        start.assert_called_once()
+        self.assertEqual(start.call_args.args[3], "review")
+
+        # ... and a failure reached with the links in hand is charged as usual.
+        self.verdict("fail")
+        self.advance()
+        self.assertEqual(self.read()["phase"], "rejected")
+        self.assertEqual(self.led.item("x", 5)["attempts"], 1)
+
     def test_optional_observation_is_durable_and_non_gating(self):
         self.verdict(checks=["Verify on owner's phone"])
         self.advance()
