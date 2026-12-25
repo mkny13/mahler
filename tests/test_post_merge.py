@@ -26,6 +26,7 @@ class WorkflowWatchBatchTests(unittest.TestCase):
         self.gh.default_branch_settings.return_value = {"default_branch": "main"}
         self.gh.workflow_runs_for_branch.return_value = []
         self.gh.workflow_runs_for_commit.return_value = []
+        self.gh.actions_run_jobs.return_value = []
         self.ctx = mock.Mock(led=self.led)
         self.ctx.gh.return_value = self.gh
 
@@ -141,6 +142,7 @@ class PostMergeTests(unittest.TestCase):
         self.ctx = scheduler.Ctx(self.cfg, self.led)
         self.gh = mock.Mock()
         self.gh.workflow_runs_for_branch.return_value = []
+        self.gh.actions_run_jobs.return_value = []
         self.gh.issue_comments.return_value = []
         self.gh.authenticated_login.return_value = "conductor"
         self.gh.app_login.return_value = None
@@ -185,6 +187,57 @@ class PostMergeTests(unittest.TestCase):
         self.assertIn("p1", labels)
         ping.assert_called_once()
         self.assertEqual(ping.call_args.kwargs["priority"], "high")
+
+    def refused_jobs(self):
+        """A run whose first job billing refused: the rest was cancelled or skipped."""
+        jobs = [{"id": 70, "name": "verify (1)", "conclusion": "failure",
+                 "runner_id": 0, "steps": []},
+                {"id": 71, "name": "verify (2)", "conclusion": "cancelled",
+                 "runner_id": 0, "steps": []},
+                {"id": 72, "name": "deploy", "conclusion": "skipped",
+                 "runner_id": 0, "steps": []}]
+        self.gh.actions_job.side_effect = lambda job_id: next(
+            job for job in jobs if job["id"] == int(job_id))
+        self.gh.check_run_annotations.return_value = [{"message": (
+            "The job was not started because recent account payments have failed or your "
+            "spending limit needs to be increased.")}]
+        return jobs
+
+    @mock.patch("mahler.notify.send", return_value=True)
+    def test_workflow_refused_for_billing_is_not_reported(self, ping):
+        self.workflow_setup()
+        self.gh.workflow_runs_for_branch.return_value = [self.workflow()]
+        self.gh.actions_run_jobs.return_value = self.refused_jobs()
+        self.tick()
+        self.tick()
+        self.gh.create_issue.assert_not_called()
+        ping.assert_not_called()
+        self.gh.actions_run_jobs.assert_called_once_with(10, 1)    # one lookup per attempt
+
+        # The rerun starts and really fails: reported as before.
+        self.gh.workflow_runs_for_branch.return_value = [self.workflow(run_attempt=2)]
+        self.gh.actions_run_jobs.return_value = [
+            {"id": 80, "name": "verify (1)", "conclusion": "failure"}]
+        self.gh.actions_job.side_effect = lambda job_id: {
+            "conclusion": "failure", "runner_id": 3, "steps": [{"name": "Run tests"}]}
+        self.tick()
+        self.tick()
+        self.gh.actions_run_jobs.assert_called_with(10, 2)
+        self.assertEqual(self.gh.actions_run_jobs.call_count, 2)
+        self.gh.create_issue.assert_called_once()
+        ping.assert_called_once()
+
+    @mock.patch("mahler.notify.send", return_value=True)
+    def test_workflow_failure_waits_out_a_job_lookup_outage_but_not_a_refusal(self, ping):
+        self.workflow_setup()
+        self.gh.workflow_runs_for_branch.return_value = [self.workflow()]
+        for outage in ("HTTP 502", "API rate limit exceeded (HTTP 403)"):
+            self.gh.actions_run_jobs.side_effect = GHError(outage)
+            self.tick()
+            self.gh.create_issue.assert_not_called()
+        self.gh.actions_run_jobs.side_effect = GHError("HTTP 403: not accessible")
+        self.tick()
+        self.gh.create_issue.assert_called_once()
 
     @mock.patch("mahler.notify.send", return_value=True)
     def test_workflow_green_rerun_or_active_attempt_suppresses_failure(self, ping):

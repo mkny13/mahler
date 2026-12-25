@@ -293,6 +293,8 @@ def _watch_workflows(ctx, name, policy):
             if run is None or run.get("status") != "completed":
                 continue
             if run.get("conclusion") in {"failure", "timed_out", "startup_failure"}:
+                if _refused_for_billing(ctx, name, gh, run):
+                    continue
                 output = f"{run.get('name')}: {run['conclusion']} — {run.get('html_url', '')}"
                 failures.report_post_merge(ctx, name, row["number"], row["sha"],
                                            "workflow", "actions_failed", output=output,
@@ -308,6 +310,22 @@ def _watch_workflows(ctx, name, policy):
         for key, row in retire:
             row["done"] = True
             ctx.led.set_kv(key, json.dumps(row))
+
+
+def _refused_for_billing(ctx, name, gh, run):
+    """True when GitHub never started this failed run for billing reasons: nothing in
+    the repo can fix it (mahler#2442). A finished attempt never changes, so it is
+    looked up once, not every tick; a rerun is a new attempt."""
+    from .ci_failures import billing_stop_run
+    key = f"billing-run:{name}:{run['id']}:{run.get('run_attempt') or 1}"
+    known = ctx.led.get_kv(key)
+    if known is None:
+        known = "1" if billing_stop_run(gh, run) else "0"
+        ctx.led.set_kv(key, known)
+        if known == "1":
+            ctx.say(f"{name}: post-merge workflow {run.get('name')} was not started: "
+                    "Actions billing")
+    return known == "1"
 
 
 def _recover_workflow(ctx, name, branch, run):
