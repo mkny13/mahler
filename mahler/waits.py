@@ -15,13 +15,18 @@ from . import ci_blockers, host_pressure, issue_drafts, no_change
 from .ledger import iso, parse
 
 CAUSES = ("ci_repo_wide", "ci_stalled", "ci_missing", "ci_cancelled", "ci_rerun_refused",
-          "merge_queue", "capacity", "github", "setup",
+          "ci_billing", "merge_queue", "capacity", "github", "setup",
           "worktree_conflict", "review_inconclusive", "review_nonconvergent", "launch",
           "dependency_vetting", "conductor_gap", "conductor_check", "issue_drafts", "other")
 RESUMES = ("verifying", "ready", "inbox", "plan-check")
 BACKOFF_MINUTES = (15, 30, 60, 120, 240, 360)   # capped at the last value
 # A cause whose first retry must not come sooner than this (mahler#1261).
-MIN_DELAY = {"review_inconclusive": timedelta(hours=6)}
+MIN_DELAY = {"review_inconclusive": timedelta(hours=6), "ci_billing": timedelta(hours=6)}
+# Causes that never turn into an owner question per item. ci_billing can last a month,
+# and its project-level ping already told the owner (mahler#2411).
+NO_BACKSTOP = ("conductor_gap", "ci_billing")
+# Rerun requests per PR head and reason when GitHub's answer is lost (mahler#2411).
+BILLING_RERUN_TRIES = 3
 AGE_MARGIN = timedelta(minutes=10)
 # Bump when the age-fixability logic changes: existing age waits are re-checked once.
 FIXABLE_CHECK_VERSION = 2
@@ -135,6 +140,100 @@ def _wake_ci_cancelled(ctx, project, item, record):
             rec["limit"] = len(rec.get("reruns") or []) + 1
             ctx.led.set_kv(ckey, json.dumps(rec))
     return True, "retrying the cancelled CI once more"
+
+
+def _wake_ci_billing(ctx, project, item, record):
+    """Met once CI moved on by itself, or once the allowance should be back (a new UTC
+    month, or a public repo). Then the refused CI is rerun, once per head and reason;
+    only a request whose answer was lost is repeated, and never beyond
+    ``BILLING_RERUN_TRIES`` (mahler#2411)."""
+    from . import ship
+    from .ci_failures import (_PERMANENT_RERUN_ERRORS, _month, _rate_limited,
+                              billing_rerun_key, billing_stop)
+    from .gh import GHError, checks_state
+
+    led, gh, n = ctx.led, ctx.gh(project), item["number"]
+    wake = record.get("wake") or {}
+    pr = item["pr"] or wake.get("pr")
+
+    def end_spell():
+        # A newer spell belongs to PRs refused again since; leave it alone.
+        key = f"ci-billing:{project}"
+        if wake.get("spell") and ship._kv_json(led, key).get("since") == wake["spell"]:
+            led.set_kv(key, None)
+
+    view = gh.pr_view(pr)
+    if view.get("state") in ("CLOSED", "MERGED"):
+        return True, "PR is no longer open"
+    sha, rollup = view.get("headRefOid"), view.get("statusCheckRollup")
+    if view.get("state") != "OPEN" or not sha or not isinstance(rollup, list):
+        return False, "PR lookup incomplete"
+    if sha != wake.get("sha"):
+        return True, "PR head changed"
+    base = view.get("baseRefName") or ctx.policy(project).get("base", "main")
+    required = ship._required_checks(ctx, project, base)
+    state = checks_state(rollup, required=required)
+    if state != "red":
+        if state == "green":
+            end_spell()
+        return True, "CI is no longer red"
+    stop = billing_stop(gh, rollup, required)
+    if not stop:
+        end_spell()
+        return True, "CI ran and failed"
+    month = _month(led.now())
+    if month > (stop["month"] or wake.get("month") or month):
+        reason = month
+    elif gh.repo_is_private() is False:
+        reason = "public"
+    else:
+        return False, "Actions allowance still used up"
+
+    key = billing_rerun_key(project, n, pr, sha)
+    rec = ship._kv_json(led, key)
+    tried = rec.setdefault(reason, {"tries": 0, "runs": []})
+    if tried.get("done") or tried["tries"] >= BILLING_RERUN_TRIES:
+        return False, "CI was already rerun and billing refused it again"
+    # Reserve before POST: a crash or lost response spends a try.
+    tried["tries"] += 1
+    rec["at"] = iso(led.now())
+    led.set_kv(key, json.dumps(rec))
+    try:
+        for run_id in stop["runs"]:
+            if run_id not in tried["runs"]:
+                gh.rerun_run(run_id)
+                tried["runs"].append(run_id)
+    except GHError as exc:
+        if _rate_limited(exc):      # certainly not accepted: this try was not spent
+            tried["tries"] -= 1
+            led.set_kv(key, json.dumps(rec))
+            return False, f"CI rerun not requested yet: {exc}"
+        led.set_kv(key, json.dumps(rec))
+        if not _PERMANENT_RERUN_ERRORS.search(str(exc)):
+            return False, f"CI rerun request uncertain: {exc}"
+        # GitHub reruns a run only within 30 days of its first attempt.
+        tried["done"] = True
+        led.set_kv(key, json.dumps(rec))
+        record["reason"] = (f"PR #{pr}: the Actions allowance should be back, but GitHub "
+                            "refused to rerun CI. Re-run it on GitHub or push a commit")
+        refused = f"ci-billing-refused:{project}"
+        if led.get_kv(refused) != reason:
+            led.set_kv(refused, reason)
+            # The only ping for this, so it names the other held PRs too (mahler#2442).
+            others = sorted({i["pr"] for i in led.items(project, ["waiting"])
+                             if i["pr"] and i["pr"] != pr and
+                             (load(led, project, i["number"]) or {}).get("cause") == "ci_billing"})
+            also = (" Also held for billing: " + ", ".join(f"PR #{p}" for p in others)
+                    + ". Any of these that does not restart by itself within a day needs "
+                    "the same." if others else "")
+            ctx.ping(f"CI rerun refused — {project}", record["reason"] + "." + also,
+                     project=project, priority="high", tags="warning", card=False)
+        return False, f"GitHub refused the CI rerun: {exc}"
+    tried["done"] = True
+    led.set_kv(key, json.dumps(rec))
+    led.event("ci_billing_rerun", project, n,
+              {"pr": pr, "sha": sha, "runs": stop["runs"], "reason": reason})
+    return True, "the Actions allowance should be back; CI rerun requested"
 
 
 def _wake_ci_rerun_refused(ctx, project, item, record):
@@ -538,6 +637,7 @@ WAKES["ci_repo_wide"] = _wake_ci_repo_wide
 WAKES["ci_stalled"] = _wake_ci_stalled
 WAKES["ci_missing"] = _wake_ci_missing
 WAKES["ci_cancelled"] = _wake_ci_cancelled
+WAKES["ci_billing"] = _wake_ci_billing
 WAKES["ci_rerun_refused"] = _wake_ci_rerun_refused
 WAKES["merge_queue"] = _wake_merge_queue
 WAKES["capacity"] = _wake_capacity
@@ -597,7 +697,7 @@ def _recheck_item(ctx, project, item):
                 and now - eligible_dt >= timedelta(hours=limit)):
             _backstop(ctx, project, item, record, int((now - eligible_dt).total_seconds() // 3600))
             return
-    elif cause != "conductor_gap" and not evidence_wait and not transient:
+    elif cause not in NO_BACKSTOP and not evidence_wait and not transient:
         if since and now - since >= timedelta(hours=limit):
             _backstop(ctx, project, item, record, int((now - since).total_seconds() // 3600))
             return
@@ -628,7 +728,7 @@ def _recheck_item(ctx, project, item):
         ctx.say(f"{project}#{n}: wait over ({cause}) — {record['resume']}")
         return
     record["checks"] = int(record.get("checks") or 0) + 1
-    next_delay = backoff(record["checks"] + 1)
+    next_delay = max(backoff(record["checks"] + 1), MIN_DELAY.get(cause, timedelta(0)))
     wake = record.get("wake") or {}
     eligible_str = wake.get("eligible_at") if (cause == "dependency_vetting" and isinstance(wake, dict)) else None
     eligible_dt = parse(eligible_str) if eligible_str else None

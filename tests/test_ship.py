@@ -2449,6 +2449,66 @@ class ShipTests(unittest.TestCase):
                 self.push.assert_not_called()
                 self.assertEqual(len(self.fixes), 1)
 
+    # mahler#2411 meets mahler#2348: a billing stop looks like red CI, but never ran.
+    def billing_stops(self, run):
+        """GitHub shows ``run`` red without having started it. The item must wait for
+        the allowance: no rerun, no other empty commit, no charge."""
+        self.gh.rollup = self.red_checks(run)
+        self.gh.actions_job = lambda job: {"conclusion": "failure", "runner_id": 0, "steps": []}
+        self.gh.check_run_annotations = lambda job: [{
+            "message": "The job was not started because recent account payments have failed "
+                       "or your spending limit needs to be increased."}]
+        self.gh.repo_is_private = lambda: True
+        self.gh.rerun_run = mock.Mock()
+        before = (self.push.call_count, len(self.fixes), self.gh.rerun_failed_jobs.call_count)
+        self.ship()
+        self.ship()
+        self.assertEqual((self.item()["state"], self.wait_record()["cause"], self.counters()),
+                         ("waiting", "ci_billing", (0, 0, 0)))
+        self.assertEqual((self.push.call_count, len(self.fixes),
+                          self.gh.rerun_failed_jobs.call_count), before)
+
+    def allowance_returns(self, run):
+        """The next month's reset: the refused run is requested again, once."""
+        self.at(days=32)
+        expire_waits(self.led)
+        self.ship()
+        self.gh.rerun_run.assert_called_once_with(run)
+        self.assertEqual((self.item()["state"], self.counters()), ("verifying", (0, 0, 0)))
+        self.gh.actions_job = lambda job: {"conclusion": "failure", "runner_id": 9,
+                                           "steps": [{"name": "t", "conclusion": "failure"}]}
+
+    def test_billing_stop_on_the_empty_commit_is_not_the_second_real_failure(self):
+        self.confirm_flake()
+        self.ship()
+        self.assertEqual(self.pushes, ["push-1"])
+        self.billing_stops(20)
+        self.allowance_returns(20)
+        self.assert_real_failure_is_charged(before=0)
+        self.assertEqual(self.pushes, ["push-1"])
+
+    def test_billing_stop_of_a_confirmed_flakes_rerun_is_not_its_second_failure(self):
+        self.confirm_flake()
+        self.gh.rerun_failed_jobs.side_effect = None    # GitHub accepts the rerun...
+        self.ship()
+        self.runs[10].update(run_attempt=2)             # ...then refuses to start it
+        self.billing_stops(10)
+        self.allowance_returns(10)
+        self.runs[10].update(run_attempt=3)
+        self.assert_real_failure_is_charged(before=0)
+        self.assertEqual(self.pushes, [])
+
+    def test_billing_stop_after_a_refused_rerun_wait_changes_to_the_billing_wait(self):
+        self.hold_refused()
+        self.runs[10].update(run_attempt=2)             # rerun by hand, never started
+        self.gh.rerun_failed_jobs.reset_mock()
+        expire_waits(self.led)
+        self.billing_stops(10)
+        self.allowance_returns(10)
+        self.runs[10].update(run_attempt=3)
+        self.assert_real_failure_is_charged(before=0)
+        self.gh.rerun_failed_jobs.assert_not_called()
+
     def test_unchanged_head_at_attempt_limit_reruns_with_sibling_workflow(self):
         # A no-change build (or /mahler go) returns the same red head to shipping.
         self.led.upsert_item("x", 5, pr=88, attempts=2)
@@ -9226,6 +9286,39 @@ class DependencyPRTests(unittest.TestCase):
         self.gh.create_issue.assert_called_once()
         self.gh.request_dependency_rebase.assert_not_called()
         self.gh.pr_merge.assert_not_called()
+
+    def test_bot_pr_whose_ci_billing_refused_files_no_issue(self):
+        self.add(10, before='1.2.3', after='1.3.0', bot='dependabot')
+        jobs = {7: {'conclusion': 'failure', 'runner_id': 0, 'steps': []},
+                8: {'conclusion': 'failure', 'runner_id': 3, 'steps': [{'name': 'Run tests'}]}}
+        self.gh.actions_job.side_effect = lambda job_id: jobs[int(job_id)]
+        self.gh.check_run_annotations.return_value = [{'message': (
+            'The job was not started because recent account payments have failed or your '
+            'spending limit needs to be increased.')}]
+        def ci(job):
+            self.views[10]['statusCheckRollup'] = [{
+                'name': 'verify', 'conclusion': 'FAILURE',
+                'detailsUrl': f'https://github.com/x/y/actions/runs/42/job/{job}'}]
+        ci(7)
+        self.run_pass()
+        self.run_pass()
+        self.gh.create_issue.assert_not_called()
+        self.gh.pr_merge.assert_not_called()
+        self.assertIsNone(self.led.get_kv('dependency-issue:x:10'))
+        self.gh.actions_job.assert_called_once()    # not looked up again every tick
+
+        # Behind its base: the usual rebase request is what gets it fresh CI.
+        self.gh.base_in_head.return_value = False
+        self.run_pass()
+        self.gh.request_dependency_rebase.assert_called_once_with(10, 'dependabot')
+        self.gh.create_issue.assert_not_called()
+
+        # A job that ran and failed is ordinary red, as before.
+        self.gh.base_in_head.return_value = True
+        ci(8)
+        self.run_pass()
+        self.gh.create_issue.assert_called_once()
+        self.assertIn('Fix failing dependency update', self.gh.create_issue.call_args.args[0])
 
     def test_major_dedup_and_scope(self):
         self.cfg['projects']['x'].update(scope='label', scope_label='custom')
