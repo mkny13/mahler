@@ -102,11 +102,15 @@ def _force_done(client, card, led):
     if root is None or root["state"] not in handoff.FINISHED:
         raise BoardError(f"{project}#{n} is not finished: refusing to close its card")
     items = led.items(project)
-    required = handoff.combined_steps(root, handoff._descendants(items, n))
-    if required and not handoff._steps_all_checked(client, card["id"], required):
+    settled = handoff._settled(handoff._load(led, project, n))
+    required = handoff.combined_steps(root, handoff._descendants(items, n), settled)
+    checklists = client.get_checklists(card["id"])
+    if required and not handoff._steps_all_checked(client, card["id"], required, checklists,
+                                                   settled):
         raise BoardError(f"{project}#{n} still has required owner steps: tick them on the card first")
     current = {v: k for k, v in client.lists.items()}.get(card.get("idList"))
     if current != "Done":
+        handoff._sync_checklist(client, card["id"], required, checklists)
         rec = handoff._load(led, project, n)
         rec.update(list=current, expect="Done")
         handoff._save(led, project, n, rec)
