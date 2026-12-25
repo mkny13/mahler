@@ -198,6 +198,23 @@ class TestGH(unittest.TestCase):
         self.assertFalse(is_missing_issue_error(GHError("'mahler:waiting' not found")))
         self.assertFalse(is_missing_issue_error(GHRateLimit(12345)))
 
+    def test_issue_closure_returns_state_and_close_time(self):
+        url = "https://github.com/issues/issues/issues/104"
+        for state, closed_at in (("CLOSED", "2026-12-20T12:00:00Z"), ("OPEN", None)):
+            with self.subTest(state=state):
+                self.gh._gh.return_value = json.dumps(
+                    {"state": state, "closedAt": closed_at, "url": url})
+                self.assertEqual(self.gh.issue_closure(104), (state, closed_at))
+        self.assertIn("104", self.gh._gh.call_args.args)
+        self.assertIn("mkny13/mahler", self.gh._gh.call_args.args)
+
+    def test_issue_closure_rejects_a_pull_request_number(self):
+        self.gh._gh.return_value = json.dumps(
+            {"state": "CLOSED", "closedAt": "2026-12-20T12:00:00Z",
+             "url": "https://github.com/issues/issues/pull/104"})
+        with self.assertRaises(GHError):
+            self.gh.issue_closure(104)
+
     def test_issue_relocation_transferred(self):
         self.gh._gh.return_value = json.dumps({
             "number": 295,

@@ -3582,6 +3582,7 @@ showed for cross-spawn. Three days preserves a settling period for malicious
 releases while allowing existing packages' verified security fixes sooner.
 
 ### D57 — Handoff board lifecycle and monthly Done clearing (mahler#1874, #1878, #1879)
+**Status:** Amended (2026-12-24, mahler#2399): A required step that waits on an issue clears once that issue closes.
 **Status:** Amended (2026-12-23, mahler#2397): Untagged checks worded as Open, Play, Rerun or Repeat, or after a place phrase, are optional too.
 
 Each root ask has at most one Trello card, created from the ledger's durable mapping and
@@ -3636,6 +3637,31 @@ more than an extra card (couch-tour#967).
 When every required checklist item is ticked, the next reconcile moves the card to Done.
 `mahler board move <id> done --force` lets a session close a Mahler-owned card only when
 its issue has finished and no required step is left unticked.
+
+Steps an issue settles (mahler#2399): a required step that waits on an issue stops holding
+its card once that issue closes, even when it is tagged `(required)`: the tag says who acts,
+not whether the question is still open. The issue is written `#N`, `owner/repo#N`, a managed
+project's `name#N` or an issue URL, and two wordings qualify:
+
+- **A place to answer:** decide, choose, answer, say yes or no, comment, reply, post or paste
+  "on", "in" or "at" the issue, or "On #N, say yes or no". It clears when every place it
+  names is closed.
+- **A decision that mentions an issue:** the step starts with Decide, Choose, Pick or Answer.
+  It clears when every issue it mentions is closed, each after the step's own issue first
+  shipped. That keeps "Decide X now that #50 is done" on the list.
+
+The step's own issue never counts, because shipping closes it. Pull requests are ignored. A
+step that also handles a secret, an unmanaged or disabled repo, a GitHub error, a missing
+close time, or wording Mahler doesn't recognise leaves the step in place, for the same reason
+untagged steps default to required. Only cards that would otherwise sit in Your move are
+looked up, and each issue at most once per 30 minutes. A cleared step is kept in the root's
+`handoff:` record with its reason, so it is never looked up again and stays cleared if the
+issue is reopened.
+
+The card lists it under "Cleared (no longer needed)" with the closed issue. A card with
+nothing else left goes to Done without a ping and loses its old `Your steps` list. When other
+steps remain the list is rebuilt with the owner's ticks. `move <id> done --force` also ignores
+steps recorded as cleared.
 
 ### D58 — Outbound Trello intake (mahler#2024)
 

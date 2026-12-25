@@ -93,6 +93,10 @@ class BoardTests(unittest.TestCase):
         self.run_cmd(board_cmd="move", card_id=cid, list="your-move", steps=["one", "two"])
         (cl,) = self.fake.checklists.values()
         self.assertEqual((cl["name"], cl["items"]), ("Your steps", ["one", "two"]))
+        self.fake.tick_items(cid, ["one"])
+        self.run_cmd(board_cmd="move", card_id=cid, list="your-move", steps=["one", "three"])
+        (cl,) = self.fake.checklists.values()
+        self.assertEqual((cl["items"], cl["ticked"]), (["one", "three"], {"one"}))
         self.run_cmd(board_cmd="move", card_id=cid, list="your-move", steps=["three"])
         (cl,) = self.fake.checklists.values()
         self.assertEqual(cl["items"], ["three"])
@@ -222,6 +226,39 @@ class ForceDone(unittest.TestCase):
         self.fake.tick_items(self.cid, ["#1: Set the secret"])
         self.assertEqual(self.run_cmd(), (0, ""))
         self.assertEqual(self.where(), "Done")
+
+    def test_steps_settled_by_a_closed_issue_do_not_block(self):
+        self.led.upsert_item("x", 1, state="shipped",
+                             manual_steps="1. Set the flag\n2. Comment on #16")
+        steps = ["#1: Set the flag", "#1: Comment on #16"]
+        handoff._sync_checklist(self.fake, self.cid, steps)
+        self.fake.tick_items(self.cid, steps[:1])
+        code, err = self.run_cmd()                   # nothing recorded yet: still the owner's
+        self.assertEqual((code, self.where()), (1, "Your move"))
+        self.assertIn("required owner steps", err)
+        settled = {steps[1]: "x#16 is closed"}
+        handoff._save(self.led, "x", 1, {"list": "Your move", "settled": settled})
+        self.assertEqual(self.run_cmd(), (0, ""))
+        self.assertEqual(self.where(), "Done")
+        (cl,) = self.fake.get_checklists(self.cid)
+        self.assertEqual(cl["checkItems"], [{"name": steps[0], "state": "complete"}])
+        self.assertEqual(handoff._load(self.led, "x", 1), {"list": "Done", "settled": settled})
+
+    def test_settled_step_does_not_excuse_an_unticked_one(self):
+        self.led.upsert_item("x", 1, state="shipped",
+                             manual_steps="1. Set the flag\n2. Comment on #16")
+        steps = ["#1: Set the flag", "#1: Comment on #16"]
+        handoff._sync_checklist(self.fake, self.cid, steps)
+        handoff._save(self.led, "x", 1, {"settled": {steps[1]: "x#16 is closed"}})
+        self.assertEqual(self.run_cmd()[0], 1)
+        self.assertEqual(self.where(), "Your move")
+
+    def test_old_checklist_is_removed_when_every_step_is_settled(self):
+        self.led.upsert_item("x", 1, state="shipped", manual_steps="1. Comment on #16")
+        handoff._sync_checklist(self.fake, self.cid, ["#1: Comment on #16"])
+        handoff._save(self.led, "x", 1, {"settled": {"#1: Comment on #16": "x#16 is closed"}})
+        self.assertEqual(self.run_cmd(), (0, ""))
+        self.assertEqual((self.where(), self.fake.get_checklists(self.cid)), ("Done", []))
 
     def test_force_only_for_done(self):
         err = io.StringIO()
