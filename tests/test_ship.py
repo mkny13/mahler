@@ -2418,6 +2418,10 @@ class ShipTests(unittest.TestCase):
     def test_refused_ci_retry_with_two_runs_charges_later_run_rerun_by_hand(self):
         self.hold_refused(10, 11)
         self.gh.rerun_failed_jobs.assert_called_once_with(10)
+        record = self.rerun_record()
+        self.assertTrue(record["waiting"])
+        self.assertEqual([(run["id"], bool(run.get("requested"))) for run in record["runs"]],
+                         [(10, True), (11, False)])
         self.runs[11].update(run_attempt=2, conclusion="failure")
         self.at(hours=1)
         self.gh.rerun_failed_jobs.reset_mock()
@@ -2430,6 +2434,9 @@ class ShipTests(unittest.TestCase):
         self.gh.required_checks = {"build", "checks"}
         self.ship()
         self.restart()
+        record = self.rerun_record("push-1")
+        self.assertTrue(record["done"])
+        self.assertEqual(record["awaiting"], {"checks": self.red_checks(10)[0]["detailsUrl"]})
         self.gh.rollup = [{"name": "build", "conclusion": "FAILURE",
                            "detailsUrl": "https://github.com/o/r/actions/runs/20/job/101"}]
         self.assert_real_failure_is_charged(before=0)
