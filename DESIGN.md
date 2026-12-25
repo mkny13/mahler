@@ -819,6 +819,7 @@ linked p1 bug with the note, attachment and shipment identity. No pass is needed
 The separate console walkthrough remains a software test practice, not a shipment gate.
 
 ### D11 — The agents' feedback loop
+**Status:** Amended (2026-12-24, mahler#2373): The automatic risk preference no longer waits for a Claude that cannot read GitHub when the item is labelled `needs:gh-read`.
 **Status:** Amended (2026-12-22, mahler#2327): scope/spec quotes fall back to the issue body without a Done-when heading, rejection is per finding and recorded, and held rejected reviews recover.
 **Status:** Amended (2026-11-21, mahler#1604): Explicit production targets are accepted under the detector identity rules.
 **Status:** Amended by D40 (2026-10-06): GUI-driving work is permitted through the desktop gate.
@@ -1204,7 +1205,9 @@ are best-effort and never gate finalization or prompt construction.
   blocked Claude observation (mahler#911), durably scoped to project/issue/PR/head.
   Claude returning remains preferred; after six hours normal routing may choose an
   independent tier-2+ reviewer. Builder/repeat-reviewer slot exclusions bypass the
-  preference immediately. Global concurrency alone does not start the clock.
+  preference immediately. So does a `needs:gh-read` item when `claude` does not declare
+  `reads_github`: it goes straight to a tier-2+ reviewer that does.
+  Global concurrency alone does not start the clock.
   Unknown or missing Claude is probed each tick without an early owner escalation;
   known retries are capped at the preference deadline. Failed launches retain the
   clock; successful fallback records durable reviewer/reason/wait evidence. Explicit
@@ -1552,6 +1555,7 @@ A newer `origin/main` remains eligible for the normal update checks. The launche
 is still hand-installed: re-run `launcher/install.sh` to activate these changes.
 
 ### D18 — Agents build; the conductor ships
+**Status:** Amended (2026-12-23, mahler#2350): the conductor also files the issue drafts a build or fix run leaves in its run directory.
 **Status:** Amended (2026-12-23, mahler#2362): the missing-STATUS fallback verifies a clean checkout of the saved commit, and a verify command that changes tracked files doesn't count as green.
 **Status:** Amended (2026-12-23, mahler#2348): a confirmed CI-RETRY whose rerun GitHub refuses (403) is not charged; one empty commit per head starts fresh CI, or the item waits.
 **Status:** Amended (2026-12-23, mahler#2329): parent-verification no-change claims get fresh review on a changed base, `/mahler go` clears rejected claims, and parked verification claims recover once after a base move.
@@ -3422,7 +3426,8 @@ project.
   `issues: write`. PATs cannot be narrowed per role, so a `github_pats` project's runs
   keep the PAT's fixed permissions and still start. Every piece of agent-authored text
   reaches GitHub only through the conductor, passed through `redact.redact`: the
-  `NEEDS-YOU` question, and the `pr-body.md` and `manual_steps` text merged into PR bodies.
+  `NEEDS-YOU` question, the `pr-body.md` and `manual_steps` text merged into PR bodies, and
+  the issue drafts of Decision 2350.
 - **Copilot keeps its own login** (amended mahler#1211). Copilot CLI signs in with
   `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN` before its stored login, and it
   refuses an App installation token ("Access denied by policy settings"). So for a
@@ -3778,3 +3783,35 @@ reservation is zero and sorts fill every slot.
 **A reservation, not a pass reorder.** Running `ship` first would break the
 candidate ordering and platform accounting that `schedule` shares across sorts,
 plan-checks and builds.
+
+### Decision 2350 — The conductor files the issue drafts a run leaves (mahler#2350)
+
+This amends D18. Runs hold no GitHub write access (D47), but some items need issues
+filed. On switchboard#56 five findings had complete drafts and no issues: four build or
+fix runs and two reviews ended over the missing links, and the item failed.
+
+**A run writes drafts to a file; the conductor files each one once.** A build or fix
+run writes a JSON list of `key`, `title` and `body` to `MAHLER_ISSUE_DRAFTS_FILE` in its
+run directory. A file, unlike the final message, is not truncated and can be validated
+before the conductor uses it. An invalid file is ignored whole and logged. An item gets at most ten drafted issues over all its runs. Titles and bodies
+are redacted, and the conductor's own markers and `Depends on:` lines are removed. So is
+`Part of #<source issue>`, which would make the source wait on its own draft.
+Drafts count when the run ended `DONE` or `BLOCKED`, when D18 accepted it on green checks
+without a STATUS line, or when quota or another capacity limit stopped it: the next run gets
+a new run directory and would never see them.
+
+- **Once.** Drafts merge by key in the ledger. The filing pass runs every tick, paused
+  or not, and checks the recorded URL, then a marker built from project, source issue
+  and key, before it creates an issue. One comment on the source issue lists the links,
+  and later build, fix and review prompts carry them.
+- **Waiting is free.** A run that ends BLOCKED because issues are not filed puts its item
+  in `waiting` with cause `issue_drafts` (D52), refunds a fix charge and counts no
+  attempt. It resumes as soon as every draft has a URL. A failed review also waits while
+  drafts are unfiled, whether it judged a PR or a no-change claim. That verdict was reached
+  without the links, so the same head or claim is reviewed again before anything is charged.
+- **Links reach the commit.** A resumed build or fix is told to commit any links the work
+  needs before it ends `DONE`, even if verify already passes on the replayed branch.
+- **No free loop.** The same BLOCKED reason with no drafts parks the item, uncharged. Once
+  every draft is filed it is an ordinary, charged BLOCKED.
+- **Depth cap.** An issue filed from a draft files no drafts of its own (as Decision 2132).
+  The ledger remembers such issues, because sorting can rewrite the marker away.

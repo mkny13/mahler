@@ -1238,7 +1238,8 @@ class ShipTests(unittest.TestCase):
     def test_resume_source_gates_and_branch_identity(self):
         source = self.resume_builder()
         pol = self.ctx.policy("x")
-        for gate in ("missing", "cline", "quota", "tier", "busy", "account", "pin", "branch", "reserved", "size", "disabled"):
+        for gate in ("missing", "cline", "quota", "tier", "busy", "account", "pin", "branch", "reserved", "size", "disabled",
+                     "gh-read"):
             with self.subTest(gate=gate):
                 cfg = copy.deepcopy(self.cfg)
                 item = dict(self.item())
@@ -1261,6 +1262,8 @@ class ShipTests(unittest.TestCase):
                     cfg["platforms"]["claude"]["account"] = "other"
                 if gate == "pin":
                     item["pin"] = "agy-gemini"
+                if gate == "gh-read":
+                    item["labels"] = '["size:m", "needs:gh-read"]'
                 if gate == "reserved":
                     self.led.set_kv("cycle:resume", "reserved")
                 with mock.patch.object(self.ctx, "cfg", cfg):
@@ -3262,6 +3265,64 @@ class ShipTests(unittest.TestCase):
             self.ship()
         self.assertEqual(self.item()["state"], "verifying")
 
+    def test_review_route_keeps_the_only_github_reader(self):
+        # agy-gemini wrote an earlier head, claude the current one. agy-claude is
+        # independent of both, but only agy-gemini can serve a needs:gh-read item.
+        self.cfg["routing"]["review"] = ["agy-gemini", "agy-claude", "claude"]
+        self.cfg["platforms"]["agy-gemini"]["reads_github"] = True
+        for epoch, (role, platform) in enumerate((("build", "agy-gemini"), ("fix", "claude")), 1):
+            self.led.create_run(project="x", number=5, role=role, platform=platform, epoch=epoch,
+                                status="ended", outcome="DONE", branch=self.item()["branch"])
+        for labels, exclude in (('["size:m"]', {"agy-gemini", "claude"}),
+                                ('["size:m", "needs:gh-read"]', {"claude"})):
+            with self.subTest(labels=labels):
+                self.led.upsert_item("x", 5, labels=labels)
+                self.assertEqual(ship._review_route(self.ctx, "x", self.item(), "abc123"),
+                                 (None, "m", exclude))
+
+    def test_waits_ignore_the_recovery_of_a_platform_that_cannot_read_github(self):
+        soon, later = NOW + timedelta(hours=1), NOW + timedelta(hours=3)
+        self.cfg["routing"]["review"] = ["agy-claude", "agy-gemini"]
+        self.cfg["platforms"]["agy-gemini"]["reads_github"] = True
+        self.led.record_usage("agy-claude", router.HOLD, 100, iso(soon))
+        self.led.record_usage("agy-gemini", router.HOLD, 100, iso(later))
+        for labels, retry in (('["size:m"]', soon), ('["size:m", "needs:gh-read"]', later)):
+            with self.subTest(labels=labels):
+                self.led.upsert_item("x", 5, pr=88, labels=labels)
+                self.ship()
+                self.assertEqual(json.loads(self.led.get_kv("review-wait:x#5"))["retry_at"],
+                                 iso(retry))
+
+    def test_fix_and_design_report_no_route_when_no_platform_reads_github(self):
+        self.cfg["routing"].update(build=["claude"], plan=["claude"])
+        self.led.record_usage("claude", router.HOLD, 100, iso(NOW + timedelta(hours=2)))
+        view = self.gh.pr_view(88)
+        launches = {
+            "ci": lambda: ship._red_ci(self.ctx, "x", self.item(), 88, view),
+            "review": lambda: ship._review_triggered_fix(
+                self.ctx, "x", self.item(), 88, view, "blocking finding"),
+            "design": lambda: ship._maybe_start_design(
+                self.ctx, "x", self.item(), 88, view, "abc123", {}),
+        }
+        self.led.set_kv("reviewdrift:x#5:88", "1")
+        for kind, launch in launches.items():
+            for labels, state in (('["size:m"]', "capacity_wait"),
+                                  ('["size:m", "needs:gh-read"]', "missing_tier")):
+                with self.subTest(kind=kind, labels=labels):
+                    self.led.upsert_item("x", 5, pr=88, state="verifying", labels=labels)
+                    key = "design-wait:x#5" if kind == "design" else "reviewfix-status:x#5"
+                    self.led.set_kv(key, "")
+                    with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                            mock.patch.object(self.ctx, "ping"), \
+                            mock.patch.object(ship, "_repeat_finding", return_value=None), \
+                            mock.patch("mahler.review.round_number", return_value=2), \
+                            mock.patch.object(ship, "start") as start:
+                        launch()
+                    start.assert_not_called()
+                    wait = json.loads(self.led.get_kv(key))
+                    self.assertEqual(wait["state"], state)
+                    self.assertEqual(bool(wait["recovery_at"]), state == "capacity_wait")
+
     def test_capacity_recovery_waits_for_quota_and_required_fix_tier(self):
         self.cfg["routing"]["build"] = ["agy-gemini"]
         self.led.set_state("x", 5, "needs_you", pr=88, labels='["size:s"]',
@@ -3423,6 +3484,17 @@ class ShipTests(unittest.TestCase):
         with mock.patch("mahler.router.pick_for_project", return_value=(None, [])):
             self.ship()
         self.assertEqual(json.loads(self.led.get_kv("review-wait:x#5"))["stale"], ["agy-claude"])
+
+    def test_stale_probe_skips_platforms_that_cannot_read_github(self):
+        self._stale_review_wait()
+        self.cfg["routing"]["review"] = ["agy-claude", "agy-gemini"]
+        self.cfg["platforms"]["agy-gemini"]["reads_github"] = True
+        for labels, stale in (('["size:m"]', ["agy-claude", "agy-gemini"]),
+                              ('["size:m", "needs:gh-read"]', ["agy-gemini"])):
+            with self.subTest(labels=labels):
+                self.led.upsert_item("x", 5, labels=labels)
+                self.ship()
+                self.assertEqual(json.loads(self.led.get_kv("review-wait:x#5"))["stale"], stale)
 
     def test_long_review_wait_pings_once_and_clears_on_start(self):
         now = self._stale_review_wait()
@@ -9645,6 +9717,71 @@ class ReviewPinFallbackTests(unittest.TestCase):
         self.now += timedelta(hours=6)
         self.refresh(claude=10)
         self.assertEqual(self.tick().call_args.args[4], 'agy-gemini')
+
+    PIN_KEY = 'review-pin:x#5:88:abc123'
+
+    def prepare_gh_read(self, *readers):
+        self.prepare()
+        self.led.set_kv('review:x#5', '')
+        self.led.set_kv('review-wait:x#5', '')
+        self.led.upsert_item('x', 5, state='verifying', labels='["size:m", "needs:gh-read"]')
+        for name in ('claude', 'agy-gemini'):
+            self.cfg['platforms'][name]['reads_github'] = name in readers
+
+    def preference(self, **kwargs):
+        return ship._review_preference(self.ctx, 'x', self.item(), 'abc123', **kwargs)
+
+    def test_gh_read_item_never_waits_for_a_claude_that_cannot_read(self):
+        for used in (10, 100):          # with headroom, and out of quota
+            with self.subTest(used=used):
+                self.prepare_gh_read('agy-gemini')
+                self.refresh(claude=used)
+                route, key, wait, fallback = self.preference(persist=True)
+                self.assertEqual((route['pin'], route['min_tier']), (None, 2))
+                self.assertEqual((key, wait, fallback), (self.PIN_KEY, {}, False))
+                self.assertIsNone(self.led.get_kv(self.PIN_KEY))
+                self.assertEqual(self.tick().call_args.args[4], 'agy-gemini')
+                self.assertFalse(self.led.get_kv(self.PIN_KEY))
+                self.assertEqual(self.events(), [])
+                self.led.set_kv(self.PIN_KEY, None)
+
+    def test_gh_read_bypass_covers_an_unconfigured_claude_and_an_old_wait(self):
+        self.prepare_gh_read('agy-gemini')
+        # A wait recorded before the label was added must not resume.
+        self.led.set_kv(self.PIN_KEY, json.dumps({'at': iso(NOW), 'reason': 'quota'}))
+        self.assertEqual(self.preference()[2:], ({}, False))
+        del self.cfg['platforms']['claude']
+        route, _, wait, fallback = self.preference()
+        self.assertEqual((route['pin'], route['min_tier'], wait, fallback), (None, 2, {}, False))
+
+    def test_gh_read_bypass_keeps_an_existing_pin_and_the_escalated_tier(self):
+        self.prepare_gh_read('agy-gemini')
+        with mock.patch.object(ship, '_review_route', return_value=('agy-gemini', 'm', set())):
+            self.assertEqual(self.preference()[0], {
+                'pin': 'agy-gemini', 'size': 'm', 'exclude': set(), 'min_tier': 2})
+        self.led.set_kv('reviewescalate:x#5:abc123', '1')
+        self.assertEqual(self.preference()[0]['min_tier'], 2)
+
+    def test_gh_read_bypass_still_requires_a_strong_reader(self):
+        self.prepare_gh_read('agy-gemini')
+        self.cfg['platforms']['agy-gemini']['tier'] = 1
+        self.tick().assert_not_called()
+        self.assertEqual(ship._kv_json(self.led, 'review-wait:x#5')['state'], 'missing_tier')
+        self.assertIsNone(self.led.get_kv(self.PIN_KEY))
+        self.assertEqual(self.item()['state'], 'waiting')
+        record = waits.load(self.led, 'x', 5)
+        with mock.patch.object(self.ctx, 'gh', return_value=self.gh):
+            self.assertFalse(waits._wake_capacity(self.ctx, 'x', self.item(), record)[0])
+            self.cfg['platforms']['agy-gemini']['tier'] = 2
+            self.assertTrue(waits._wake_capacity(self.ctx, 'x', self.item(), record)[0])
+
+    def test_gh_read_item_keeps_the_preference_for_a_claude_that_can_read(self):
+        self.prepare_gh_read('claude', 'agy-gemini')
+        self.tick().assert_not_called()
+        self.assertEqual(ship._kv_json(self.led, self.PIN_KEY)['at'], iso(NOW))
+        self.assertEqual(self.preference()[0]['pin'], 'claude')
+        self.refresh(claude=10)
+        self.assertEqual(self.tick().call_args.args[4], 'claude')
 
 
 class TestShip(unittest.TestCase):

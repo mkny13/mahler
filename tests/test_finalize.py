@@ -17,7 +17,7 @@ from datetime import datetime, time as dtime, timedelta, timezone
 from unittest import mock
 
 import tests
-from mahler import platforms, model_availability, config, desktop, failures, finalize, no_change, prompt, router, runner, scheduler, ship, sync, tick
+from mahler import platforms, model_availability, config, desktop, failures, finalize, issue_drafts, no_change, prompt, router, runner, scheduler, ship, sync, tick
 from mahler import gh as gh_module
 from mahler.ledger import Ledger, RoutedLedger, iso, remote_lease_operation
 from tests.test_platforms import provider_error_events
@@ -2875,6 +2875,33 @@ class RunTests(unittest.TestCase):
         item = self.led.item("x", 5)
         self.assertEqual(item["state"], "ready")
         self.assertIsNone(self.led.lease("x", 5))
+
+    def finalize_with_draft(self, log, *, green):
+        """Finalize a run that left one issue draft. -> the draft keys kept for filing."""
+        Path(self.tmp, "issue-drafts.json").write_text(json.dumps(
+            [{"key": "F1", "title": "Finding F1", "body": "Details of F1."}]))
+        Path(self.log).write_text(log)
+        with mock.patch.object(finalize, "_try_verify_fallback", return_value=green), \
+                mock.patch.object(finalize, "_try_cline_nudge", return_value=False), \
+                mock.patch.object(self.ctx, "ping"):
+            self.finalize()
+        return issue_drafts.unfiled(self.led, "x", 5)
+
+    def test_verify_green_run_without_a_status_line_keeps_its_issue_drafts(self):
+        """D18 accepts the run as DONE, so its drafts count too (mahler#2441)."""
+        log = "## Manual steps for the owner\nNone\nEverything is committed.\n"
+        self.assertEqual(self.finalize_with_draft(log, green=True), ["F1"])
+        self.assertEqual(self.led.item("x", 5)["state"], "verifying")
+
+    def test_run_stopped_by_quota_keeps_its_issue_drafts(self):
+        """The next run gets a new run directory and never sees this file (mahler#2441)."""
+        self.run["stop_reason"] = "quota"
+        self.assertEqual(self.finalize_with_draft("reached quota\n", green=False), ["F1"])
+        self.assertEqual(self.led.item("x", 5)["state"], "ready")
+
+    def test_unconfirmed_run_hands_over_no_issue_drafts(self):
+        self.assertEqual(self.finalize_with_draft("Still looking.\n", green=False), [])
+        self.assertEqual(self.led.item("x", 5)["attempts"], 1)
 
     def test_stale_sort_cannot_overwrite_an_interactive_claim_and_ship(self):
         """phish-in#533: sort in flight -> interactive claim -> ship -> sort

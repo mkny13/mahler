@@ -1205,7 +1205,7 @@ def _red_ci(ctx, project, item, pr, view, *, allow_exhausted=False):
     # equal round-robin, or an explicit cross-account priority.
     capacity = router.capacity_recovery(
         cfg, led, pol, "fix", item["pin"], busy, size=size,
-        min_tier=effective_min_tier, burst_lines=ctx.burst_lines)
+        min_tier=effective_min_tier, burst_lines=ctx.burst_lines, item=item)
     source = _ship()._resume_source(ctx, project, item, head, key, busy, size, effective_min_tier)
     stall_escalation = None
     platform = source["platform"] if source else router.explore_for_project(
