@@ -9,7 +9,7 @@ import json
 import re
 from datetime import timedelta
 
-from .gh import GHError, checks_state
+from .gh import GHError, checks_state, failing_check_urls
 from .ledger import iso, parse
 
 _BOT_BRANCHES = ("dependabot/", "renovate/")
@@ -489,6 +489,19 @@ def _dependency_prs(ctx, project):
                     _request_dependency_rebase(ctx, project, gh, {**view, "number": n})
                     continue
                 if ancestry is not True:
+                    continue
+                # CI that billing never started is no failing update (mahler#2442). The
+                # rebase above gets it fresh CI after the next change to the base. A
+                # finished job never changes, so the same jobs are looked up once.
+                jobs = json.dumps(sorted(failing_check_urls(
+                    view.get("statusCheckRollup"), req).values()))
+                billing_key = f"dependency-billing:{project}:{n}"
+                if led.get_kv(billing_key) == jobs:
+                    continue
+                if _ship().billing_stop(gh, view.get("statusCheckRollup"), req):
+                    led.set_kv(billing_key, jobs)
+                    ctx.say(f"{project}: dependency PR #{n} — Actions billing blocked its CI; "
+                            "not a failing update")
                     continue
                 issue = gh.issue_by_marker(marker)
                 if not issue:

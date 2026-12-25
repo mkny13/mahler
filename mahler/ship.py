@@ -54,6 +54,10 @@ from .ci_failures import (  # noqa: F401 — re-exported (mahler#1924)
     _ci_rerun,
     _ci_infra_rerun,
     _ci_cancelled,
+    _ci_billing,
+    billing_stop,
+    end_billing_spell,
+    is_billing_stop,
     _red_ci,
     repo_wide_red,
     _failed_step,
@@ -695,6 +699,7 @@ def _watch_pr(ctx, project, item, pr):
     if view["state"] == "MERGED":
         view = _apply_run_pr_body(led, project, item, pr, gh, view)
         led.set_kv(f"pr-lookup:{project}#{n}:{pr}", None)
+        end_billing_spell(led, project, view)
         _shipped(ctx, project, n, pr, led.item(project, n), view, merged=False)
         return
     if view["state"] != "OPEN":
@@ -734,21 +739,29 @@ def _watch_pr(ctx, project, item, pr):
         _ci_pending(ctx, project, item, pr, view,
                     reason="PR branch updated; its CI has not started")
         return
+    # Before anything that reruns or pushes: billing would refuse that CI as well.
+    billing = _ci_billing(ctx, project, item, pr, view, req)
+    if billing and billing != "mixed":
+        return
     if _stale_red_behind_base(ctx, project, item, pr, view, req):
         return
-    if _ci_rerun(ctx, project, item, pr, view, req):
+    # A mixed rollup still needs a fix for its real failure, but rerunning or
+    # fetching logs for whole workflows can hit the billing-refused job.
+    if billing != "mixed" and _ci_rerun(ctx, project, item, pr, view, req):
         return
-    if _ci_infra_rerun(ctx, project, item, pr, view, req):
+    if billing != "mixed" and _ci_infra_rerun(ctx, project, item, pr, view, req):
         return
     if _ci_cancelled(ctx, project, item, pr, view, req):
         return
     if not _ship_lease(ctx, project, item):
         return
     state = checks_state(view.get("statusCheckRollup"), required=req)
+    if state == "green":
+        end_billing_spell(led, project, view)
     if _body_rerun_pending(ctx, project, item, pr, view, req):
         return
     body_failure = None
-    if state == "red":
+    if state == "red" and billing != "mixed":
         body_failure = _pr_body_failure_runs(gh, view, req)
         if _rerun_pr_body_failure(
                 ctx, project, item, pr, view, req, failure=body_failure):
