@@ -171,14 +171,10 @@ def codex_env(cfg, account):
     return env
 
 
-def signed_out_peers(cfg, name):
-    return [p for p in quota_peers(cfg, name)]
-
-
 def note_auth(cfg, led, name, kind, account, signed_out, fix):
     """Record/clear the signed-out state for a login and alert once per
     sign-out (mahler#2054). Cleared when the login recovers."""
-    peers = signed_out_peers(cfg, name)
+    peers = quota_peers(cfg, name)
     notified = f"notified:signed-out:{kind}:{account}"
     if not signed_out:
         for peer in peers:
