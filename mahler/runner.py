@@ -401,6 +401,79 @@ def catch_up(wt, branch, base, number, run_id, env=None):
     return kept
 
 
+def handoff_index_key(project, number):
+    """kv: the staged version an earlier run left (finalize._record_handoff_index)."""
+    return f"handoff_index:{project}#{number}"
+
+
+def unsaved_index_key(run_id):
+    """kv: this run's kept worktree is the only copy of what it had staged, because its
+    snapshot reported `index_failed`. The janitor keeps the worktree until the item is
+    done. Unlike finalize.unpushed_key it holds no launch (mahler#2444)."""
+    return f"unsaved_index:{run_id}"
+
+
+def _handoff_index(ctx, project, number):
+    """-> {"ref", "work_sha"} saved by an earlier run, or None. `replayed_sha`, when
+    there, is what a launch since then turned `work_sha` into on a newer base."""
+    led = getattr(ctx, "led", None)
+    raw = led.get_kv(handoff_index_key(project, number)) if led is not None else None
+    try:
+        record = json.loads(raw) if isinstance(raw, str) else None
+    except ValueError:
+        return None
+    if (isinstance(record, dict) and str(record.get("ref") or "").startswith("mahler/snapshot/")
+            and re.fullmatch(r"[0-9a-f]{40,64}", str(record.get("work_sha") or ""))):
+        return record
+    return None
+
+
+def _starts_from(wt, record, on_base):
+    """Whether the fresh worktree `wt` holds the files a staged version was saved
+    against, as saved or replayed onto a newer base. Staged-only work has no commit of
+    its own: it was saved against a base commit, so starting on the current base
+    (`on_base`) carries it over too."""
+    if git(wt, "rev-parse", "HEAD") in (record["work_sha"], record.get("replayed_sha")):
+        return True
+    if not on_base:
+        return False
+    try:
+        git(wt, "merge-base", "--is-ancestor", record["work_sha"], "HEAD")
+        return True
+    except GitError:
+        return False
+
+
+def _recover_index(wt, run_dir, record, suppressed, env=None):
+    """Put an earlier run's staged version back into the index of `wt`, never into
+    its files (mahler#2361). All or nothing: a patch that doesn't apply raises
+    GitError and leaves the index as it was.
+
+    Runs after D44 suppression and leaves the suppressed paths out, so those entries
+    keep both their content and the flag that hides their removal.
+    -> False when there was nothing to put back."""
+    patch = os.path.join(run_dir, "handoff-index.patch")
+    apply = ("apply", "--cached", "--whitespace=nowarn", "--no-ignore-whitespace")
+    try:
+        fetch_origin(wt, "origin", f"refs/heads/{record['ref']}", env=env,
+                     timeout=_GIT_TIMEOUT_SECONDS)
+        # Through a file, not git()'s text pipe, which would alter CRLFs and the last
+        # newline. diff-tree, unlike diff, ignores this machine's diff settings.
+        git(wt, "diff-tree", "-p", "--binary", "--full-index", f"--output={patch}",
+            record["work_sha"], "FETCH_HEAD", "--", ".",
+            *(f":(exclude,literal){path}" for path in suppressed), timeout=_GIT_TIMEOUT_SECONDS)
+        if not os.path.getsize(patch):
+            return False
+        git(wt, *apply, "--check", patch, timeout=_GIT_TIMEOUT_SECONDS)
+        git(wt, *apply, patch, timeout=_GIT_TIMEOUT_SECONDS)
+        return True
+    finally:
+        try:
+            os.remove(patch)
+        except FileNotFoundError:
+            pass
+
+
 def fence_hooks(repo, run_dir):
     """A per-run hooks dir: pre-push checks the lease epoch (DESIGN D6), and every
     hook the repo already has is chained so its own checks still run."""
@@ -451,9 +524,10 @@ def prepare(ctx, project, item, role, platform, run_id):
     worktree on the right ref, the project's linked files, and — for a build —
     the saved work replayed onto current base (D19).
 
-    -> dict(run_dir, worktree, branch, base_ref, replayed, kept). `replayed`
-    says whether earlier work was carried over; `kept` is the ref the old tip
-    was parked on when it no longer applied. Both feed prompt.build.
+    -> dict(run_dir, worktree, branch, base_ref, replayed, kept, index_ref).
+    `replayed` says whether earlier work was carried over; `kept` is the ref the
+    old tip was parked on when it no longer applied; `index_ref` is the ref whose
+    staged version was put back into the index. All feed prompt.build.
     """
     pol = ctx.policy(project)
     repo, base = pol["path"], pol.get("base", "main")
@@ -528,12 +602,30 @@ def prepare(ctx, project, item, role, platform, run_id):
 
     link_shared(repo, wt, pol.get("link"))
 
+    say = getattr(ctx, "say", print)
+    # The staged version belongs on top of the files it was saved with, and only a run
+    # that carries the work on may have it. Whatever stops the recovery, the ref and the
+    # kv record stay: only a later snapshot replaces them (mahler#2361).
+    staged = _handoff_index(ctx, project, item["number"]) if role in ("build", "fix") else None
+    skipped = None
+    if staged and not _starts_from(wt, staged, start == f"origin/{base}"):
+        skipped = "this run starts from other work"
+
     replayed, kept = False, None
     if role == "build" and start != f"origin/{base}":
         replayed = True
-        kept = catch_up(wt, branch, base, item["number"], run_id, env=env)
+        # To the item's own branch, even when a kept worktree holds that name and this one
+        # is on `-r<run>`: start_ref would take the stale copy over later work (mahler#2444).
+        kept = catch_up(wt, push_branch, base, item["number"], run_id, env=env)
         if kept:
             start = f"origin/{base}"
+            skipped = "the saved work no longer applies to base"
+        elif staged and not skipped:
+            # Already pushed, so if this launch fails the next one starts there (mahler#2444).
+            head = git(wt, "rev-parse", "HEAD")
+            if head not in (staged["work_sha"], staged.get("replayed_sha")):
+                ctx.led.set_kv(handoff_index_key(project, item["number"]),
+                               json.dumps({**staged, "replayed_sha": head}))
     # D44: lessons are scanned against the base ref; whatever the worktree
     # holds that isn't byte-identical to a scan-passed base lesson is removed.
     lessons = lessons_mod.load(repo, wt, f"origin/{base}", project)
@@ -541,7 +633,7 @@ def prepare(ctx, project, item, role, platform, run_id):
         for path in lessons["suppressed"]:
             fh.write(path + "\n")
     for line in lessons["diagnostics"]:
-        getattr(ctx, "say", print)(f"{project}#{item['number']}: {line}")
+        say(f"{project}#{item['number']}: {line}")
     ping = getattr(ctx, "ping", None)
     if ping:
         for finding in lessons["rejected"]:
@@ -558,9 +650,21 @@ def prepare(ctx, project, item, role, platform, run_id):
                     ctx.led.set_kv(key, "1")
     if lessons.get("fatal"):
         raise GitError("lesson suppression failed; refusing to launch")
+    index_ref = None
+    if staged and not skipped:
+        try:
+            if _recover_index(wt, run_dir, staged, lessons["suppressed"], env=env):
+                index_ref = staged["ref"]
+                # finalize: a run that changed nothing still has this in its index.
+                ctx.led.set_kv(f"launch_index:{run_id}", index_tree(wt))
+        except GitError as err:         # a stall (_FsTimeout) fails the launch instead
+            skipped = str(err)
+    if staged and skipped:
+        say(f"{project}#{item['number']}: staged changes not restored, still on "
+            f"`{staged['ref']}` — {skipped}")
     return {"run_dir": run_dir, "worktree": wt, "branch": branch,
             "push_branch": push_branch or branch,
-            "base_ref": start, "replayed": replayed, "kept": kept,
+            "base_ref": start, "replayed": replayed, "kept": kept, "index_ref": index_ref,
             "lessons": lessons,
             "head_sha": git(wt, "rev-parse", "HEAD")}
 
@@ -1768,6 +1872,14 @@ def snapshot(repo, wt, run_id, number, base, env=None, budget=None):
     its index, or the stash. `env` is the project's git-hosting account (D25/D26);
     None inherits this machine's own. -> dict or None when there was nothing new.
 
+    Staged changes that differ from the working files go to a second ref,
+    `<ref>-index`, returned as `index_ref`/`index_sha`; `head_sha` is the commit
+    they were staged against (mahler#2361). With nothing staged the index is just
+    HEAD, already the parent of the saved commit, so it needs no ref of its own.
+    `ahead` counts only commits and working files: staged-only work has `ahead` 0
+    and `ref` None, because there is nothing to ship. `index_failed` means the
+    index could not be saved (an unresolved merge, say): keep the worktree.
+
     Every git call shares one deadline (mahler#2073): a snapshot that stalls
     raises _FsTimeout so finalize keeps the worktree and retries next tick,
     instead of holding the tick lock."""
@@ -1783,13 +1895,54 @@ def snapshot(repo, wt, run_id, number, base, env=None, budget=None):
 
     def g(*args, **kw):
         return git(wt, *args, timeout=left(), **kw)
-    idx = os.path.join(config.RUNS_DIR, str(run_id), "snapshot.index")
+
+    run_dir = os.path.join(config.RUNS_DIR, str(run_id))
+    idx, staged_idx = (os.path.join(run_dir, name) for name in ("snapshot.index", "staged.index"))
     index_entries = g("ls-files", "-v", "-z")
     skipped = [entry[2:] for entry in index_entries.split("\0")
                if entry[:2] in ("S ", "s ")]
     env = dict(env or os.environ, GIT_INDEX_FILE=idx)
+    staged_env = dict(env, GIT_INDEX_FILE=staged_idx)
+
+    def restore_lessons(index_env):
+        try:
+            lessons_mod.restore_suppressed(wt, f"origin/{base}", suppressed, env=index_env,
+                                           timeout=left())
+        except subprocess.TimeoutExpired:
+            raise _FsTimeout("restore_suppressed", wt, _GIT_TIMEOUT_SECONDS) from None
+        except subprocess.CalledProcessError as err:
+            raise GitError(f"restore suppressed lessons: exit {err.returncode}") from None
+
+    def commit(tree, what):
+        if tree == head_tree:
+            return head
+        return g("commit-tree", tree, "-p", head, "-m",
+                 f"mahler: snapshot of run {run_id} ({what})", env=env)
+
     try:
         head = g("rev-parse", "HEAD")
+        head_tree = g("rev-parse", "HEAD^{tree}")
+        suppressed = _read_regular(os.path.join(run_dir, "lessons-suppressed")).splitlines()
+        # The staged version, read from a private copy of the real index.
+        staged_tree, forced, index_failed = head_tree, [], False
+        try:
+            git_dir = g("rev-parse", "--path-format=absolute", "--git-dir")
+            if _copy_regular(os.path.join(git_dir, "index"), staged_idx):
+                # Ignored files the run force-added: tracked, but `add -A` below skips them.
+                ignored = g("ls-files", "-v", "-c", "-i", "--exclude-standard", "-z",
+                            env=staged_env).split("\0")
+                forced = [entry[2:] for entry in ignored if entry and entry[0] not in "Ss"
+                          and (os.path.isfile(os.path.join(wt, entry[2:]))
+                               or os.path.islink(os.path.join(wt, entry[2:])))]
+                staged_tree = g("write-tree", env=staged_env)
+                if staged_tree != head_tree:
+                    restore_lessons(staged_env)
+                    staged_tree = g("write-tree", env=staged_env)
+        except TimeoutError:
+            raise
+        except (GitError, OSError):
+            index_failed = True             # the working files are still worth saving
+
         g("read-tree", "HEAD", env=env)
         # read-tree loses the real index flags that hide D44-suppressed lessons.
         # Carry them over before add sees the deliberately missing files.
@@ -1797,47 +1950,74 @@ def snapshot(repo, wt, run_id, number, base, env=None, budget=None):
             g("update-index", "--skip-worktree", "-z", "--stdin",
                 input="\0".join(skipped) + "\0", env=env)
         g("add", "-A", env=env)
-        suppressed = _read_regular(
-            os.path.join(config.RUNS_DIR, str(run_id), "lessons-suppressed")).splitlines()
-        try:
-            lessons_mod.restore_suppressed(wt, f"origin/{base}", suppressed, env=env,
-                                           timeout=left())
-        except subprocess.TimeoutExpired:
-            raise _FsTimeout("restore_suppressed", wt, _GIT_TIMEOUT_SECONDS) from None
-        except subprocess.CalledProcessError as err:
-            raise GitError(f"restore suppressed lessons: exit {err.returncode}") from None
-        tree = g("write-tree", env=env)
-        sha = head
-        if tree != g("rev-parse", "HEAD^{tree}"):
-            sha = g("commit-tree", tree, "-p", head, "-m",
-                      f"mahler: snapshot of run {run_id} (uncommitted work)", env=env)
+        if forced:
+            try:
+                g("--literal-pathspecs", "add", "-f", "--pathspec-from-file=-",
+                  "--pathspec-file-nul", input="\0".join(forced) + "\0", env=env)
+            except GitError:
+                index_failed = True         # their working version is in neither ref
+        restore_lessons(env)
+        work_tree = g("write-tree", env=env)
+        sha = commit(work_tree, "uncommitted work")
+        index_sha = None
+        if not index_failed and staged_tree not in (head_tree, work_tree):
+            index_sha = commit(staged_tree, "staged changes")
         ahead = int(g("rev-list", "--count", f"origin/{base}..{sha}") or 0)
-        if ahead == 0:
+        if ahead == 0 and not index_sha and not index_failed:
             return None
         ref = f"mahler/snapshot/{number}-run{run_id}"
-        g("push", "--quiet", "--no-verify", "--force", "origin", f"{sha}:refs/heads/{ref}",
-            env=env)
+        refs = [f"{sha}:refs/heads/{ref}"] if ahead else []
+        if index_sha:
+            refs.append(f"{index_sha}:refs/heads/{ref}-index")
+        if refs:
+            g("push", "--quiet", "--no-verify", "--force", "origin", *refs, env=env)
         stat = g("diff", "--shortstat", f"origin/{base}...{sha}", check=False)
-        return {"ref": ref, "sha": sha[:9], "head_sha": sha, "ahead": ahead, "stat": stat}
+        saved = {"ref": ref if ahead else None, "sha": sha[:9], "head_sha": sha,
+                 "ahead": ahead, "stat": stat}
+        if index_sha:
+            saved.update(index_ref=f"{ref}-index", index_sha=index_sha)
+        if index_failed:
+            saved["index_failed"] = True
+        return saved
     finally:
-        try:
-            os.remove(idx)
-        except FileNotFoundError:
-            pass
+        # A git killed by the deadline leaves its lock, which would fail every retry.
+        for path in (idx, staged_idx, f"{idx}.lock", f"{staged_idx}.lock"):
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+
+
+def _open_regular(path):
+    """Open an existing file for reading, in binary. Opened non-blocking and
+    refused unless regular, so a FIFO or device left at the path can never park
+    the tick in open() (mahler#2073)."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise GitError(f"{path}: not a regular file")
+    return os.fdopen(fd, "rb")
+
+
+def _copy_regular(source, target):
+    """Copy one regular file. -> False when `source` is missing."""
+    try:
+        reader = _open_regular(source)
+    except FileNotFoundError:
+        return False
+    with reader, open(target, "wb") as writer:
+        shutil.copyfileobj(reader, writer)
+    return True
 
 
 def _read_regular(path):
-    """Text of a small regular file, or '' when missing. Opened non-blocking and
-    refused unless regular, so a FIFO or device left at the path can never park
-    the tick in open() (mahler#2073)."""
+    """Text of a small regular file, or '' when missing."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        reader = _open_regular(path)
     except FileNotFoundError:
         return ""
-    with os.fdopen(fd, "r", encoding="utf-8") as fh:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise GitError(f"{path}: not a regular file")
-        return fh.read()
+    with reader:
+        return reader.read().decode("utf-8")
 
 
 def no_work_base(wt, base, env=None):
@@ -1850,7 +2030,8 @@ def no_work_base(wt, base, env=None):
         raise GitError("no-work probe: missing worktree")
     try:
         ref = f"refs/remotes/origin/{base}"
-        fetch_origin(wt, "origin", f"+refs/heads/{base}:{ref}", env=env)
+        fetch_origin(wt, "origin", f"+refs/heads/{base}:{ref}", env=env,
+                     timeout=_GIT_TIMEOUT_SECONDS)
         sha = git(wt, "rev-parse", "--verify", f"{ref}^{{commit}}")
         if git(wt, "status", "--porcelain", "--untracked-files=all"):
             return None
@@ -1897,6 +2078,14 @@ def worktree_dirty(wt):
         return bool(git(wt, "status", "--porcelain"))
     except (GitError, OSError):
         return True
+
+
+def index_tree(wt):
+    """The tree the worktree's index holds, or None when it can't be written."""
+    try:
+        return git(wt, "write-tree")
+    except (GitError, OSError):
+        return None
 
 
 def commits_ahead(wt, base):
