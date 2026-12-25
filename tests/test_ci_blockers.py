@@ -4,6 +4,7 @@ import json
 import unittest
 from unittest.mock import Mock
 
+import tests
 from mahler import ci_blockers, config, scheduler, ship, tick
 from mahler.console import state
 from mahler.gh import GH, GHError
@@ -118,6 +119,48 @@ class ParkedBlockerTests(unittest.TestCase):
                 self.led.set_state('x', 379, resumed)
                 numbers = [i['number'] for _, _, i in self.candidates()]
                 self.assertEqual(numbers, [379] if resumed == 'ready' else [263])
+
+    def close(self, number, reason):
+        self.led.set_state('x', number, 'done')
+        self.led.record_close_reason('x', number, reason)
+
+    def test_blocker_closed_unbuilt_is_not_resolved(self):
+        """What holds the build must hold the PR and the queue too (mahler#2446)."""
+        self.led.upsert_item('x', 748, state='ready')
+        self.led.upsert_item('x', 1038, state='parked', pr=88)
+        self.led.set_kv('blocked-deps:x#1038', '[748]')
+        for reason in ('not_planned', 'duplicate'):
+            with self.subTest(reason=reason):
+                self.close(748, reason)
+                self.assertFalse(ci_blockers.resolved(self.led, 'x', 748))
+                self.assertEqual(ci_blockers.pending(self.led, 'x', 1038), [748])
+                self.assertEqual(ship.unstick(self.ctx, 'x'), 0)
+        self.close(748, 'completed')
+        self.assertTrue(ci_blockers.resolved(self.led, 'x', 748))
+        self.assertEqual(ship.unstick(self.ctx, 'x'), 1)
+
+    def test_ci_hold_on_a_closed_tracker_can_still_end(self):
+        """Nobody repairs a closed tracker, so its hold works like a parked one."""
+        for before in ('ready', 'needs_you'):
+            with self.subTest(before=before):
+                self.setUp()
+                self.blocker(before)
+                self.led.upsert_item('x', 263, state='ready', title='Unrelated feature')
+                self.candidates()
+                self.ctx.ping.reset_mock()
+                self.close(379, 'duplicate')
+                self.assertEqual([self.candidates(), self.candidates()], [[], []])
+                call, = self.ctx.ping.call_args_list
+                self.assertIn('CI blocker #379, closed as duplicate', call.args[0])
+                self.assertIn('Held items: #263. Reopen #379', call.args[1])
+                self.assertFalse(call.kwargs['card'])      # no board card moves for a close
+                pending = {'x': [dict(i) for i in self.led.items('x')]}
+                reason, = state._hold_reasons(self.cfg, self.ctx.holds, pending, [],
+                                              self.led.now(), self.led)
+                self.assertIn('waits for CI blocker #379 (closed as duplicate)', reason['text'])
+                self.led.upsert_item('x', 378, state='ready', title='Fix checks')
+                self.assertEqual(ship.refresh_ci_blocker(self.ctx, 'x')['number'], 378)
+                self.assertEqual([i['number'] for _, _, i in self.candidates()], [378])
 
     def test_console_names_parked_ci_and_dependency(self):
         self.blocker('failed')

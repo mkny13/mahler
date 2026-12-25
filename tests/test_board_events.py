@@ -4,6 +4,7 @@ import json
 import unittest
 from unittest.mock import Mock, patch
 
+import tests
 from mahler import config, handoff, scheduler
 from mahler.ledger import Ledger
 

@@ -16,6 +16,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import tests
 from mahler import config, finalize, runner
 
 
@@ -68,10 +69,11 @@ class VerifyTimeoutConfigTests(unittest.TestCase):
             "log_path": "/tmp/run.log",
         }
         item = {"branch": "mahler/42-fix"}
-        saved = {"ref": "mahler/snapshot/42-run1", "ahead": 1}
+        saved = {"ref": "mahler/snapshot/42-run1", "head_sha": "a" * 40, "ahead": 1}
 
         # Case 1: Custom timeout (e.g. 500s)
         pol_custom = {
+            "path": "/tmp/nonexistent-repo",
             "base": "main",
             "verify": "pytest",
             "verify_timeout": 500,
@@ -85,7 +87,8 @@ class VerifyTimeoutConfigTests(unittest.TestCase):
 
         # Case 2: Config policy with default timeout (300s)
         cfg = copy.deepcopy(config.DEFAULTS)
-        cfg["projects"]["proj"] = {"repo": "org/proj", "verify": "pytest"}
+        cfg["projects"]["proj"] = {"repo": "org/proj", "path": "/tmp/nonexistent-repo",
+                                   "verify": "pytest"}
         pol_default = config.project_policy(cfg, "proj")
         with mock.patch.object(runner, "commits_ahead", return_value=1), \
                 mock.patch.object(runner, "start_verify_in_worktree", return_value={"pid": None}) as mock_verify:
@@ -110,12 +113,13 @@ class FallbackTimeoutResolutionTests(unittest.TestCase):
             ctx.led.now.return_value.timestamp.return_value = 1000
             run = {"id": 1, "stop_reason": None, "project": "proj", "number": 42,
                    "worktree": wt, "log_path": "/tmp/run.log"}
-            pol = {"base": "main", "verify": "pytest", "verify_timeout": 300}
+            pol = {"path": wt, "base": "main", "verify": "pytest", "verify_timeout": 300}
             with mock.patch.object(runner, "commits_ahead", return_value=1), \
                     mock.patch.object(runner, "start_verify_in_worktree",
                                       return_value={"pid": None}) as started:
-                finalize._try_verify_fallback(ctx, run, pol, {"ref": "r", "ahead": 1},
-                                              {"branch": "b"})
+                finalize._try_verify_fallback(
+                    ctx, run, pol, {"ref": "r", "head_sha": "a" * 40, "ahead": 1},
+                    {"branch": "b"})
             return started.call_args.kwargs.get("timeout")
 
     def test_project_toml_timeout_used_when_config_silent(self):

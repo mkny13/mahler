@@ -14,6 +14,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+import tests
 from mahler import config, discuss, usage
 from mahler.ledger import Ledger, iso
 

@@ -9,6 +9,8 @@ import re
 import unittest
 from urllib.parse import unquote, urlsplit
 
+import tests
+
 ROOT = Path(__file__).resolve().parents[1]
 DOCUMENTS = ('ARCHITECTURE.md', 'ROADMAP.md', 'README.md', 'DESIGN.md')
 # Documents below the root that DESIGN.md points to for evidence and detail.

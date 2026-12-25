@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import tests
 from mahler import gh, platforms, runner, serve
 
 

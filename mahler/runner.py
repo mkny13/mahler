@@ -16,6 +16,7 @@ import stat
 import uuid
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -436,6 +437,15 @@ def check_account(ctx, project, platform):
                            f"{project} is on {', '.join(accounts)}")
 
 
+def link_shared(repo, wt, names):
+    """Symlink the project's untracked `link` files from the primary checkout,
+    e.g. a .env pointing at *local* services only."""
+    for name in names or []:
+        src, dst = os.path.join(repo, name), os.path.join(wt, name)
+        if os.path.exists(src) and not os.path.lexists(dst):
+            os.symlink(src, dst)
+
+
 def prepare(ctx, project, item, role, platform, run_id):
     """Everything a run needs before its CLI starts: a private run dir, the
     worktree on the right ref, the project's linked files, and — for a build —
@@ -516,10 +526,7 @@ def prepare(ctx, project, item, role, platform, run_id):
     # it can hold linked .env files and repo content (issue #75)
     _fs_call(config.ensure_private_dir, wt, "ensure_private_dir")
 
-    for name in pol.get("link") or []:          # e.g. .env pointing at *local* services only
-        src, dst = os.path.join(repo, name), os.path.join(wt, name)
-        if os.path.exists(src) and not os.path.lexists(dst):
-            os.symlink(src, dst)
+    link_shared(repo, wt, pol.get("link"))
 
     replayed, kept = False, None
     if role == "build" and start != f"origin/{base}":
@@ -1927,21 +1934,55 @@ def verify_in_worktree(wt, verify_cmd, timeout=120, output_path=None):
 _verify_children = {}
 
 
-def start_verify_in_worktree(wt, verify_cmd, timeout=300, output_path=None):
+def verify_checkout_path(wt):
+    """Where fallback verification checks out the commit saved from the run at
+    `wt`: beside it, so build output stays on the project's worktree volume."""
+    return os.path.normpath(wt) + "-verify"
+
+
+def remove_verify_checkout(repo, wt, root=None):
+    """Delete the checkout fallback verification made for the run at `wt`, if
+    there is one. -> the processes reaped from it, as remove_worktree reports."""
+    checkout = verify_checkout_path(wt)
+    if not os.path.isdir(checkout):
+        return []
+    # A `worktree add` killed half way stays locked, which blocks its removal.
+    git(repo, "worktree", "unlock", checkout, check=False)
+    return remove_worktree(repo, checkout, root=root)
+
+
+def start_verify_in_worktree(repo, wt, head_sha, verify_cmd, timeout=300, output_path=None,
+                             *, root=None, setup="", link=()):
     """Start an independently bounded verifier; return durable polling metadata.
+
+    It runs on a fresh detached checkout of `head_sha`, never in the run's own
+    worktree `wt`: a command that rewrites its input there would vouch for a
+    commit that lacks the rewrite (mahler#2362). The checkout is prepared like
+    any new worktree, with the project's `link` files and `setup` command. The
+    caller deletes it with remove_verify_checkout once the run is over.
 
     The supervisor shares a fresh process group with the command. It publishes
     its result atomically before killing the whole group, including descendants.
-    Its timeout still applies if the conductor exits between ticks.
+    Its timeout still applies if the conductor exits between ticks; `setup` and
+    the verify command get `timeout` seconds each.
     """
     status_path = output_path + ".exit"
     Path(status_path).unlink(missing_ok=True)
+    checkout = verify_checkout_path(wt)
+    remove_verify_checkout(repo, wt, root)      # left by an interrupted finalize
+    git(repo, "worktree", "add", "--quiet", "--detach", checkout, head_sha,
+        timeout=_GIT_TIMEOUT_SECONDS)
+    _fs_call(config.ensure_private_dir, checkout, "ensure_private_dir")
+    link_shared(repo, checkout, link)
     script = """
 import os, signal, subprocess, sys
 from pathlib import Path
-command, timeout, result = sys.argv[1:]
+timeout, result, *commands = sys.argv[1:]
 try:
-    code = subprocess.call(command, shell=True, timeout=float(timeout))
+    for command in commands:
+        code = subprocess.call(command, shell=True, timeout=float(timeout))
+        if code:
+            break
 except subprocess.TimeoutExpired:
     code = 124
 except Exception:
@@ -1953,15 +1994,17 @@ try:
 finally:
     os.killpg(os.getpgrp(), signal.SIGKILL)
 """
+    commands = [setup, verify_cmd] if setup else [verify_cmd]
     proc = None
     try:
         with open(output_path, "w") as output:
-            proc = subprocess.Popen([sys.executable, "-c", script, verify_cmd,
-                                     str(timeout), status_path], cwd=wt,
+            proc = subprocess.Popen([sys.executable, "-c", script, str(timeout),
+                                     status_path, *commands], cwd=checkout,
                                     start_new_session=True, stdin=subprocess.DEVNULL,
                                     stdout=output, stderr=subprocess.STDOUT)
         _verify_children[proc.pid] = proc
-        return {"pid": proc.pid, "status_path": status_path}
+        return {"pid": proc.pid, "status_path": status_path, "output_path": output_path,
+                "checkout": checkout, "head_sha": head_sha}
     except BaseException:
         if proc is not None:
             kill(proc.pid)
@@ -1978,8 +2021,53 @@ def stop_verify_in_worktree(record):
         proc.wait(timeout=5)
 
 
+_VERIFY_COMPARE_SECONDS = 60    # all git calls of one comparison; two fit in a pass
+
+
+def _verify_checkout_changes(checkout, head_sha, index):
+    """How the checkout's tracked files differ from `head_sha`, '' if they don't."""
+    deadline = time.monotonic() + _VERIFY_COMPARE_SECONDS
+
+    def g(*args, env=None):
+        return git(checkout, *args, env=env, timeout=max(.001, deadline - time.monotonic()))
+    head = g("rev-parse", "HEAD")
+    if head != head_sha:
+        return f"HEAD moved to {head}"
+    # The checkout's own index shows staged changes, but the command can have
+    # flagged a file there (assume-unchanged, skip-worktree) to hide an edit. A
+    # fresh index has no flags and no cached stats, so every file is compared.
+    fresh = dict(os.environ, GIT_INDEX_FILE=index)
+    g("read-tree", head_sha, env=fresh)
+    status = ("status", "--porcelain", "--untracked-files=no")
+    return g(*status) or g(*status, env=fresh)
+
+
+def _verified_exact_commit(record):
+    """Whether a verifier that exited 0 left the commit it was given intact.
+    Anything that can't be compared is not evidence, so it counts as changed."""
+    if not record.get("checkout") or not record.get("head_sha"):
+        return False                # started by a version that verified the run's worktree
+    try:
+        # A new directory each time: an interrupted git leaves an index lock behind.
+        with tempfile.TemporaryDirectory(prefix="mahler-verify-") as tmp:
+            changes = _verify_checkout_changes(record["checkout"], record["head_sha"],
+                                               os.path.join(tmp, "index"))
+    except (GitError, OSError) as err:
+        changes = f"comparison failed: {err}"
+    if changes:
+        try:
+            with open(record["output_path"], "a") as output:
+                output.write(f"\nmahler: verify exited 0 but its checkout no longer matches "
+                             f"{record['head_sha'][:9]}, so the result doesn't count:\n{changes}\n")
+        except OSError:
+            pass
+    return not changes
+
+
 def poll_verify_in_worktree(record):
-    """None while running; otherwise success/failure, including lost supervisors."""
+    """None while running; otherwise success/failure, including lost supervisors.
+    Success also needs the checkout's tracked files to still match the commit.
+    Safe to repeat: the checkout stays until the run is closed out."""
     pid = record.get("pid")
     proc = _verify_children.get(pid)
     if proc is not None:
@@ -1989,4 +2077,4 @@ def poll_verify_in_worktree(record):
     except (OSError, ValueError, KeyError):
         return None if pid and alive(pid) else False
     stop_verify_in_worktree(record)
-    return code == 0
+    return code == 0 and _verified_exact_commit(record)

@@ -7,6 +7,7 @@ import json
 import unittest
 from unittest.mock import Mock, patch
 
+import tests
 from mahler.cli import build_parser
 from mahler.ledger import Ledger
 

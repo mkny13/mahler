@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import tests
 from mahler import config
 
 
