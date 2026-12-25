@@ -341,7 +341,8 @@ def advance(ctx, project, item):
     pol = ctx.policy(project)
     min_tier = 2 if led.get_kv(f"reviewescalate:{project}#{n}:{sha}") else 0
     capacity = router.capacity_recovery(ctx.cfg, led, pol, "review", pin, busy,
-                                       size=size, burst_lines=ctx.burst_lines, exclude=exclude, min_tier=min_tier)
+                                       size=size, burst_lines=ctx.burst_lines, exclude=exclude, min_tier=min_tier,
+                                       item=item)
     full = len(active) >= host_pressure.effective_cap(ctx.cfg, led, ctx)
     platform, reasons = None, []
     if not full:

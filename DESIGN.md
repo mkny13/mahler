@@ -839,6 +839,7 @@ linked p1 bug with the note, attachment and shipment identity. No pass is needed
 The separate console walkthrough remains a software test practice, not a shipment gate.
 
 ### D11 — The agents' feedback loop
+**Status:** Amended (2026-12-24, mahler#2373): The automatic risk preference no longer waits for a Claude that cannot read GitHub when the item is labelled `needs:gh-read`.
 **Status:** Amended (2026-12-22, mahler#2327): scope/spec quotes fall back to the issue body without a Done-when heading, rejection is per finding and recorded, and held rejected reviews recover.
 **Status:** Amended (2026-11-21, mahler#1604): Explicit production targets are accepted under the detector identity rules.
 **Status:** Amended by D40 (2026-10-06): GUI-driving work is permitted through the desktop gate.
@@ -1224,7 +1225,9 @@ are best-effort and never gate finalization or prompt construction.
   blocked Claude observation (mahler#911), durably scoped to project/issue/PR/head.
   Claude returning remains preferred; after six hours normal routing may choose an
   independent tier-2+ reviewer. Builder/repeat-reviewer slot exclusions bypass the
-  preference immediately. Global concurrency alone does not start the clock.
+  preference immediately. So does a `needs:gh-read` item when `claude` does not declare
+  `reads_github`: it goes straight to a tier-2+ reviewer that does.
+  Global concurrency alone does not start the clock.
   Unknown or missing Claude is probed each tick without an early owner escalation;
   known retries are capped at the preference deadline. Failed launches retain the
   clock; successful fallback records durable reviewer/reason/wait evidence. Explicit
