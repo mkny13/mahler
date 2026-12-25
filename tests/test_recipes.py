@@ -1471,7 +1471,7 @@ class WordingGateRecipeTests(unittest.TestCase):
 
 
 class RecipeByteBudgetTests(unittest.TestCase):
-    BUDGET_BYTES = 11_000
+    BUDGET_BYTES = {"build": 11_600, "fix": 11_600, "review": 11_000}
     FIXED_SUBSTITUTIONS = {
         "number": 1,
         "repo": "example/project",
@@ -1491,13 +1491,13 @@ class RecipeByteBudgetTests(unittest.TestCase):
     }
 
     def test_rendered_worker_prompts_within_byte_budget(self):
-        for role in ("build", "fix", "review"):
+        for role, budget in self.BUDGET_BYTES.items():
             with self.subTest(role=role):
                 rendered = prompt.render(role, **self.FIXED_SUBSTITUTIONS)
                 byte_size = len(rendered.encode("utf-8"))
                 self.assertLessEqual(
-                    byte_size, self.BUDGET_BYTES,
-                    f"{role} recipe exceeded budget: {byte_size} > {self.BUDGET_BYTES} bytes"
+                    byte_size, budget,
+                    f"{role} recipe exceeded budget: {byte_size} > {budget} bytes"
                 )
 
     def test_terminal_status_choices_preserved(self):
@@ -1542,3 +1542,18 @@ class ManualStepsContractTests(unittest.TestCase):
             for fragment in ("exactly one", "## Manual steps for the owner",
                              "numbered list", "None", "phone", "URLs", "no time estimates"):
                 self.assertIn(fragment, text)
+
+    def test_owner_steps_are_only_what_an_agent_cannot_do(self):
+        # mahler#2398: name what qualifies, what doesn't, and where agent work goes.
+        for role in ("build", "fix"):
+            text = " ".join(prompt.render(role).split())
+            for fragment in (
+                    "password, token or 2FA", "a payment", "macOS or account permission",
+                    "physical device or place", "product decision",
+                    "Installing, copying, restarting, loading a job, commenting and pushing "
+                    "are not owner steps",
+                    "`(required)` and name the rule",
+                    "possible and not already done",
+                    "`## Post-merge steps for an agent`", "no secrets"):
+                with self.subTest(role=role, fragment=fragment):
+                    self.assertIn(fragment, text)
