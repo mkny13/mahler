@@ -38,7 +38,6 @@ LABEL_COLORS = {
     "needs:gh-read": "1f6feb",
 }
 PIN_COLOR = "d4c5f9"        # platform:* labels, created on the fly (mahler#20)
-AREA_COLOR = "0052cc"       # area:* labels, created on the fly (mahler#197)
 AGENT_MARK = "<!-- mahler"          # every Mahler/agent comment starts with this
 AGENT_NOTE = "<!-- mahler:agent -->"  # the line Mahler's own comments start with
 HELP_FOOTER = "\n\n<sub>[Mahler commands](https://github.com/mkny13/mahler/blob/main/docs/commands.md)</sub>"
@@ -395,11 +394,6 @@ class GH:
             }
         return self._relationships[number]
 
-    def blocking_of(self, number):
-        """Issues that ``number`` blocks through GitHub's native relation: issue
-        numbers, or qualified {repo, number} dependencies in another repository."""
-        return list(self._relationships_of(number)["blocking"])
-
     def blocked_by_of(self, number):
         """Issues that natively block ``number`` on GitHub: issue numbers, or
         qualified {repo, number} dependencies in another repository."""
@@ -738,9 +732,6 @@ class GH:
 
     def ensure_pass_label(self, pass_name):
         self.ensure_label(f"pass:{pass_name}", PIN_COLOR)
-
-    def ensure_area_label(self, area_name):
-        self.ensure_label(f"area:{area_name}", AREA_COLOR)
 
     def workflow_runs_since(self, workflow, since_iso):
         """Successful runs of *workflow* created on or after *since_iso*.

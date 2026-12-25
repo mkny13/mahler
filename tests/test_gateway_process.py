@@ -114,11 +114,26 @@ class EnsureGatewayProcessTest(unittest.TestCase):
                 Ctx(self.cfg, self.led), self.name, self.pconf, spawn=lambda *a: None,
                 healthy=lambda *a: False, sleep=lambda s: None, timeout=0.01)
 
-    def test_in_memory_ledger_keeps_the_in_process_gateway(self):
-        self.addCleanup(api_credits.shutdown_gateways)
-        with mock.patch.object(api_credits, "api_key_for_run", return_value="k"):
-            gw = api_credits.gateway_for_run(Ctx(self.cfg, self.led), self.name, self.pconf)
-        self.assertIsInstance(gw, api_credits.Gateway)
+    def test_a_launch_always_starts_the_process_whatever_the_ledger(self):
+        on_disk = Ledger(os.path.join(self.tmp.name, "mahler.db"))
+        self.addCleanup(on_disk.close)
+        for led in (self.led, on_disk):
+            with self.subTest(path=led.path):
+                launched = []
+
+                def spawn(name, _log):
+                    launched.append(name)
+                    self.write_state(port=5555, started=led.path)
+
+                with mock.patch.object(api_credits, "_spawn_gateway", spawn), \
+                        mock.patch.object(api_credits, "gateway_healthy",
+                                          lambda h, p, g: bool(launched) and p == 5555):
+                    gw = api_credits.gateway_for_run(Ctx(self.cfg, led), self.name, self.pconf)
+                self.assertEqual(launched, [self.name])
+                self.assertIsInstance(gw, api_credits.RemoteGateway)
+                self.assertEqual(gw.port, 5555)
+                token = gw.register(41)
+                self.assertEqual(api_credits._TokenStore(led, self.group).lookup(token), 41)
 
 
 class GatewayOutlivesLauncherTest(unittest.TestCase):

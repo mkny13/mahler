@@ -2559,9 +2559,6 @@ def _try_cline_nudge(ctx, run, kind, log, pol):
     return True
 
 
-_try_nudge = _try_cline_nudge
-
-
 SETUP_FAIL_CAP = 2                                   # consecutive setup failures before needs_you
 
 

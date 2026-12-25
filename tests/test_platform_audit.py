@@ -180,7 +180,47 @@ class MergedThroughputTests(unittest.TestCase):
             led.maintenance_checkpoint("groundwork", config.PLATFORM_AUDIT_PASS)["merged_since"], 0)
 
 
+# What `verified_dates()` read from DESIGN.md before its text was consolidated
+# (mahler#2388). Raise a date when a platform is verified again; never lower one.
+MINIMUM_VERIFIED_DATES = {
+    "claude-low": "2026-09-25",
+    "claude": "2026-09-12",
+    "claude-opus": "2026-09-12",
+    "agy-claude": "2026-09-12",
+    "agy-gemini": "2026-09-12",
+    "agy-argon": "2026-09-25",
+    "cline-free": "2026-10-01",
+    "kilo": "2026-10-01",
+    "kiro": "2026-10-01",
+    "copilot": "2026-09-13",
+    "copilot-high": "2026-09-13",
+    "codex-low": "2026-09-13",
+    "codex": "2026-09-25",
+    "codex-high": "2026-09-13",
+}
+
+
+def lost_verified_dates(text):
+    """{platform: date now read} where it is missing or older than the minimum."""
+    dates = platform_audit.verified_dates(text)
+    return {name: dates.get(name) for name, minimum in MINIMUM_VERIFIED_DATES.items()
+            if (dates.get(name) or "") < minimum}
+
+
 class VerifiedDateParsingTests(unittest.TestCase):
+    def test_real_design_md_keeps_every_verified_date(self):
+        self.assertEqual({}, lost_verified_dates(platform_audit._design_md_text()))
+
+    def test_older_or_missing_verified_date_is_reported(self):
+        text = "\n".join(
+            f"{platform_audit.PLATFORM_ALIASES[name][-1]} verified {date}" + "." * 900
+            for name, date in MINIMUM_VERIFIED_DATES.items())
+        self.assertEqual({}, lost_verified_dates(text))
+        self.assertEqual({"kiro": "2026-09-30"}, lost_verified_dates(
+            text.replace("kiro verified 2026-10-01", "kiro verified 2026-09-30")))
+        self.assertEqual({"kiro": None}, lost_verified_dates(
+            text.replace("kiro verified 2026-10-01", "kiro")))
+
     def test_real_design_md_has_verified_dates_for_enabled_base_platforms(self):
         dates = platform_audit.verified_dates(platform_audit._design_md_text())
         for name, platform in config.DEFAULTS["platforms"].items():

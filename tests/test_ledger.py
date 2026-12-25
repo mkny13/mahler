@@ -48,6 +48,10 @@ class RecipeVersionMigrationTests(unittest.TestCase):
 
 
 class TickHealthLedgerTests(unittest.TestCase):
+    @staticmethod
+    def stored(led):
+        return led.q1("SELECT COUNT(*) AS n FROM tick_health")["n"]
+
     def test_retention_and_state_survive_migration_and_reopen(self):
         clock = Clock()
         with tempfile.TemporaryDirectory() as tmp:
@@ -63,20 +67,20 @@ class TickHealthLedgerTests(unittest.TestCase):
                 self.assertTrue(led.tick_health_state()["alerted"])
             with closing(Ledger(path, clock=clock)) as led:
                 self.assertTrue(led.tick_health_state()["alerted"])
-                self.assertEqual(len(led.tick_health_records()), 3)
+                self.assertEqual(self.stored(led), 3)
                 clock.advance(days=8)
                 record = dict(record, started_at=iso(clock()), completed_at=iso(clock()),
                               elapsed_seconds=1)
                 led.record_tick_health(record, 600)
-                self.assertEqual(len(led.tick_health_records()), 1)
+                self.assertEqual(self.stored(led), 1)
                 led.con.executemany(
                     "INSERT INTO tick_health (started_at, completed_at, elapsed_seconds, status, stalls, skipped_passes, loadavg) "
                     "VALUES (?, ?, 1, 'completed', '[]', '[]', NULL)",
                     [(iso(clock()), iso(clock()))] * 10080)
                 led.record_tick_health(record, 600)
-                self.assertEqual(len(led.tick_health_records()), 10080)
+                self.assertEqual(self.stored(led), 10080)
             with closing(Ledger(path, clock=clock)) as led:
-                self.assertEqual(len(led.tick_health_records()), 10080)
+                self.assertEqual(self.stored(led), 10080)
                 self.assertEqual(led.tick_health_state()["last_completed"], iso(clock()))
                 self.assertFalse(led.tick_health_state()["alerted"])
 
