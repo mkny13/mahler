@@ -193,7 +193,7 @@ def _resume_source(ctx, project, item, head, key, busy, size, min_tier):
         return None
     if router.preferred_for_project(
             ctx.cfg, ctx.led, ctx.policy(project), "fix", name, item["pin"], busy,
-            size=size, min_tier=min_tier, burst_lines=ctx.burst_lines):
+            size=size, min_tier=min_tier, burst_lines=ctx.burst_lines, item=item):
         return source
     return None
 
@@ -519,7 +519,7 @@ def _review_triggered_fix(ctx, project, item, pr, view, findings, *, base_confli
         return
     capacity = router.capacity_recovery(
         cfg, led, pol, "fix", item["pin"], busy, size=size,
-        min_tier=effective_min_tier, burst_lines=ctx.burst_lines)
+        min_tier=effective_min_tier, burst_lines=ctx.burst_lines, item=item)
     source = _resume_source(ctx, project, item, head, key, busy, size, effective_min_tier)
     stall_escalation = None
     platform = source["platform"] if source else router.explore_for_project(

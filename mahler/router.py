@@ -57,6 +57,12 @@ def _needs_github_read(item):
     return bool(item and "needs:gh-read" in json.loads(row_get(item, "labels", "[]") or "[]"))
 
 
+def github_read_blocked(pconf, item):
+    """Whether `item` is labelled `needs:gh-read` and this platform does not
+    declare `reads_github`. No wait, reset or pin lifts this gate."""
+    return _needs_github_read(item) and not pconf.get("reads_github")
+
+
 GH_WRITE_ROLES = ("sort", "plan")
 
 
@@ -899,7 +905,6 @@ def pick(cfg, led, role, pin=None, busy=(), size=None, burst_lines=None,
             expanded.append(sibling)
     cand = list(dict.fromkeys(expanded))
     excluded_slots = {platform_slot(cfg, name) for name in exclude}
-    needs_github_read = _needs_github_read(item)
     for name in cand:
         if name in busy or platform_slot(cfg, name) in excluded_slots:
             reasons.append(f"{name}: busy" if name in busy else f"{name}: excluded ({exclude_reason or 'same platform as the builder'})")
@@ -916,7 +921,7 @@ def pick(cfg, led, role, pin=None, busy=(), size=None, burst_lines=None,
             if state != "ok" or project_hold(led, project, base):
                 reasons.append(f"{name}: base slot unavailable ({detail})")
                 continue
-        if needs_github_read and not pconf.get("reads_github"):
+        if github_read_blocked(pconf, item):
             reasons.append(f"{name}: item requires needs:gh-read but platform does not declare reads_github")
             continue
         if not is_enabled(pconf):
@@ -1203,8 +1208,10 @@ def pick_for_project(cfg, led, pol, role, pin=None, busy=(), size=None,
 
 
 def preferred_for_project(cfg, led, pol, role, preferred, pin=None, busy=(),
-                          size=None, burst_lines=None, min_tier=0, exclude=()):
-    """Check a preference through ordinary gates, without making it a pin."""
+                          size=None, burst_lines=None, min_tier=0, exclude=(), *, item=None):
+    """Check a preference through ordinary gates, without making it a pin.
+
+    ``item`` applies its `needs:gh-read` gate, as in `pick`."""
     role = route_role(role)
     accts = accounts_of(pol)
     names = (candidates_for_priority(cfg, role, accts, pol.get("routing") or {}, pin, burst_lines)
@@ -1214,16 +1221,17 @@ def preferred_for_project(cfg, led, pol, role, preferred, pin=None, busy=(),
         return None
     return pick(cfg, led, role, pin, busy, size=size, burst_lines=burst_lines,
                 min_tier=min_tier, accounts=accts, candidate_order=[preferred], exclude=exclude,
-                project=pol.get("name"))[0]
+                project=pol.get("name"), item=item)[0]
 
 
 def capacity_recovery(cfg, led, pol, role, pin=None, busy=(), size=None,
-                      min_tier=0, exclude=(), burst_lines=None):
+                      min_tier=0, exclude=(), burst_lines=None, *, item=None):
     """Return (eligible names, earliest recovery, safe routing retry time).
 
     Permanent eligibility matches review/fix routing. Unknown candidates must
     still be probed each tick even if another candidate has a known reset.
     All blocking windows on one platform must recover before it can run.
+    ``item`` applies its `needs:gh-read` gate, pins included.
     """
     role = route_role(role)
     accts = accounts_of(pol)
@@ -1240,6 +1248,8 @@ def capacity_recovery(cfg, led, pol, role, pin=None, busy=(), size=None,
         if pc.get("approval") and name != pin:
             continue
         if platform_slot(cfg, name) in excluded:
+            continue
+        if github_read_blocked(pc, item):
             continue
         if not pin and role in ("review", "plan-check") and tier_of(pc) < min_tier:
             continue
@@ -1304,11 +1314,12 @@ def capacity_recovery(cfg, led, pol, role, pin=None, busy=(), size=None,
 
 
 def stale_candidates(cfg, led, pol, role, pin=None, busy=(), size=None,
-                     min_tier=0, exclude=(), burst_lines=None):
+                     min_tier=0, exclude=(), burst_lines=None, *, item=None):
     """Non-excluded candidates whose only blocker is an unknown (stale or
     missing) usage sample — the platforms a re-probe could unblock. Uses the
     same exclusion and eligibility gates as `capacity_recovery`, so an
-    excluded builder slot is never widened in (D11)."""
+    excluded builder slot is never widened in (D11), nor a platform that
+    cannot serve a `needs:gh-read` ``item``."""
     role = route_role(role)
     accts = accounts_of(pol)
     names = (candidates_for_priority(cfg, role, accts, pol.get("routing") or {}, pin)
@@ -1319,6 +1330,8 @@ def stale_candidates(cfg, led, pol, role, pin=None, busy=(), size=None,
     for name in names:
         pc = cfg["platforms"][name]
         if (pc.get("approval") and name != pin) or platform_slot(cfg, name) in excluded:
+            continue
+        if github_read_blocked(pc, item):
             continue
         if not pin and role in ("review", "plan-check") and tier_of(pc) < min_tier:
             continue

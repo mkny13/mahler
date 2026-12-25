@@ -218,7 +218,7 @@ def _maybe_start_design(ctx, project, item, pr, view, sha, info):
     wait_key = f"design-wait:{project}#{n}"
     capacity = router.capacity_recovery(
         cfg, led, pol, "design", pin=None, busy=busy, size=size,
-        burst_lines=ctx.burst_lines)
+        burst_lines=ctx.burst_lines, item=item)
     full = len(active) >= host_pressure.effective_cap(cfg, led, ctx)
     if full or not capacity[0] or capacity[2]:
         _capacity_wait(ctx, project, item, wait_key, sha,
@@ -585,7 +585,7 @@ def _review_route(ctx, project, item, sha):
     # Prefer independence from every author. If the configured route cannot
     # supply that, the latest author and any mandatory second opinion stay fenced.
     if router.capacity_recovery(cfg, led, ctx.policy(project), "review",
-                                size=size, exclude=authors)[0]:
+                                size=size, exclude=authors, item=item)[0]:
         exclude = authors
     return None, size, exclude
 
@@ -606,10 +606,15 @@ def _review_preference(ctx, project, item, sha, busy=(), *, persist=False):
             or router.platform_slot(cfg, "claude") in
             {router.platform_slot(cfg, name) for name in exclude}):
         return route, key, {}, False
+    if router.github_read_blocked(cfg["platforms"].get("claude", {}), item):
+        # Claude can never serve this item, so waiting for it is pointless: ask
+        # now for the strength an expired wait would have required.
+        route["min_tier"] = max(route["min_tier"], 2)
+        return route, key, {}, False
     # Do not turn a preference into approval, or bypass account/route gates.
     preferred = router.preferred_for_project(
         cfg, led, ctx.policy(project), "review", "claude", busy=busy,
-        size=size, burst_lines=ctx.burst_lines, exclude=exclude)
+        size=size, burst_lines=ctx.burst_lines, exclude=exclude, item=item)
     if preferred:
         route["pin"] = preferred
         return route, key, _kv_json(led, key), False
@@ -686,7 +691,7 @@ def _start_review_run(ctx, project, item, pr, view, sha):
     wait_key, ping_key = f"review-wait:{project}#{n}", f"review-pinged:{project}#{n}"
     capacity = router.capacity_recovery(
         cfg, led, pol, "review", pin, busy, size=size, min_tier=tier,
-        burst_lines=ctx.burst_lines, exclude=exclude)
+        burst_lines=ctx.burst_lines, exclude=exclude, item=item)
     full = len(active) >= host_pressure.effective_cap(cfg, led, ctx)
     previous = _kv_json(led, f"reviewdone:{project}#{n}:{pr}:{sha}").get("reviewer")
     platform, reasons, stall_escalation = None, [], None
@@ -710,7 +715,7 @@ def _start_review_run(ctx, project, item, pr, view, sha):
                     ctx, project, item, "review", pin, busy, size, tier, exclude)
     if pin_wait and pin and not router.preferred_for_project(
             cfg, led, pol, "review", "claude", busy=busy, size=size,
-            burst_lines=ctx.burst_lines, exclude=exclude):
+            burst_lines=ctx.burst_lines, exclude=exclude, item=item):
         if platform:
             pass
         else:
@@ -790,7 +795,7 @@ def _review_wait_followup(ctx, project, item, wait_key, ping_key, pol, pin, busy
     try:
         stale = router.stale_candidates(cfg, led, pol, "review", pin, busy, size=size,
                                         min_tier=tier, exclude=exclude,
-                                        burst_lines=ctx.burst_lines)
+                                        burst_lines=ctx.burst_lines, item=item)
     except Exception as e:                      # noqa: BLE001 — never break the pass
         ctx.say(f"{project}#{n}: stale-candidate lookup failed — {e}")
         stale = []
