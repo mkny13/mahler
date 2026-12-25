@@ -66,7 +66,7 @@ gui_window = "00:00-06:00, Mon-Fri 11:30-13:30"
 # by more than threshold_pct%.  Set enabled = false to disable.
 [defaults.ci_duration]
 enabled = true          # opt-in per project via [projects.X.ci_duration]
-workflow = "ci"         # CI workflow name to monitor
+workflow = "ci"         # CI workflow name (any case); "ci" also finds "verify" or "test"
 threshold_pct = 25      # 7-day median > 30-day median * (1 + threshold_pct/100)
 min_runs = 10           # minimum runs required in each window
 window_short_days = 7   # short window (7 days)

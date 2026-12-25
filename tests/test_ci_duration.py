@@ -4,8 +4,10 @@ Uses Ledger(':memory:') and a fake gh client, no network or real ~/.mahler.
 """
 import copy
 from datetime import timedelta
+import json
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+from urllib.parse import parse_qs
 
 import tests
 from mahler import config, gh, ledger, scheduler, ci_duration
@@ -254,6 +256,98 @@ class CiDurationTests(unittest.TestCase):
 
         calls = [c.args for c in self.gh.workflow_runs_since.call_args_list]
         self.assertEqual(calls, [("ci", expected_short), ("ci", expected_long)])
+
+    # -- mahler#2407: the real Ctx.gh and GH client, faked only at `gh` itself --
+
+    def _real_ctx(self, runs, dry_run=False):
+        """A Ctx whose `gh` is the real method, over a GH answering from *runs*:
+        (workflow name, days ago, seconds)."""
+        now = self.led.now()
+        rows = []
+        for name, days, seconds in runs:
+            start = now - timedelta(days=days)
+            rows.append({"name": name, "created_at": start.isoformat(),
+                         "run_started_at": start.isoformat(),
+                         "updated_at": (start + timedelta(seconds=seconds)).isoformat()})
+        client = gh.GH('org/myproject')
+        self.commands = []
+
+        def answer(*args, **kw):
+            self.commands.append(args)
+            path, _, query = args[1].partition("?")
+            if path.endswith("/actions/runs"):
+                # Like GitHub: an unknown parameter is ignored, not an error.
+                since = parse_qs(query).get("created", [">="])[0].removeprefix(">=")
+                found = [r for r in rows if r["created_at"] >= since]
+                return json.dumps({"total_count": len(found), "workflow_runs": found})
+            if path == "search/issues":
+                return json.dumps({"total_count": 0, "items": []})
+            if args[0] == "api":
+                return "[]"
+            return "https://github.com/org/myproject/issues/300"
+
+        client._gh = Mock(side_effect=answer)
+        ctx = scheduler.Ctx(self.cfg, self.led, dry_run=dry_run)
+        ctx.ping = Mock()
+        patcher = patch.object(scheduler, "project_client", return_value=client)
+        self.project_client = patcher.start()
+        self.addCleanup(patcher.stop)
+        return ctx
+
+    def _created_issues(self):
+        return [c for c in self.commands if c[:2] == ("issue", "create")]
+
+    def test_real_ctx_gh_is_given_the_project_name(self):
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                ctx = self._real_ctx([("CI", 1, 100)] * 10 + [("CI", 20, 100)] * 10, dry_run)
+                self.assertEqual(ci_duration.check(ctx, [self._make_project()]), [])
+                self.assertEqual(ctx.lines, [
+                    "ci_duration: within threshold for project myproject"
+                    " 7d median=100.0s 30d median=100.0s"])
+                self.assertEqual(self.project_client.call_args.args[1]["repo"], "org/myproject")
+                self.assertEqual(
+                    self.led.get_kv("ci_duration:myproject:last") is None, dry_run)
+
+    def test_slowdown_is_found_from_the_two_date_windows(self):
+        """The windows must really differ: 7-day runs are slow, older ones are not."""
+        ctx = self._real_ctx([("verify", 1, 200)] * 10 + [("verify", 20, 100)] * 20)
+        ci_duration.check(ctx, [self._make_project()])
+
+        ctx.ping.assert_called_once()
+        body = ctx.ping.call_args.kwargs["message"]
+        self.assertIn("7-day median: 200.0 s (based on 10 runs)", body)
+        self.assertIn("30-day median: 100.0 s (based on 30 runs)", body)
+        self.assertIn("workflow: `verify`", body)
+        self.assertEqual(len(self._created_issues()), 1)
+
+    def test_alert_reaches_ntfy_and_files_an_issue_under_an_existing_label(self):
+        """The real ping and create_issue: a header must be text, a label must exist."""
+        self.cfg["ntfy"] = {"topic": "t", "server": "https://ntfy.invalid"}
+        ctx = self._real_ctx([("ci", 1, 200)] * 10 + [("ci", 20, 100)] * 20)
+        del ctx.ping
+        with patch("mahler.notify.urllib.request.urlopen") as urlopen:
+            ci_duration.check(ctx, [self._make_project()])
+
+        self.assertEqual(ctx.lines, [])
+        urlopen.assert_called_once()
+        self.assertEqual(urlopen.call_args.args[0].get_header("Tags"), "ci-slowdown")
+        writes = [c[:2] for c in self.commands if c[0] != "api"]
+        self.assertEqual(writes, [("label", "create"), ("issue", "create")])
+        label = next(c for c in self.commands if c[0] == "label")
+        self.assertEqual(label[2], "ci-slowdown")
+        created = self._created_issues()[0]
+        self.assertEqual(created[created.index("--label") + 1], "ci-slowdown")
+
+    def test_windows_that_fall_back_to_different_workflows_are_not_compared(self):
+        """`ci` last ran 20 days ago, so only the 7-day window falls back to `verify`."""
+        ctx = self._real_ctx([("verify", 1, 900)] * 10 + [("ci", 20, 100)] * 20)
+        ci_duration.check(ctx, [self._make_project()])
+
+        ctx.ping.assert_not_called()
+        self.assertEqual(self._created_issues(), [])
+        self.assertEqual(ctx.lines, [
+            "ci_duration: insufficient runs for project myproject 7d=0 30d=20 min=10"])
 
     def test_scheduler_imports_ci_duration_and_runs_pass(self):
         """scheduler._tick must import ci_duration and run ci_duration.check without NameError."""
