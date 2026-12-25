@@ -2415,6 +2415,25 @@ class ShipTests(unittest.TestCase):
                                      ("waiting", (0, 0, 0)))
                     self.assertEqual(len(self.fixes), 1)
 
+    def test_refused_ci_retry_with_two_runs_charges_later_run_rerun_by_hand(self):
+        self.hold_refused(10, 11)
+        self.gh.rerun_failed_jobs.assert_called_once_with(10)
+        self.runs[11].update(run_attempt=2, conclusion="failure")
+        self.at(hours=1)
+        self.gh.rerun_failed_jobs.reset_mock()
+        expire_waits(self.led)
+        self.assert_real_failure_is_charged(before=0)
+        self.gh.rerun_failed_jobs.assert_called_once_with(10)
+
+    def test_refused_ci_retry_charges_fresh_failure_even_if_awaited_check_never_reports(self):
+        self.confirm_flake()
+        self.gh.required_checks = {"build", "checks"}
+        self.ship()
+        self.restart()
+        self.gh.rollup = [{"name": "build", "conclusion": "FAILURE",
+                           "detailsUrl": "https://github.com/o/r/actions/runs/20/job/101"}]
+        self.assert_real_failure_is_charged(before=0)
+
     def test_refused_ci_retry_never_waits_over_a_session_that_took_the_item(self):
         self.confirm_flake()
 

@@ -430,7 +430,14 @@ def _ci_rerun(ctx, project, item, pr, view, required=None):
     key = f"ci-rerun:{project}#{n}:{pr}:{sha}"
     record = _ship()._kv_json(led, key)
     if record.get("done"):
-        if _awaiting_pushed_ci(view, record):
+        awaited = record.get("awaiting") or {}
+        fresh_red = any(
+            url != awaited.get(name)
+            for name, url in gh_module.failing_check_urls(
+                view.get("statusCheckRollup"), required=required or None
+            ).items()
+        )
+        if not fresh_red and _awaiting_pushed_ci(view, record):
             _ship()._ci_pending(ctx, project, item, pr, view,
                                 reason="waiting for fresh CI after the empty commit")
             return True
@@ -441,11 +448,12 @@ def _ci_rerun(ctx, project, item, pr, view, required=None):
                 return False            # CI ran again without us: the normal path decides
             if record.get("waiting"):
                 # The wait ended (backoff, or the owner said go): ask GitHub once more
-                # for each run that still has no new attempt.
+                # for each run that still has no new attempt, while observing any
+                # run the owner reran by hand.
                 for run in record["runs"]:
-                    if (run.get("requested")
-                            and gh.actions_run(run["id"]).get("run_attempt", 0) <= run["attempt"]):
-                        run["requested"] = False
+                    run["requested"] = (
+                        gh.actions_run(run["id"]).get("run_attempt", 0) > run["attempt"]
+                    )
                 del record["waiting"], record["refused"]
                 led.set_kv(key, json.dumps(record))
         if not record:
