@@ -475,6 +475,8 @@ class ClineNudgeTests(unittest.TestCase):
         self.cfg["projects"]["x"] = {"path": self.tmp, "repo": "x/y"}
         self.cfg["projects"]["x"]["worktree_root"] = self.tmp
         self.enterContext(mock.patch.object(config, "RUNS_DIR", os.path.join(self.tmp, "runs")))
+        # These tests count subprocesses; the worktree here is a bare directory, not a repo.
+        self.enterContext(mock.patch.object(runner, "no_work_base", return_value="base"))
         self.led = Ledger(":memory:", clock=lambda: NOW)
         self.addCleanup(self.led.close)
         self.led.upsert_item("x", 5, state="working", priority=2, sorted_at=iso(NOW))
@@ -809,7 +811,7 @@ class SavedCommitVerifyTests(unittest.TestCase):
         self.assert_cleaned_up()
 
     def shipped(self, *args):
-        return sh(self.remote, "git", *args[:-1],
+        return sh(self.remote, "git", f"--git-dir={self.remote}", *args[:-1],
                   f"refs/heads/mahler/snapshot/5-run{self.run_id}{args[-1]}")
 
     def test_green_verifier_promotes_the_exact_saved_commit(self):

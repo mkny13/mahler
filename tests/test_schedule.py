@@ -711,6 +711,39 @@ class FairnessTests(unittest.TestCase):
                           "b#5: would build on agy-claude"])
         self.assertIn("a: at capacity (1 running or planned)", ctx.lines)
 
+    def _live_run(self, led, number, role, state, platform):
+        """A running run holding its lease as `tick.start` claims it: sorts
+        take no project build slot (D19)."""
+        led.upsert_item("a", number, state=state, priority=2)
+        run_id = led.create_run(project="a", number=number, role=role,
+                                platform=platform, epoch=0)
+        lease, _ = led.claim("a", number, f"run:{run_id}", "auto", 60, platform=platform,
+                             run_id=run_id, capacity=role != "sort")
+        self.assertIsNotNone(lease)
+
+    def test_live_sort_does_not_block_a_build(self):
+        ctx, led = mk_ctx({"a": proj(max_parallel=1, explore=False)}, total=2)
+        seed(led, **{"agy-claude": (10, 10), "claude": (10, 10)})
+        self._live_run(led, 1, "sort", "inbox", "claude")
+        item(led, "a", 2, age_minutes=10)
+        self.assertEqual(plan(ctx, led), ["a#2: would build on agy-claude"])
+
+    def test_live_build_does_not_block_a_sort(self):
+        ctx, led = mk_ctx({"a": proj(max_parallel=1, explore=False)}, total=2)
+        seed(led, **{"agy-claude": (10, 10), "claude": (10, 10)})
+        self._live_run(led, 1, "build", "working", "agy-claude")
+        item(led, "a", 2, state="inbox", age_minutes=10)
+        self.assertEqual(plan(ctx, led), ["a#2: would sort on claude"])
+
+    def test_sort_and_build_start_in_the_same_tick(self):
+        ctx, led = mk_ctx({"a": proj(max_parallel=1, explore=False)}, total=2)
+        seed(led, **{p: (10, 10) for p in ("claude", "agy-claude", "agy-gemini")})
+        item(led, "a", 1, state="inbox", age_minutes=60)
+        item(led, "a", 2, age_minutes=10)
+        self.assertEqual(plan(ctx, led),
+                         ["a#1: would sort on claude",
+                          "a#2: would build on agy-claude"])
+
     def test_unmerged_change_holds_the_build_slot(self):
         """The live failure (mahler#27): with max_parallel 1, three builds ran
         back to back while none had merged, each on a base missing the others."""
@@ -1853,6 +1886,13 @@ class AccountStartTests(unittest.TestCase):
         tick._account_start(cfg, "agy-claude", "a", None, [], st)
         self.assertEqual(st["total"], 2)
         self.assertEqual(st["in_project"]["a"], 2)
+
+    def test_sort_takes_no_project_slot(self):
+        cfg = mk_cfg({"a": proj()})
+        st = self._make_state(cfg)
+        tick._account_start(cfg, "agy-claude", "a", None, [], st, role="sort")
+        self.assertEqual(st["total"], 1)
+        self.assertEqual(st["in_project"], {})
 
     def test_area_added_to_busy_areas(self):
         cfg = mk_cfg({"a": proj()})

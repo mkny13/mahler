@@ -356,6 +356,25 @@ class Ending:
 
 # ---------- what each ending means ----------
 
+def _shippable(saved):
+    """Whether a snapshot pushed commits to ship. One that holds only staged changes,
+    or whose index could not be read, may have none (mahler#2361)."""
+    return bool(saved and saved.get("ref") and saved.get("ahead") != 0)
+
+
+def _record_handoff_index(led, project, number, saved):
+    """Point the next build or fix run at this snapshot's staged version, or at none.
+
+    A snapshot that could not read the index says nothing about what was staged, so
+    it leaves the last known version alone. runner.prepare never clears this; it only
+    adds `replayed_sha`, the same work on a newer base."""
+    if saved.get("index_failed"):
+        return
+    ref = saved.get("index_ref")
+    led.set_kv(runner.handoff_index_key(project, number),
+               json.dumps({"ref": ref, "work_sha": saved["head_sha"]}) if ref else None)
+
+
 def _verify_wait_key(project, number):
     return f"verify-wait-count:{project}#{number}"
 
@@ -576,7 +595,7 @@ def _ended_write_access_ask(e):
                      json.dumps({"question": question, "cycle": cycle}))
     else:
         e.led.set_kv(_decide_key(e.project, e.number), None)
-    if e.saved or e.item["branch"] or (pr_body_ask and e.run["role"] == "fix"):
+    if _shippable(e.saved) or e.item["branch"] or (pr_body_ask and e.run["role"] == "fix"):
         e.set_state("verifying", "GitHub writes belong to the conductor — shipping saved work",
                     summary=e.item["summary"] or e.item["title"])
     else:
@@ -1409,8 +1428,8 @@ def _ended_done(e):
             return True
         no_change.begin(e)
         return True
-    if not (e.saved or e.item["branch"]):
-        return _retry(e)                        # DONE, but nothing to ship
+    if not (_shippable(e.saved) or e.item["branch"]):
+        return _retry(e)                        # DONE, but nothing (or nothing committed) to ship
     e.led.set_kv(f"push_failures:{e.project}#{e.number}", None)
     e.set_state("verifying", "build done — the conductor ships it",
                 summary=e.rest or e.item["title"])
@@ -1431,9 +1450,11 @@ def _ended_preempted(e):
         e.set_state("working", "handed to your session")
     else:
         e.set_state("ready", "handoff (preempted)")
+    saved = e.saved or {}
+    where = (saved.get("ref") or saved.get("index_ref")
+             or (e.run["worktree"] if e.keep_worktree else "nothing new to save"))
     e.ping(f"Handoff to you — {e.project} #{e.number}",
-           f"{e.run['platform']} stepped aside; its work is on "
-           f"{e.saved['ref'] if e.saved else 'nothing new to save'}", priority="low", card=True)
+           f"{e.run['platform']} stepped aside; its work is on {where}", priority="low", card=True)
     return True
 
 
@@ -1700,15 +1721,22 @@ def retry_unpushed(ctx, project, item):
             led.set_kv(key, str(n))
         return True
     if saved:
+        _record_handoff_index(led, project, number, saved)
+        if saved.get("index_failed"):       # before `kv`, which protected it until now
+            led.set_kv(runner.unsaved_index_key(run_id), "1")
+    if _shippable(saved):
         led.upsert_item(project, number, branch=saved["ref"])
     led.set_kv(kv, None)
     led.set_kv(f"push_failures:{project}#{number}", None)
     cur = led.item(project, number)
-    if saved or cur["branch"]:
+    if _shippable(saved) or cur["branch"]:
         led.set_state(project, number, "verifying", "build done — the conductor ships it")
         ctx.ping(f"Build finished — {project} #{number}",
                  "the push succeeded on retry; the conductor ships it next",
                  project, number, priority="low", card=True)
+    if saved and saved.get("index_failed"):
+        ctx.say(f"{project}#{number}: staged changes not saved, keeping worktree {wt}")
+        return True
     try:
         run = led.run(run_id)
         runner.remove_worktree(pol["path"], wt, run["branch"] if run else None,
@@ -1762,17 +1790,23 @@ def _save_work(e):
                 break
             if attempt + 1 < SNAPSHOT_TRIES:
                 time.sleep(SNAPSHOT_RETRY_DELAY)
-    if (not e.saved and not e.keep_worktree and not e.stale
-            and e.run["role"] == "build" and e.verb == "DONE"
-            and e.reason in (None, "quota")):
+    if e.saved and e.saved.get("index_failed"):
+        e.keep_worktree = True          # the only copy of what was staged (mahler#2361)
+        e.led.set_kv(runner.unsaved_index_key(e.run["id"]), "1")    # past the janitor's grace too
+        ctx.say(f"{e.project}#{e.number}: staged changes not saved, keeping worktree")
+    done = e.verb == "DONE" and e.reason in (None, "quota")
+    if (not e.saved and not e.keep_worktree
+            and (not done or (e.run["role"] == "build" and not e.stale))):
         try:
-            e.no_work_base = runner.no_work_base(
+            clean_base = runner.no_work_base(
                 e.run["worktree"], e.pol.get("base", "main"),
                 env=config.run_env(ctx.cfg, config.gh_account_of(e.pol)))
             # An unsaved dirty tree must survive cleanup even if snapshot
             # returned None (for example, a base moved during the probe).
-            if e.no_work_base is None:
+            if clean_base is None:
                 e.keep_worktree = True
+            elif done:
+                e.no_work_base = clean_base
         except runner.GitError as err:
             e.keep_worktree = True
             ctx.say(f"{e.project}#{e.number}: no-work evidence unknown — {err}")
@@ -2091,6 +2125,8 @@ def finalize(ctx, run):
     fallback_started = fallback_record is not None
     if fallback_started:
         ending.saved = fallback_record.get("saved")
+        # The verifier starts only when there are commits, so no snapshot means it failed.
+        ending.keep_worktree = not ending.saved or bool(ending.saved.get("index_failed"))
     if run["role"] not in ("sort", "review", "design", "plan-check") and not fallback_started:
         _save_work(ending)
 
@@ -2148,6 +2184,8 @@ def finalize(ctx, run):
                 led.set_kv(f"pr-body:{project}#{n}", ending.pr_body)
             issue_drafts.record(ctx, run, item, drafts)
             if ending.saved:
+                _record_handoff_index(led, project, n, ending.saved)
+            if _shippable(ending.saved):
                 led.set_kv(_no_work_key(ending), None)
                 led.set_kv(no_change.key(project, n), None)
                 led.upsert_item(project, n, branch=ending.saved["ref"])
@@ -2375,17 +2413,23 @@ def _saved_work_ahead(run, pol, saved):
                (saved or {}).get("ahead", 0))
 
 
-def _did_no_work(ctx, run, log, code, *, verifying_saved_work=False):
+def _did_no_work(ctx, run, log, code, *, verifying_saved_work=False, saved=None):
     """An errored run whose worktree HEAD never moved from launch and holds no
     uncommitted changes did no work (mahler#1485): old green commits on the
-    branch must not count as this run's build."""
+    branch must not count as this run's build. Staged changes that were already in
+    the index at launch are an earlier run's work, not this one's (mahler#2361)."""
     if verifying_saved_work or (code == 0 and (log or {}).get("ok", True)):
         return False
     head = ctx.led.get_kv(f"launch_head:{run['id']}")
     if not isinstance(head, str) or not head:
         return False
-    return (runner.head_sha(run["worktree"]) == head
-            and not runner.worktree_dirty(run["worktree"]))
+    if runner.head_sha(run["worktree"]) != head:
+        return False
+    if not runner.worktree_dirty(run["worktree"]):
+        return True
+    launch_index = ctx.led.get_kv(f"launch_index:{run['id']}")
+    return bool(launch_index and (saved or {}).get("head_sha") == head
+                and runner.index_tree(run["worktree"]) == launch_index)
 
 
 def _saved_commit(saved):
@@ -2419,13 +2463,13 @@ def _try_verify_fallback(ctx, run, pol, saved, item, log=None, code=0, reason=No
             return False
         record["ok"] = True
         led.set_kv(key, json.dumps(record))
-        return True
+        return bool(_shippable(saved) or item["branch"])
     base = pol.get("base", "main")
     verify_cmd = pol.get("verify")
     if not verify_cmd:
         return False
     ahead = _saved_work_ahead(run, pol, saved)
-    if _did_no_work(ctx, run, log, code,
+    if _did_no_work(ctx, run, log, code, saved=saved,
                     verifying_saved_work=ahead > 0 and _verification_in_progress(log, code, reason)):
         ctx.say(f"{project}#{n}: run errored and made no new work — no verify-green fallback")
         return False
@@ -2724,9 +2768,17 @@ def _handoff_comment(ctx, run, item, reason, outcome, saved, log, kept):
              f"from={run['platform']} reason={reason or 'ended'} -->",
              f"**Handoff** — {run['platform']} stopped after {mins} min ({why}).", ""]
     if saved:
-        lines.append(f"Work saved: `{saved['ref']}` @ {saved['sha']} — {saved['ahead']} commit(s) "
-                     f"ahead of base{'; ' + saved['stat'] if saved['stat'] else ''}. "
-                     "The next run starts from there.")
+        if _shippable(saved):
+            lines.append(f"Work saved: `{saved['ref']}` @ {saved['sha']} — {saved['ahead']} commit(s) "
+                         f"ahead of base{'; ' + saved['stat'] if saved['stat'] else ''}. "
+                         "The next run starts from there.")
+        if saved.get("index_ref"):
+            lines.append(f"Staged changes saved: `{saved['index_ref']}` @ {saved['index_sha'][:9]} — "
+                         "they differ from the working files. A build or fix run that carries "
+                         "this work on finds them in its index.")
+        if saved.get("index_failed"):
+            lines.append("Couldn't save the staged changes (an unresolved merge, for example); "
+                         f"the worktree was kept at `{run['worktree']}`.")
     elif kept:
         lines.append(f"Couldn't push a snapshot; the worktree was kept at `{run['worktree']}`.")
     else:

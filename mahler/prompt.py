@@ -363,6 +363,12 @@ def build(ctx, project, item, role, platform, prep, context=None, quota_resume=N
             "\nRuns hold no GitHub push or write token: a refused `git push` or `gh` write "
             "(HTTP 403) is expected. The conductor pushes the saved branch/snapshot. "
             "Never end `NEEDS-YOU` or `BLOCKED` over push or issue-write access.\n")
+        if prep.get("index_ref"):
+            handoff += (
+                "\nYour index holds staged changes that an earlier run left "
+                f"(saved on `{prep['index_ref']}`), and your files hold its working version. "
+                "They differ: read `git diff --cached` before you commit, because committing "
+                "the index as it stands can undo newer work.\n")
         handoff += issue_draft_contract(
             led is not None and issue_drafts.capped(led, project, item))
         if led is not None:
