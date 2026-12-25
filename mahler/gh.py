@@ -437,6 +437,16 @@ class GH:
         out = self._gh("issue", "view", str(number), "-R", self.repo, "--json", "state")
         return json.loads(out)["state"]          # OPEN | CLOSED
 
+    def issue_closure(self, number):
+        """(state, close time) of an issue: OPEN | CLOSED, with no time while it is open.
+
+        `gh issue view` answers for a pull request's number too; that is an error here."""
+        issue = json.loads(self._gh("issue", "view", str(number), "-R", self.repo,
+                                    "--json", "state,closedAt,url", timeout=15))
+        if issue["url"].split("/")[-2] != "issues":
+            raise GHError(f"#{number} is not an issue")
+        return issue["state"], issue["closedAt"] or None
+
     def issue_close_reason(self, number):
         """One of CLOSE_REASONS, or None when GitHub records none (old closes).
 

@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 import tests
 from mahler import config, handoff, redact, scheduler, trello
-from mahler.ledger import Ledger
+from mahler.gh import GHError
+from mahler.ledger import Ledger, iso, utcnow
 
 LISTS = {"In flight": "l1", "Stuck": "l2", "Your move": "l3", "Done": "l4"}
 MARK = "Mahler issue: https://github.com/x/y/issues/"
@@ -18,7 +19,7 @@ class Fake:
 
     def __init__(self):
         self.cards, self.calls, self.fail = {}, [], False
-        self.checklists = {}
+        self.checklists, self.made = {}, 0
         self.archive_fail = None
         self.archive_errors = {}
         self.resolve_error = None
@@ -80,12 +81,16 @@ class Fake:
 
     def create_checklist(self, cid, name):
         self._go("mkchecklist")
-        k = f"k{len(self.checklists) + 1}"
+        self.made += 1
+        k = f"k{self.made}"
         self.checklists[k] = {"card": cid, "name": name, "items": []}
         return {"id": k}
 
     def add_check_item(self, cid, k, name, checked=False):
+        self._go("mkitem")
         self.checklists[k]["items"].append(name)
+        if checked:
+            self.checklists[k].setdefault("ticked", set()).add(name)
 
     def delete_checklist(self, cid, k):
         self._go("rmchecklist")
@@ -100,7 +105,8 @@ class Base(unittest.TestCase):
         reg = patch.object(redact, "_REGISTERED", set())
         reg.start()
         self.addCleanup(reg.stop)
-        self.led = Ledger(":memory:")
+        self.now = None
+        self.led = Ledger(":memory:", clock=lambda: self.now or utcnow())
         self.addCleanup(self.led.close)
         self.ctx = scheduler.Ctx(cfg, self.led)
         self.ctx.trello_client = self.fake = Fake()
@@ -851,3 +857,426 @@ class StepClassification(unittest.TestCase):
                          "Set the API_KEY secret")
         self.assertEqual(handoff.normalize_step("Confirm the beta works"),
                          "(optional) Confirm the beta works")
+
+
+JUKEBOX_103 = ("Decide on https://github.com/mkny13/mental-jukebox/issues/104 whether to add a "
+               "`macos-latest` CI job to build `Mental Jukebox.app` (and update "
+               "`CLAUDE.md`/`AGENTS.md` if adding a job beyond `verify.yml`/`main.yml`).")
+PHISH_1126 = ("Decide whether to update `verify.fast` in `~/.mahler/config.toml` to include "
+              "`&& (cd sync && npm run typecheck && npm test)` as proposed in "
+              "docs/GATE_COVERAGE_AUDIT.md (or leave `verify` unchanged and rely on `#1127`).")
+SWITCHBOARD_18 = ("Follow `docs/s0-runbook.md` on mk-sb, then paste the results table as a "
+                  "comment on #16.")
+SWITCHBOARD_22_4 = ("Comment pass or fail for each client on #16 or #22. A client that can't add "
+                    "or call the connector counts as fail, with a note on why.")
+MANAGED = {"mental-jukebox": "mkny13/mental-jukebox", "phish-in": "mkny13/couch-tour",
+           "switchboard": "mkny13/switchboard"}
+
+
+class LinkedIssueGrammar(unittest.TestCase):
+    """mahler#2399: which issues settle a step. Read as switchboard#22's own step."""
+
+    def links(self, text, project="switchboard", number=22):
+        projects = [{"name": n, "repo": r, "enabled": True} for n, r in MANAGED.items()]
+        return handoff.linked_issues(text, project, number, projects)
+
+    def check(self, cases):
+        for text, want in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.links(text), want)
+
+    def test_reported_steps(self):
+        self.assertEqual(self.links(JUKEBOX_103, "mental-jukebox", 103),
+                         (False, [("mental-jukebox", 104)]))
+        self.assertEqual(self.links(PHISH_1126, "phish-in", 1126), (True, [("phish-in", 1127)]))
+        self.assertEqual(self.links(SWITCHBOARD_18, number=18), (False, [("switchboard", 16)]))
+        self.assertEqual(self.links(SWITCHBOARD_22_4), (False, [("switchboard", 16)]))
+
+    def test_place_to_answer(self):
+        place = (False, [("switchboard", 16)])
+        self.check({
+            "On issue #16, say yes or no to the new name": place,
+            "Read the notes, then on `#16` say yes or no": place,
+            "Say yes or no on #16": place,
+            "Reply in issue `#16` with the option you want": place,
+            "Choose A or B at mkny13/switchboard#16": place,
+            "Answer the question in https://github.com/MKNY13/Switchboard/issues/16#issuecomment-9.": place,
+            "Decide on [the issue](https://github.com/mkny13/switchboard/issues/16) which one": place,
+            "Post the timings on <https://github.com/mkny13/switchboard/issues/16>": place,
+            "Leave a comment on #16 with your pick": place,
+            "Decide on switchboard#16, as we did for #12": place,
+            "Comment whether the app passed or failed on #16": place,
+            "Comment on #16, #17 and phish-in#3":
+                (False, [("switchboard", 16), ("switchboard", 17), ("phish-in", 3)]),
+            "Comment pass on #16 and fail on #17": (False, [("switchboard", 16), ("switchboard", 17)]),
+            "Comment on #16/#17": (False, [("switchboard", 16), ("switchboard", 17)]),
+            "Comment on #16\u2013#17": (False, [("switchboard", 16), ("switchboard", 17)]),
+            "Decide on #16 whether to rotate the token": place,
+        })
+
+    def test_decision_that_mentions_an_issue(self):
+        self.check({
+            "Decide X now that #50 is done": (True, [("switchboard", 50)]),
+            "Pick a colour (see #50 and mkny13/couch-tour#7)":
+                (True, [("switchboard", 50), ("phish-in", 7)]),
+            "Decide whether to keep the flag in #50": (True, [("switchboard", 50)]),
+            "Choose the option proposed in #50": (True, [("switchboard", 50)]),
+            "Decide X, see https://github.com/mkny13/switchboard/pull/9 and #50":
+                (True, [("switchboard", 50)]),
+        })
+
+    def test_steps_no_issue_settles(self):
+        self.check(dict.fromkeys((
+            "Paste the token from #12 into Settings",
+            "Paste the token shown in #12",
+            "Paste the value in #12 into Settings",
+            "Paste the values in #12 and #13 into Settings",
+            "Set the API_KEY secret, then comment on #16",
+            "Comment on #16, then set the API_KEY secret",
+            "Turn on the flag using the answer in #12",
+            "Turn on the flag per the comment on #12",
+            "Install the app from #12",
+            "Decide on a name",
+            "Decide on #22 which name to use",
+            "Decide on #22 which name to use, now that #50 is done",
+            "Comment on https://github.com/mkny13/switchboard/pull/16",
+            "Comment on PR #16",
+            "Decide X now that https://github.com/mkny13/switchboard/pull/50 is merged",
+            "Decide on https://github.com/someone/else/issues/16 whether to go",
+            "Comment on #16 or someone/else#4",
+            "Decide X per someone/else#4 and #50",
+            "Decide on https://example.com/issues/16",
+        )))
+
+    def test_disabled_project_is_not_looked_up(self):
+        projects = [{"name": "phish-in", "repo": "mkny13/couch-tour", "enabled": False}]
+        self.assertIsNone(handoff.linked_issues(
+            "Decide on mkny13/couch-tour#7", "switchboard", 22, projects))
+
+
+class GitHub:
+    """The one read the reconciler makes, for one repo; unlisted issues are open."""
+
+    def __init__(self):
+        self.closed, self.asked, self.error = {}, [], None
+
+    def issue_closure(self, number):
+        self.asked.append(number)
+        if self.error:
+            raise self.error
+        return ("CLOSED", self.closed[number]) if number in self.closed else ("OPEN", None)
+
+
+class ListedFake(Fake):
+    """Lists Your move cards with their checklists, as the real client does."""
+
+    def list_cards(self, list_name):
+        cards = [dict(c) for c in super().list_cards(list_name)]
+        if list_name == "Your move":
+            for card in cards:
+                card["checklists"] = Fake.get_checklists(self, card["id"])
+                self.calls.pop()
+        return cards
+
+
+class LinkedIssues(Base):
+    """mahler#2399: a step stops holding its card once the issue it waits on closes."""
+
+    SHIPPED = datetime.datetime(2026, 12, 20, 12, 0, tzinfo=datetime.timezone.utc)
+
+    def setUp(self):
+        super().setUp()
+        self.now = self.SHIPPED
+        self.ctx.trello_client = self.fake = ListedFake()
+        self.gh = {}
+        for name, repo in MANAGED.items():
+            self.ctx.cfg["projects"][name] = {"repo": repo, "path": "/unused", "enabled": True}
+            self.ctx._gh[repo] = self.gh[name] = GitHub()
+        self.projects = [{"name": name} for name in MANAGED]
+
+    def ship(self, project, n, *steps, **kw):
+        text = "\n".join(f"{i}. {step}" for i, step in enumerate(steps, 1)) or "None"
+        self.led.upsert_item(project, n, title=f"T{n}", **kw)
+        self.led.set_state(project, n, "shipped", manual_steps=text)
+        self.led.event("shipped", project, n, {"pr": 1})
+
+    def later(self, **delta):
+        self.now += datetime.timedelta(**(delta or {"minutes": 31}))
+
+    def close(self, project, n, at=None):
+        self.gh[project].closed[n] = iso(at or self.now).replace("+00:00", "Z")
+
+    def where(self, project, n):
+        card = self.fake.cards[self.led.trello_card(project, n)]
+        return {v: k for k, v in LISTS.items()}[card["idList"]]
+
+    def desc(self, project, n):
+        return self.fake.cards[self.led.trello_card(project, n)]["desc"]
+
+    def steps(self, project, n):
+        """{step: ticked} on the card's Your steps list, or None without one."""
+        lists = Fake.get_checklists(self.fake, self.led.trello_card(project, n))
+        self.assertLessEqual(len(lists), 1)
+        return {i["name"]: i["state"] == "complete" for c in lists for i in c["checkItems"]} \
+            if lists else None
+
+    def test_step_holds_its_card_until_the_issue_closes(self):
+        for project, n, step, issue in (("mental-jukebox", 103, JUKEBOX_103, 104),
+                                        ("phish-in", 1126, PHISH_1126, 1127),
+                                        ("switchboard", 18, SWITCHBOARD_18, 16)):
+            with self.subTest(project=project):
+                self.ship(project, n, step)
+                self.tick()
+                self.later()
+                self.tick()
+                self.assertEqual(self.where(project, n), "Your move")
+                self.assertNotIn("Cleared", self.desc(project, n))
+                self.close(project, issue)
+                self.later()
+                self.pings.clear()
+                self.tick()
+                self.assertEqual(self.where(project, n), "Done")
+                self.assertEqual(self.pings, [])
+                (line,) = [l for l in self.desc(project, n).splitlines() if l.startswith("- ")]
+                self.assertTrue(line.startswith(f"- #{n}: {step[:40]}"))
+                self.assertTrue(line.endswith(f" \u2014 {project}#{issue} is closed"))
+                self.assertIn("Cleared (no longer needed):", self.desc(project, n))
+                self.assertIsNone(self.steps(project, n))        # no unticked work left on Done
+
+    def test_only_the_linked_step_of_several_clears(self):
+        others = ["Add the connector in Claude on the phone", "Add it in ChatGPT", "Add it in Gemini"]
+        self.ship("switchboard", 22, *others, SWITCHBOARD_22_4)
+        self.close("switchboard", 22)                           # shipping closes its own issue
+        self.tick()
+        self.assertEqual(len(self.steps("switchboard", 22)), 4)
+        self.close("switchboard", 16)
+        self.later()
+        self.tick()
+        self.assertEqual(self.where("switchboard", 22), "Your move")
+        self.assertEqual(list(self.steps("switchboard", 22)), [f"#22: {s}" for s in others])
+        self.assertIn("switchboard#16 is closed", self.desc("switchboard", 22))
+        self.assertNotIn(22, self.gh["switchboard"].asked)
+        self.assertEqual(self.pings, ["Your move \u2014 switchboard #22"])
+
+    def test_card_from_before_the_rule_goes_to_done_without_a_ping(self):
+        self.ship("mental-jukebox", 103, JUKEBOX_103)
+        card = self.fake.create_card("Your move", "T103", "old text")
+        self.led.remember_trello_card("mental-jukebox", 103, card["id"])
+        self.led.set_kv("handoff:mental-jukebox#103", json.dumps({"list": "Your move"}))
+        handoff._sync_checklist(self.fake, card["id"], [f"#103: {JUKEBOX_103}"])
+        self.close("mental-jukebox", 104)
+        self.tick()
+        self.assertEqual(self.where("mental-jukebox", 103), "Done")
+        self.assertIn("\u2014 mental-jukebox#104 is closed", self.desc("mental-jukebox", 103))
+        self.assertEqual(self.pings, [])
+
+    def test_steps_that_stay(self):
+        gh = self.gh["switchboard"]
+        before = self.SHIPPED - datetime.timedelta(hours=1)
+        cases = {
+            "decision issue closed before shipping": "Decide X now that #50 is done",
+            "only its own issue": "Comment pass or fail on #{n}",
+            "one of two still open": "Comment on #16 and #17",
+            "pull request": "Comment on https://github.com/mkny13/switchboard/pull/16",
+            "unmanaged repo": "Decide on https://github.com/someone/else/issues/16 whether to go",
+            "secret": "Paste the token from #12 into Settings",
+        }
+        gh.closed = {n: "2026-12-20T13:00:00Z" for n in (12, 16, *range(100, 110))}
+        self.close("switchboard", 50, at=before)
+        self.later(hours=2)
+        for n, (why, step) in enumerate(cases.items(), 100):
+            self.ship("switchboard", n, step.format(n=n))
+        self.led.con.execute("UPDATE events SET at=? WHERE kind='shipped'", (iso(self.SHIPPED),))
+        for _ in range(3):
+            self.tick()
+            self.later()
+        for n, why in enumerate(cases, 100):
+            with self.subTest(why=why):
+                self.assertEqual(self.where("switchboard", n), "Your move")
+        self.assertEqual(set(gh.asked), {50, 16, 17})
+
+    def test_unknown_issue_state_leaves_the_step(self):
+        gh = self.gh["switchboard"]
+        self.ship("switchboard", 18, SWITCHBOARD_18)
+        gh.closed[16] = None                                    # closed, but no time given
+        self.tick()
+        self.assertEqual(self.where("switchboard", 18), "Your move")
+        gh.error = GHError("gh issue view: HTTP 502")
+        self.later()
+        self.tick()
+        self.assertEqual(self.where("switchboard", 18), "Your move")
+        self.assertTrue(any("switchboard#16 not checked" in line for line in self.ctx.lines))
+        gh.error = None                                         # it recovers by itself
+        self.close("switchboard", 16)
+        self.later()
+        self.tick()
+        self.assertEqual(self.where("switchboard", 18), "Done")
+
+    def test_github_outage_does_not_hold_up_the_board(self):
+        self.gh["switchboard"].error = GHError("offline")
+        for n in range(100, 110):
+            self.ship("switchboard", n, f"Comment on #{n + 100}")
+        self.tick()
+        self.assertEqual(len(self.gh["switchboard"].asked), handoff.MAX_FAILURES)
+        self.assertEqual(len(self.fake.cards), 10)
+
+    def test_place_step_clears_even_if_the_issue_closed_before_shipping(self):
+        self.close("switchboard", 16, at=self.SHIPPED - datetime.timedelta(days=1))
+        self.ship("switchboard", 18, SWITCHBOARD_18)
+        self.tick()
+        self.assertEqual(self.where("switchboard", 18), "Done")
+        self.assertEqual(self.pings, [])                        # it never entered Your move
+        self.later()
+        self.tick()
+        self.assertIn("switchboard#16 is closed", self.desc("switchboard", 18))
+        self.assertEqual(self.gh["switchboard"].asked, [16])
+
+    def test_required_tag_does_not_keep_a_settled_step(self):
+        self.close("switchboard", 16)
+        self.ship("switchboard", 18, f"(required) {SWITCHBOARD_18}")
+        self.tick()
+        self.assertEqual(self.where("switchboard", 18), "Done")
+
+    def test_shipping_time_is_the_first_shipment_else_the_state_change(self):
+        self.ship("phish-in", 1126, PHISH_1126)
+        self.led.upsert_item("phish-in", 1200, title="T", state="done",
+                             manual_steps=f"1. {PHISH_1126}")     # no shipped event
+        self.later(hours=1)
+        self.close("phish-in", 1127)
+        self.later(hours=1)
+        self.led.event("shipped", "phish-in", 1126, {"pr": 2})     # shipped again later
+        self.led.upsert_item("phish-in", 1201, title="T", state="done",
+                             manual_steps=f"1. {PHISH_1126}")
+        self.tick()
+        self.assertEqual([self.where("phish-in", n) for n in (1126, 1200, 1201)],
+                         ["Done", "Done", "Your move"])
+
+    def test_goal_uses_the_shipping_time_and_issue_of_the_child(self):
+        self.ship("phish-in", 5, "Decide X, see #7 and #6", parent=1)
+        self.later(hours=1)
+        self.close("phish-in", 7)
+        self.close("phish-in", 6)
+        self.later(hours=1)
+        self.ship("phish-in", 6, "Decide on #6 whether to go", parent=1)
+        self.ship("phish-in", 1)
+        self.tick()
+        self.assertEqual(list(self.steps("phish-in", 1)), ["#6: Decide on #6 whether to go"])
+        self.assertIn("#5: Decide X, see #7 and #6 \u2014 phish-in#7 and phish-in#6 are closed",
+                      self.desc("phish-in", 1))
+
+    def test_ticks_survive_and_the_rest_still_finish_the_card(self):
+        self.ship("switchboard", 22, "Do A", "Do B", SWITCHBOARD_22_4)
+        self.tick()
+        cid = self.led.trello_card("switchboard", 22)
+        self.fake.tick_items(cid, ["#22: Do A"])
+        self.close("switchboard", 16)
+        self.later()
+        self.tick()
+        self.assertEqual(self.steps("switchboard", 22), {"#22: Do A": True, "#22: Do B": False})
+        self.fake.tick_items(cid, ["#22: Do B"])
+        self.tick()
+        self.assertEqual(self.where("switchboard", 22), "Done")
+        self.assertEqual(self.steps("switchboard", 22), {"#22: Do A": True, "#22: Do B": True})
+
+    def test_last_open_step_clearing_finishes_a_card_whose_others_are_ticked(self):
+        self.ship("switchboard", 22, "Do A", SWITCHBOARD_22_4)
+        self.tick()
+        self.fake.tick_items(self.led.trello_card("switchboard", 22), ["#22: Do A"])
+        self.close("switchboard", 16)
+        self.later()
+        self.tick()
+        self.assertEqual(self.where("switchboard", 22), "Done")
+        self.assertEqual(self.steps("switchboard", 22), {"#22: Do A": True})
+
+    def test_step_the_owner_already_ticked_is_not_cleared(self):
+        self.ship("switchboard", 22, "Do A", SWITCHBOARD_22_4)
+        self.tick()
+        done = f"#22: {SWITCHBOARD_22_4}"
+        self.fake.tick_items(self.led.trello_card("switchboard", 22), [done])
+        self.close("switchboard", 16)
+        self.later()
+        self.tick()
+        self.assertEqual(self.steps("switchboard", 22), {"#22: Do A": False, done: True})
+        self.assertNotIn("Cleared", self.desc("switchboard", 22))
+        self.assertEqual(self.gh["switchboard"].asked, [16])
+
+    def test_tick_made_during_the_pass_is_kept(self):
+        self.ship("switchboard", 22, "Do A", "Do B", SWITCHBOARD_22_4)
+        self.tick()
+        cid = self.led.trello_card("switchboard", 22)
+        self.close("switchboard", 16)
+        self.later()
+        real = self.gh["switchboard"].issue_closure
+        def ticked_meanwhile(number):
+            self.fake.tick_items(cid, ["#22: Do A"])
+            return real(number)
+        self.gh["switchboard"].issue_closure = ticked_meanwhile
+        self.tick()
+        self.assertEqual(self.steps("switchboard", 22), {"#22: Do A": True, "#22: Do B": False})
+
+    def test_interrupted_rebuild_keeps_ticks_and_leaves_one_list(self):
+        self.ship("switchboard", 22, "Do A", "Do B", SWITCHBOARD_22_4)
+        self.tick()
+        cid = self.led.trello_card("switchboard", 22)
+        self.fake.tick_items(cid, ["#22: Do A"])
+        self.close("switchboard", 16)
+        self.later()
+        for broken in ("mkitem", "rmchecklist"):
+            real = self.fake._go
+            def fail(what, broken=broken, real=real):
+                real(what)
+                if what == broken:
+                    raise trello.TrelloError("Trello transport failed or timed out")
+            with patch.object(self.fake, "_go", fail):
+                self.tick()
+            self.assertEqual(self.where("switchboard", 22), "Your move")
+            lists = Fake.get_checklists(self.fake, cid)
+            self.assertEqual(len(lists), 1 if broken == "mkitem" else 2)
+        self.tick()
+        self.assertEqual(self.steps("switchboard", 22), {"#22: Do A": True, "#22: Do B": False})
+        self.assertEqual(self.gh["switchboard"].asked, [16, 16])
+
+    def test_requests_are_bounded(self):
+        gh = self.gh["switchboard"]
+        self.ship("switchboard", 18, SWITCHBOARD_18)
+        self.ship("switchboard", 19, "Comment on #16")
+        for _ in range(4):                                      # ticks at 0, 10, 20 and 29 min
+            self.tick()
+            self.later(minutes=10 if self.now < self.SHIPPED + datetime.timedelta(minutes=20) else 9)
+        self.assertEqual(gh.asked, [16])                        # two cards, one request
+        self.close("switchboard", 16)
+        self.tick()
+        self.assertEqual(gh.asked, [16, 16])
+        self.assertEqual(self.where("switchboard", 18), "Done")
+        gh.closed.clear()                                       # reopened: it stays cleared
+        for _ in range(3):
+            self.later(hours=1)
+            self.tick()
+        self.assertEqual(gh.asked, [16, 16])
+        self.assertEqual(self.where("switchboard", 19), "Done")
+        self.assertIn("switchboard#16 is closed", self.desc("switchboard", 19))
+
+    def test_no_request_for_cards_that_do_not_wait_on_the_owner(self):
+        self.ship("switchboard", 18, SWITCHBOARD_18)
+        self.led.upsert_item("switchboard", 30, title="T", state="ready",
+                             manual_steps="1. Comment on #16")
+        self.tick()
+        self.assertEqual(self.gh["switchboard"].asked, [16])
+        self.fake.tick_items(self.led.trello_card("switchboard", 18), [f"#18: {SWITCHBOARD_18}"])
+        for _ in range(3):
+            self.later()
+            self.tick()
+        self.assertEqual(self.where("switchboard", 18), "Done")
+        self.assertEqual(self.gh["switchboard"].asked, [16])
+
+    def test_no_card_is_made_only_for_settled_steps(self):
+        self.close("switchboard", 16)
+        for n, step in ((18, SWITCHBOARD_18), (19, "(optional) Look at it")):
+            self.ship("switchboard", n, step)
+        self.later(days=5)
+        for _ in range(2):
+            self.tick()
+            self.later()
+        self.assertIsNone(self.led.trello_card("switchboard", 18))
+        self.assertIsNotNone(self.led.trello_card("switchboard", 19))
+        self.assertEqual(self.gh["switchboard"].asked, [16])
