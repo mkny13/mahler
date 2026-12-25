@@ -4,6 +4,7 @@ from contextlib import closing
 from pathlib import Path
 import unittest
 from unittest.mock import patch, MagicMock
+from urllib.parse import parse_qs
 import tests
 from mahler import gh as gh_module
 from mahler.gh import GH, GHError, GHRateLimit, is_missing_issue_error, project_client, pr_body, HELP_FOOTER, AGENT_NOTE
@@ -59,6 +60,63 @@ class TestGH(unittest.TestCase):
             api.side_effect = [{"total_count": 1, "workflow_runs": []}]
             with self.assertRaises(GHError):
                 self.gh.workflow_runs_for_commit(sha)
+
+    @staticmethod
+    def _run(name, seconds, day=1):
+        return {"name": name, "created_at": f"2026-12-{day:02}T10:00:00Z",
+                "run_started_at": f"2026-12-{day:02}T10:00:10Z",
+                "updated_at": f"2026-12-{day:02}T10:00:{10 + seconds:02}Z"}
+
+    def _runs_since(self, *runs, workflow="ci"):
+        self.gh._gh.return_value = json.dumps(
+            {"total_count": len(runs), "workflow_runs": list(runs)})
+        found = self.gh.workflow_runs_since(workflow, "2026-12-01")
+        return found.workflow, [seconds for _, _, seconds in found]
+
+    def test_workflow_runs_since_matches_the_name_in_any_case(self):
+        for asked, name in (("ci", "ci"), ("ci", "CI"), ("CI", "ci"), ("Build", "build")):
+            with self.subTest(asked=asked, name=name):
+                self.assertEqual(
+                    self._runs_since(self._run(name, 5), self._run("deploy", 9),
+                                     self._run(None, 7), workflow=asked),
+                    (asked, [5.0]))
+
+    def test_workflow_runs_since_falls_back_from_ci_without_mixing_workflows(self):
+        verify, test = self._run("Verify", 6), self._run("test", 7)
+        self.assertEqual(self._runs_since(test, verify), ("verify", [6.0]))
+        self.assertEqual(self._runs_since(test, self._run("deploy", 9)), ("test", [7.0]))
+        self.assertEqual(self._runs_since(test, verify, workflow="CI"), ("verify", [6.0]))
+        # A real `ci` workflow always wins, and nothing matching stays empty.
+        self.assertEqual(self._runs_since(test, verify, self._run("CI", 5)), ("ci", [5.0]))
+        self.assertEqual(self._runs_since(self._run("deploy", 9)), ("ci", []))
+        self.assertEqual(self._runs_since(), ("ci", []))
+
+    def test_workflow_runs_since_does_not_replace_a_configured_name(self):
+        self.assertEqual(
+            self._runs_since(self._run("verify", 6), self._run("test", 7), workflow="build"),
+            ("build", []))
+
+    def test_workflow_runs_since_sends_a_created_filter_github_applies(self):
+        self._runs_since()
+        path, _, query = self.gh._gh.call_args.args[1].partition("?")
+        self.assertEqual(path, "repos/mkny13/mahler/actions/runs")
+        self.assertEqual(parse_qs(query, strict_parsing=True), {
+            "status": ["success"], "created": [">=2026-12-01"],
+            "per_page": ["100"], "page": ["1"]})
+
+    def test_workflow_runs_since_chooses_the_workflow_after_reading_every_page(self):
+        pages = [[self._run("verify", 6)] * 100, [self._run("CI", 5)]]
+        self.gh._gh.side_effect = [
+            json.dumps({"total_count": 101, "workflow_runs": page}) for page in pages]
+        found = self.gh.workflow_runs_since("ci", "2026-12-01")
+        self.assertEqual((found.workflow, len(found)), ("ci", 1))
+        self.assertIn("&page=2", self.gh._gh.call_args.args[1])
+
+    def test_workflow_runs_since_rejects_an_incomplete_result(self):
+        self.gh._gh.return_value = json.dumps(
+            {"total_count": 2, "workflow_runs": [self._run("ci", 5)]})
+        with self.assertRaises(GHError):
+            self.gh.workflow_runs_since("ci", "2026-12-01")
 
     def test_workflow_runs_for_branch_fetches_one_page_with_escaped_parameters(self):
         with patch.object(self.gh, "_api_json", return_value={"workflow_runs": [{"id": 1}]}) as api:
@@ -841,17 +899,6 @@ class TestGH(unittest.TestCase):
                           "totalCount": len(blocked_by)},
         })
 
-    def test_blocking_of_empty_single_and_multiple(self):
-        for numbers in ([], [12], [12, 34, 56]):
-            with self.subTest(numbers=numbers):
-                self.gh._relationships.clear()
-                self.gh._gh.reset_mock()
-                self.gh._gh.return_value = self.relationship_result(blocking=numbers)
-                self.assertEqual(self.gh.blocking_of(7), numbers)
-                self.gh._gh.assert_called_once_with(
-                    "issue", "view", "7", "-R", "mkny13/mahler",
-                    "--json", "blocking,blockedBy")
-
     def test_blocked_by_of_empty_single_and_multiple(self):
         for numbers in ([], [12], [12, 34, 56]):
             with self.subTest(numbers=numbers):
@@ -877,7 +924,7 @@ class TestGH(unittest.TestCase):
         self.gh._gh.return_value = json.dumps(
             {"blocking": self.CROSS_REPO_NODES, "blockedBy": self.CROSS_REPO_NODES})
         self.assertEqual(self.gh.blocked_by_of(7), self.CROSS_REPO_REFS)
-        self.assertEqual(self.gh.blocking_of(7), self.CROSS_REPO_REFS)
+        self.assertEqual(self.gh._relationships_of(7)["blocking"], self.CROSS_REPO_REFS)
 
     def test_open_issues_qualifies_cross_repo_relationships(self):
         self.gh._gh.return_value = json.dumps([
@@ -885,7 +932,7 @@ class TestGH(unittest.TestCase):
              "blockedBy": self.CROSS_REPO_NODES}])
         self.gh.open_issues()
         self.assertEqual(self.gh.blocked_by_of(7), self.CROSS_REPO_REFS)
-        self.assertEqual(self.gh.blocking_of(7), self.CROSS_REPO_REFS)
+        self.assertEqual(self.gh._relationships_of(7)["blocking"], self.CROSS_REPO_REFS)
         self.gh._gh.assert_called_once()
 
     def test_open_issues_grows_limit_until_complete(self):
@@ -937,7 +984,7 @@ class TestGH(unittest.TestCase):
                  "blockedBy": {"nodes": [{"number": 6}]}}
         self.gh._gh.return_value = json.dumps([issue])
         self.assertEqual(self.gh.open_issues(), [{**issue, "authorLogin": None}])
-        self.assertEqual(self.gh.blocking_of(7), [8])
+        self.assertEqual(self.gh._relationships_of(7), {"blocking": [8], "blockedBy": [6]})
         self.assertEqual(self.gh.blocked_by_of(7), [6])
         self.gh._gh.assert_called_once()
 

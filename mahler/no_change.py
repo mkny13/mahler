@@ -3,7 +3,7 @@
 import json
 import re
 
-from . import config, host_pressure, practices_audit, redact, router, runner, waits
+from . import config, host_pressure, issue_drafts, practices_audit, redact, router, runner, waits
 from .ledger import CONDUCTOR
 
 
@@ -283,11 +283,23 @@ def advance(ctx, project, item):
             with led._tx():
                 if not _owned(ctx, project, n, epoch):
                     return True
-                record["phase"] = "rejected"
-                save(led, project, n, record)
-                retry_or_fail(ctx, project, n, led.item(project, n), "review_rejected",
-                              "review_rejected: no-change claim rejected: " + " | ".join(record["review_evidence"] + record.get("practices_evidence", [])),
-                              run=led.run(record["run_id"]))
+                pending = issue_drafts.unfiled(led, project, n)
+                if pending:
+                    # Decision 2350: a build cannot supply links that do not exist yet. Drop
+                    # this verdict; the same claim is reviewed again once they do.
+                    record["phase"] = "waiting"
+                    for field in ("verdict", "run_id", "epoch", "practices_evidence"):
+                        record.pop(field, None)
+                    save(led, project, n, record)
+                    waits.hold(led, project, n, "issue_drafts",
+                               "no-change review failed while the conductor still has issue "
+                               f"drafts to file ({', '.join(pending)})", resume="verifying")
+                else:
+                    record["phase"] = "rejected"
+                    save(led, project, n, record)
+                    retry_or_fail(ctx, project, n, led.item(project, n), "review_rejected",
+                                  "review_rejected: no-change claim rejected: " + " | ".join(record["review_evidence"] + record.get("practices_evidence", [])),
+                                  run=led.run(record["run_id"]))
             led.release(project, n, holder=CONDUCTOR)
         elif record.get("owner_question"):
             record["phase"] = "owner"
@@ -329,7 +341,8 @@ def advance(ctx, project, item):
     pol = ctx.policy(project)
     min_tier = 2 if led.get_kv(f"reviewescalate:{project}#{n}:{sha}") else 0
     capacity = router.capacity_recovery(ctx.cfg, led, pol, "review", pin, busy,
-                                       size=size, burst_lines=ctx.burst_lines, exclude=exclude, min_tier=min_tier)
+                                       size=size, burst_lines=ctx.burst_lines, exclude=exclude, min_tier=min_tier,
+                                       item=item)
     full = len(active) >= host_pressure.effective_cap(ctx.cfg, led, ctx)
     platform, reasons = None, []
     if not full:

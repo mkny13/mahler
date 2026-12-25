@@ -84,9 +84,15 @@ def _check(ctx: scheduler.Ctx, project: Dict[str, Any]) -> None:
         since_7d, since_30d = _iso_7d_30d(now, short_days, long_days)
 
         # Short window & long window (long window includes the short window runs)
-        client = ctx.gh(project)
+        client = ctx.gh(project["name"])
         runs_7d = client.workflow_runs_since(workflow, since_7d)
         runs_30d = client.workflow_runs_since(workflow, since_30d)
+
+        # The default `ci` can fall back to another workflow name, separately for
+        # each window. Never compare two workflows: the long window decides.
+        requested, workflow = workflow, getattr(runs_30d, "workflow", workflow)
+        if getattr(runs_7d, "workflow", requested) != workflow:
+            runs_7d = []
 
         # Compute durations: (run_started_at -> updated_at) in seconds
         durations_7d: List[float] = []
@@ -146,11 +152,12 @@ def _check(ctx: scheduler.Ctx, project: Dict[str, Any]) -> None:
                 title=f"CI slowdown: {project['name']}",
                 message=body,
                 priority="default",
-                tags=["ci-slowdown"],
+                tags="ci-slowdown",
             )
             # Create the CI slowdown issue
             issue_body = body.strip() + "\n\n"
             try:
+                client.ensure_label("ci-slowdown")   # no other step creates it
                 client.create_issue(
                     title="CI slowdown",
                     body=issue_body,
