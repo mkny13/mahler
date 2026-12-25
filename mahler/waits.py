@@ -11,13 +11,13 @@ import re
 from datetime import timedelta
 from types import SimpleNamespace
 
-from . import ci_blockers, host_pressure, no_change
+from . import ci_blockers, host_pressure, issue_drafts, no_change
 from .ledger import iso, parse
 
 CAUSES = ("ci_repo_wide", "ci_stalled", "ci_missing", "ci_cancelled", "ci_rerun_refused",
           "merge_queue", "capacity", "github", "setup",
           "worktree_conflict", "review_inconclusive", "review_nonconvergent", "launch",
-          "dependency_vetting", "conductor_gap", "conductor_check", "other")
+          "dependency_vetting", "conductor_gap", "conductor_check", "issue_drafts", "other")
 RESUMES = ("verifying", "ready", "inbox", "plan-check")
 BACKOFF_MINUTES = (15, 30, 60, 120, 240, 360)   # capped at the last value
 # A cause whose first retry must not come sooner than this (mahler#1261).
@@ -193,7 +193,7 @@ def _wake_capacity(ctx, project, item, record):
             if waiting and route["pin"] and not router.preferred_for_project(
                     cfg, led, pol, "review", route["pin"], busy=busy,
                     size=route["size"], exclude=route["exclude"],
-                    burst_lines=ctx.burst_lines):
+                    burst_lines=ctx.burst_lines, item=item):
                 return False, "preferred reviewer still unavailable"
     elif role == "design":
         route = dict(size=size)
@@ -427,6 +427,19 @@ def _wake_conductor_check(ctx, project, item, record):
     return False, "waiting for conductor-owned check"
 
 
+def _wake_issue_drafts(ctx, project, item, record):
+    """The filing pass has filed every draft (Decision 2350)."""
+    n = item["number"]
+    pending = issue_drafts.unfiled(ctx.led, project, n)
+    if pending:
+        return False, f"issue drafts not filed yet: {', '.join(pending)}"
+    if (record.get("wake") or {}).get("review"):
+        # That verdict was reached without the links. The same head gets a fresh
+        # review that sees them before any fix run is charged.
+        ctx.led.set_kv(f"review:{project}#{n}", None)
+    return True, "issue drafts filed"
+
+
 def _wake_dependency_vetting(ctx, project, item, record):
     """Re-run the gate against the PR's current head (fetching it again). Missing
     conductor evidence never launches a build or fix: a passing gate resumes
@@ -533,6 +546,7 @@ WAKES["review_inconclusive"] = _wake_review_inconclusive
 WAKES["dependency_vetting"] = _wake_dependency_vetting
 WAKES["conductor_gap"] = _wake_conductor_gap
 WAKES["conductor_check"] = _wake_conductor_check
+WAKES["issue_drafts"] = _wake_issue_drafts
 
 
 def _fresh_record(led, item):
@@ -574,7 +588,11 @@ def _recheck_item(ctx, project, item):
     transient = cause == "dependency_vetting" and bool(record.get("transient"))
 
     evidence_wait = cause == "dependency_vetting" and wake.get("kind") == "evidence"
-    if cause != "conductor_gap" and not evidence_wait and eligible_dt:
+    # A ledger-only check that already passes: neither the backoff nor the backstop applies.
+    drafts_filed = cause == "issue_drafts" and not issue_drafts.unfiled(led, project, n)
+    if drafts_filed:
+        pass
+    elif cause != "conductor_gap" and not evidence_wait and eligible_dt:
         if (not transient and now >= eligible_dt
                 and now - eligible_dt >= timedelta(hours=limit)):
             _backstop(ctx, project, item, record, int((now - eligible_dt).total_seconds() // 3600))
@@ -591,7 +609,7 @@ def _recheck_item(ctx, project, item):
                                                 or wake.get("fixable_checked_sha") != wake.get("sha")
                                                 or wake.get("fixable_check_version")
                                                 != FIXABLE_CHECK_VERSION))
-    if next_at and now < next_at and not overdue_evidence and not unchecked_age:
+    if next_at and now < next_at and not overdue_evidence and not unchecked_age and not drafts_filed:
         return
     met, detail = WAKES.get(cause, _wake_time)(ctx, project, item, record)
     if led.item(project, n)["state"] != "waiting":
