@@ -8,6 +8,7 @@ import subprocess
 import unittest
 from urllib.parse import unquote, urlsplit
 
+import tests
 from mahler.console import state
 
 
