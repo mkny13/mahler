@@ -1497,6 +1497,7 @@ A newer `origin/main` remains eligible for the normal update checks. The launche
 is still hand-installed: re-run `launcher/install.sh` to activate these changes.
 
 ### D18 — Agents build; the conductor ships
+**Status:** Amended (2026-12-23, mahler#2411): CI that GitHub refuses to start for billing reasons waits without a charge, a fix run or a repo-wide blocker.
 **Status:** Amended (2026-12-23, mahler#2350): the conductor also files the issue drafts a build or fix run leaves in its run directory.
 **Status:** Amended (2026-12-23, mahler#2362): the missing-STATUS fallback verifies a clean checkout of the saved commit, and a verify command that changes tracked files doesn't count as green.
 **Status:** Amended (2026-12-23, mahler#2348): a confirmed CI-RETRY whose rerun GitHub refuses (403) is not charged; one empty commit per head starts fresh CI, or the item waits.
@@ -1565,6 +1566,25 @@ on mahler#8 (run 23) pushed working commits, then ended on "Now opening the PR:"
   not push an empty commit or close/reopen the PR to get a fresh run: if reruns of the same
   run keep getting cancelled, the cause is outside the repo, and those levers would only
   reset review on a new head or spam the PR.
+- **Refused for billing is not red either** (mahler#2411). When a private repo's Actions
+  allowance or spending limit runs out, GitHub reports each job as `failure` with no runner,
+  no steps and a billing annotation. Only that full signature counts
+  (`ci_failures.is_billing_stop`); a job that started is ordinary red. The item waits (D52,
+  cause `ci_billing`) with no charge, no fix run and no rerun, and such a check never makes a
+  "Repo-wide CI failure", nor does a job cancelled alongside it (mahler#2442). Mixed real and
+  billing failures go to the normal fix path without rerunning or fetching whole-workflow logs
+  that may contain the unstarted job. The owner gets
+  one ping per project spell (`ci-billing:<project>`). A spell ends when a held PR's CI
+  passes or really fails, or when a green or merged PR has an Actions job that
+  started after the spell did and passed. Rechecks are 6 hours apart. After the next monthly
+  reset (the 1st, UTC), or once the repo is public, the conductor reruns the refused runs once
+  per head. GitHub accepts reruns only within 30 days of the first attempt; if it refuses, the
+  owner is told once, with every PR still held. A rate limit is not a refusal and is asked
+  again. A bot PR refused for billing gets no fix issue; the usual rebase onto a moved base
+  gives it fresh CI. A refused push run on the default branch is not a post-merge failure
+  (mahler#2442). This check comes before every rerun rule above: a billing stop on a confirmed
+  flake's rerun, or on its empty commit (mahler#2348), is not the second real failure. Only a
+  run that starts and fails after that is charged.
 - **No-change build DONE** (mahler#716, #717). A clean worktree with zero commits
   ahead of the freshly fetched configured base supplies evidence; missing worktrees
   and Git/snapshot failures do not. The first claim enters independent review without
@@ -3495,7 +3515,8 @@ and gave up onto the owner. Those now use a separate `waiting` state (label
   Causes without a specific wake simply retry when `next_at` arrives.
 - A record that is missing or whose `bound_at` no longer matches `state_changed_at`
   (the item moved on) is treated as cause `other` with a fresh record.
-- Backstop: after `wait_escalate_hours` (default 72) the item becomes `needs_you` once
+- Backstop (not for `ci_billing`, which can last a month and has already pinged once for
+  the project): after `wait_escalate_hours` (default 72) the item becomes `needs_you` once
   with "Retry now or park?" and one ping. `/mahler go` and `/mahler park` work on a
   waiting item and clear the record.
 - The console groups `waiting` with in-progress work and does not count it as needs-you.

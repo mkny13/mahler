@@ -181,6 +181,29 @@ def _base_step_shared(gh, check, base_url, red_by_pr, rollups, required):
     return True
 
 
+def _drop_billing_stops(gh, red_by_pr, base_red, rollups, base_rollup, required):
+    """Forget candidate reds GitHub never started for billing reasons: nothing in
+    the repo can fix those, so they are not a repo-wide failure (mahler#2411).
+
+    A PR or base that is red only because of billing goes as a whole. That takes jobs
+    cancelled alongside the refused one with it, as `billing_stop` does when the PR
+    is held (mahler#2442)."""
+    candidates = set(ci_blockers.repo_wide_checks(red_by_pr, base_red))
+    for pr, names in red_by_pr.items():
+        if candidates & set(names) and _ship().billing_stop(gh, rollups.get(pr), required):
+            names.clear()
+    if base_red and _ship().billing_stop(gh, base_rollup, required):
+        base_red.clear()
+    base_urls = gh_module.failing_check_urls(base_rollup, required)
+    for check in ci_blockers.repo_wide_checks(red_by_pr, base_red):
+        for pr, names in red_by_pr.items():
+            url = gh_module.failing_check_urls(rollups.get(pr), required).get(check)
+            if check in names and _ship().is_billing_stop(gh, url):
+                names.remove(check)
+        if check in base_red and _ship().is_billing_stop(gh, base_urls.get(check)):
+            base_red.remove(check)
+
+
 # A green (or check-less) base commit, once it has had time to register its
 # checks, is re-read at most this often: a rerun or scheduled check can still turn it red.
 BASE_SETTLE = timedelta(minutes=10)
@@ -239,6 +262,7 @@ def detect_ci_blocker(ctx, project):
                 heads[str(pr)] = sha
                 rollups[pr] = view.get("statusCheckRollup")
         base_urls = gh_module.failing_check_urls(base_rollup, required)
+        _drop_billing_stops(gh, red_by_pr, base_red, rollups, base_rollup, required)
         found = [c for c in ci_blockers.repo_wide_checks(red_by_pr, base_red)
                  if _same_step_on_prs(gh, c, red_by_pr, rollups, required)
                  or (c in base_red
