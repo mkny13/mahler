@@ -13,7 +13,7 @@ import json
 import re
 from datetime import timedelta
 
-from . import capacity, host_pressure, no_change, review, review_stall, router, waits
+from . import capacity, host_pressure, issue_drafts, no_change, review, review_stall, router, waits
 from .finalize import CAPACITY_STOPS
 from .gh import checks_state
 from .ledger import CONDUCTOR, iso, parse, row_get
@@ -345,6 +345,16 @@ def _review_gate(ctx, project, item, pr, view, required=None):
             if record["findings"] and _handle_design_followups(
                     ctx, project, item, pr, view, sha, record, info, required, owner_approved=True):
                 return
+
+        pending = issue_drafts.unfiled(led, project, n)
+        if pending:
+            # Decision 2350: a fix cannot supply links that do not exist yet.
+            reason = (f"PR #{pr}: review failed while the conductor still has issue drafts "
+                      f"to file ({', '.join(pending)})")
+            waits.hold(led, project, n, "issue_drafts", reason, resume="verifying",
+                       wake={"pr": pr, "review": sha})
+            led.release(project, n, holder=CONDUCTOR)
+            return
 
         design_key = f"design:{project}#{n}:{pr}:{sha}"
         design_record = _kv_json(led, design_key)
