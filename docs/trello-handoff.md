@@ -92,6 +92,10 @@ moves to Done by itself once every `Your steps` item is ticked (DESIGN D57). Fro
 If the mini is unreachable, append the card (title, source, repo, target list, steps) to
 `~/.claude/active-items-pending.md` under a "Builds board" heading.
 
+A required step that asks for an answer on an issue ("Decide on #104 whether …", "comment on
+#16") clears by itself once that issue closes. The card then lists it under "Cleared (no
+longer needed)" and goes to Done, without a ping, if nothing else is left.
+
 Add this to the applicable CLAUDE.md files:
 
 ```
