@@ -516,8 +516,8 @@ DEFAULTS["platforms"]["jetstream"] = {
 # validation refuses to enable it on any account but `[api_credits] account`
 # (work). Live config defines `work-claude-api` (`from = "claude-api"`,
 # `account = "work"`). The key comes from the login keychain per run
-# (api_credits.api_key_for_run), never from config. Pool, allowance, cycle and
-# burst settings live in `[api_credits]` (api_credits.DEFAULT_API_CREDITS).
+# (api_credits.api_key_for_run), never from config. Pool, allowance and cycle
+# settings live in `[api_credits]` (api_credits.DEFAULT_API_CREDITS).
 DEFAULTS["platforms"]["claude-api"] = {
     "enabled": False, "kind": "agent-sdk",
     "model": "claude-sonnet-5-6", "plan_model": "claude-opus-5-6",

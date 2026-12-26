@@ -28,12 +28,12 @@ current status.
    only if seats or billing change).
 2. Create (or confirm) a Console workspace for Mahler, with its own spend limit. Keep the
    limit as a belt-and-braces setting only: its effect on credit-covered spend is unverified
-   (see "Raising the burst cap"). The enforced bounds are Mahler's own allowance and
-   per-request reservation ceiling, the credit balance, and the absence of any payment method
-   or purchased balance.
-3. Create a workspace API key (`mahler-anthropic-api`) and, if using the Admin Cost API for
-   the burst, an admin key (`mahler-anthropic-admin`). Both go in the mini's **login**
-   keychain, account `work`:
+    (see "Allowance and workspace spend limit"). The enforced bounds are Mahler's own allowance
+    and per-request reservation ceiling, the credit balance, and the absence of any payment
+    method or purchased balance.
+3. Create a workspace API key (`mahler-anthropic-api`) and, to read org and workspace spend
+    through the Admin Cost API, an admin key (`mahler-anthropic-admin`). Both go in the mini's
+    **login** keychain, account `work`:
    ```sh
    security add-generic-password -s mahler-anthropic-api   -a work -w
    security add-generic-password -s mahler-anthropic-admin -a work -w
@@ -66,7 +66,7 @@ current status.
    item labelled `platform:work-claude-api` can use it. Adding it to a work project's routing
    is Mike's call.
 
-## Raising the burst cap
+## Allowance and workspace spend limit
 
 The Mahler workspace's Console spend limit ($20 today) is **not** a documented hard ceiling
 for credits spend. On 2026-10-11 the workspace's billing page showed $0.00 of $20.00 while the
@@ -74,14 +74,16 @@ Admin Cost API attributed $1.031 of the org's usage to that workspace (and org B
 $1.34 spent), so the meter does not count credit-covered spend. Whether the limit would stop
 credit-covered traffic is unverified, and we will not spend past it to find out.
 
-What actually bounds spend: Mahler's own allowance and per-request reservation ceiling (the
+Mahler's grant-derived allowance (or a lower explicit `allowance_usd`) is a firm cap. Fresh org
+spend can further limit pool headroom after the safety margin; Mahler's own spend counts even
+when the org reading is stale or unavailable. The per-request reservation ceiling (the
 gateway's atomic check), the credit balance, and the absence of any payment method or purchased
-balance (Console 2026-10-11: $0.00 purchased, no payment method). The workspace limit stays set
-as a belt-and-braces measure.
+balance also bound spend (Console 2026-10-11: $0.00 purchased, no payment method). The workspace
+limit stays set as a belt-and-braces measure.
 
-The burst runs on the org-level Admin Cost API reading (`pool − org spend − margin`), so it
-does not need the workspace limit raised. `workspace_id` only scopes the Cost API's attribution
-of Mahler's own spend; it is not proven enforcement. The Cost API lags by about a day.
+The org-level Admin Cost API reading is used to calculate pool-wide headroom
+(`pool − org spend − margin`). `workspace_id` only scopes the Cost API's attribution of
+Mahler's own spend; it is not proven enforcement. The Cost API lags by about a day.
 
 
 ## Work discussions (#926)
