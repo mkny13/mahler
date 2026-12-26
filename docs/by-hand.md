@@ -47,6 +47,21 @@ file a follow-up issue instead.
    missing, and releases your claim.
 2. **Merge it yourself**, following the protocol under "Before merging by hand" below.
 
+For a parent-verification item, `mahler ship` requires `--evidence-file <path>`:
+write a UTF-8 text file with one entry per parent criterion, copying the criterion
+text exactly. For example:
+
+```text
+PARENT-EVIDENCE:
+- met | Criterion text | Commands, results or links
+- unmet | Another criterion | What is missing
+END-PARENT-EVIDENCE
+```
+
+Run `mahler ship <project>#N --evidence-file <path>` after pushing. The conductor
+posts the evidence and ticks the met criteria on the parent. Missing or malformed
+evidence prevents the handoff; ordinary items must not use `--evidence-file`.
+
 Use branch `mahler/<N>-short-slug` and put `Fixes #N` in the PR body. An open PR that no
 item tracks gets you a "PR nobody is shipping" ping after 2 hours.
 

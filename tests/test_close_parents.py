@@ -664,6 +664,20 @@ class CloseFinishedParentsTests(unittest.TestCase):
         self.gh.close_issue.assert_called_once_with(10)
         self.assertIn("latest verify evidence", self.comments[10][-1]["body"])
 
+    def test_latest_evidence_orders_numeric_and_session_runs(self):
+        for runs, expected in (
+            ([(9, True), (5, False)], 9),
+            ([(9, False), (5, True)], None),
+            ([(9, False), ("session-1", True)], "session-1"),
+            ([("session-1", False), (5, True)], 5),
+            ([("session-2", True), ("session-1", False)], None),
+            ([(9, True), ("session-1", False)], None),
+        ):
+            with self.subTest(runs=runs):
+                comments = [{"body": self._ev(run, "- met: a" if met else "- unmet: a")}
+                            for run, met in runs]
+                self.assertEqual(sync._latest_evidence_all_met(comments, 10), expected)
+
     def test_checklistless_parent_stays_blocked_without_all_met_evidence(self):
         cases = {
             "unmet": lambda: self._checkless([self._ev(5, "- met: a", "- unmet: b")]),
@@ -1110,6 +1124,17 @@ class ParentEvidenceTests(unittest.TestCase):
         self.assertIn(follow["html_url"], comment["body"])
         self.assertEqual(self.gh.create_issue.call_count, 1)
         self.assertTrue(json.loads(self.led.get_kv(sync.evidence_key("mahler", 20, 41)))["done"])
+
+    def test_session_evidence_ticks_parent_once(self):
+        self.led.set_kv(sync.evidence_key("mahler", 20, 41), None)
+        self.record("session-1", [{"met": True, "criterion": "Docs updated", "evidence": "checked"}])
+        self.post()
+        self.post()
+        self.assertIn("- [x] Docs updated", self.bodies[10])
+        [comment] = self.evidence_comments()
+        self.assertIn("parent-evidence:10:session-1", comment["body"])
+        self.assertTrue(json.loads(self.led.get_kv(
+            sync.evidence_key("mahler", 20, "session-1")))["done"])
 
     def test_waits_for_no_change_review_before_applying(self):
         from mahler import no_change

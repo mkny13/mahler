@@ -961,6 +961,29 @@ def cmd_ship(a, cfg, led):
     if item and item["state"] == "done":
         print(f"{project}#{n} is already done")
         return 1
+    from . import sync
+    parent = sync.parent_verify_parent(item) if item else None
+    evidence_file = getattr(a, "evidence_file", None)
+    entries = None
+    if parent is not None:
+        try:
+            if not evidence_file:
+                raise ValueError("--evidence-file is required for parent verification")
+            try:
+                with open(evidence_file, encoding="utf-8") as f:
+                    text = f.read()
+            except (OSError, UnicodeError) as e:
+                raise ValueError(f"cannot read --evidence-file: {e}") from e
+            entries = sync.parse_parent_evidence(text)
+        except ValueError as e:
+            print(f"mahler ship: cannot use parent evidence: {e}\n"
+                  "Expected format:\nPARENT-EVIDENCE:\n"
+                  "- met | <criterion> | <evidence>\n"
+                  "- unmet | <criterion> | <what is missing>\nEND-PARENT-EVIDENCE")
+            return 1
+    elif evidence_file is not None:
+        print("mahler ship: --evidence-file is only for parent-verification items")
+        return 1
     gh = project_client(cfg, pol)
     pr, branch, title = a.pr, a.branch, (item["title"] if item else None)
     try:
@@ -1003,14 +1026,15 @@ def cmd_ship(a, cfg, led):
     except (runner.GitError, OSError, subprocess.SubprocessError) as e:
         print(f"mahler ship: couldn't record worktree for cleanup — {e}")
     _record_ship_handoff(led, project, n, pr, branch, title, a.holder,
-                         summary=a.summary, worktree=wt, lease=cur)
+                         summary=a.summary, worktree=wt, lease=cur,
+                         parent=parent, entries=entries)
     what = f"PR #{pr}" if pr else f"branch {branch} (the conductor opens the PR)"
     print(f"{project}#{n}: {what} handed to the conductor — it watches CI and merges on green.")
     return 0
 
 
 def _record_ship_handoff(led, project, n, pr, branch, title, holder, *,
-                         summary=None, worktree=None, lease=None):
+                         summary=None, worktree=None, lease=None, parent=None, entries=None):
     """Record a validated session handoff; callers handle validation and fencing."""
     item = led.item(project, n)
     led.set_kv(f"ship_worktree:{project}#{n}", worktree)
@@ -1036,6 +1060,28 @@ def _record_ship_handoff(led, project, n, pr, branch, title, holder, *,
         reset_review_cycle(led, project, n)
     led.upsert_item(project, n, **fields)
     led.set_state(project, n, "verifying", f"handed to the conductor by {holder}")
+    if parent is not None:
+        from . import sync
+        prefix = sync.evidence_key(project, n, "session-")
+        pending = []
+        if item and item["state"] not in ("failed", "needs_you", "parked"):
+            for row in led.q("SELECT key, value FROM kv WHERE substr(key, 1, ?)=?",
+                             (len(prefix), prefix)):
+                suffix = row["key"][len(prefix):]
+                if suffix.isdigit() and row["value"]:
+                    record = json.loads(row["value"])
+                    if not record.get("done"):
+                        pending.append((int(suffix), record["run"]))
+        if pending:
+            run_id = max(pending)[1]
+        else:
+            seq_key = f"ship_evidence_seq:{project}#{n}"
+            seq = int(led.get_kv(seq_key) or 0) + 1
+            led.set_kv(seq_key, str(seq))
+            run_id = f"session-{seq}"
+        led.set_kv(sync.evidence_key(project, n, run_id), json.dumps(
+            {"parent": parent, "verify": n, "run": run_id, "entries": entries,
+             "done": False, "claim_review_required": False}))
     if lease:
         led.release(project, n, holder=lease["holder"], epoch=lease["epoch"], to_state=None)
 
@@ -1745,6 +1791,7 @@ def build_parser(cfg=None):
     s.add_argument("--pr", type=int, help="the open PR (default: the one for --branch)")
     s.add_argument("--branch", help="the pushed branch (default: the current one)")
     s.add_argument("--summary", help="one line for the shipped comment")
+    s.add_argument("--evidence-file", help="parent-verification evidence block in a UTF-8 text file")
     s.add_argument("--as", dest="holder", default=default_holder())
     s.set_defaults(fn=cmd_ship)
 

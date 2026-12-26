@@ -1690,12 +1690,15 @@ def _parent_checklist(body):
 
 def _latest_evidence_all_met(comments, parent):
     """Return the latest parent-evidence comment's run id if it has only met lines."""
-    pat = re.compile(rf"<!-- mahler:parent-evidence:{int(parent)}:(\d+) -->")
+    pat = re.compile(rf"<!-- mahler:parent-evidence:{int(parent)}:(\d+|session-\d+) -->")
     best = None
     for c in comments:
         m = pat.search(c.get("body") or "")
-        if m and (best is None or int(m[1]) > best[0]):
-            best = (int(m[1]), c.get("body") or "")
+        if m:
+            run_id = int(m[1]) if m[1].isdigit() else m[1]
+            if (best is None or isinstance(run_id, str) or isinstance(best[0], str)
+                    or run_id > best[0]):
+                best = (run_id, c.get("body") or "")
     if not best:
         return None
     met = unmet = 0
