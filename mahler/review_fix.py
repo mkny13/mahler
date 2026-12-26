@@ -250,6 +250,8 @@ def _finish_fresh_rebuild(ctx, project, item, marker):
         led.set_kv(f"fresh-rebuild:{project}#{n}", f"{pr}@{marker.get('sha', '')}")
         led.set_kv(f"rebuild-context:{project}#{n}", marker.get("findings", ""))
         led.set_kv(f"unowned-rebuild:{project}#{pr}", iso(led.now()))
+        led.set_kv(f"agent_steps:{project}#{n}", None)
+        led.set_kv(f"pr-body:{project}#{n}", None)
         led.upsert_item(project, n, pr=None, attempts=0, esc_fails=0, branch=None,
                         esc_tier=router.cap_escalation(cfg, pol, 99, marker.get("size"),
                                                        pin=item["pin"]))

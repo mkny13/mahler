@@ -214,8 +214,8 @@ def _record_agent_steps(e, report):
     steps = parse_agent_steps(report, unreadable.append)
     for line in unreadable:
         e.ctx.say(f"{e.project}#{e.number}: {line}")
-    if unreadable or not _sections(report.splitlines(), _AGENT_HEADER):
-        steps = before                          # says nothing new: keep the earlier run's
+    if (unreadable or not _sections(report.splitlines(), _AGENT_HEADER)) and e.run["role"] == "fix":
+        steps = before                          # a fix continues the earlier work
     else:
         steps = [redact(step) for step in steps]
         e.led.set_kv(agent_steps_key(e.project, e.number), json.dumps(steps) if steps else None)

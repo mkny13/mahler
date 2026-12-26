@@ -419,6 +419,15 @@ class RunTests(unittest.TestCase):
                 self.assertIn("## Evidence\nran it", body)
                 self.assertIn(self.AGENT + (f"1. {want[0]}" if want else "None"), body)
 
+    def test_build_with_no_usable_agent_steps_clears_earlier_steps(self):
+        for section in ("", self.AGENT + "- broken"):
+            with self.subTest(section=section):
+                finalize._ended_done(self._done_ending(
+                    self.OWNER + "None\n" + self.AGENT + "1. Load old job"))
+                finalize._ended_done(self._done_ending(self.OWNER + "None\n" + section))
+                self.assertIsNone(self.led.get_kv("agent_steps:x#5"))
+                self.assertNotIn("Load old job", self.led.get_kv("pr-body:x#5") or "")
+
     def test_verify_green_fallback_records_agent_steps(self):
         ending = self._done_ending(self.AGENT + "1. Restart it", reason="timeout")
         ending.verify_green = True
