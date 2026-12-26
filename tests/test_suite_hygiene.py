@@ -60,8 +60,9 @@ def import_positions(nodes, package):
 def import_order_problems(tree, filename):
     """Importing `tests` moves Mahler's state to a throwaway folder, so it must run
     before anything loads Mahler (mahler#2343). Only an unconditional module-level
-    import counts; a Mahler import counts wherever it is."""
+    import counts; a Mahler import or helper that loads it counts wherever it is."""
     loads = import_positions(ast.walk(tree), 'mahler')
+    loads += import_positions(ast.walk(tree), 'console_snapshot')
     isolates = import_positions(tree.body, 'tests')
     if not loads or isolates and min(isolates) < min(loads):
         return []
@@ -288,6 +289,11 @@ class SuiteHygieneTests(unittest.TestCase):
             'conditional isolation': 'try:\n    import tests\nexcept ImportError:\n    pass\nimport mahler',
             'relative isolation': 'from . import test_ship\nfrom mahler import config',
             'similar name': 'import tests_support\nimport mahler',
+            'missing, console helper': 'import console_snapshot',
+            'missing, from console helper': 'from console_snapshot import snapshot',
+            'late, console helper': 'import console_snapshot\nimport tests',
+            'late, from console helper': 'from console_snapshot import snapshot\nimport tests',
+            'late, same statement with console helper': 'import console_snapshot, tests',
         }
         for name, source in samples.items():
             with self.subTest(name=name):
@@ -302,6 +308,9 @@ class SuiteHygieneTests(unittest.TestCase):
             'by submodule': 'from tests.test_trello import settings\nfrom mahler import config',
             'nested Mahler import': 'import tests\ndef helper():\n    from mahler import cli',
             'no Mahler import': 'import json\nimport mahler_tools',
+            'console helper': 'import tests\nimport console_snapshot',
+            'from console helper': 'import tests\nfrom console_snapshot import snapshot',
+            'same statement with console helper': 'import tests, console_snapshot',
         }
         for name, source in samples.items():
             with self.subTest(name=name):

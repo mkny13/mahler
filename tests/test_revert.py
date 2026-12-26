@@ -1,14 +1,19 @@
-import console_snapshot
 """Real squash reverts in isolated repositories, without GitHub or network."""
 
 from pathlib import Path
 import json
+import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
 import tests
+import console_snapshot
 from mahler import config, janitor, ship
 from mahler.console import actions, outbox, page, state
 from mahler.gh import GH, GHError, _git
