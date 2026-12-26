@@ -190,7 +190,7 @@ class PlanBlockerTests(unittest.TestCase):
                  "createdAt": iso(led.now()), "labels": ["mahler:ready"],
                  "authorAssociation": "OWNER", "comments": []}
         led.upsert_item("x", 1, state="ready", issue_body=body)
-        for key, value in (("release_baseline_checked:x", "1"), ("depends_format:x", "4"),
+        for key, value in (("release_baseline_checked:x", "1"), ("depends_format:x", sync.DEPENDS_FORMAT),
                            ("unmerged_reconciled:x", "1"), ("intake_trust_format:x", "1"),
                            ("plan_admission_format:x", "1")):
             led.set_kv(key, value)
@@ -549,7 +549,7 @@ class PlanBlockerTests(unittest.TestCase):
         for key in ("release_baseline_checked:x", "unmerged_reconciled:x",
                     "intake_trust_format:x", "plan_admission_format:x"):
             led.set_kv(key, "1")
-        led.set_kv("depends_format:x", "4")
+        led.set_kv("depends_format:x", sync.DEPENDS_FORMAT)
         gh.issues_changed.return_value = (False, "etag")
         issue = {"number": 217, "title": "Verify remaining completion criteria for #210",
                  "body": body, "createdAt": iso(led.now()), "labels": ["pass:verify"],
@@ -606,7 +606,7 @@ class PlanBlockerTests(unittest.TestCase):
                  "createdAt": iso(led.now()), "labels": ["mahler:ready"],
                  "authorAssociation": "OWNER", "comments": []}
         led.upsert_item("x", 1, state="ready", issue_body=body)
-        for key, value in (("release_baseline_checked:x", "1"), ("depends_format:x", "4"),
+        for key, value in (("release_baseline_checked:x", "1"), ("depends_format:x", sync.DEPENDS_FORMAT),
                            ("unmerged_reconciled:x", "1"), ("intake_trust_format:x", "1")):
             led.set_kv(key, value)
         gh.issues_changed.return_value = (False, "etag")
@@ -627,7 +627,7 @@ class CapacityMigrationTests(unittest.TestCase):
         self.gh.issue_labels.return_value = []
         self.gh.issues_changed.return_value = (False, "etag")
         self.ctx._gh["x/y"] = self.gh
-        self.led.set_kv("depends_format:x", "4")
+        self.led.set_kv("depends_format:x", sync.DEPENDS_FORMAT)
         self.led.set_kv("unmerged_reconciled:x", "1")
         self.led.set_kv("release_baseline_checked:x", "1")
 
@@ -880,7 +880,7 @@ class RepositoryAccessAlertTests(unittest.TestCase):
         self.clients = {name: mock.Mock() for name in self.cfg["projects"]}
         for name, client in self.clients.items():
             client.issues_changed.return_value = (False, "etag")
-            self.led.set_kv(f"depends_format:{name}", "4")
+            self.led.set_kv(f"depends_format:{name}", sync.DEPENDS_FORMAT)
             self.led.set_kv(f"unmerged_reconciled:{name}", "1")
             self.led.set_kv(f"release_baseline_checked:{name}", "1")
         # Exercise the real tick sync boundary and real sync (including 304),
@@ -1646,7 +1646,7 @@ class PRCommentTests(unittest.TestCase):
 
     def test_full_sync_retries_pr_comments_after_transient_read_failure(self):
         self.cfg["projects"]["x"]["scope"] = "all"
-        self.led.set_kv("depends_format:x", "4")
+        self.led.set_kv("depends_format:x", sync.DEPENDS_FORMAT)
         self.led.set_kv("unmerged_reconciled:x", "1")
         self.led.set_kv("release_baseline_checked:x", "1")
         self.led.upsert_item("x", 1, state="working", pr=42)

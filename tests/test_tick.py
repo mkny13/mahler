@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 import tests
-from mahler import config, scheduler, tick
+from mahler import config, scheduler, sync, tick
 from mahler.ledger import Ledger
 
 tests.install_runner_guard()
@@ -23,7 +23,7 @@ class DependencyCycleTickTests(unittest.TestCase):
             gh = mock.Mock()
             ctx._gh["x/y"] = gh
             gh.issues_changed.return_value = (False, "etag")
-            for key, value in (("release_baseline_checked:x", "1"), ("depends_format:x", "4"),
+            for key, value in (("release_baseline_checked:x", "1"), ("depends_format:x", sync.DEPENDS_FORMAT),
                                ("unmerged_reconciled:x", "1"), ("intake_trust_format:x", "1"),
                                ("plan_admission_format:x", "2")):
                 led.set_kv(key, value)
