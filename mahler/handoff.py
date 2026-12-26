@@ -371,7 +371,7 @@ _REF = rf"[<(\[]?{_MARK}\d+{_MARK}[>)\]]?"
 _REFS = (rf"(?>{_REF}(?:(?:\s*[,/&\u2013\u2014-]\s*|\s+)(?:(?:or|and)\s+)?(?:(?:on|in|at)\s+)?"
          rf"(?:issues?\s+)?{_REF})*)")
 # "on #16 or #22", "in issue #16"; not "in #16 into Settings", where the issue is the source.
-_AT_ISSUE = re.compile(rf"\b(?:on|in|at)\s+(?:the\s+)?(?:(?:github|linked)\s+)?(?:issues?\s+)?"
+_AT_ISSUE = re.compile(rf"(?<![\w-])(?P<prep>on|in|at)\s+(?:the\s+)?(?:(?:github|linked)\s+)?(?:issues?\s+)?"
                        rf"(?P<refs>{_REFS})(?!\s+(?:into|onto)\b)", re.I)
 _ANSWER_WORDS = (r"(?:(?P<decide>decide|choose|answer)|comment|reply|post|paste|"
                  r"say\s+[\"'\u201c]?(?:yes|no)|(?:leave|add|write|give|record|put)\s+(?:an?|the|your)\s+"
@@ -387,6 +387,8 @@ _ABOUT = re.compile(
     r"linked|noted|recommended|discussed|agreed|specified|provided|posted|pasted|attached|"
     r"explained|requested|reported|introduced|added|tracked|defined|raised|shown|given|found|"
     r"written)\s+$", re.I)
+_IN_ANSWER = re.compile(r"(?:\b(?:a|an|your)\s+(?:comment|reply|answer)|\bthe\s+question)\s*$",
+                        re.I)
 _QUESTION = re.compile(r"\b(?:whether|if|how|which|what|when|why)\b", re.I)
 _DECISION = re.compile(r"(?:please\s+)?(?:decide|choose|pick|answer)\b", re.I)
 _SENTENCE_END = re.compile(r"(?<!\be\.g\.)(?<!\bi\.e\.)(?<=[.!?;])\s+", re.I)
@@ -423,7 +425,8 @@ def _answer_places(text):
             ask = next((a for a in reversed(asks) if a.end() <= place.start()), None)
             gap = before[ask.end():] if ask else ""
             # "Decide whether to keep the flag in #50" asks about #50; it isn't the place.
-            answers = ask and not _ABOUT.search(gap) and not (
+            answers = ask and (place["prep"].lower() != "in" or not gap.strip()
+                               or _IN_ANSWER.search(gap)) and not _ABOUT.search(gap) and not (
                 ask["decide"] and _QUESTION.search(gap))
             leads = (re.fullmatch(r"(?:.*\bthen\s+)?", before, re.I)
                      and _ANSWER_NEXT.match(sentence, place.end()))
@@ -777,6 +780,8 @@ def reconcile_root(ctx, client, root, items, snapshot=None, links=None):
 
     if want == "Your move" and current != "Done" and not all_ticked():
         rec = _settle(ctx, links, root, descendants, rec, _ticked(checklists or ()))
+        if rec.get("pin") != pin:
+            return
         want, need, steps = desired(led, root, descendants, _settled(rec))
     if want == "Your move" and all_ticked():
         want = "Done"                             # owner ticked every required step
