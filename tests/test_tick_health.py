@@ -421,6 +421,45 @@ class TickHealthTests(unittest.TestCase):
             tick_health.check_stale(led, self.cfg, start + timedelta(seconds=1803))
             self.assertEqual(self.send.call_count, 2)
 
+    def test_stale_thresholds_escalate_once_per_episode_and_rearm(self):
+        start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        with closing(Ledger(self.path)) as led:
+            def check(seconds):
+                return tick_health.check_stale(led, self.cfg, start + timedelta(seconds=seconds))
+
+            check(0)
+            check(900)
+            self.send.assert_not_called()
+            check(901)
+            check(3600)
+            self.assertEqual(self.send.call_count, 1)
+            self.assertEqual(self.send.call_args.kwargs["priority"], "default")
+            self.assertIn("15", self.send.call_args.args[2])
+            check(3601)
+            check(4000)
+            self.assertEqual(self.send.call_count, 2)
+            self.assertEqual(self.send.call_args.kwargs["priority"], "high")
+            self.assertIn("60", self.send.call_args.args[2])
+
+            record = {"started_at": iso(start), "completed_at": iso(start + timedelta(seconds=4001)),
+                      "elapsed_seconds": 1, "status": "completed", "stalls": [],
+                      "skipped_passes": [], "loadavg": None}
+            led.record_tick_health(record, 600)
+            check(4001)
+            check(4902)
+            check(7602)
+            self.assertEqual([call.kwargs["priority"] for call in self.send.call_args_list],
+                             ["default", "high", "default", "high"])
+
+    def test_first_check_after_hour_sends_both_thresholds_once(self):
+        start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        with closing(Ledger(self.path)) as led:
+            tick_health.check_stale(led, self.cfg, start)
+            tick_health.check_stale(led, self.cfg, start + timedelta(seconds=3601))
+            tick_health.check_stale(led, self.cfg, start + timedelta(seconds=3602))
+        self.assertEqual([call.kwargs["priority"] for call in self.send.call_args_list],
+                         ["default", "high"])
+
 
 class PassTimingTests(unittest.TestCase):
     """Per-pass seconds recorded by the real _tick with a fake clock (mahler#2331)."""
