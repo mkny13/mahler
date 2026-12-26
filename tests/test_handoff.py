@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import tests
-from mahler import config, handoff, redact, scheduler, trello
+from mahler import board_events, config, handoff, redact, scheduler, trello
 from mahler.gh import GHError
 from mahler.ledger import Ledger, iso, utcnow
 
@@ -1158,6 +1158,57 @@ class LinkedIssues(Base):
         self.tick()
         self.assertIn("switchboard#16 is closed", self.desc("switchboard", 18))
         self.assertEqual(self.gh["switchboard"].asked, [16])
+
+    def test_in_source_references_do_not_clear_owner_steps(self):
+        steps = (
+            "Reply to the App Store reviewer that the crash was fixed in #12",
+            "Post the release notes for the feature shipped in #12 to the TestFlight group",
+            "Answer the App Store privacy questions using the answers in #12",
+            "Paste the SQL in #12 in the Supabase editor",
+        )
+        self.close("switchboard", 12, at=self.SHIPPED - datetime.timedelta(days=3))
+        for n, step in enumerate(steps, 100):
+            self.ship("switchboard", n, step)
+        self.tick()
+        for n, step in enumerate(steps, 100):
+            with self.subTest(step=step):
+                self.assertEqual(self.where("switchboard", n), "Your move")
+                self.assertEqual(self.steps("switchboard", n), {f"#{n}: {step}": False})
+
+    def test_hyphenated_name_is_not_a_place_preposition(self):
+        step = "Comment your choice on phish-in issue #7"
+        self.close("switchboard", 7, at=self.SHIPPED - datetime.timedelta(days=3))
+        self.ship("switchboard", 22, step)
+        self.tick()
+        self.assertEqual(self.where("switchboard", 22), "Your move")
+        self.assertEqual(self.steps("switchboard", 22), {f"#22: {step}": False})
+        self.assertNotIn(7, self.gh["switchboard"].asked)
+
+    def test_backward_move_during_issue_lookup_keeps_pin(self):
+        self.ship("switchboard", 22, "Comment on #16")
+        self.tick()
+        cid = self.led.trello_card("switchboard", 22)
+        self.close("switchboard", 16)
+        self.later()
+        real = self.gh["switchboard"].issue_closure
+
+        def moved_meanwhile(number):
+            self.fake.cards[cid]["idList"] = LISTS["Stuck"]
+            board_events._apply(self.ctx, {
+                "card_id": cid, "action_type": "updateCard:idList",
+                "list_id": LISTS["Stuck"],
+                "raw_json": json.dumps({"data": {"listBefore": {"id": LISTS["Your move"]}}}),
+            })
+            return real(number)
+
+        self.gh["switchboard"].issue_closure = moved_meanwhile
+        self.tick()
+        self.assertEqual(self.led.item("switchboard", 22)["state"], "needs_you")
+        self.assertEqual(self.where("switchboard", 22), "Stuck")
+        self.assertEqual(handoff._load(self.led, "switchboard", 22).get("pin"), "Stuck")
+        self.tick()
+        self.assertEqual(self.where("switchboard", 22), "Stuck")
+        self.assertEqual(handoff._load(self.led, "switchboard", 22).get("pin"), "Stuck")
 
     def test_required_tag_does_not_keep_a_settled_step(self):
         self.close("switchboard", 16)
