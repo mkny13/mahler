@@ -1342,6 +1342,54 @@ class UnbuiltCloseTests(unittest.TestCase):
                 self.assertEqual(json.loads(self.led.get_kv("blocked-deps:x#2")), [4])
                 self.assertEqual(sorted(dict(self.held())[2]), [1, 4])
 
+    def test_native_dependency_is_not_described_as_a_run_only_wait(self):
+        from mahler.console import state
+
+        native = [1]
+        self.gh.blocked_by_of.side_effect = lambda n: list(native) if n == 2 else []
+        self.body[3] = ""
+        self.report_wait(2, 1)
+        self.close("duplicate")
+        self.assertEqual(self.tick(), [3])
+        message = self.ctx.ping.call_args.args[1]
+        self.assertIn("remove the dependency", message)
+        self.assertNotIn("/mahler go", message)
+        hold, = state._dependency_hold_reasons(
+            self.ctx.cfg, [{"project": "x", "number": 2, "on": [1]}], {}, self.led)
+        self.assertIn("Remove the dependency", hold["text"])
+        self.assertNotIn("/mahler go", hold["text"])
+
+        self.say_go(2)
+        self.assertEqual(self.tick(), [3])
+        self.assertEqual(dict(self.held())[2], [1])
+
+        native.clear()
+        self.report_wait(2, 1)
+        self.tick()
+        hold, = state._dependency_hold_reasons(
+            self.ctx.cfg, [{"project": "x", "number": 2, "on": [1]}], {}, self.led)
+        self.assertIn("/mahler go", hold["text"])
+        self.say_go(2)
+        self.assertEqual(self.tick(), [2, 3])
+
+    def test_native_dependency_snapshot_upgrades_on_unchanged_poll(self):
+        from mahler import ci_blockers
+
+        self.report_wait(2, 1)
+        self.gh.blocked_by_of.side_effect = lambda n: [1] if n == 2 else []
+        self.close("duplicate")
+        self.tick()
+        self.led.set_kv("depends_format:x", "5")
+        self.unchanged()
+        self.gh.open_issues.reset_mock()
+        self.ctx.dry_run = True
+        self.tick()
+        self.assertEqual(self.led.get_kv("depends_format:x"), "5")
+        self.ctx.dry_run = False
+        self.tick()
+        self.assertEqual(self.gh.open_issues.call_count, 2)
+        self.assertFalse(ci_blockers.only_run_reported(self.ctx.cfg, self.led, "x", 2, ("x", 1)))
+
     def test_blocker_finished_after_its_close_releases_dependents(self):
         def merge_by_hand():
             self.gh.pr_view.return_value = {"state": "MERGED"}
