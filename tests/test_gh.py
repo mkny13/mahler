@@ -1784,6 +1784,114 @@ class ReviewedBranchUpdateTests(unittest.TestCase):
         self.assertFalse(unchanged)
         self.assertEqual(self.remote_head(), updated)
 
+    LINES = [f'line {n}' for n in range(1, 41)]
+
+    def text(self, edits=None, prefix=()):
+        """Forty lines with 1-based line `edits` applied, as bytes."""
+        lines = list(self.LINES)
+        for n, value in (edits or {}).items():
+            lines[n - 1] = value
+        return ''.join(line + '\n' for line in [*prefix, *lines]).encode()
+
+    def change(self, files, modes=(), renames=()):
+        import os
+        for old, new in renames:
+            self.git('mv', old, new)
+        for name, data in files.items():
+            with open(os.path.join(self.repo, name), 'wb') as fh:
+                fh.write(data)
+        self.git('add', '.')
+        for name in modes:
+            self.git('update-index', '--chmod=+x', name)
+        self.git('commit', '-qm', 'change')
+
+    def scenario(self, base, reviewed, target, *, modes=(), renames=(), target_renames=()):
+        """Rebuild base, reviewed topic and moved target; return the update result."""
+        self.change(base)
+        self.git('push', '-q', 'origin', 'release')
+        self.git('checkout', '-qB', 'topic')
+        self.change(reviewed, renames=renames)
+        self.head = self.git('rev-parse', 'HEAD')
+        self.git('push', '-qf', 'origin', 'topic')
+        self.git('checkout', '-q', 'release')
+        self.change(target, modes=modes, renames=target_renames)
+        self.git('push', '-q', 'origin', 'release')
+        return self.update()
+
+    def scenario_work(self, target, **kwargs):
+        """Line 20 is reviewed, so the hunk's context is lines 17 to 23."""
+        return self.scenario({'work.txt': self.text()},
+                             {'work.txt': self.text(edits={20: 'reviewed'})},
+                             target, **kwargs)
+
+    def test_distant_edit_of_same_file_keeps_review(self):
+        updated, unchanged = self.scenario_work(
+            {'work.txt': self.text(edits={38: 'target'}, prefix=['added above'])})
+        self.assertTrue(unchanged)
+        self.assertEqual(self.remote_head(), updated)
+
+    def test_edited_hunk_heading_outside_context_keeps_review(self):
+        # Git repeats line 16 after the second @@; it is not part of the patch.
+        _, unchanged = self.scenario_work({'work.txt': self.text(edits={16: 'target'})})
+        self.assertTrue(unchanged)
+
+    def test_edit_inside_hunk_context_drops_review(self):
+        _, unchanged = self.scenario_work({'work.txt': self.text(edits={18: 'target'})})
+        self.assertFalse(unchanged)
+
+    def test_context_line_ending_change_drops_review(self):
+        _, unchanged = self.scenario_work(
+            {'work.txt': self.text(edits={18: 'line 18\r'})})
+        self.assertFalse(unchanged)
+
+    def test_context_lines_that_look_like_diff_headers_are_content(self):
+        for number, header in enumerate(('index 1111111..2222222 100644',
+                                         '@@ -1,1 +1,1 @@', 'similarity index 90%')):
+            with self.subTest(header=header):
+                name = f'headers{number}.txt'
+                base = {18: header}
+                _, unchanged = self.scenario(
+                    {name: self.text(edits=base)},
+                    {name: self.text(edits={**base, 20: 'reviewed'})},
+                    {name: self.text(edits={18: header.replace('1', '3').replace('9', '8')})})
+                self.assertFalse(unchanged)
+
+    def test_mode_change_in_target_drops_review(self):
+        _, unchanged = self.scenario_work({}, modes=['work.txt'])
+        self.assertFalse(unchanged)
+
+    def test_rename_in_target_drops_review(self):
+        _, unchanged = self.scenario_work({}, target_renames=[('work.txt', 'moved.txt')])
+        self.assertFalse(unchanged)
+
+    def test_distant_edit_of_file_renamed_by_review_keeps_review(self):
+        _, unchanged = self.scenario(
+            {'work.txt': self.text()},
+            {'moved.txt': self.text(edits={20: 'reviewed'})},
+            {'work.txt': self.text(edits={38: 'a much longer target line ' * 4})},
+            renames=[('work.txt', 'moved.txt')])
+        self.assertTrue(unchanged)
+
+    def test_reviewed_binary_survives_unrelated_target_edit(self):
+        _, unchanged = self.scenario(
+            {'data.bin': b'\0base'}, {'data.bin': b'\0reviewed'},
+            {'base.txt': b'target\n'})
+        self.assertTrue(unchanged)
+
+    def test_changed_binary_content_drops_review(self):
+        # `-diff` renders a binary patch while Git still merges the lines cleanly.
+        _, unchanged = self.scenario(
+            {'.gitattributes': b'data.bin -diff\n', 'data.bin': self.text()},
+            {'data.bin': self.text(edits={20: 'reviewed'})},
+            {'data.bin': self.text(edits={38: 'target'})})
+        self.assertFalse(unchanged)
+
+    def test_binary_changed_on_both_sides_is_a_conflict(self):
+        self.assertIsNone(self.scenario(
+            {'data.bin': b'\0base'}, {'data.bin': b'\0reviewed'},
+            {'data.bin': b'\0target'}))
+        self.assertEqual(self.remote_head(), self.head)
+
     def test_lost_lease_and_concurrent_push_leave_remote_untouched(self):
         from mahler.gh import GHError
         self.advance()

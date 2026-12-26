@@ -178,17 +178,42 @@ def _git(path, *args, env=None):
     return r.stdout.strip()
 
 
-def _git_blob_bytes(path, revision_path, env=None):
-    """Raw blob bytes (git show in text mode would corrupt binaries)."""
+def _git_bytes(path, *args, env=None):
+    """Raw git output (text mode would corrupt binaries and line endings)."""
     try:
-        r = subprocess.run(["git", "-C", path, "cat-file", "blob", revision_path],
-                           capture_output=True, timeout=90, env=env)
+        r = subprocess.run(["git", "-C", path, *args], capture_output=True,
+                           timeout=90, env=env)
     except (subprocess.SubprocessError, OSError) as e:
-        raise GHError(f"git cat-file: {_safe_error(str(e), env)}") from None
+        raise GHError(f"git {args[0]}: {_safe_error(str(e), env)}") from None
     if r.returncode != 0:
-        raise GHError("git cat-file: " + _safe_error(
+        raise GHError(f"git {args[0]}: " + _safe_error(
             r.stderr.decode("utf-8", "replace").strip(), env)[:400])
     return r.stdout
+
+
+def _git_blob_bytes(path, revision_path, env=None):
+    return _git_bytes(path, "cat-file", "blob", revision_path, env=env)
+
+
+_DIFF_INDEX_HASHES = re.compile(rb"^index [0-9a-f]+\.\.[0-9a-f]+")
+
+
+def _patch_identity(diff):
+    """A `git diff --binary --full-index` without what a base move alone changes
+    (DESIGN D18): text files' blob hashes, hunk headers and rename similarity.
+
+    Hunk body lines all start with ' ', '+', '-' or '\\', and binary data has no
+    spaces, so a match at the start of a line is always a diff header.
+    """
+    lines = diff.split(b"\n")
+    for i, line in enumerate(lines):
+        if line.startswith(b"@@ "):
+            lines[i] = b"@@"          # including the heading copied from outside the hunk
+        elif line.startswith(b"similarity index "):
+            lines[i] = b"similarity index"
+        elif lines[i + 1:i + 2] != [b"GIT binary patch"]:
+            lines[i] = _DIFF_INDEX_HASHES.sub(b"index", line)     # any mode stays
+    return b"\n".join(lines)
 
 
 def project_client(cfg, pol):
@@ -1570,7 +1595,7 @@ class GH:
     def update_reviewed_branch(self, path, branch, base, head, authorize, *, before_push=None):
         """Merge current target into the reviewed head in an isolated checkout.
 
-        Return (new SHA, identical patch), or None for a proven conflict.
+        Return (new SHA, same patch per _patch_identity), or None for a proven conflict.
         Errors never change the source checkout or discard the remote branch.
         """
         if not re.fullmatch(r"[0-9a-fA-F]{40}", head or ""):
@@ -1601,8 +1626,9 @@ class GH:
                 raise
             updated = self._git(wt, "rev-parse", "HEAD")
             def patch(parent, tip):
-                return self._git(wt, "diff", "--no-ext-diff", "--no-textconv",
-                                 "--binary", "--full-index", parent, tip, "--")
+                return _patch_identity(_git_bytes(
+                    wt, "diff", "--no-color", "--no-ext-diff", "--no-textconv",
+                    "--binary", "--full-index", parent, tip, "--", env=self._git_env()))
             unchanged = patch(old_base, head) == patch(target, updated)
             if before_push is not None:
                 before_push(updated, unchanged)

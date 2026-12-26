@@ -1525,6 +1525,7 @@ A newer `origin/main` remains eligible for the normal update checks. The launche
 is still hand-installed: re-run `launcher/install.sh` to activate these changes.
 
 ### D18 — Agents build; the conductor ships
+**Status:** Amended (2026-12-26, mahler#2461): A reviewed PR's patch counts as unchanged when only text blob hashes, hunk headers or rename similarity moved.
 **Status:** Amended (2026-12-23, mahler#2411): CI that GitHub refuses to start for billing reasons waits without a charge, a fix run or a repo-wide blocker.
 **Status:** Amended (2026-12-23, mahler#2350): the conductor also files the issue drafts a build or fix run leaves in its run directory.
 **Status:** Amended (2026-12-23, mahler#2362): the missing-STATUS fallback verifies a clean checkout of the saved commit, and a verify command that changes tracked files doesn't count as green.
@@ -1646,6 +1647,17 @@ on mahler#8 (run 23) pushed working commits, then ended on "Now opening the PR:"
   A fresh failure resumes normal accounting; another same-head DONE and the repeat-finding
   path cannot grant another allowance, even after re-shipping. Review history stays intact
   and this adds no distinct-head green round. Red-CI and base-conflict fixes are unchanged.
+- **What "its patch is unchanged" means** (mahler#2461). When the conductor merges the base
+  into a reviewed PR's branch, the review pass survives only if the patch is unchanged. It
+  compares the diff from the old merge base to the reviewed head with the diff from the
+  current base to the updated head. In every file, the added, removed and context lines (byte
+  for byte, line endings included), the file names, modes, additions, deletions and renames,
+  and each binary patch with its blob hashes must be identical. Ignored, only where they are
+  diff headers: the blob hashes of a text file's `index` line, the whole `@@` hunk header
+  (line numbers and the heading Git copies from outside the hunk) and a rename's similarity
+  percentage. Anything else drops the pass, and a conflict takes the conflict path (D19). The
+  new head still needs fresh CI. Comparing the raw diff dropped the pass whenever main touched
+  another part of the same file.
 - Shorter recipes also mean fewer tokens on every run, and a smaller surface for the model to
   lose track of.
 - **Sessions hand over too** (mahler#407, 2026-09-22). mahler#395 and groundwork#153 came
@@ -1724,8 +1736,8 @@ Throughput counts merged changes, not finished runs. So:
   fresh CI: no rebuild, no run, no attempt. If the base moves again meanwhile, the next green
   head is updated again, so there is at most one update per finished CI run. The update never
   grants a review and never makes a low-risk PR need one; a reviewed PR keeps its pass only if
-  its patch is unchanged. If the old head had checks, the new one must report some before it
-  can merge: an empty list right after the push means CI has not registered, not that there is
+  its patch is unchanged (D18 defines this). If the old head had checks, the new one must
+  report some before it can merge: an empty list right after the push means CI has not registered, not that there is
   none, and it ends in the normal CI timeout. A conflict found while updating takes the conflict path above, and a
   failed update waits on the same PR. Before this, a PR with no review pass was rebuilt every
   time main moved.
