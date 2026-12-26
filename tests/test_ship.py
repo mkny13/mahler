@@ -6165,6 +6165,25 @@ class ShipTests(unittest.TestCase):
             self.ship()
         self.assertEqual(self.gh.merged, [88])
 
+    def test_behind_recovery_head_with_no_checks_cannot_merge(self):
+        self.led.upsert_item("x", 5, pr=88)
+        update = self.behind(("updated", True), ("recovery", True))
+        self.ship()
+        self.gh.rollup = []
+        self.gh.merge_state = "BEHIND"
+        now = [NOW]
+        self.led.now = lambda: now[0]
+        self.ship()
+        now[0] += timedelta(minutes=11)
+        self.ship()
+        self.ship()
+        self.assertEqual(update.call_count, 2)
+        self.assertEqual((self.gh.head_sha, self.gh.merged), ("recovery", []))
+        self.gh.rollup = [{"state": "SUCCESS"}]
+        with mock.patch.object(self.gh, "base_in_head", return_value=True):
+            self.ship()
+        self.assertEqual(self.gh.merged, [88])
+
     def test_failed_recovery_push_keeps_original_head_requiring_checks(self):
         self.led.upsert_item("x", 5, pr=88)
         self.behind(("updated", True))
@@ -6303,6 +6322,17 @@ class ShipTests(unittest.TestCase):
         self.led.clock = lambda: NOW + timedelta(minutes=32)
         self.ship()
         close.assert_called_once()
+
+    def test_legacy_replaced_close_record_is_retried_for_shipped_item(self):
+        close = self.rebuilt_through_a_new_pr()
+        close.side_effect = gh_module.GHError("github down")
+        self.ship()
+        self.led.set_kv("replaced-prs:x#5", json.dumps({"prs": [88]}))
+        close.reset_mock(side_effect=True)
+        self.led.clock = lambda: NOW + timedelta(minutes=16)
+        self.ship()
+        close.assert_called_once_with(88, "Superseded by #90, which shipped x#5.")
+        self.assertFalse(self.led.get_kv("replaced-prs:x#5"))
 
     def assert_replaced_close_retried_after_state_change(self, state):
         close = self.rebuilt_through_a_new_pr()
