@@ -79,6 +79,16 @@ _HEADER, _AGENT_HEADER = (
     re.compile(r"^\s*(?:#{1,6}\s+)?(\*\*)?" + title + r"(:)?(?:\*\*)?(:)?\s*(.*)$", re.I)
     for title in ("manual steps for the owner", r"post-merge steps for an agent"))
 _NONE_SENTINEL = re.compile(r"(?:[-*+]\s+)?\**(?:none|n/a)\.?\**", re.I)
+_CLOSING_REFERENCE = (
+    r"(?:#[0-9]+|[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/"
+    r"[A-Za-z0-9_.-]+#[0-9]+|https?://(?:www\.)?github\.com/"
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9_.-]+/issues/[0-9]+)"
+)
+_CLOSING_PHRASE = re.compile(
+    r"\b(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)\b"
+    r"(?:[ \t]*:[ \t]*|[ \t]+)" + _CLOSING_REFERENCE + r"(?![\w])",
+    re.I,
+)
 
 
 def _has_time_estimate(text):
@@ -207,6 +217,75 @@ def stored_agent_steps(led, project, n):
     return [s for s in steps if isinstance(s, str)] if isinstance(steps, list) else []
 
 
+def _neutralize_closing_phrases(text):
+    protected = [False] * len(text)
+
+    def protect(start, end):
+        protected[start:end] = [True] * (end - start)
+
+    comment_start = 0
+    while True:
+        start = text.find("<!--", comment_start)
+        if start == -1:
+            break
+        end = text.find("-->", start + 4)
+        end = len(text) if end == -1 else end + 3
+        protect(start, end)
+        comment_start = end
+
+    offset = 0
+    fence = None
+    for line in text.splitlines(keepends=True):
+        marker = re.match(r"^\s*(?:\d+\.\s+)?(`{3,}|~{3,})", line)
+        if fence:
+            protect(offset, offset + len(line))
+            if (marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence)
+                    and not line[marker.end():].strip()):
+                fence = None
+        elif marker:
+            fence = marker[1]
+            protect(offset, offset + len(line))
+        elif re.match(r"^\s*(?:\d+\.\s*)?>", line):
+            protect(offset, offset + len(line))
+        offset += len(line)
+
+    i = 0
+    while i < len(text):
+        if protected[i] or text[i] != "`":
+            i += 1
+            continue
+        run_end = i + 1
+        while run_end < len(text) and text[run_end] == "`":
+            run_end += 1
+        run_length = run_end - i
+        search = run_end
+        closed = False
+        while search < len(text):
+            close = text.find("`", search)
+            if close == -1:
+                break
+            close_end = close + 1
+            while close_end < len(text) and text[close_end] == "`":
+                close_end += 1
+            if (close_end - close == run_length
+                    and not any(protected[close:close_end])):
+                protect(i, close_end)
+                i = close_end
+                closed = True
+                break
+            search = close_end
+        if not closed:
+            i = run_end
+
+    replacements = []
+    for match in _CLOSING_PHRASE.finditer(text):
+        if not any(protected[match.start():match.end()]):
+            replacements.append((match.start(), match.end(), f"`{match[0]}`"))
+    for start, end, replacement in reversed(replacements):
+        text = text[:start] + replacement + text[end:]
+    return text
+
+
 def _record_agent_steps(e, report):
     """Keep the agent steps apart from the owner's, and put them on the PR."""
     before = stored_agent_steps(e.led, e.project, e.number)
@@ -223,7 +302,8 @@ def _record_agent_steps(e, report):
         return
     # The independent reviewer reads the PR body. Merge, so that an earlier run's
     # stored text survives and a replaced list doesn't linger.
-    section = "\n".join(f"{i}. {step}" for i, step in enumerate(steps, 1)) or "None"
+    section = _neutralize_closing_phrases(
+        "\n".join(f"{i}. {step}" for i, step in enumerate(steps, 1)) or "None")
     key = f"pr-body:{e.project}#{e.number}"
     e.led.set_kv(key, merge_pr_body(e.led.get_kv(key) or "", f"{AGENT_STEPS_HEADING}\n{section}"))
 

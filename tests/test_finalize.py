@@ -383,6 +383,49 @@ class RunTests(unittest.TestCase):
         self.assertEqual(self.led.item("x", 5)["manual_steps"], "None")
         self.assertEqual(self._agent_steps(), ["Restart it"])
 
+    def test_agent_step_closing_keywords_are_neutralized_only_in_pr_body(self):
+        steps = [
+            "After loading the job, close #123",
+            "closes #124",
+            "fix #125",
+            "Fixes: #234",
+            "fixed owner/repo#346",
+            "resolve #126",
+            "resolves owner/repo#345",
+            "resolved #127",
+            "ClOsEd https://github.com/owner/repo/issues/456",
+            "Already `close #567`",
+            "> close #678",
+            "<!-- close #789 -->",
+            "Example ```close #890```",
+        ]
+        report = self.OWNER + "None\n" + self.AGENT + "\n".join(
+            f"{i}. {step}" for i, step in enumerate(steps, 1))
+
+        finalize._ended_done(self._done_ending(report))
+
+        self.assertEqual(self._agent_steps(), steps)
+        body = self.led.get_kv("pr-body:x#5")
+        expected = [
+            "After loading the job, `close #123`",
+            "`closes #124`",
+            "`fix #125`",
+            "`Fixes: #234`",
+            "`fixed owner/repo#346`",
+            "`resolve #126`",
+            "`resolves owner/repo#345`",
+            "`resolved #127`",
+            "`ClOsEd https://github.com/owner/repo/issues/456`",
+            "Already `close #567`",
+            "> close #678",
+            "<!-- close #789 -->",
+            "Example ```close #890```",
+        ]
+        self.assertIn(self.AGENT + "\n".join(
+            f"{i}. {step}" for i, step in enumerate(expected, 1)), body)
+        fenced = "```text\nclose #890\n```"
+        self.assertEqual(finalize._neutralize_closing_phrases(fenced), fenced)
+
     def test_unusable_agent_section_stores_nothing_and_costs_nothing(self):
         cases = {"missing": ("", False), "none": (self.AGENT + "None", False),
                  "bullets": (self.AGENT + "- Restart it", True),
