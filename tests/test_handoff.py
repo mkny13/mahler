@@ -953,6 +953,19 @@ class LinkedIssueGrammar(unittest.TestCase):
                 (True, [("switchboard", 50)]),
         })
 
+    def test_in_accepts_answer_destinations_but_not_compound_words(self):
+        place = (False, [("switchboard", 16)])
+        self.check({
+            "Reply in #16": place,
+            "Post a comment in #16": place,
+            "Post an answer in #16": place,
+            "Post your reply in #16": place,
+            "Answer the question in #16": place,
+            "Comment your choice on sign-in issue #16": None,
+            "Comment your choice on opt-in issue #16": None,
+            "Comment your choice on add-on issue #16": None,
+        })
+
     def test_steps_no_issue_settles(self):
         self.check(dict.fromkeys((
             "Paste the token from #12 into Settings",
