@@ -117,7 +117,7 @@ class SyncETagTests(unittest.TestCase):
         self.led = Ledger(":memory:", clock=lambda: NOW)
         self.addCleanup(self.led.close)
         self.cfg = {"defaults": {}, "projects": {"mahler": proj()}}
-        self.led.set_kv("depends_format:mahler", "4")
+        self.led.set_kv("depends_format:mahler", sync.DEPENDS_FORMAT)
         self.led.set_kv("unmerged_reconciled:mahler", "1")
         self.ctx = scheduler.Ctx(self.cfg, self.led, dry_run=False)
         self.gh = mock.Mock()
@@ -147,7 +147,7 @@ class SyncETagTests(unittest.TestCase):
         sync.sync(self.ctx, "mahler")
         self.assertEqual(json.loads(self.led.item("mahler", 11)["depends"]),
                          [{"repo": "mkny13/groundwork", "number": 125}, 7])
-        self.assertEqual(self.led.get_kv("depends_format:mahler"), "4")
+        self.assertEqual(self.led.get_kv("depends_format:mahler"), sync.DEPENDS_FORMAT)
         sync.sync(self.ctx, "mahler")
         self.gh.open_issues.assert_called_once()
 
@@ -160,6 +160,21 @@ class SyncETagTests(unittest.TestCase):
         self.gh.open_issues.return_value = [issue]
         sync.sync(self.ctx, "mahler")
         self.assertEqual(json.loads(self.led.item("mahler", 11)["depends"]), [12])
+        sync.sync(self.ctx, "mahler")
+        self.gh.open_issues.assert_called_once()
+
+    def test_cross_repo_native_blocker_upgrade_reparses_even_on_304(self):
+        self.led.set_kv("depends_format:mahler", "4")
+        self.led.set_kv("etag:mahler", 'W/"e1"')
+        self.led.upsert_item("mahler", 11, depends="[12]")
+        self.gh.issues_changed.return_value = (False, 'W/"e1"')
+        self.gh.open_issues.return_value = [self.issue()]
+        self.gh.blocked_by_of.return_value = [{"repo": "other/repo", "number": 12}]
+
+        sync.sync(self.ctx, "mahler")
+        self.assertEqual(json.loads(self.led.item("mahler", 11)["depends"]),
+                         [{"repo": "other/repo", "number": 12}])
+        self.assertEqual(self.led.get_kv("depends_format:mahler"), "5")
         sync.sync(self.ctx, "mahler")
         self.gh.open_issues.assert_called_once()
 

@@ -23,6 +23,12 @@ from .ship import (_shipped, mirror_shipped, pr_merged, record_uat_if_needed,
 from .watchdog import request_stop
 
 
+# Reparse once after dependency rules change, even on an unchanged collection.
+# Bump this for dependency parsing changes here or in gh.py. Version 5 keeps
+# cross-repo native blockers qualified; version 4 added native blockers;
+# version 3 removed self/ancestor deadlocks and preserved qualifiers.
+DEPENDS_FORMAT = "5"
+
 _PLAN_REF = re.compile(r"(?<![\w./#-])(?:[\w.-]+(?:/[\w.-]+)?)?#\d+(?!\w)")
 _PLAN_DEPENDENCY = re.compile(
     r"\b(?:closed?|clos(?:es|ing)|merged?|merg(?:es|ing)|land(?:ed|s|ing)?)\b", re.I)
@@ -569,9 +575,6 @@ def sync(ctx, project):
     etag_key = f"etag:{project}"
     poll_changed, poll_etag = gh.issues_changed(led.get_kv(etag_key))
     _record_self_filed_rejection(ctx, project, gh)
-    # Reparse once after dependency rules change, even on an unchanged collection.
-    # Version 4 adds GitHub's native blocked-by relationships. Version 3 removed
-    # self/ancestor deadlocks as well as preserving qualifiers.
     depends_key = f"depends_format:{project}"
     repair_key = f"unmerged_reconciled:{project}"
     # Version 1 reclassifies issue authors against the configured App identity.
@@ -599,7 +602,7 @@ def sync(ctx, project):
     hold_unimported = bool(
         pol.get("scope") == "label" and hold and hold.get("number")
         and led.item(project, hold["number"]) is None)
-    if (not poll_changed and led.get_kv(depends_key) == "4"
+    if (not poll_changed and led.get_kv(depends_key) == DEPENDS_FORMAT
             and led.get_kv(repair_key) == "1"
             and not intake_trust_repair and not hold_unimported and not plan_repair
             and not verify_repair):
@@ -878,7 +881,7 @@ def sync(ctx, project):
     _resume_dependency_waits(ctx, project)
     if poll_etag and not ctx.dry_run:       # a dry run leaves closes and reopens to a real tick
         led.set_kv(etag_key, poll_etag)
-    led.set_kv(depends_key, "4")
+    led.set_kv(depends_key, DEPENDS_FORMAT)
     if not ctx.dry_run:
         led.set_kv(repair_key, "1")
         if not trust_resolution_failed:

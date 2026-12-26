@@ -104,7 +104,7 @@ class ClosedOnGitHubUATTests(unittest.TestCase):
 
     def test_reconcile_shipped_call_budget_independent_of_shipped_count(self):
         self.led.set_state("x", 5, "done")
-        self.led.set_kv("depends_format:x", "4")
+        self.led.set_kv("depends_format:x", sync.DEPENDS_FORMAT)
         self.led.set_kv("unmerged_reconciled:x", "1")
         self.gh.issues_changed = mock.Mock(return_value=(False, None))
         self.gh.open_issues = mock.Mock(side_effect=AssertionError("unchanged"))
@@ -199,7 +199,7 @@ class ClosedOnGitHubUATTests(unittest.TestCase):
         self.assertEqual(self.led.item("x", 5)["pr"], 88)
 
     def test_legacy_done_cleanup_on_304_retries_and_repeats_after_new_completion(self):
-        self.led.set_kv("depends_format:x", "4")
+        self.led.set_kv("depends_format:x", sync.DEPENDS_FORMAT)
         self.led.set_kv("unmerged_reconciled:x", "1")
         self.gh.issues_changed = lambda etag: (False, None)
         self.gh.open_issues = mock.Mock(side_effect=AssertionError("304"))
@@ -495,7 +495,7 @@ class QuietWindowTests(unittest.TestCase):
 
     def test_quiet_completion_still_runs_on_unchanged_poll(self):
         self.now = self.MERGED + timedelta(days=14)
-        self.led.set_kv("depends_format:x", "4")
+        self.led.set_kv("depends_format:x", sync.DEPENDS_FORMAT)
         self.led.set_kv("unmerged_reconciled:x", "1")
         with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
                 mock.patch.object(self.gh, "issues_changed", return_value=(False, None)), \
