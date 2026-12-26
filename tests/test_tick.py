@@ -25,7 +25,7 @@ class DependencyCycleTickTests(unittest.TestCase):
             gh.issues_changed.return_value = (False, "etag")
             for key, value in (("release_baseline_checked:x", "1"), ("depends_format:x", "4"),
                                ("unmerged_reconciled:x", "1"), ("intake_trust_format:x", "1"),
-                               ("plan_admission_format:x", "1")):
+                               ("plan_admission_format:x", "2")):
                 led.set_kv(key, value)
             led.upsert_item("x", 607, state="verifying", depends="[609]")
             led.upsert_item("x", 609, state="ready", depends="[607]")

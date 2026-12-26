@@ -1589,6 +1589,25 @@ class RunTests(unittest.TestCase):
     def test_ready_sort_parent_verify_with_open_children_becomes_ready(self):
         self.assertEqual(self._sort_ready("<!-- mahler:parent-verify:9:abc123 -->"), "ready")
 
+    def test_sort_bounces_issue_filing_demand_then_accepts_drafts(self):
+        bad = "## Done when\n- [ ] One canonical issue link per finding.\n"
+        good = ("## Done when\n- [ ] Write issue drafts for each finding; "
+                "the conductor files them.\n")
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh):
+            for body, expected in ((bad, "inbox"), (good, "ready")):
+                item = self.led.item("x", 5)
+                ending = finalize.Ending(self.ctx, {**self.run, "role": "sort"}, item,
+                                         self.ctx.policy("x"), {}, "cline", "READY", "", None, "READY")
+                ending.plan_check = sync.prepare_plan(self.ctx, "x", 5, body)
+                finalize._sorted_ready(ending)
+                self.assertEqual(self.led.item("x", 5)["state"], expected)
+                note = self.led.get_kv("plan-note:x#5")
+                if expected == "inbox":
+                    self.assertTrue(note.startswith(sync.POLICY_NOTE_PREFIX))
+                    self.assertIn("- [ ] One canonical issue link per finding.", note)
+                else:
+                    self.assertFalse(note)
+
     def test_three_identical_plan_policy_rejections_park_needs_you(self):
         note = sync.POLICY_NOTE_PREFIX + ': x. Offending plan line(s): "- Use keychain."'
         pings = []

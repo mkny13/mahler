@@ -56,6 +56,11 @@ class PlanCheckRecipeTests(unittest.TestCase):
         self.assertIn("STATUS: PASS", text.splitlines())
         self.assertIn("STATUS: REVISE", text.splitlines())
 
+    def test_filing_demands_are_revised_to_drafts(self):
+        text = " ".join(prompt.render("plan-check").split()).lower()
+        for term in ("done-when", "create issues", "draft", "conductor", "parent", "revise"):
+            self.assertIn(term, text)
+
 
 class SortRecipeTests(unittest.TestCase):
     def setUp(self):
@@ -64,6 +69,11 @@ class SortRecipeTests(unittest.TestCase):
                            sizing="", scope_rules="")
         self.rendered = prompt.render("sort", **self.values)
         self.text = " ".join(self.rendered.split())
+
+    def test_done_when_does_not_require_run_to_file_issues(self):
+        text = self.text.lower()
+        for term in ("create issues", "draft", "conductor", "parent"):
+            self.assertIn(term, text.split("done-when checklist", 1)[1])
 
     def test_preserves_relationships_and_planned_sections(self):
         self.assertIn("Keep existing `Part of #N` and `Depends on: #N` lines, "
