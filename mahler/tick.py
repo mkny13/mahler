@@ -1431,7 +1431,8 @@ def start(ctx, project, item, role, platform, handoff_from=None, size=None, cont
     launch_health.allowed(ctx, project, n, consume=True)
     prep = None
     try:
-        prep = runner.prepare(ctx, project, item, role, platform, run_id)
+        prep = runner.prepare(ctx, project, item, role, platform, run_id,
+                              epoch=lease["epoch"])
         quota_resume = False
         if resume_from is not None and str(resume_cycle).startswith("quota-resume:"):
             if prep.get("head_sha") and prep["head_sha"] == led.get_kv(f"quota-head:{resume_from}"):

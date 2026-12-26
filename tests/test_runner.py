@@ -471,8 +471,9 @@ class StagedRecoveryTests(unittest.TestCase):
         sh(self.repo, "git", "commit", "-qm", msg)
         sh(self.repo, "git", "push", "-q", "origin", "main")
 
-    def prepare(self, run_id, role="build"):
-        return runner.prepare(self.ctx, "acme", self.item, role, "p", run_id)
+    def prepare(self, run_id, role="build", epoch=None):
+        kwargs = {"epoch": epoch} if epoch is not None else {}
+        return runner.prepare(self.ctx, "acme", self.item, role, "p", run_id, **kwargs)
 
     def edit(self, old, new):
         return self.TEXT.replace(old + "\n", new + "\n").encode()
@@ -536,6 +537,38 @@ class StagedRecoveryTests(unittest.TestCase):
         self.assertEqual(json.loads(self.led.get_kv("handoff_index:acme#3")),
                          {**json.loads(self.record), "replayed_sha": prep["head_sha"]})
         self.assertEqual(sorted(os.listdir(prep["run_dir"])), ["lessons-suppressed"])
+
+    def test_replayed_sha_is_written_when_lease_epoch_matches(self):
+        self.leave(self.prepare(1), 1, {"a.txt": self.edit("line 3", "staged")},
+                   {"a.txt": self.edit("line 3", "working")})
+        write(os.path.join(self.repo, "b.txt"), "someone else\n")
+        self.base_commit("base moves")
+        with mock.patch.object(self.led, "lease",
+                               side_effect=[{"epoch": 7}, {"epoch": 7}]):
+            prep = self.prepare(2)
+        self.assertTrue(prep["replayed"])
+        self.assertEqual(json.loads(self.led.get_kv("handoff_index:acme#3")),
+                         {**json.loads(self.record), "replayed_sha": prep["head_sha"]})
+
+    def test_replayed_sha_is_not_written_after_lease_epoch_changes(self):
+        self.leave(self.prepare(1), 1, {"a.txt": self.edit("line 3", "staged")},
+                   {"a.txt": self.edit("line 3", "working")})
+        write(os.path.join(self.repo, "b.txt"), "someone else\n")
+        self.base_commit("base moves")
+        with mock.patch.object(self.led, "lease", return_value={"epoch": 8}):
+            prep = self.prepare(2, epoch=7)
+        self.assertTrue(prep["replayed"])
+        self.assertEqual(self.led.get_kv("handoff_index:acme#3"), self.record)
+
+    def test_replayed_sha_is_not_written_after_lease_disappears(self):
+        self.leave(self.prepare(1), 1, {"a.txt": self.edit("line 3", "staged")},
+                   {"a.txt": self.edit("line 3", "working")})
+        write(os.path.join(self.repo, "b.txt"), "someone else\n")
+        self.base_commit("base moves")
+        with mock.patch.object(self.led, "lease", return_value=None):
+            prep = self.prepare(2, epoch=7)
+        self.assertTrue(prep["replayed"])
+        self.assertEqual(self.led.get_kv("handoff_index:acme#3"), self.record)
 
     def test_staged_only_work_is_recovered_onto_a_moved_base(self):
         staged = self.edit("line 3", "staged")
@@ -3126,7 +3159,7 @@ raise SystemExit(int(code))
         shared = self.home / ".local/share/kilo"
         shared.mkdir(parents=True)
         (shared / "kilo.db").write_bytes(b"interactive database")
-        def prepare(ctx, project, item, role, platform, rid):
+        def prepare(ctx, project, item, role, platform, rid, epoch=None):
             d = self.runs / str(rid)
             d.mkdir(parents=True)
             return dict(worktree=str(self.storage), run_dir=str(d),
@@ -3161,7 +3194,7 @@ raise SystemExit(int(code))
         from mahler import tick, platforms
         for kind in ("copilot", "kilo"):
             self.led.upsert_item("x", 1, state="ready")
-            def prepare(ctx, project, item, role, platform, rid):
+            def prepare(ctx, project, item, role, platform, rid, epoch=None):
                 d = self.runs / str(rid)
                 d.mkdir(parents=True)
                 return dict(worktree=str(self.storage), run_dir=str(d),
