@@ -590,6 +590,34 @@ OWNER_STEPS = (
 )
 
 
+class AgentFollowUp(Base):
+    """A merged item's agent steps are follow-up work, not the owner's (mahler#2400)."""
+
+    URL = "https://github.com/x/y/issues/101"
+
+    def follow_up(self, n):
+        self.led.set_kv(f"issue-drafts:x#{n}", json.dumps(
+            {"drafts": {"post-merge-steps": {"title": "t", "body": "b", "url": self.URL}}}))
+
+    def test_source_card_goes_to_done_with_the_follow_up_link(self):
+        self.item(1, "working")
+        self.tick()
+        self.item(1, "shipped", manual_steps="None")
+        self.led.set_kv("agent_steps:x#1", json.dumps(["Deploy the secret token."]))
+        self.follow_up(1)
+        self.tick()
+        self.assertEqual(self.listname(), "Done")
+        self.assertIn(f"Agent follow-up: {self.URL}", self.card()["desc"].splitlines())
+        self.assertEqual(self.fake.checklists, {})
+
+    def test_a_finished_sub_issue_links_its_follow_up_on_the_root_card(self):
+        self.item(1, "parent")
+        self.item(2, "done", parent=1)
+        self.follow_up(2)
+        self.tick()
+        self.assertIn(f"Agent follow-up: {self.URL}", self.card()["desc"].splitlines())
+
+
 class StepClassification(unittest.TestCase):
     def test_stored_checks_are_optional_and_owner_steps_required(self):
         for name, text in STORED_CHECKS.items():

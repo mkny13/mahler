@@ -3603,6 +3603,7 @@ showed for cross-spawn. Three days preserves a settling period for malicious
 releases while allowing existing packages' verified security fixes sooner.
 
 ### D57 — Handoff board lifecycle and monthly Done clearing (mahler#1874, #1878, #1879)
+**Status:** Amended (2026-12-25, mahler#2400): Post-merge agent steps become one follow-up issue, linked from the source card.
 **Status:** Amended (2026-12-24, mahler#2399): A required step that waits on an issue clears once that issue closes.
 **Status:** Amended (2026-12-23, mahler#2398): The builder contract names which steps are the owner's; post-merge agent steps are recorded apart.
 **Status:** Amended (2026-12-23, mahler#2397): Untagged checks worded as Open, Play, Rerun or Repeat, or after a place phrase, are optional too.
@@ -3672,6 +3673,29 @@ already done before listing it. Work an agent must do after the merge goes under
 enters `manual_steps`, so it can't hold a card in Your move. A later run that omits the
 section keeps the earlier steps; one that includes it replaces them. An unreadable section
 is logged and ignored: it never costs an attempt.
+
+Follow-up for agent steps (mahler#2400): the conductor files an issue and runs nothing itself.
+The filing pass of Decision 2350 turns the stored steps of an item in `shipped` or `done` into
+one issue under the reserved draft key `post-merge-steps`, with the same marker, duplicate
+check, redaction and retries. It needs a confirmed merge (a `shipped` event for the item's PR),
+so nothing is filed before the merge, or for a parked, failed or closed-unmerged item. A run's
+drafts may not use the key, and an unfiled follow-up never holds its source item.
+
+- The title is `Post-merge steps from #<n>: <source title>`; the labels are `mahler:inbox`,
+  `type:chore`, `size:m`, `p2` and the scope label where used. `size:m` sends it through the
+  plan check (D59).
+- The body links the source issue and PR, has no `Part of` line, and quotes the steps as
+  builder-written text to assess, not commands to run as given. It asks for each step to be
+  checked first, only the remaining work done, and evidence reported; with nothing to commit
+  the run ends `DONE` and goes through the no-change review. `## Done when` has one line per step.
+- Depth cap (as Decision 2132): a follow-up, or an issue split from one, files no second one.
+  Once it merges, or its no-change claim is accepted, its steps are posted on it as one marked
+  comment.
+- The source card lists `Agent follow-up: <url>`. Agent steps are never required steps.
+
+Safety comes from the existing path: the independent reviewer sees the section on the source
+PR, and the follow-up is admitted, sorted, plan-checked and reviewed like any other issue.
+An item finished without a merge files nothing, even if its run listed agent steps.
 
 Steps an issue settles (mahler#2399): a required step that waits on an issue stops holding
 its card once that issue closes, even when it is tagged `(required)`: the tag says who acts,
