@@ -626,6 +626,9 @@ def prepare(ctx, project, item, role, platform, run_id, epoch=None):
             start = f"origin/{base}"
             skipped = "the saved work no longer applies to base"
         elif staged and not skipped:
+            lease = led.lease(project, item["number"]) if led is not None else None
+            if not lease or lease["run_id"] != run_id:
+                raise GitError("build lost its lease during catch-up")
             # Already pushed, so if this launch fails the next one starts there (mahler#2444).
             head = git(wt, "rev-parse", "HEAD")
             if head not in (staged["work_sha"], staged.get("replayed_sha")):

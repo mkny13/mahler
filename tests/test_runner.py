@@ -472,8 +472,14 @@ class StagedRecoveryTests(unittest.TestCase):
         sh(self.repo, "git", "push", "-q", "origin", "main")
 
     def prepare(self, run_id, role="build", epoch=None):
-        kwargs = {"epoch": epoch} if epoch is not None else {}
-        return runner.prepare(self.ctx, "acme", self.item, role, "p", run_id, **kwargs)
+        current = self.led.lease("acme", 3)
+        if current and current["run_id"] != run_id:
+            self.led.release("acme", 3, holder=current["holder"], epoch=current["epoch"],
+                             lease_only=True)
+        lease, _ = self.led.claim("acme", 3, f"run:{run_id}", "auto", 60,
+                                  run_id=run_id, capacity=False)
+        return runner.prepare(self.ctx, "acme", self.item, role, "p", run_id,
+                              epoch=epoch if epoch is not None else lease["epoch"])
 
     def edit(self, old, new):
         return self.TEXT.replace(old + "\n", new + "\n").encode()
@@ -543,9 +549,7 @@ class StagedRecoveryTests(unittest.TestCase):
                    {"a.txt": self.edit("line 3", "working")})
         write(os.path.join(self.repo, "b.txt"), "someone else\n")
         self.base_commit("base moves")
-        with mock.patch.object(self.led, "lease",
-                               side_effect=[{"epoch": 7}, {"epoch": 7}]):
-            prep = self.prepare(2)
+        prep = self.prepare(2)
         self.assertTrue(prep["replayed"])
         self.assertEqual(json.loads(self.led.get_kv("handoff_index:acme#3")),
                          {**json.loads(self.record), "replayed_sha": prep["head_sha"]})
@@ -555,19 +559,40 @@ class StagedRecoveryTests(unittest.TestCase):
                    {"a.txt": self.edit("line 3", "working")})
         write(os.path.join(self.repo, "b.txt"), "someone else\n")
         self.base_commit("base moves")
-        with mock.patch.object(self.led, "lease", return_value={"epoch": 8}):
-            prep = self.prepare(2, epoch=7)
+        prep = self.prepare(2, epoch=7)
         self.assertTrue(prep["replayed"])
         self.assertEqual(self.led.get_kv("handoff_index:acme#3"), self.record)
 
-    def test_replayed_sha_is_not_written_after_lease_disappears(self):
+    def test_replayed_sha_update_aborts_after_lease_disappears(self):
         self.leave(self.prepare(1), 1, {"a.txt": self.edit("line 3", "staged")},
                    {"a.txt": self.edit("line 3", "working")})
         write(os.path.join(self.repo, "b.txt"), "someone else\n")
         self.base_commit("base moves")
-        with mock.patch.object(self.led, "lease", return_value=None):
-            prep = self.prepare(2, epoch=7)
-        self.assertTrue(prep["replayed"])
+        def release_lease(*args, **kwargs):
+            current = self.led.lease("acme", 3)
+            self.led.release("acme", 3, holder=current["holder"], epoch=current["epoch"],
+                             lease_only=True)
+            return None
+
+        with mock.patch.object(runner, "catch_up", side_effect=release_lease):
+            with self.assertRaises(runner.GitError):
+                self.prepare(2, epoch=7)
+        self.assertEqual(self.led.get_kv("handoff_index:acme#3"), self.record)
+
+    def test_replayed_sha_update_aborts_after_lease_takeover(self):
+        self.leave(self.prepare(1), 1, {"a.txt": self.edit("line 3", "staged")},
+                   {"a.txt": self.edit("line 3", "working")})
+        write(os.path.join(self.repo, "b.txt"), "someone else\n")
+        self.base_commit("base moves")
+
+        def takeover(*args, **kwargs):
+            self.led.claim("acme", 3, "interactive:owner", "interactive", 60,
+                           run_id=99, steal=True, capacity=False)
+            return None
+
+        with mock.patch.object(runner, "catch_up", side_effect=takeover):
+            with self.assertRaises(runner.GitError):
+                self.prepare(2)
         self.assertEqual(self.led.get_kv("handoff_index:acme#3"), self.record)
 
     def test_staged_only_work_is_recovered_onto_a_moved_base(self):
