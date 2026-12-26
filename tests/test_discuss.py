@@ -173,7 +173,7 @@ class DiscussionTests(unittest.TestCase):
             dict(os.environ), self.directory.name, '', time.monotonic() + 3, lambda: None), ('Reply', 'id'))
 
     def test_supervisor_start_failure_is_visible_and_retries(self):
-        supervisor = discuss.Supervisor(self.db)
+        supervisor = discuss.Supervisor(self.db, initial_backoff=.01)
         calls = []
         def fail(*args, **kwargs):
             calls.append(1)
@@ -191,7 +191,7 @@ class DiscussionTests(unittest.TestCase):
         self.assertIn('start failed', self.led.get_kv('discussion:worker'))
 
     def test_supervisor_gives_up_after_max_retries(self):
-        supervisor = discuss.Supervisor(self.db, max_retries=3)
+        supervisor = discuss.Supervisor(self.db, max_retries=3, initial_backoff=.01)
         calls = []
         def fail(*args, **kwargs):
             calls.append(1)
@@ -203,6 +203,13 @@ class DiscussionTests(unittest.TestCase):
             supervisor.close()
         self.assertEqual(len(calls), 3)
         self.assertIn('permanently', self.led.get_kv('discussion:worker'))
+
+    def test_supervisor_default_backoff_doubles_from_one_second_to_a_thirty_second_cap(self):
+        supervisor = discuss.Supervisor(self.db, max_retries=8)
+        with patch('mahler.discuss.subprocess.Popen', side_effect=OSError('Cannot start')), \
+                patch.object(supervisor.stop, 'wait', return_value=False) as wait:
+            supervisor.run()
+        self.assertEqual([c.args[0] for c in wait.call_args_list], [1, 2, 4, 8, 16, 30, 30])
 
     def test_supervisor_shutdown_reaps_child(self):
         # Real worker on an empty temporary ledger; no engine or account probe.

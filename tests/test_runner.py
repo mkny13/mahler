@@ -2920,15 +2920,58 @@ class CLIStateTests(unittest.TestCase):
         self.enterContext(mock.patch.object(runner, "fence_hooks", return_value="/unused"))
         self.enterContext(mock.patch.object(config, "project_github_app", return_value=None))
         self.children = []
+        self.run_ids = {}
+        self.fixture_processes = False
+        self.ps_started = []
         real_popen = subprocess.Popen
         def popen(*args, **kwargs):
+            argv = args[0]
+            if self.fixture_processes:
+                if os.path.basename(argv[0]) == "ps":
+                    self.ps_started.append(argv)
+                elif "_track_run_processes" in " ".join(argv):
+                    # The macOS tracker sidecar lists every process ten times a
+                    # second; only its ready file matters to the launch.
+                    args = (["/usr/bin/touch", argv[-1]],)
             child = real_popen(*args, **kwargs)
             self.children.append(child)
+            self.run_ids[child.pid] = (kwargs.get("env") or {}).get("MAHLER_RUN_ID")
             return child
         self.enterContext(mock.patch.object(subprocess, "Popen", side_effect=popen))
         self.addCleanup(self.reap_children)
         self.messages = []
         self.ctx.say = self.messages.append
+
+    def use_fixture_processes(self):
+        """Answer the process listings from the run processes this test started,
+        so it never runs `ps` over the whole machine (mahler#2346). Other cases
+        in this class, such as the restart janitor one, keep the real listing."""
+        def live():
+            for child in self.children:
+                # WNOWAIT leaves the exit status for the test's own waitpid.
+                if (self.run_ids.get(child.pid) and child.returncode is None
+                        and not self.exited(child.pid)):
+                    yield child.pid
+
+        def snapshot():
+            return {pid: dict(pid=pid, ppid=os.getpid(), uid=os.getuid(),
+                              identity=f"fixture-{pid}", command="fixture run",
+                              run_id=self.run_ids[pid]) for pid in live()}
+
+        def executables():
+            return [dict(pid=pid, ppid=os.getpid(), exe=sys.executable,
+                         identity=f"fixture-{pid}", cmdline="") for pid in live()]
+
+        self.fixture_processes = True
+        self.enterContext(mock.patch.object(runner, "_process_snapshot", side_effect=snapshot))
+        self.enterContext(mock.patch.object(runner, "_exe_listing", side_effect=executables))
+
+    @staticmethod
+    def exited(pid):
+        try:
+            return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+        except ChildProcessError:
+            return True
 
     def reap_children(self):
         for child in self.children:
@@ -3006,6 +3049,7 @@ raise SystemExit(int(code))
         return not path.exists()
 
     def test_sequential_and_concurrent_bulk_storage(self):
+        self.use_fixture_processes()
         for kind in ("copilot", "kilo"):
             shared = self.home / (".copilot" if kind == "copilot" else ".local/share/kilo")
             shared.mkdir(parents=True)
@@ -3027,9 +3071,11 @@ raise SystemExit(int(code))
             self.assertTrue(self.cleaned(p2))
             after = {p.relative_to(shared): p.read_bytes() for p in shared.rglob("*") if p.is_file()}
             self.assertEqual(before, after)
+        self.assertEqual(self.ps_started, [])
 
     def test_timeout_and_explicit_stop_dispose_after_writer_exit(self):
         from mahler import watchdog
+        self.use_fixture_processes()
         for kind in ("copilot", "kilo"):
             for reason in ("timeout", "parked"):
                 with self.subTest(kind=kind, reason=reason):
@@ -3051,6 +3097,7 @@ raise SystemExit(int(code))
                     self.assertEqual(self.led.run(rid)["stop_reason"], reason)
                     self.led.update_run(rid, status="ended")
                     self.led.release("x", 1, holder=f"run:{rid}")
+        self.assertEqual(self.ps_started, [])
 
     def test_restart_janitor_retries_disposal_without_pruning_logs(self):
         from mahler import janitor
