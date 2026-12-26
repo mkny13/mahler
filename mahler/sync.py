@@ -24,10 +24,11 @@ from .watchdog import request_stop
 
 
 # Reparse once after dependency rules change, even on an unchanged collection.
-# Bump this for dependency parsing changes here or in gh.py. Version 5 keeps
-# cross-repo native blockers qualified; version 4 added native blockers;
+# Bump this for dependency parsing changes here or in gh.py. Version 6 records
+# native blockers separately for hold remedies; version 5 keeps cross-repo
+# native blockers qualified; version 4 added native blockers;
 # version 3 removed self/ancestor deadlocks and preserved qualifiers.
-DEPENDS_FORMAT = "5"
+DEPENDS_FORMAT = "6"
 
 _PLAN_REF = re.compile(r"(?<![\w./#-])(?:[\w.-]+(?:/[\w.-]+)?)?#\d+(?!\w)")
 _PLAN_DEPENDENCY = re.compile(
@@ -748,7 +749,10 @@ def sync(ctx, project):
         for blocker in ci_blockers.recorded(led, project, n):
             if blocker not in deps:
                 deps.append(blocker)
-        for blocker in gh.blocked_by_of(n):
+        native_deps = gh.blocked_by_of(n)
+        if not ctx.dry_run:
+            led.set_kv(f"native-deps:{project}#{n}", json.dumps(native_deps))
+        for blocker in native_deps:
             if blocker not in deps:
                 deps.append(blocker)
         bot_pr = _DEPENDENCY_PR.search(iss.get("body") or "")
@@ -881,8 +885,8 @@ def sync(ctx, project):
     _resume_dependency_waits(ctx, project)
     if poll_etag and not ctx.dry_run:       # a dry run leaves closes and reopens to a real tick
         led.set_kv(etag_key, poll_etag)
-    led.set_kv(depends_key, DEPENDS_FORMAT)
     if not ctx.dry_run:
+        led.set_kv(depends_key, DEPENDS_FORMAT)
         led.set_kv(repair_key, "1")
         if not trust_resolution_failed:
             led.set_kv(intake_trust_key, "1")
