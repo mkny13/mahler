@@ -118,7 +118,7 @@ class PlanBlockerTests(unittest.TestCase):
                     criterion = "- [ ] " + line
                     body = f"## {section}\n{criterion}\n"
                     _, _, note = sync.prepare_plan(ctx, "x", 1, body)
-                    self.assertTrue(note.startswith(sync.POLICY_NOTE_PREFIX), note)
+                    self.assertTrue(note.startswith(sync.POLICY_NOTE_PREFIX))
                     self.assertIn(f'"{criterion}"', note)
                     self.assertIn("MAHLER_ISSUE_DRAFTS_FILE", note)
             for line in allowed:
