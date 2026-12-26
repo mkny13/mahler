@@ -345,9 +345,10 @@ def _unowned_prs(ctx, project):
     # A replaced PR whose close failed at shipping time. Its rebuild marker hides
     # it from the scan below, so nothing else would close it (mahler#2437).
     for it in items:
-        if (it["pr"] and it["state"] == "shipped"
-                and led.get_kv(f"replaced-prs:{project}#{it['number']}")):
-            _close_replaced_prs(ctx, project, it["number"], it["pr"])
+        rec = _kv_json(led, f"replaced-prs:{project}#{it['number']}")
+        shipped_pr = rec.get("shipped") or (it["pr"] if it["state"] == "shipped" else None)
+        if rec.get("prs") and shipped_pr:
+            _close_replaced_prs(ctx, project, it["number"], shipped_pr)
     gh = ctx.gh(project)
     # A rebuild marker lingers once the rebuild re-adopts its PR; a done item
     # still recording the PR is no rebuild window, so the marker doesn't shield it.
@@ -484,10 +485,12 @@ def _close_replaced_prs(ctx, project, n, shipped_pr):
             return
         others = {it["pr"] for it in led.items(project)
                   if it["number"] != n and it["pr"]}
+        current = led.item(project, n)
+        current_pr = current["pr"] if current else None
         gh, left = ctx.gh(project), []
         for old in prs:
-            if old == shipped_pr or old in others:
-                continue                 # shipped after all, or another item's now
+            if old == shipped_pr or old == current_pr or old in others:
+                continue                 # shipped or currently tracked by an item
             try:
                 if gh.pr_view(old)["state"] == "OPEN":
                     gh.pr_close(old, f"Superseded by #{shipped_pr}, which shipped "
@@ -496,7 +499,7 @@ def _close_replaced_prs(ctx, project, n, shipped_pr):
             except Exception as exc:     # noqa: BLE001 — never fail the shipment
                 left.append(old)
                 ctx.say(f"{project}#{n}: couldn't close replaced PR #{old} — {exc}")
-        led.set_kv(key, json.dumps({"prs": left}) if left else "")
+        led.set_kv(key, json.dumps({"prs": left, "shipped": shipped_pr}) if left else "")
     except Exception as exc:             # noqa: BLE001 — never fail the shipment
         ctx.say(f"{project}#{n}: replaced PR clean-up failed — {exc}")
 
@@ -513,14 +516,22 @@ def _branch_update_guard(ctx, project, item, pr, view):
     return authorize
 
 
+def _record_awaiting_ci(led, project, n, pr, sha):
+    key = f"awaiting-ci:{project}#{n}:{pr}"
+    shas = (led.get_kv(key) or "").split()
+    if sha not in shas:
+        led.set_kv(key, " ".join([*shas, sha]))
+
+
 def _expect_ci(ctx, project, item, pr, view):
     """before_push() for a branch update: when the old head had checks, remember
     that the new one must report some too. GitHub lists none until CI registers,
     which looks the same as a repo without CI. Saved before the push, so a push
     whose answer is lost is covered as well."""
     def before_push(sha, _unchanged=None):
-        if view.get("statusCheckRollup"):
-            ctx.led.set_kv(f"awaiting-ci:{project}#{item['number']}:{pr}", sha)
+        led, n = ctx.led, item["number"]
+        if view.get("statusCheckRollup") or led.get_kv(f"awaiting-ci:{project}#{n}:{pr}"):
+            _record_awaiting_ci(led, project, n, pr, sha)
     return before_push
 
 
@@ -528,7 +539,7 @@ def _awaiting_ci(led, project, n, pr, view):
     """True while an updated head that must report checks still lists none."""
     sha = view.get("headRefOid")
     return bool(sha and not view.get("statusCheckRollup")
-                and led.get_kv(f"awaiting-ci:{project}#{n}:{pr}") == sha)
+                and sha in (led.get_kv(f"awaiting-ci:{project}#{n}:{pr}") or "").split())
 
 
 def _update_unreviewed_pr(ctx, project, item, pr, view):
@@ -735,10 +746,6 @@ def _watch_pr(ctx, project, item, pr):
         if not _update_reviewed_pr(ctx, project, item, pr, view):
             _rebuild_on_base(ctx, project, item, pr, base)
         return
-    if _awaiting_ci(led, project, n, pr, view):
-        _ci_pending(ctx, project, item, pr, view,
-                    reason="PR branch updated; its CI has not started")
-        return
     # Before anything that reruns or pushes: billing would refuse that CI as well.
     billing = _ci_billing(ctx, project, item, pr, view, req)
     if billing and billing != "mixed":
@@ -844,7 +851,8 @@ def _missing_ci(ctx, project, item, pr, view, required):
     led, n = ctx.led, item["number"]
     key = f"ci-missing:{project}#{n}:{pr}"
     sha = view.get("headRefOid")
-    if not required or view.get("statusCheckRollup") != [] or not sha:
+    awaited = _awaiting_ci(led, project, n, pr, view)
+    if not (required or awaited) or view.get("statusCheckRollup") != [] or not sha:
         if not ctx.dry_run and isinstance(view.get("statusCheckRollup"), list):
             led.set_kv(key, None)
         return False
@@ -876,6 +884,8 @@ def _missing_ci(ctx, project, item, pr, view, required):
         def before_push(candidate, unchanged):
             rec.update(recovery_sha=candidate)
             led.set_kv(key, json.dumps(rec))
+            if awaited:
+                _record_awaiting_ci(led, project, n, pr, candidate)
         try:
             if view.get("mergeStateStatus") == "BEHIND":
                 result = gh.update_reviewed_branch(
