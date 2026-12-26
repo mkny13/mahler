@@ -842,24 +842,28 @@ class GH:
         for exc in failures.values():
             raise exc
 
-    def issue_by_marker(self, marker):
+    def issue_by_marker(self, marker, state=None):
         """Trusted author's exact body match in bounded search, with a recent
-        index-lag fallback."""
-        if marker in self._markers:
-            return self._markers[marker]
-        query = quote(f'repo:{self.repo} is:issue in:body "{marker}"', safe='')
+        index-lag fallback. `state` ("open" or "closed") limits the match;
+        None matches issues in any state."""
+        key = (marker, state)
+        if key in self._markers:
+            return self._markers[key]
+        state_term = f' is:{state}' if state else ''
+        query = quote(f'repo:{self.repo} is:issue{state_term} in:body "{marker}"', safe='')
         data = json.loads(self._gh('api', f'search/issues?q={query}&per_page=100'))
         rows = data['items']
         failures = {}
 
         def owns_marker(row):
             return ('pull_request' not in row and marker in (row.get('body') or '')
+                    and (state is None or row.get('state') == state)
                     and self._marker_author_trusted((row.get('user') or {}).get('login'),
                                                     row.get('author_association'), failures))
 
         for row in rows:
             if owns_marker(row):
-                self._markers[marker] = row['html_url']
+                self._markers[key] = row['html_url']
                 return row['html_url']
         if data.get('incomplete_results') or data.get('total_count', len(rows)) > 100:
             raise GHError('marker search incomplete')
@@ -869,7 +873,7 @@ class GH:
         url = next((r['html_url'] for r in self._recent_issues if owns_marker(r)), None)
         if url is None:
             self._raise_if_unsettled(failures)
-        self._markers[marker] = url
+        self._markers[key] = url
         return url
 
     def create_issue(self, title, body="", labels=()):
@@ -878,8 +882,9 @@ class GH:
             args += ["--label", l]
         def invalidate_markers():
             self._recent_issues = None
-            for marker in re.findall(r"<!-- mahler:[^>]+-->", body):
-                self._markers.pop(marker, None)
+            markers = set(re.findall(r"<!-- mahler:[^>]+-->", body))
+            for key in [k for k in self._markers if k[0] in markers]:
+                del self._markers[key]
         try:
             url = self._gh(*args, input=body).strip()
         except GHRateLimit:
@@ -894,10 +899,10 @@ class GH:
                 raise
             self.ensure_labels()
             url = self._gh(*args, input=body).strip()
+        invalidate_markers()
         for marker in re.findall(r"<!-- mahler:[^>]+-->", body):
-            self._markers[marker] = url
+            self._markers[marker, None] = self._markers[marker, "open"] = url
         self._parent_inventory = None
-        self._recent_issues = None
         return url
 
     def discussion_issue(self, number):

@@ -125,7 +125,7 @@ def _check(ctx: scheduler.Ctx, project: Dict[str, Any]) -> None:
             # Check for existing open issue with marker; let errors abort to outer handler
             # so a transient API failure never causes duplicate alerts or issues.
             marker = "<!-- mahler:ci-slowdown -->"
-            existing_issue = client.issue_by_marker(marker)
+            existing_issue = client.issue_by_marker(marker, state="open")
 
             if existing_issue:
                 ctx.say(

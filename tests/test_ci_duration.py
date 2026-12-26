@@ -96,7 +96,8 @@ class CiDurationTests(unittest.TestCase):
         project = self._make_project()
         ci_duration.check(self.ctx, [project])
 
-        self.gh.issue_by_marker.assert_called_once_with("<!-- mahler:ci-slowdown -->")
+        self.gh.issue_by_marker.assert_called_once_with("<!-- mahler:ci-slowdown -->",
+                                                        state="open")
         # No ping sent (marker already found existing issue)
         self.ctx.ping.assert_not_called()
         self.gh.create_issue.assert_not_called()
