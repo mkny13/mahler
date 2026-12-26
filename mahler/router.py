@@ -528,7 +528,7 @@ def _quota_usage_state(led, name, pconf, burst_lines=None, role=None):
         return "soft", (f"on hold until {until.astimezone():%H:%M} "
                         f"(in {fmt_countdown(until - now)}) ({hold_label(led, name)})")
     if pconf.get("api_credits"):
-        # D41: dollars against the cycle's allowance or burst line, not a
+        # D41: dollars against the cycle's firm allowance cap, not a
         # percentage window; holds above still apply first.
         from . import api_credits
         return api_credits.usage_state(led, name, pconf, role)

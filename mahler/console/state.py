@@ -727,7 +727,7 @@ def _quota_row(cfg, led, peak, name, members, builders, active_by_platform):
         snap = api_credits.snapshot(led, name, pconf)
         tone = {"ok": "acc", "soft": "warn", "stale": "mut"}.get(snap["state"], "bad")
         row.update(detail=api_credits.describe(snap, now), tone=tone,
-                   label="burst" if snap["burst"] else row.get("label", "—"),
+                   label=row.get("label", "—"),
                    until=parse(snap["cycle_end"]))
     if worst:
         row["soft_pct"] = worst["soft"]

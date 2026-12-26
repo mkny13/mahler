@@ -498,6 +498,7 @@ account = "work"
                                ["work-claude-api"], {"work-claude-api"}, {})
         self.assertIn("grant ends", row["detail"])
         self.assertNotIn("sk-ant", row["detail"])
+        self.assertNotEqual(row["label"], "burst")
 
     def test_row_flags_a_presumed_grant(self):    # uncovered period: synthesized (mahler#1928)
         self.now = datetime(2026, 12, 1, tzinfo=timezone.utc)

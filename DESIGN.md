@@ -1976,11 +1976,13 @@ headroom rule, because it's when you're most likely using Claude yourself. Revis
 evidence settles.
 
 ### D23 — Use it or lose it: burst before a Claude window resets
+**Status:** Amended (2026-12-25, mahler#2393): API credits keep credits-first routing but have no expiry burst.
 **Status:** Amended (2026-12-21, mahler#2302): Burst overrides can target Claude quota groups without changing other groups' normal bursts.
 **Status:** Amended (2026-12-04, mahler#1927): Eligible API credits go before Claude subscriptions.
 
-D23's burst order is otherwise unchanged. Eligible API credits go immediately before the first
-Claude subscription at any time, not only near expiry: [D41](#d41--team-plan-api-credits-credits-first-with-grant-derived-allowance-mahler903)
+The Claude burst order is otherwise unchanged. Eligible API credits go immediately before the
+first Claude subscription at any time, not only near expiry:
+[D41](#d41--team-plan-api-credits-credits-first-with-grant-derived-allowance-mahler903)
 holds the rule.
 
 Decided 2026-09-13 (your call). The reserve (D8) keeps Claude quota back for you. In the last
@@ -2938,13 +2940,14 @@ locked-screen assumption in risk 8: agents may drive the GUI, but only through t
 - Scheduling a weekly smoke inside the window (using `--scheduled`) stays in couch-tour#358.
 
 ### D41 — Team-plan API credits: credits first with grant-derived allowance (mahler#903)
+**Status:** Amended (2026-12-25, mahler#2393): The grant-derived allowance is a firm cap; API credits have no expiry burst.
 **Status:** Amended (2026-12-23, mahler#2370): A lagging org reading no longer lets Mahler's own spend eat the safety margin.
 **Status:** Amended (2026-12-04, mahler#1928): Grants may be synthesized and the allowance derives from the grant.
 **Status:** Amended (2026-12-04, mahler#1927): Eligible credits go before Claude subscriptions for every role.
 
 With no hand-entered grant covering now, the gateway spends against a *synthesized* monthly grant on the anchor cycle (pool = the larger of `presumed_monthly_usd` and the latest already-started hand-entered amount); a hand-entered grant covering now still wins and keeps its stable ID and exact boundaries. Each snapshot records `grant_source` (`synthesized` or `hand-entered`); `grant_confirmed` stays true only for hand-entered grants (#1928). The allowance is derived from the grant unless `allowance_usd` is set explicitly, capped at the grant amount. `mahler status`, the console Capacity row and `pick_reason` show "credits first" and the grant source, or "no active grant" without a source, and the console run detail shows each run's recorded `cost_usd` (known zero shown as $0.00, unrecorded as unknown) (#1929). The credits-only funding answer, the per-request reservation ceiling, key and account restrictions, and the work-account scope are unchanged.
 
-Eligible Team API credits (`api_credits` platforms on the pool's account, within the project's allowed accounts, pool state `ok`) now go immediately before the first Claude subscription (`kind == "claude"`, any account) for every role (build, fix, review, sort, plan) after measured ranking, D23 promotion and escalation filtering, whenever the pool is `ok`, not only near expiry. This is an authorized exception to route-list opt-in: an unpinned route containing a permitted Claude slot gains missing credits candidates just before it (also across a project's merged accounts). Routes with no Claude slot, pins, and omitted priority roles gain nothing; non-Claude candidates ahead of the first Claude stay ahead. Allowance, grant, credential, tier, hold and size gates remain authoritative; `claude-api` `max_size` is now `l`. Pool enablement and spending limits are unchanged.
+Eligible Team API credits (`api_credits` platforms on the pool's account, within the project's allowed accounts, pool state `ok`) now go immediately before the first Claude subscription (`kind == "claude"`, any account) for every role (build, fix, review, sort, plan) after measured ranking, Claude's D23 burst promotion and escalation filtering, whenever the pool is `ok`, not only near expiry. This is an authorized exception to route-list opt-in: an unpinned route containing a permitted Claude slot gains missing credits candidates just before it (also across a project's merged accounts). Routes with no Claude slot, pins, and omitted priority roles gain nothing; non-Claude candidates ahead of the first Claude stay ahead. Allowance, grant, credential, tier, hold and size gates remain authoritative; `claude-api` `max_size` is now `l`. Pool enablement and spending limits are unchanged.
 
 Decided 2026-10-09 (owner policy in mahler#903); confirmed 2026-10-10 as D41 against the
 shared counter (`mahler next-id mahler D` → 42, i.e. 41 was already spent on this decision).
@@ -2960,8 +2963,7 @@ meter read $0.00 of $20.00 while the Admin Cost API attributed $1.031 to that wo
 effect on credit-covered spend is unverified (and will not be tested by spending past it). The
 enforced bounds are Mahler's own allowance and per-request reservation ceiling, the credit
 balance, and the absence of any payment method or purchased balance ($0.00 purchased, no payment
-method, Console 2026-10-11). The workspace limit is kept as a belt-and-braces setting. The burst
-runs on the org-level Cost API reading and does not need the limit raised.
+method, Console 2026-10-11). The workspace limit is kept as a belt-and-braces setting.
 
 The work Team plan comes with a pooled Claude API credit balance granted each billing cycle.
 The credits expire at the
@@ -3080,13 +3082,12 @@ end of each grant and don't roll over.
   that can only push the displayed `mahler_spend_usd` up, never down (D8) — whatever either
   sees beyond what the reservation ledger already covers shrinks a *new* reservation's room by
   the same amount (`reservation_ceiling_usd`), so the gateway's atomic check and the displayed
-  "remaining" figure always agree. Outside the burst, the remaining headroom is `allowance −
-  Mahler's spend`. It is also capped at `pool − margin − max(org spend, Mahler's spend)`, where org spend counts
-  only from a fresh reading, so teammates' spend can close the allowance too and a lagging
-  reading can't hide Mahler's own. Inside the burst window, with a fresh org
-  reading, the same allowance and pool headroom limits apply. A new run starts only if
-  headroom minus `run_reserve_usd` for each live run still covers another reserve (soft). At
-  zero, running work yields (hard, via the watchdog).
+  "remaining" figure always agree. Remaining headroom is
+  `min(allowance − Mahler's spend, pool − margin − max(fresh org spend, Mahler's spend))`.
+  The grant-derived allowance (or the lower explicit `allowance_usd`) is a firm cap at all
+  times. Fresh org spend can further limit pool headroom, while a lagging reading can't hide
+  Mahler's own. A new run starts only if headroom minus `run_reserve_usd` for each live run
+  still covers another reserve (soft). At zero, running work yields (hard, via the watchdog).
 - **The org reading** comes from `GET /v1/organizations/cost_report` with the admin key
   (`mahler-anthropic-admin`, conductor-only, never in a run's env). Daily buckets start from
   the current grant's `granted_at` floored to its UTC day, so it can only overcount. Amounts
@@ -3094,10 +3095,10 @@ end of each grant and don't roll over.
   `workspace_id` to split out Mahler's own. It is cached 15 minutes (5 while a credits run is
   live), never polled more than once a minute, and older than 60 minutes it counts as unknown.
   Only aggregate amounts are kept, nothing per person. This is a narrow, deliberate exception
-  to D25's "no colleagues' usage is queried": the pool is shared, so a burst needs the org
-  total.
+  to D25's "no colleagues' usage is queried": the pool is shared, so fresh org spend is needed
+  to calculate pool-wide headroom.
 - **Fail closed (D8).** A key the daemon can't read makes the platform unavailable; a stale
-  or unknown org reading never enables the burst and the line stays at the allowance.
+  or unknown org reading does not relax Mahler's allowance cap.
   A locked login keychain (`security`: "User interaction is not
   allowed", -25308; this is what an ssh session on the mini sees) gets its own ping saying so,
   and is rechecked once every 15 minutes, never with a prompt. "Your credit balance is too
@@ -3127,7 +3128,7 @@ end of each grant and don't roll over.
   the console show both expiries within 30 days, alongside spend so far, the line in force,
   org spend and its age, and the grant's end. `mahler status --json` carries the same snapshot
   under `api_credits`.
-- Credits-first routing replaces the old build-only burst promotion, as described above.
+- Credits-first routing replaces the old build-only promotion, as described above.
 
 #### History
 

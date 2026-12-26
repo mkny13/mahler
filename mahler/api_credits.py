@@ -2,9 +2,9 @@
 
 The Team plan includes a pooled Claude API credit balance each billing cycle.
 The active hand-entered or synthesized grant determines the default allowance;
-an explicit `allowance_usd` is capped at that grant. In the last
-`burst_lead_hours` before the cycle ends, unused credits are about to expire,
-so the line rises to whatever the whole organization has left:
+an explicit `allowance_usd` is capped at that grant. Mahler's spend is limited
+to that allowance and to the pool headroom after the safety margin and any
+fresh organization spend:
 `pool_usd - margin - max(org spend this cycle, Mahler's own spend)`.
 
 The credits do not cover Claude Code, so the `claude` CLI is never used here
@@ -18,8 +18,8 @@ Fail closed (D8):
   * The allowance is measured against Mahler's own spend, the larger of its
     priced runs (`runs.cost_usd`, an unpriced run counts as `run_reserve_usd`)
     and the Admin Cost API's figure for Mahler's workspace.
-  * A stale or unknown org reading never enables the burst: the line stays at
-    the allowance. A fresh reading that shows the pool used up blocks even the
+  * A stale or unknown org reading does not relax the allowance cap. A fresh
+    reading that shows the pool used up blocks spending even within the
     allowance.
   * "credit balance is too low" marks the pool exhausted until the cycle ends;
     an authentication failure parks it until a free key check succeeds. A key
@@ -87,7 +87,6 @@ DEFAULT_API_CREDITS = {
     # 2026-10-09: grant expires 2026-10-15 (UTC).
     "cycle_anchor_day": 15,
     "cycle_anchor_time": "00:00",
-    "burst_lead_hours": 48,          # before the cycle ends: spend the pool's rest
     "safety_margin_usd": 10.0,       # never plan to spend the pool's last dollars
     # Conservative per-run cost bound. Cline has no per-run dollar cap, so a
     # run only starts when this much headroom is left after every live run's
@@ -272,7 +271,8 @@ def validate(cfg):
     raw = cfg.get("api_credits") or {}
     if not isinstance(raw, dict):
         raise ValueError("api_credits must be a table")
-    unknown = set(raw) - set(DEFAULT_API_CREDITS)
+    # Keep accepting the retired setting so existing live config remains valid.
+    unknown = set(raw) - set(DEFAULT_API_CREDITS) - {"burst_lead_hours"}
     if unknown:
         raise ValueError(f"api_credits: unknown fields {', '.join(sorted(unknown))}")
     pol = policy(cfg)
@@ -297,9 +297,6 @@ def validate(cfg):
         _parse_hhmm(pol["cycle_anchor_time"])
     except (ValueError, TypeError):
         raise ValueError("api_credits.cycle_anchor_time must be HH:MM (UTC)") from None
-    lead = pol["burst_lead_hours"]
-    if not _finite(lead) or not 0 <= lead <= 24 * 14:
-        raise ValueError("api_credits.burst_lead_hours must be from 0 to 336")
     for key in ("cost_cache_minutes", "cost_active_minutes", "cost_stale_minutes"):
         if not _finite(pol[key]) or pol[key] < 1:
             raise ValueError(f"api_credits.{key} must be at least 1")
@@ -603,8 +600,6 @@ def snapshot(led, name, pconf):
     explicit = pool["allowance_usd"]
     allowance = pool_usd if explicit is None else min(float(explicit), pool_usd)
     margin = float(pool["safety_margin_usd"])
-    in_window = now >= end - timedelta(hours=pool["burst_lead_hours"])
-    burst = in_window and org is not None
     # Headroom: the cap against Mahler's own spend, and the pool less the
     # safety margin against the larger of the org's (fresh) and Mahler's own
     # spend: a lagging org reading must not hide spend (mahler#2370).
@@ -625,7 +620,6 @@ def snapshot(led, name, pconf):
         "unpriced_runs": unpriced, "workspace_spend_usd": ws, "org_spend_usd": org,
         "org_sampled_at": cost.get("fetched_at"), "org_fresh": fresh,
         "org_error": cost.get("error") if not fresh else None,
-        "burst_window": in_window, "burst": burst,
         "line_usd": line, "reservation_ceiling_usd": round(exposure + remaining, 4),
         "remaining_usd": round(remaining, 4), "active_runs": active,
         "run_reserve_usd": reserve,
@@ -679,16 +673,9 @@ def describe(snap, now):
     if not snap.get("configured"):
         return "API credits not configured"
     end = parse(snap["cycle_end"])
-    if snap["burst"]:
-        org = snap["org_spend_usd"]
-        parts = [f"burst: org ${org:.2f} of ${snap['pool_usd']:.0f} pool "
-                 f"(margin ${snap['safety_margin_usd']:.0f}), ${max(snap['remaining_usd'], 0):.2f} left"]
-    else:
-        parts = [f"${snap['mahler_spend_usd']:.2f} of ${snap['allowance_usd']:.2f} allowance"]
-        if snap["org_spend_usd"] is not None:
-            parts.append(f"org ${snap['org_spend_usd']:.2f} of ${snap['pool_usd']:.0f}")
-        if snap["burst_window"]:
-            parts.append("org reading stale or unknown — no burst")
+    parts = [f"${snap['mahler_spend_usd']:.2f} of ${snap['allowance_usd']:.2f} allowance"]
+    if snap["org_spend_usd"] is not None:
+        parts.append(f"org ${snap['org_spend_usd']:.2f} of ${snap['pool_usd']:.0f}")
     src = grant_source_text(snap)
     kind = f"credits first · {src} grant" if src else "credits first · no active grant"
     parts.append(f"{kind} ends {end:%m-%d %H:%M} UTC (in {_countdown(end - now)})")
@@ -835,9 +822,10 @@ def _refresh_group(ctx, group, name, run, opener):
         if status != KEY_OK:
             cost["error"] = f"admin key: {status}"
             _alert_once(ctx, _key("admin-alert", group), status,
-                        f"Mahler: API credits burst off — {pool['admin_key_service']} unreadable",
-                        f"The org's spend can't be read ({KEY_STATUS_TEXT[status]}), so {name} "
-                        "stays on its allowance and never bursts.", priority="default")
+                        f"Mahler: {pool['admin_key_service']} unreadable",
+                        f"The org's spend can't be read ({KEY_STATUS_TEXT[status]}), so "
+                        f"{name} is limited by Mahler's allowance and known pool headroom.",
+                        priority="default")
         else:
             try:
                 reading = fetch_cost(admin, start, pool["workspace_id"], opener=opener)
@@ -846,7 +834,7 @@ def _refresh_group(ctx, group, name, run, opener):
                 _alert_once(ctx, _key("admin-alert", group), "auth",
                             f"Mahler: {pool['admin_key_service']} rejected",
                             "The Admin Cost API refused the admin key (expired or revoked). "
-                            f"{name} stays on its allowance and never bursts.")
+                            f"{name} is limited by Mahler's allowance and known pool headroom.")
             except CostError as e:
                 cost["error"] = str(e)[:80]
             else:
@@ -876,10 +864,10 @@ def _refresh_group(ctx, group, name, run, opener):
                  f"login keychain and update api_credits.{key['name'].lower()}_key_expires.",
                  priority="high" if days <= 3 else "default", tags="warning,key")
 
-    # 5. Console gauge: spend against the line in force, resetting at cycle end.
+    # 5. Console gauge: Mahler spend against the allowance, resetting at cycle end.
     snap = snapshot(led, name, pconf)
     line = snap["line_usd"]
-    used = snap["org_spend_usd"] if snap["burst"] else snap["mahler_spend_usd"]
+    used = snap["mahler_spend_usd"]
     pct = 100.0 if line <= 0 else max(0.0, min(100.0, 100.0 * used / line))
     for peer in pool["peers"]:
         led.record_usage(peer, WINDOW, round(pct, 1), snap["cycle_end"])

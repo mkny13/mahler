@@ -63,7 +63,6 @@ enabled = true
 pool_usd = 260
 allowance_usd = 20
 cycle_anchor_day = 15
-burst_lead_hours = 48
 safety_margin_usd = 10
 run_reserve_usd = 5
 workspace_id = "wrkspc_mahler"
@@ -785,6 +784,42 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, msg):
                 load(base=text)
 
+    def test_legacy_burst_lead_hours_loads_and_is_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "config.toml")
+            with open(path, "w") as fh:
+                fh.write(AUTO_TOML + "\nburst_lead_hours = 48\n")
+            cfg = config.load(path)
+
+        self.assertEqual(cfg["api_credits"]["burst_lead_hours"], 48)
+        clock = Clock(datetime(2026, 12, 20, 12, tzinfo=UTC))
+        led = Ledger(":memory:", clock=clock)
+        self.addCleanup(led.close)
+        name = "work-claude-api"
+        pconf = cfg["platforms"][name]
+        group = pconf["credit_pool"]["group"]
+        led.set_kv(f"api_credits:key:{group}",
+                   json.dumps({"status": "ok", "at": iso(led.now())}))
+        run_id = led.create_run(project="work-only", number=1, role="build", platform=name,
+                                status="ended", epoch=0,
+                                started_at=iso(led.now() - timedelta(hours=1)))
+        led.update_run(run_id, cost_usd=50.0, outcome="DONE")
+
+        def snapshot(at):
+            clock.now = at
+            start = api_credits.current_grant(pconf["credit_pool"], at)["start"]
+            led.set_kv(f"api_credits:cost:{group}", json.dumps({
+                "fetched_at": iso(at - timedelta(minutes=1)), "cycle_start": iso(start),
+                "org_usd": 100.0, "workspace_usd": 50.0}))
+            return api_credits.snapshot(led, name, pconf)
+
+        before = snapshot(datetime(2026, 12, 20, 12, tzinfo=UTC))
+        during = snapshot(datetime(2027, 1, 14, 6, tzinfo=UTC))
+        self.assertEqual((before["remaining_usd"], during["remaining_usd"]), (190.0, 190.0))
+        self.assertEqual((before["state"], during["state"]), ("ok", "ok"))
+        self.assertNotIn("burst", during)
+        self.assertNotIn("burst_window", during)
+
     def test_allowance_above_legacy_pool_is_valid_for_larger_active_grant(self):
         cfg = load(base=BASE_TOML.replace(
             "allowance_usd = 20", "allowance_usd = 280\npresumed_monthly_usd = 300"))
@@ -987,26 +1022,26 @@ class LineTests(Base):
         self.org(255.0)            # 260 − 255 − 10 margin < 0
         self.assertEqual(self.state()[0], "hard")
 
-    def test_burst_line_in_the_lead_window(self):
+    def test_pool_headroom_is_unchanged_in_the_former_lead_window(self):
         self.clock.now = datetime(2026, 11, 14, 6, tzinfo=UTC)   # 18h before the reset
-        # An explicit allowance is a hard cap even in the window (mahler#1928),
-        # so the burst reaches past $20 only with the automatic (pool) allowance.
         self.pconf["credit_pool"]["allowance_usd"] = None
         self.key_ok()
         self.spent(20.0)
         self.org(100.0, ws_usd=20.0)
         snap = api_credits.snapshot(self.led, self.name, self.pconf)
-        self.assertTrue(snap["burst"])
+        self.assertNotIn("burst", snap)
+        self.assertNotIn("burst_window", snap)
         self.assertEqual(snap["remaining_usd"], 150.0)
         self.assertEqual(snap["line_usd"], 250.0)
         self.assertEqual(self.state()[0], "ok")
-        self.assertIn("burst: org $100.00 of $260 pool", self.state()[1])
+        self.assertIn("$20.00 of $260.00 allowance", self.state()[1])
+        self.assertIn("org $100.00 of $260", self.state()[1])
         self.org(247.0)
         self.assertEqual(self.state()[0], "soft")     # $3 left, under the $5 reserve
         self.org(251.0)
         self.assertEqual(self.state()[0], "hard")
 
-    def test_stale_or_unknown_org_reading_never_bursts(self):
+    def test_stale_or_unknown_org_reading_does_not_change_the_allowance_cap(self):
         self.clock.now = datetime(2026, 11, 14, 6, tzinfo=UTC)
         self.key_ok()
         self.spent(20.0)
@@ -1016,10 +1051,20 @@ class LineTests(Base):
             with self.subTest(setup=setup):
                 setup()
                 snap = api_credits.snapshot(self.led, self.name, self.pconf)
-                self.assertTrue(snap["burst_window"])
-                self.assertFalse(snap["burst"])
+                self.assertNotIn("burst_window", snap)
+                self.assertNotIn("burst", snap)
                 self.assertEqual(self.state()[0], "hard")     # allowance only
-                self.assertIn("no burst", self.state()[1])
+                self.assertIn("$20.00 of $20.00 allowance", self.state()[1])
+
+    def test_refresh_gauge_uses_mahler_spend_during_the_former_lead_window(self):
+        self.clock.now = datetime(2026, 11, 14, 6, tzinfo=UTC)
+        self.key_ok()
+        self.spent(10.0)
+        self.org(100.0)
+
+        api_credits.refresh(self.ctx)
+
+        self.assertEqual(self.led.usage(self.name)[api_credits.WINDOW]["used_pct"], 50.0)
 
     def test_cycle_rollover_resets_the_allowance(self):
         self.key_ok()
@@ -1378,10 +1423,11 @@ class DocsContractTests(unittest.TestCase):
         self.assertNotIn("server-side backstop", script)
         self.assertIn("unverified", script)
 
-    def test_burst_uses_org_cost_api(self):
+    def test_workspace_limit_guidance_retains_admin_cost_api_context(self):
         setup = self.read("docs", "team-api-credits.md")
-        self.assertIn("org-level Admin Cost API reading", setup)
-        self.assertIn("does not need the workspace limit raised", setup)
+        self.assertIn("Admin Cost API", setup)
+        self.assertIn("workspace limit", setup)
+        self.assertNotIn("burst", setup.lower())
 
     def test_example_config_documents_workspace_id(self):
         cfg = self.read("config.example.toml")
@@ -1534,7 +1580,7 @@ class AutomaticGrantLineTests(AutoBase):
         self.led.set_kv(f"api_credits:cost:{self.group}", "{}")  # missing
         self.assertEqual(self.snap()["remaining_usd"], 290.0)
 
-    def test_explicit_cap_is_a_lower_hard_cap_even_in_the_burst_window(self):
+    def test_explicit_cap_is_a_lower_hard_cap_near_cycle_end(self):
         self.build("allowance_usd = 40\n")
         self.assertEqual(self.snap()["remaining_usd"], 40.0)
         self.assertEqual(self.snap()["allowance_usd"], 40.0)
@@ -1542,7 +1588,8 @@ class AutomaticGrantLineTests(AutoBase):
         self.key_ok()
         self.org(10.0)
         s = self.snap()
-        self.assertTrue(s["burst"])
+        self.assertNotIn("burst", s)
+        self.assertNotIn("burst_window", s)
         self.assertEqual(s["remaining_usd"], 40.0)
         self.assertEqual(s["reservation_ceiling_usd"], 40.0)
 
