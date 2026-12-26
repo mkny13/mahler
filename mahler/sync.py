@@ -142,9 +142,19 @@ def plan_blockers(body, project=None, number=None, projects=None):
 
 def issue_filing_demands(body):
     """Find actionable plan lines requiring a run to file issues."""
+    # A closed list of determiners, quantifiers and adjectives keeps the object the
+    # issue itself, not a noun such as "page" or "parser" that only mentions issues.
+    modifier = (r"(?:an?|the|this|that|these|those|its|their|all(?:\s+of)?|any|both|each(?:\s+of)?|"
+                r"every|some|another|other|more|several|multiple|many|various|"
+                r"(?:a\s+)?(?:set|series|batch|couple|number)\s+of|one\s+or\s+more|at\s+least|up\s+to|"
+                r"one|two|three|four|five|six|seven|eight|nine|ten|\d+|"
+                r"single|separate|distinct|individual|dedicated|new|additional|extra|further|"
+                r"remaining|missing|necessary|required|corresponding|linked|canonical|"
+                r"github|tracking|child|sub|follow[- ]?up)")
     action = re.compile(
-        r"^(?:file|create)\s+(?:(?:an?|the|one|single|new|github|follow[- ]?up)\s+)*"
-        r"issues?\b(?=\s*(?:$|[.,;:!?)\"]|\b(?:for|per|with|on|about|to|in|of|that|which)\b))",
+        r"^(?:file|create)\s+(?:" + modifier + r"[\s,-]+)*issues?\b"
+        r"(?=\s*(?:$|[.,;:!?)\"]|\b(?:for|per|with|on|about|to|in|of|that|which|and|or|if|when|"
+        r"before|after|from|as|so|describing|covering|tracking)\b))",
         re.I)
     per_finding = re.compile(
         r"\b(?:issue\s+links?|filed\s+issues?)\b.*?"
