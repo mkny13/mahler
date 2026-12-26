@@ -93,6 +93,8 @@ Exception: If the finding names a concrete user-visible failure or concrete safe
    comma-separated, for a short list) — that's what makes the check work, not a guess about
    whether some other issue happens to overlap.
    Done-when checklist — apply to this issue and each sub-issue before marking ready:
+   - [ ] No criterion may require the run to create issues. Have the run write issue drafts
+     to `MAHLER_ISSUE_DRAFTS_FILE` instead; the conductor or parent files them.
    - [ ] Bounded and checkable: use a named finite list or a measurable threshold with
      a defined scope and verification method. Never use "every" / "all" over an
      open-ended set (for example, replace "audit every query" with named queries).

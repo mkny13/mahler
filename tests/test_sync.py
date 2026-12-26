@@ -88,6 +88,120 @@ class DependencyCycleTests(unittest.TestCase):
 
 
 class PlanBlockerTests(unittest.TestCase):
+    def test_issue_filing_demands_and_exemptions(self):
+        ctx, _, _ = self._verify_ctx()
+        demands = (
+            "File an issue for the failure.",
+            "File one issue for each finding.",
+            "Create GitHub issues for the findings.",
+            "Create a single issue for each finding.",
+            "One canonical issue link per finding.",
+            "A filed issue for each item is required.",
+            "An issue link for every finding is required.",
+            "File multiple issues for each finding.",
+            "Create separate issues for each finding.",
+            "File all issues for each finding.",
+            "Create several new tracking issues for the findings.",
+            "File one or more issues for each finding.",
+            "Create a set of follow-up issues for the findings.",
+            "File all of the remaining issues.",
+            "Create 5 child issues for the findings.",
+            "File issues and link them here.",
+            "File issues describing each finding.",
+            "Create the issues needed for each finding.",
+            "Create issues identified by the audit.",
+            "Create an issue separately for each finding.",
+            "File whichever issues the audit needs.",
+            "Create high-priority issues for the findings.",
+            "File outstanding issues.",
+            "Create issues using the report.",
+            "Create an issue summarizing the failure.",
+            "Create an issue listing failing tests.",
+            "**File** an issue.",
+            "Create and link an issue for each finding.",
+            "File an issue for each finding; do not fix it.",
+            "File an issue in the Mahler repo for each finding.",
+            "File an issue and link it to the parent.",
+            "Each finding has a canonical issue link.",
+            "Every audit finding links to a filed GitHub issue.",
+            "An issue is filed for each finding.",
+            "One issue link per confirmed finding.",
+            "Every confirmed finding has a linked issue.",
+        )
+        allowed = (
+            "The conductor files follow-ups.",
+            "`mahler add` creates an issue.",
+            "Do not file issues.",
+            "Write issue drafts.",
+            "Create the issue template.",
+            "Create a separate issue template.",
+            "Create all issue fixtures.",
+            "Create multiple issue-label tests.",
+            "Create a list of issues in the report.",
+            "Create a page listing issues.",
+            "Create a parser for multiple issues.",
+            'Test that "one canonical issue link per finding" is rejected.',
+            "Test that `File an issue` is rejected.",
+            "Create a mocked issue.",
+            "File issues later.",
+            "Create an issue out of scope.",
+            "The parent will create an issue.",
+            "Mahler files an issue for each finding.",
+            "Write issue drafts for each finding; the conductor files them.",
+            "Create no issues.",
+            "Create the issues page.",
+            "Create an issue body parser.",
+            "Create the issue comment cache.",
+            "Create an issue filing helper.",
+            "Create a helper for filing issues.",
+            "Create an issue link for the footer.",
+            "Create a report instead of an issue link per finding.",
+            "Issue links per finding are out of scope.",
+            "Issues are filed by the conductor for each finding.",
+        )
+        for section in ("Plan", "Done when"):
+            for line in demands:
+                with self.subTest(section=section, line=line):
+                    criterion = "- [ ] " + line
+                    body = f"## {section}\n{criterion}\n"
+                    _, _, note = sync.prepare_plan(ctx, "x", 1, body)
+                    self.assertTrue(note.startswith(sync.POLICY_NOTE_PREFIX))
+                    self.assertIn(f'"{criterion}"', note)
+                    self.assertIn("MAHLER_ISSUE_DRAFTS_FILE", note)
+            for line in allowed:
+                with self.subTest(section=section, line=line):
+                    _, _, note = sync.prepare_plan(ctx, "x", 1, f"## {section}\n- [ ] {line}\n")
+                    self.assertEqual(note, "")
+        _, _, note = sync.prepare_plan(ctx, "x", 1, "## Context\n- File an issue.\n")
+        self.assertEqual(note, "")
+        for body in (
+            "## Plan\n- met|unmet | Each finding is tracked in a filed issue | <evidence>\n",
+            "## Plan\n<!-- mahler:verify-blockers:start -->\n- File an issue.\n"
+            "<!-- mahler:verify-blockers:end -->\n",
+        ):
+            with self.subTest(body=body):
+                _, _, note = sync.prepare_plan(ctx, "x", 1, body)
+                self.assertEqual(note, "")
+
+    def test_old_admission_format_rechecks_issue_filing_on_unchanged_poll(self):
+        ctx, led, gh = self._verify_ctx()
+        body = "## Done when\n- [ ] One canonical issue link per finding.\n"
+        issue = {"number": 1, "title": "Example", "body": body,
+                 "createdAt": iso(led.now()), "labels": ["mahler:ready"],
+                 "authorAssociation": "OWNER", "comments": []}
+        led.upsert_item("x", 1, state="ready", issue_body=body)
+        for key, value in (("release_baseline_checked:x", "1"), ("depends_format:x", "4"),
+                           ("unmerged_reconciled:x", "1"), ("intake_trust_format:x", "1"),
+                           ("plan_admission_format:x", "1")):
+            led.set_kv(key, value)
+        gh.issues_changed.return_value = (False, "etag")
+        gh.open_issues.return_value = [issue]
+        gh.blocked_by_of.return_value = []
+        sync.sync(ctx, "x")
+        self.assertEqual(led.item("x", 1)["state"], "inbox")
+        self.assertIn("- [ ] One canonical issue link per finding.", led.get_kv("plan-note:x#1"))
+        self.assertEqual(led.get_kv("plan_admission_format:x"), "2")
+
     def test_downstream_outcomes_do_not_create_prerequisites(self):
         ctx, led, gh = self._verify_ctx()
         led.upsert_item("x", 609, state="ready")
@@ -1559,4 +1673,3 @@ class PRCommentTests(unittest.TestCase):
         self.assertEqual(self.gh.issue_comments.call_count, 2)
         self.assertEqual(self.led.item("x", 1)["state"], "parked")
         self.assertEqual(self.led.run(run_id)["stop_reason"], "parked")
-

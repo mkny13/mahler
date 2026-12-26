@@ -31,6 +31,45 @@ _PLAN_COMMENT_READ_ACTION = re.compile(
     r"\b(?:read|fetch|get|retrieve|inspect|access|load)\b", re.I)
 _PLAN_NEGATED = re.compile(r"\b(?:do not|don't|never|must not|cannot|can't|avoid|no)\b", re.I)
 _PLAN_MOCKED = re.compile(r"\b(?:mock(?:s|ed|ing)?|stub(?:s|bed|bing)?|fak(?:e|es|ed|ing))\b", re.I)
+# Issue-filing demands (mahler#2351). After a leading File/Create, any wording around
+# "issue(s)" is a demand unless the noun only modifies an artefact noun or belongs
+# to another noun; listing the allowed determiners instead kept missing phrasings.
+_FILING_ACTION = re.compile(
+    r"^(?:file|create)(?:\s*(?:,|/|\band\b|\bor\b)\s*\w+)?\s+"
+    r"(?P<before>[^.,;:()]*?)\bissues?\b(?!-)(?P<after>.*)$", re.I)
+_FILING_QUANTITY = re.compile(
+    r"\b(?:sets?|series|batch(?:es)?|couple|numbers?|all|each|any|some|many|most|both|one|\d+)"
+    r"\s+of\b|\bat\s+least\b|\bup\s+to\b|\bone\s+or\s+more\b", re.I)
+_FILING_OTHER_OBJECT = re.compile(
+    r"\b(?:for|of|with|without|about|to|in|on|at|from|by|as|into|per|that|which|and|or|when|if|"
+    r"where|whose|via|using|listing|showing|containing|describing|covering|linking|"
+    r"summari[sz]ing|parsing|rendering|filing|creating|handling)\b", re.I)
+_FILING_COMPOUND = re.compile(
+    r"^\s+(?:(?:filing|tracking|handling|parsing|sorting|matching|linking|sync|intake)\s+)?"
+    r"(?:templates?|forms?|fixtures?|labels?|trackers?|lists?|tables?|pages?|views?|tabs?|"
+    r"panels?|cards?|links?|bod(?:y|ies)|titles?|numbers?|ids?|comments?|contexts?|parsers?|"
+    r"builders?|helpers?|handlers?|functions?|modules?|class(?:es)?|tests?|schemas?|records?|"
+    r"rows?|columns?|fields?|filters?|quer(?:y|ies)|endpoints?|api|cache|index|importers?|"
+    r"exporters?|reports?|types?|states?|events?|queues?|scripts?|commands?|workflows?|"
+    r"buttons?|dialogs?|menus?|counts?|badges?|summar(?:y|ies)|dashboards?)\b", re.I)
+_FILING_LINK = re.compile(
+    r"\b(?:issue\s+links?|links?\s+to\s+(?:[\w-]+\s+){0,3}?issues?|"
+    r"filed\s+(?:[\w-]+\s+){0,2}?issues?|"
+    r"issues?\s+(?:(?:is|are|was|were|be|been|has|have|gets?)\s+)*filed|"
+    r"(?:has|have)\s+(?:[\w-]+\s+){0,2}?linked\s+issues?)\b", re.I)
+_FILING_EACH = re.compile(
+    r"\b(?:per|each|every)\s+(?:of\s+the\s+)?(?:[\w-]+\s+){0,3}?(?:finding|item)s?\b", re.I)
+_FILING_OTHER_FILER = re.compile(
+    r"\bmahler\s+add\b"
+    r"|\b(?:conductor|mahler|parent)\s+(?:(?:will|then|later|can|must|should)\s+)*"
+    r"(?:files?|creates?|opens?)\b"
+    r"|\b(?:filed|filing|created|opened)\b[^.;]*\bby\s+(?:the\s+)?(?:conductor|mahler|parent)\b"
+    r"|\b(?:left|leav(?:e|es|ing)|hand(?:s|ed|ing)?)\b[^.;]*\bto\s+(?:the\s+)?"
+    r"(?:conductor|mahler|parent)\b", re.I)
+_FILING_NEGATED = re.compile(
+    _PLAN_NEGATED.pattern + r"|\b(?:not|without|instead\s+of|rather\s+than)\b", re.I)
+_FILING_EXEMPT = re.compile(r"\b(?:drafts?|later|future|uat|out[- ]of[- ]scope)\b", re.I)
+_FILING_EVIDENCE_ROW = re.compile(r"\s*[-*+]\s*(?:met\s*\|\s*unmet|met|unmet)\s*\|", re.I)
 POLICY_NOTE_PREFIX = "Rewrite the plan within run policy"
 
 
@@ -138,6 +177,58 @@ def plan_blockers(body, project=None, number=None, projects=None):
                     policy.append(line.strip())
                     break
     return {"dependencies": dependencies, "policy": policy}
+
+
+def issue_filing_demands(body):
+    """Find actionable plan lines requiring a run to file issues."""
+    section = None
+    in_verify_blockers = False
+    result = []
+    for line in (body or "").splitlines():
+        if "<!-- mahler:verify-blockers:start -->" in line:
+            in_verify_blockers = True
+        if in_verify_blockers:
+            if "<!-- mahler:verify-blockers:end -->" in line:
+                in_verify_blockers = False
+            continue
+        heading = re.match(r"^##\s+(.+?)\s*$", line)
+        if heading:
+            section = heading[1].casefold().replace("-", " ")
+            continue
+        if section not in ("plan", "done when") or line.lstrip().startswith(">"):
+            continue
+        # Evidence rows copy a parent's criteria; they ask this run for nothing.
+        if _FILING_EVIDENCE_ROW.match(line):
+            continue
+        if (_FILING_EXEMPT.search(line) or _FILING_OTHER_FILER.search(line)
+                or _PLAN_MOCKED.search(line)):
+            continue
+        text = re.sub(r'"[^"\n]*"|“[^”\n]*”|`[^`\n]*`', " ", line)
+        text = re.sub(r"^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\[[ xX]\]\s*)?", "", text)
+        text = text.replace("**", "").strip()
+        if _files_issues(text) or _links_issue_per_finding(text):
+            result.append(line.strip())
+    return result
+
+
+def _files_issues(text):
+    """Does the text open by telling the run to file or create issues?"""
+    match = _FILING_ACTION.match(text)
+    if not match:
+        return False
+    before = _FILING_QUANTITY.sub(" ", match["before"])
+    return not (_FILING_OTHER_OBJECT.search(before) or _FILING_NEGATED.search(before)
+                or _FILING_COMPOUND.match(match["after"]))
+
+
+def _links_issue_per_finding(text):
+    """Does one clause require a filed issue or issue link for each finding?"""
+    for clause in re.split(r";|[.!?]\s+|\bbut\b", text, flags=re.I):
+        link = _FILING_LINK.search(clause)
+        if (link and _FILING_EACH.search(clause)
+                and not _FILING_NEGATED.search(clause[:link.start()])):
+            return True
+    return False
 
 
 def _reaches_in_depends_graph(led, projects, start, goal):
@@ -389,6 +480,12 @@ def prepare_plan(ctx, project, number, body, open_nums=None):
                      "or use ambient credentials. Supply admitted evidence instead. "
                      "Offending plan line(s): "
                      + " | ".join(f'"{line}"' for line in findings["policy"]))
+    filing = issue_filing_demands(body)
+    if filing:
+        notes.append(POLICY_NOTE_PREFIX + ": have the run write issue drafts to "
+                     "MAHLER_ISSUE_DRAFTS_FILE and leave filing to the conductor or parent. "
+                     "Offending plan line(s): "
+                     + " | ".join(f'"{line}"' for line in filing))
     if unresolved:
         notes.append("Rewrite the plan or declare valid dependencies for: " + ", ".join(unresolved))
     return body, depends_of(body), " ".join(notes)
@@ -486,9 +583,11 @@ def sync(ctx, project):
         led.get_kv(f"intake_hold:{project}#{item['number']}")
         for item in led.items(project)))
     plan_key = f"plan_admission_format:{project}"
-    plan_repair = (led.get_kv(plan_key) != "1" and any(
-        item["state"] == "ready" and any(plan_blockers(item["issue_body"], project, item["number"],
-                          config.enabled_projects(ctx.cfg)).values())
+    plan_repair = (led.get_kv(plan_key) != "2" and any(
+        item["state"] == "ready" and (
+            any(plan_blockers(item["issue_body"], project, item["number"],
+                              config.enabled_projects(ctx.cfg)).values())
+            or issue_filing_demands(item["issue_body"]))
         for item in led.items(project)))
     verify_repair = any(
         VERIFY_PARENT_RE.search(item["issue_body"] or "")
@@ -507,7 +606,7 @@ def sync(ctx, project):
         if not ctx.dry_run and not intake_trust_current:
             led.set_kv(intake_trust_key, "1")
         if not ctx.dry_run:
-            led.set_kv(plan_key, "1")
+            led.set_kv(plan_key, "2")
         _record_backlog(ctx, project, None)
         reconcile_shipped(ctx, project)
         _recheck_unbuilt_closes(ctx, project)
@@ -785,7 +884,7 @@ def sync(ctx, project):
         if not trust_resolution_failed:
             led.set_kv(intake_trust_key, "1")
         if not plan_failed:
-            led.set_kv(plan_key, "1")
+            led.set_kv(plan_key, "2")
 
 
 def read_close(ctx, project, item, view=None):

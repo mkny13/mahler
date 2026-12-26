@@ -12,6 +12,9 @@ Check the `## Plan` against the repository at the planning baseline:
 - Verify cited DESIGN decisions say what the plan claims.
 - Check sub-issue dependencies are consistent and that the Files list includes all
   files needed by the planned steps and tests.
+- Check that no Done-when criterion requires the run to create issues. Report a REVISE
+  finding and recommend issue drafts in `MAHLER_ISSUE_DRAFTS_FILE` instead, with filing
+  left to the conductor or parent.
 - Check whether the size label fits the planned work.
 
 Report only actionable discrepancies as numbered, single-line findings immediately
