@@ -221,8 +221,9 @@ def _worker_locked(db, load_cfg, stop, config_path, lock):
 
 class Supervisor:
     """One child per console, bounded restart backoff, no model calls here."""
-    def __init__(self, db, max_retries=None):
+    def __init__(self, db, max_retries=None, initial_backoff=1):
         self.db = str(db)
+        self.initial_backoff = initial_backoff
         if max_retries is None:
             try:
                 max_retries = int(config.load()['defaults']['max_worker_retries'])
@@ -237,7 +238,7 @@ class Supervisor:
         self.thread.start()
 
     def run(self):
-        delay = 1
+        delay = self.initial_backoff
         failures = 0
         with closing(Ledger(self.db)) as led:
             while not self.stop.is_set():

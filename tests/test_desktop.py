@@ -483,10 +483,13 @@ class ProcessTests(unittest.TestCase):
         return subprocess.Popen([sys.executable, "-c", WRAPPER, "run", "--project", project,
                                  "--", *cmd], env=self.env, stdout=io_, stderr=io_, text=True)
 
-    def child_script(self, name, seconds):
+    def child_script(self, name, seconds, release=None):
+        """A child that runs for `seconds`, or until `release` exists."""
         start = os.path.join(self.state, name + ".start")
-        code = (f"import os, time; open({start!r}, 'w').write(str(os.getpid())); "
-                f"time.sleep({seconds})")
+        code = (f"import os, time; open({start!r}, 'w').write(str(os.getpid()))\n"
+                f"end = time.monotonic() + {seconds}\n"
+                f"while time.monotonic() < end and not os.path.exists({release or ''!r}):\n"
+                f"    time.sleep(0.05)")
         return start, [sys.executable, "-c", code]
 
     def wait_for(self, path, timeout=10):
@@ -498,7 +501,8 @@ class ProcessTests(unittest.TestCase):
         self.fail(f"{path} never appeared")
 
     def test_second_wrapper_defers_while_first_runs(self):
-        start, cmd = self.child_script("first", 3)
+        release = os.path.join(self.state, "first.release")
+        start, cmd = self.child_script("first", 20, release)  # 20 s is a safety limit
         first = self.wrapper("a", *cmd)
         self.addCleanup(first.kill)
         self.wait_for(start)
@@ -508,6 +512,8 @@ class ProcessTests(unittest.TestCase):
         self.assertEqual(second.returncode, 75)
         self.assertIn("lock", err)
         self.assertFalse(os.path.exists(marker))
+        self.assertIsNone(first.poll(), "the first wrapper should still hold the desktop")
+        Path(release).touch()
         first.communicate(timeout=20)
         self.assertEqual(first.returncode, 0)
         third = self.wrapper("b", sys.executable, "-c", "pass")

@@ -160,18 +160,25 @@ class GatewayOutlivesLauncherTest(unittest.TestCase):
         name = "work-claude-api"
         gw = api_credits.ensure_gateway_process(SimpleNamespace(cfg=cfg, led=led), name,
                                                 cfg["platforms"][name], spawn=spawn)
-        print(json.dumps({{"port": gw.port, "token": gw.register(41)}}))
+        state_path, _ = api_credits._gateway_files(cfg["platforms"][name]["credit_pool"]["group"])
+        # Checked here, while the health check has only just reset the idle clock.
+        print(json.dumps({{"port": gw.port, "token": gw.register(41),
+                          "state_written": os.path.exists(state_path)}}))
         led.close()
     ''')
 
     SERVE = textwrap.dedent('''
-        import sys
+        import functools, socketserver, sys
         sys.path.insert(0, {repo!r})
         from unittest import mock
+        # Server shutdown otherwise waits out serve_forever's 0.5 s poll before the
+        # state file is removed.
+        socketserver.BaseServer.serve_forever = functools.partialmethod(
+            socketserver.BaseServer.serve_forever, poll_interval=0.05)
         from mahler import api_credits, config
         cfg = config.load(config.CONFIG_PATH)
         with mock.patch.object(api_credits, "api_key_for_run", return_value="not-a-real-key"):
-            api_credits.run_gateway_process(cfg, "work-claude-api", idle_seconds=3, poll=0.2)
+            api_credits.run_gateway_process(cfg, "work-claude-api", idle_seconds={idle}, poll={poll})
     ''')
 
     def setUp(self):
@@ -182,14 +189,17 @@ class GatewayOutlivesLauncherTest(unittest.TestCase):
         self.driver = os.path.join(self.tmp.name, "driver.py")
         with open(os.path.join(self.tmp.name, "config.toml"), "w") as fh:
             fh.write(BASE_TOML)
-        with open(self.serve, "w") as fh:
-            fh.write(self.SERVE.format(repo=REPO))
+        self.write_serve(idle=3)
         with open(self.driver, "w") as fh:
             fh.write(self.DRIVER.format(repo=REPO, serve=self.serve))
         self.group = load()["platforms"]["work-claude-api"]["credit_pool"]["group"]
         with mock.patch.object(config, "STATE", self.tmp.name):
             self.state_path, _ = api_credits._gateway_files(self.group)
         self.addCleanup(self.stop_gateway)
+
+    def write_serve(self, idle, poll=0.2):
+        with open(self.serve, "w") as fh:
+            fh.write(self.SERVE.format(repo=REPO, idle=idle, poll=poll))
 
     def launch(self):
         out = subprocess.run([sys.executable, self.driver], env=self.env, capture_output=True,
@@ -234,8 +244,8 @@ class GatewayOutlivesLauncherTest(unittest.TestCase):
         self.assertEqual(self.post(info["port"], "forged"), 401)
 
     def test_an_idle_gateway_with_no_active_run_exits_and_removes_its_state(self):
-        self.launch()
-        self.assertTrue(os.path.exists(self.state_path))
+        self.write_serve(idle=0.5, poll=0.05)
+        self.assertTrue(self.launch()["state_written"])
         self.assertTrue(self.wait_until(lambda: not os.path.exists(self.state_path)),
                         "the idle gateway should have exited")
 

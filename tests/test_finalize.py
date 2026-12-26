@@ -2453,6 +2453,8 @@ class RunTests(unittest.TestCase):
                                      for c in ping.call_args_list))
 
     def test_mid_run_provider_errors_preserve_budgets_only_for_capacity(self):
+        # The subject is attempt budgets; reaping would list every process 72 times.
+        self.enterContext(mock.patch.object(runner, "reap_run_worktree"))
         for message, capacity in (
                 ('Selected model is at capacity', True),
                 ('HTTP 429: Too Many Requests', True),
