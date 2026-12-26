@@ -108,6 +108,25 @@ class PlanBlockerTests(unittest.TestCase):
             "Create 5 child issues for the findings.",
             "File issues and link them here.",
             "File issues describing each finding.",
+            "Create the issues needed for each finding.",
+            "Create issues identified by the audit.",
+            "Create an issue separately for each finding.",
+            "File whichever issues the audit needs.",
+            "Create high-priority issues for the findings.",
+            "File outstanding issues.",
+            "Create issues using the report.",
+            "Create an issue summarizing the failure.",
+            "Create an issue listing failing tests.",
+            "**File** an issue.",
+            "Create and link an issue for each finding.",
+            "File an issue for each finding; do not fix it.",
+            "File an issue in the Mahler repo for each finding.",
+            "File an issue and link it to the parent.",
+            "Each finding has a canonical issue link.",
+            "Every audit finding links to a filed GitHub issue.",
+            "An issue is filed for each finding.",
+            "One issue link per confirmed finding.",
+            "Every confirmed finding has a linked issue.",
         )
         allowed = (
             "The conductor files follow-ups.",
@@ -129,6 +148,16 @@ class PlanBlockerTests(unittest.TestCase):
             "The parent will create an issue.",
             "Mahler files an issue for each finding.",
             "Write issue drafts for each finding; the conductor files them.",
+            "Create no issues.",
+            "Create the issues page.",
+            "Create an issue body parser.",
+            "Create the issue comment cache.",
+            "Create an issue filing helper.",
+            "Create a helper for filing issues.",
+            "Create an issue link for the footer.",
+            "Create a report instead of an issue link per finding.",
+            "Issue links per finding are out of scope.",
+            "Issues are filed by the conductor for each finding.",
         )
         for section in ("Plan", "Done when"):
             for line in demands:
@@ -145,6 +174,14 @@ class PlanBlockerTests(unittest.TestCase):
                     self.assertEqual(note, "")
         _, _, note = sync.prepare_plan(ctx, "x", 1, "## Context\n- File an issue.\n")
         self.assertEqual(note, "")
+        for body in (
+            "## Plan\n- met|unmet | Each finding is tracked in a filed issue | <evidence>\n",
+            "## Plan\n<!-- mahler:verify-blockers:start -->\n- File an issue.\n"
+            "<!-- mahler:verify-blockers:end -->\n",
+        ):
+            with self.subTest(body=body):
+                _, _, note = sync.prepare_plan(ctx, "x", 1, body)
+                self.assertEqual(note, "")
 
     def test_old_admission_format_rechecks_issue_filing_on_unchanged_poll(self):
         ctx, led, gh = self._verify_ctx()
