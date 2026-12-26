@@ -6107,6 +6107,100 @@ class ShipTests(unittest.TestCase):
             self.ship()
         self.assert_updated_head_waits_for_its_checks()
 
+    def test_missing_updated_head_ci_reaches_backstop_without_required_checks(self):
+        self.led.upsert_item("x", 5, pr=88)
+        self.behind(("updated", True))
+        self.ship()
+        self.gh.rollup = []
+        now = [NOW]
+        self.led.now = lambda: now[0]
+
+        def recover(*args, before_push, **kwargs):
+            before_push("recovery", True)
+            self.gh.head_sha = "recovery"
+            return "recovery"
+
+        with mock.patch.object(self.gh, "base_in_head", return_value=True), \
+                mock.patch.object(ship, "_push_empty_commit_for_rerun", side_effect=recover) as push:
+            self.ship()
+            now[0] += timedelta(minutes=11)
+            self.ship()
+            now[0] += timedelta(minutes=11)
+            self.ship()
+            self.assertEqual(self.item()["state"], "waiting")
+            self.assertEqual(self.wait_record()["cause"], "ci_missing")
+            with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                    mock.patch.object(self.ctx, "ping") as ping:
+                for _ in range(13):
+                    now[0] += timedelta(hours=6)
+                    waits.recheck(self.ctx, "x")
+                    ship._ship_project(self.ctx, "x")
+                self.assertEqual(ping.call_count, 1)
+            self.assertEqual(push.call_count, 1)
+        self.assertEqual((self.item()["state"], self.gh.merged), ("needs_you", []))
+
+    def test_recovery_head_with_no_checks_cannot_merge(self):
+        self.led.upsert_item("x", 5, pr=88)
+        self.behind(("updated", True))
+        self.ship()
+        self.gh.rollup = []
+        now = [NOW]
+        self.led.now = lambda: now[0]
+
+        def recover(*args, before_push, **kwargs):
+            before_push("recovery", True)
+            self.gh.head_sha = "recovery"
+            return "recovery"
+
+        with mock.patch.object(self.gh, "base_in_head", return_value=True), \
+                mock.patch.object(ship, "_push_empty_commit_for_rerun", side_effect=recover) as push:
+            self.ship()
+            now[0] += timedelta(minutes=11)
+            self.ship()
+            self.ship()
+            push.assert_called_once()
+            self.assertEqual(self.gh.merged, [])
+            self.assertEqual(self.gh.head_sha, "recovery")
+            self.gh.rollup = [{"state": "SUCCESS"}]
+            self.ship()
+        self.assertEqual(self.gh.merged, [88])
+
+    def test_failed_recovery_push_keeps_original_head_requiring_checks(self):
+        self.led.upsert_item("x", 5, pr=88)
+        self.behind(("updated", True))
+        self.ship()
+        self.gh.rollup = []
+        now = [NOW]
+        self.led.now = lambda: now[0]
+
+        def failed(*args, before_push, **kwargs):
+            before_push("not-pushed", True)
+            raise gh_module.GHError("push failed")
+
+        with mock.patch.object(self.gh, "base_in_head", return_value=True), \
+                mock.patch.object(ship, "_push_empty_commit_for_rerun", side_effect=failed) as push:
+            self.ship()
+            now[0] += timedelta(minutes=11)
+            self.ship()
+            with mock.patch.object(self.ctx, "gh", return_value=self.gh):
+                now[0] += timedelta(hours=1)
+                waits.recheck(self.ctx, "x")
+            self.ship()
+            push.assert_called_once()
+        self.assertEqual((self.gh.head_sha, self.gh.merged, self.item()["state"]),
+                         ("updated", [], "waiting"))
+
+    def test_foreign_head_without_checks_followed_by_update_still_requires_ci(self):
+        self.led.upsert_item("x", 5, pr=88)
+        update = self.behind(("head-b", True), ("head-d", True))
+        self.ship()
+        self.gh.head_sha = "foreign-c"
+        self.gh.rollup = []
+        self.ship()
+        self.assertEqual(self.gh.head_sha, "head-d")
+        self.assert_updated_head_waits_for_its_checks()
+        self.assertEqual(update.call_count, 2)
+
     def test_checks_that_never_appear_end_in_waiting_and_stay_required(self):
         self.led.upsert_item("x", 5, pr=88)
         update = self.behind(("updated", True))
@@ -6206,6 +6300,36 @@ class ShipTests(unittest.TestCase):
         self.led.clock = lambda: NOW + timedelta(minutes=32)
         self.ship()
         close.assert_called_once()
+
+    def assert_replaced_close_retried_after_state_change(self, state):
+        close = self.rebuilt_through_a_new_pr()
+        close.side_effect = gh_module.GHError("github down")
+        self.ship()
+        self.led.upsert_item("x", 5, state=state)
+        close.reset_mock(side_effect=True)
+        self.led.clock = lambda: NOW + timedelta(minutes=16)
+        self.ship()
+        close.assert_called_once_with(88, "Superseded by #90, which shipped x#5.")
+        self.assertFalse(self.led.get_kv("replaced-prs:x#5"))
+
+    def test_failed_replaced_close_retried_after_done(self):
+        self.assert_replaced_close_retried_after_state_change("done")
+
+    def test_failed_replaced_close_retried_after_parent(self):
+        self.assert_replaced_close_retried_after_state_change("parent")
+
+    def test_replaced_pr_readopted_by_same_item_is_not_closed(self):
+        close = self.rebuilt_through_a_new_pr()
+        close.side_effect = gh_module.GHError("github down")
+        self.ship()
+        self.led.set_state("x", 5, "verifying", "reopened")
+        self.led.upsert_item("x", 5, pr=88)
+        close.reset_mock(side_effect=True)
+        self.gh.rollup = [{"state": "PENDING"}]
+        self.led.clock = lambda: NOW + timedelta(minutes=16)
+        self.ship()
+        close.assert_not_called()
+        self.assertFalse(self.led.get_kv("replaced-prs:x#5"))
 
     def test_orphan_scan_leaves_a_replaced_pr_open_while_its_item_is_unshipped(self):
         close = self.rebuilt_through_a_new_pr()
