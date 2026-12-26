@@ -5,6 +5,7 @@ _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
+import tests
 import console_snapshot
 """The operator console (DESIGN D27): its state, its copy, its page, its writes."""
 
@@ -29,7 +30,6 @@ from unittest import mock
 
 from local_timezone import local_timezone
 
-import tests
 from mahler import config, router, scheduler
 from mahler.console import actions, page, state
 from mahler.ledger import Ledger, iso

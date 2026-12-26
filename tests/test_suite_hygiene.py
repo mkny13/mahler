@@ -60,8 +60,9 @@ def import_positions(nodes, package):
 def import_order_problems(tree, filename):
     """Importing `tests` moves Mahler's state to a throwaway folder, so it must run
     before anything loads Mahler (mahler#2343). Only an unconditional module-level
-    import counts; a Mahler import counts wherever it is."""
+    import counts; a Mahler import or helper that loads it counts wherever it is."""
     loads = import_positions(ast.walk(tree), 'mahler')
+    loads += import_positions(ast.walk(tree), 'console_snapshot')
     isolates = import_positions(tree.body, 'tests')
     if not loads or isolates and min(isolates) < min(loads):
         return []
