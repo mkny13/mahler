@@ -230,6 +230,7 @@ class ShipCommandTests(unittest.TestCase):
         path = self.evidence_file("PARENT-EVIDENCE:\n- met | Docs updated | checked\nEND-PARENT-EVIDENCE")
         for claimed in (True, False):
             with self.subTest(claimed=claimed):
+                self.setUp()
                 self.make_verification_item()
                 if not claimed:
                     self.led.release("x", 7, holder="interactive:me", to_state=None)
@@ -249,9 +250,6 @@ class ShipCommandTests(unittest.TestCase):
                 self.gh.comment.assert_called_once()
                 self.assertTrue(json.loads(self.led.get_kv(
                     sync.evidence_key("x", 7, "session-1")))["done"])
-                self.led.set_kv(sync.evidence_key("x", 7, "session-1"), None)
-                self.led.set_kv("ship_evidence_seq:x#7", None)
-                self.gh.reset_mock()
 
     def test_repeated_ship_updates_pending_evidence_even_after_reclaim(self):
         self.make_verification_item()
