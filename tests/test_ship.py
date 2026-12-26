@@ -6206,21 +6206,23 @@ class ShipTests(unittest.TestCase):
         update = self.behind(("updated", True))
         self.ship()
         self.gh.rollup = []
-        minutes = self.ctx.policy("x")["verify_timeout_minutes"] + 1
-        with mock.patch.object(self.gh, "base_in_head", return_value=True):
-            self.led.clock = lambda: NOW + timedelta(minutes=minutes)
+        with mock.patch.object(self.gh, "base_in_head", return_value=True), \
+                mock.patch.object(ship, "_push_empty_commit_for_rerun",
+                                  side_effect=gh_module.GHError("push failed")):
+            self.ship()
+            self.led.clock = lambda: NOW + timedelta(minutes=11)
             self.ship()
             self.assertEqual((self.item()["state"], self.item()["pr"], self.item()["attempts"]),
                              ("waiting", 88, 0))
-            self.assertEqual(self.wait_record()["cause"], "ci_stalled")
-            self.assertIn("CI has not started", self.wait_record()["reason"])
-            # The retry clears the CI timer, never the requirement itself.
+            self.assertEqual(self.wait_record()["cause"], "ci_missing")
+            self.assertIn("CI never started", self.wait_record()["reason"])
+            # The retry preserves both the wait and its CI requirement.
             expire_waits(self.led)
             with mock.patch.object(self.ctx, "gh", return_value=self.gh):
                 waits.recheck(self.ctx, "x")
-            self.assertEqual(self.item()["state"], "verifying")
+            self.assertEqual(self.item()["state"], "waiting")
             self.ship()
-        self.assertEqual((self.gh.merged, self.item()["state"]), ([], "verifying"))
+        self.assertEqual((self.gh.merged, self.item()["state"]), ([], "waiting"))
         update.assert_called_once()
 
     def test_repo_without_ci_still_merges_after_an_update(self):
@@ -6277,7 +6279,8 @@ class ShipTests(unittest.TestCase):
         self.ship()
         self.assertEqual(self.item()["state"], "shipped")
         self.assertIsNone(self.led.lease("x", 5))
-        self.assertEqual(json.loads(self.led.get_kv("replaced-prs:x#5")), {"prs": [88]})
+        self.assertEqual(json.loads(self.led.get_kv("replaced-prs:x#5")),
+                         {"prs": [88], "shipped": 90})
 
     def test_github_error_closing_a_replaced_pr_never_fails_the_shipment(self):
         self.assert_shipped_despite_cleanup_error(gh_module.GHError("github down"))

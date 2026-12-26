@@ -117,9 +117,11 @@ def _wake_ci_missing(ctx, project, item, record):
     rollup = view.get("statusCheckRollup")
     if not isinstance(rollup, list):
         return False, "checks lookup incomplete"
-    from .ship import _required_checks
+    from .ship import _awaiting_ci, _required_checks
     base = view.get("baseRefName") or ctx.policy(project).get("base", "main")
-    if not _required_checks(ctx, project, base):
+    pr = item["pr"] or wake.get("pr")
+    if not (_required_checks(ctx, project, base)
+            or _awaiting_ci(ctx.led, project, item["number"], pr, view)):
         return True, "required CI policy no longer expects checks"
     if rollup or view["headRefOid"] not in (wake.get("sha"), wake.get("original")):
         return True, "PR head or checks changed"
