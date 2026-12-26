@@ -140,6 +140,36 @@ def plan_blockers(body, project=None, number=None, projects=None):
     return {"dependencies": dependencies, "policy": policy}
 
 
+def issue_filing_demands(body):
+    """Find actionable plan lines requiring a run to file issues."""
+    action = re.compile(
+        r"^(?:file|create)\s+(?:(?:an?|the|new|github|follow[- ]?up)\s+)*"
+        r"issues?\b(?=\s*(?:$|[.,;:!?)\"]|\b(?:for|per|with|on|about|to|in|of|that|which)\b))",
+        re.I)
+    per_finding = re.compile(
+        r"\b(?:issue\s+links?|filed\s+issues?)\b.*?"
+        r"\b(?:per|each|every)\s+(?:finding|item)s?\b", re.I)
+    exempt = re.compile(
+        r"\b(?:drafts?|conductor|mahler|parent|later|future|uat|out[- ]of[- ]scope)\b",
+        re.I)
+    section = None
+    result = []
+    for line in (body or "").splitlines():
+        heading = re.match(r"^##\s+(.+?)\s*$", line)
+        if heading:
+            section = heading[1].casefold().replace("-", " ")
+            continue
+        if section not in ("plan", "done when") or line.lstrip().startswith(">"):
+            continue
+        if exempt.search(line) or _PLAN_NEGATED.search(line) or _PLAN_MOCKED.search(line):
+            continue
+        text = re.sub(r'"[^"\n]*"|\u201c[^\u201d\n]*\u201d|`[^`\n]*`', " ", line)
+        text = re.sub(r"^\s*(?:[-*+]|\d+[.)])\s*(?:\[[ xX]\]\s*)?", "", text).strip()
+        if action.search(text) or per_finding.search(text):
+            result.append(line.strip())
+    return result
+
+
 def _reaches_in_depends_graph(led, projects, start, goal):
     """Follow explicit dependencies and implicit parent waits on children."""
     children = {}
@@ -389,6 +419,12 @@ def prepare_plan(ctx, project, number, body, open_nums=None):
                      "or use ambient credentials. Supply admitted evidence instead. "
                      "Offending plan line(s): "
                      + " | ".join(f'"{line}"' for line in findings["policy"]))
+    filing = issue_filing_demands(body)
+    if filing:
+        notes.append(POLICY_NOTE_PREFIX + ": have the run write issue drafts to "
+                     "MAHLER_ISSUE_DRAFTS_FILE and leave filing to the conductor or parent. "
+                     "Offending plan line(s): "
+                     + " | ".join(f'"{line}"' for line in filing))
     if unresolved:
         notes.append("Rewrite the plan or declare valid dependencies for: " + ", ".join(unresolved))
     return body, depends_of(body), " ".join(notes)
@@ -486,9 +522,11 @@ def sync(ctx, project):
         led.get_kv(f"intake_hold:{project}#{item['number']}")
         for item in led.items(project)))
     plan_key = f"plan_admission_format:{project}"
-    plan_repair = (led.get_kv(plan_key) != "1" and any(
-        item["state"] == "ready" and any(plan_blockers(item["issue_body"], project, item["number"],
-                          config.enabled_projects(ctx.cfg)).values())
+    plan_repair = (led.get_kv(plan_key) != "2" and any(
+        item["state"] == "ready" and (
+            any(plan_blockers(item["issue_body"], project, item["number"],
+                              config.enabled_projects(ctx.cfg)).values())
+            or issue_filing_demands(item["issue_body"]))
         for item in led.items(project)))
     verify_repair = any(
         VERIFY_PARENT_RE.search(item["issue_body"] or "")
@@ -507,7 +545,7 @@ def sync(ctx, project):
         if not ctx.dry_run and not intake_trust_current:
             led.set_kv(intake_trust_key, "1")
         if not ctx.dry_run:
-            led.set_kv(plan_key, "1")
+            led.set_kv(plan_key, "2")
         _record_backlog(ctx, project, None)
         reconcile_shipped(ctx, project)
         _recheck_unbuilt_closes(ctx, project)
@@ -785,7 +823,7 @@ def sync(ctx, project):
         if not trust_resolution_failed:
             led.set_kv(intake_trust_key, "1")
         if not plan_failed:
-            led.set_kv(plan_key, "1")
+            led.set_kv(plan_key, "2")
 
 
 def read_close(ctx, project, item, view=None):
