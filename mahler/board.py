@@ -124,9 +124,9 @@ def _force_done(client, card, led):
 def _ping(cfg, card, list_name, note):
     name = _line(card.get("name") or "")
     if list_name == "Stuck":
-        notify.send(cfg, f"Stuck — {name}", _line(note or name), priority="high", tags="warning")
+        notify.send(cfg, f"Stuck — {name}", _line(note or name), tags="warning")
     else:
-        notify.send(cfg, f"Your move — {name}", name, priority="high", tags="bell")
+        notify.send(cfg, f"Your move — {name}", name, tags="bell")
 
 
 def find(client, text):

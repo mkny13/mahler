@@ -175,7 +175,7 @@ def _stall_guard(cfg, stop, *, poll=5.0, exit_fn=os._exit, clock=time.monotonic)
         try:
             notify.send(cfg, "Mahler tick was stuck — restarted it",
                         f"Pass {name} never returned; the tick exited to free its lock.",
-                        priority="high", tags="warning")
+                        tags="warning")
         except Exception:               # noqa: BLE001
             pass
         exit_fn(STALL_EXIT_CODE)
@@ -461,7 +461,7 @@ def _sync_access_result(ctx, project, error=None):
             ctx.ping(f"{name}: GitHub repository unreachable",
                      f"Cannot sync {project['repo']} for two consecutive ticks. "
                      "Check the project's GitHub login and repository access.",
-                     priority="high", tags="warning")
+                     tags="warning")
     except Exception:  # diagnostics must never block another project's sync
         ctx.say(f"{name}: could not record or notify GitHub access outage")
 

@@ -14,6 +14,7 @@ from . import notify, redact
 from .ledger import TICK_CURRENT_SAMPLES, Ledger, iso, parse, utcnow
 
 STALE_SECONDS = 900
+STALE_HIGH_SECONDS = 3600
 STALE_KEY = "tick_stale_monitor"
 
 
@@ -69,7 +70,7 @@ def stale_age(led, now, completed):
 
 
 def check_stale(led, cfg, now):
-    """Reserve one notification per completion episode, then notify outside the lock."""
+    """Reserve each threshold once per completion episode, then notify outside the lock."""
     with led._tx():
         health = led.tick_health_state()
         completed = health["last_completed"]
@@ -82,18 +83,23 @@ def check_stale(led, cfg, now):
             state["first_observed"] = iso(now)
         since = completed or state["first_observed"]
         age = (now - parse(since)).total_seconds()
-        alert = age > STALE_SECONDS and state.get("alerted_episode") != episode
-        if alert:
+        alerts = []
+        if age > STALE_SECONDS and state.get("alerted_episode") != episode:
             state["alerted_episode"] = episode
-        elif 0 <= age <= STALE_SECONDS and state.get("alerted_episode") != episode:
+            alerts.append("default")
+        if age > STALE_HIGH_SECONDS and state.get("high_alerted_episode") != episode:
+            state["high_alerted_episode"] = episode
+            alerts.append("high")
+        if 0 <= age <= STALE_SECONDS and state.get("alerted_episode") != episode:
             state.pop("alerted_episode", None)
+            state.pop("high_alerted_episode", None)
         led.set_kv(STALE_KEY, json.dumps(state))
-    if alert:
+    for priority in alerts:
         if not notify.send(cfg, "Mahler ticks are stale",
-                           "No tick has completed for more than 15 minutes.",
-                           priority="high", tags="warning"):
+                           f"No tick has completed for {age / 60:.0f} minutes.",
+                           priority="high" if priority == "high" else "default", tags="warning"):
             print("serve: tick stale notification failed or not configured", file=sys.stderr)
-    return alert
+    return bool(alerts)
 
 
 class StaleMonitor:
@@ -188,7 +194,7 @@ class TickHealth:
                         f'Recent ticks take {state["slowdown"]["current"] / 60:.1f} min; '
                         f'the usual is {state["slowdown"]["baseline"] / 60:.1f} min. '
                         f'Slowest passes: {passes or "no data yet"}.',
-                        priority="high", tags="warning")
+                        tags="warning")
         elif action == "alert":
             samples = []
             for sample in state["unhealthy"]:
@@ -196,7 +202,7 @@ class TickHealth:
                                       for s in sample["stalls"]) or "no timed-out passes"
                 samples.append(f'{sample["elapsed_seconds"]:.1f}s: {locations}')
             notify.send(cfg, "Mahler ticks are slow", "; ".join(samples),
-                        priority="high", tags="warning")
+                        tags="warning")
         elif action == "recovery":
             notify.send(cfg, "Mahler tick health recovered",
                         f"Tick completed in {elapsed:.1f}s with {len(self.stalls)} timed-out passes.",

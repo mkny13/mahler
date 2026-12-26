@@ -157,7 +157,7 @@ class TickHealthTests(unittest.TestCase):
         for duration in (601, 602, 603, 604):
             self.run_tick(duration)
         self.assertEqual(self.send.call_count, 1)
-        self.assertEqual(self.send.call_args.kwargs["priority"], "high")
+        self.assertEqual(self.send.call_args.kwargs.get("priority", "default"), "default")
         message = self.send.call_args.args[2]
         for duration in ("601", "602", "603"):
             self.assertIn(duration, message)
@@ -365,7 +365,7 @@ class TickHealthTests(unittest.TestCase):
             self.assertEqual(self.send.call_count, 1)
             tick_health.check_stale(led, self.cfg, start + timedelta(seconds=1805))
             self.assertEqual(self.send.call_count, 2)
-            self.assertEqual(self.send.call_args.kwargs["priority"], "high")
+            self.assertEqual(self.send.call_args.kwargs["priority"], "default")
 
     def test_competing_checks_claim_only_once_and_release_lock_before_send(self):
         import threading
@@ -420,6 +420,45 @@ class TickHealthTests(unittest.TestCase):
             led.record_tick_health(record, 600)
             tick_health.check_stale(led, self.cfg, start + timedelta(seconds=1803))
             self.assertEqual(self.send.call_count, 2)
+
+    def test_stale_thresholds_escalate_once_per_episode_and_rearm(self):
+        start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        with closing(Ledger(self.path)) as led:
+            def check(seconds):
+                return tick_health.check_stale(led, self.cfg, start + timedelta(seconds=seconds))
+
+            check(0)
+            check(900)
+            self.send.assert_not_called()
+            check(901)
+            check(3600)
+            self.assertEqual(self.send.call_count, 1)
+            self.assertEqual(self.send.call_args.kwargs["priority"], "default")
+            self.assertIn("15", self.send.call_args.args[2])
+            check(3601)
+            check(4000)
+            self.assertEqual(self.send.call_count, 2)
+            self.assertEqual(self.send.call_args.kwargs["priority"], "high")
+            self.assertIn("60", self.send.call_args.args[2])
+
+            record = {"started_at": iso(start), "completed_at": iso(start + timedelta(seconds=4001)),
+                      "elapsed_seconds": 1, "status": "completed", "stalls": [],
+                      "skipped_passes": [], "loadavg": None}
+            led.record_tick_health(record, 600)
+            check(4001)
+            check(4902)
+            check(7602)
+            self.assertEqual([call.kwargs["priority"] for call in self.send.call_args_list],
+                             ["default", "high", "default", "high"])
+
+    def test_first_check_after_hour_sends_both_thresholds_once(self):
+        start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        with closing(Ledger(self.path)) as led:
+            tick_health.check_stale(led, self.cfg, start)
+            tick_health.check_stale(led, self.cfg, start + timedelta(seconds=3601))
+            tick_health.check_stale(led, self.cfg, start + timedelta(seconds=3602))
+        self.assertEqual([call.kwargs["priority"] for call in self.send.call_args_list],
+                         ["default", "high"])
 
 
 class PassTimingTests(unittest.TestCase):
@@ -540,7 +579,7 @@ class SustainedSlowdownTests(unittest.TestCase):
         self.send.assert_not_called()           # median of the last 6 is not yet slow
         self.tick(540)
         self.assertEqual(self.titles(), ["Mahler ticks are slow"])
-        self.assertEqual(self.send.call_args.kwargs["priority"], "high")
+        self.assertEqual(self.send.call_args.kwargs.get("priority", "default"), "default")
         message = self.send.call_args.args[2]
         for expected in ("9.0 min", "6.0 min", "sync:proj"):
             self.assertIn(expected, message)

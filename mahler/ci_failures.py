@@ -65,7 +65,7 @@ def _notify_rerun_403(ctx, project):
         "GitHub returned HTTP 403: the conductor needs Actions: write permission "
         "to rerun failed workflows. Until it has that, a confirmed flake gets fresh CI "
         "from an empty commit or waits, and other red CI gets a fix run.",
-        project=project, priority="high", tags="warning")
+        project=project, tags="warning")
 
 
 def _apply_run_pr_body(led, project, item, pr, gh, view):
@@ -993,7 +993,7 @@ def _ci_billing(ctx, project, item, pr, view, required=None):
                  "limit is used up. Mahler holds the affected PRs and retries after the "
                  "monthly reset (the 1st, UTC) or once the repo is public. To go sooner, "
                  "raise the limit and re-run the failed checks on GitHub.",
-                 project=project, priority="high", tags="warning", card=False)
+                 project=project, tags="warning", card=False)
     return True
 
 
@@ -1340,7 +1340,7 @@ def _red_ci(ctx, project, item, pr, view, *, allow_exhausted=False):
             failures.report(ctx, project, n, "ci_failed", run=last, branch=head)
             ctx.ping(f"Stuck — {project} #{n}",
                      f"CI stayed red ({attempts} attempts). Comment `/mahler go` to retry.",
-                     project, n, priority="high", tags="warning", card=True)
+                     project, n, tags="warning", card=True)
             led.release(project, n, holder=CONDUCTOR)
             return
 
@@ -1348,7 +1348,7 @@ def _red_ci(ctx, project, item, pr, view, *, allow_exhausted=False):
         cur_tier = new_tier
         ctx.ping(f"CI red — {project} #{n}",
                  f"PR #{pr} failed CI; the conductor starts a fix run on it",
-                 project, n, priority="high", tags="warning", card=True)
+                 project, n, tags="warning", card=True)
 
     active = led.active_runs()
     effective_min_tier = max(cur_tier, router.risk_min_tier(row_get(item, "title", "")))

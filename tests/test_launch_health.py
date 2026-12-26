@@ -585,7 +585,7 @@ class LaunchHealthTests(unittest.TestCase):
 
     def test_repeated_host_stall_sends_exactly_one_ping(self):
         """Same filesystem stall on 2+ consecutive ticks sends exactly one
-        high-priority ping naming the operation and path, and clears on success."""
+        default-priority ping naming the operation and path, and clears on success."""
         from mahler.runner import _FsTimeout
         err = _FsTimeout("ensure_private_dir",
                          "/Volumes/ExtSSD160/.mahler-worktrees/x", 10)
@@ -598,13 +598,13 @@ class LaunchHealthTests(unittest.TestCase):
         self.assertFalse(self.start('a', 2))
         self.ctx.ping.assert_not_called()
 
-        # Second stall: exactly one high-priority ping
+        # Second stall: exactly one default-priority ping
         self.ctx.tick_id = 2
         self.prep.side_effect = _FsTimeout("ensure_private_dir",
                                            "/Volumes/ExtSSD160/worktrees/2-run4", 10)
         self.assertFalse(self.start('a', 2))
         self.assertEqual(self.ctx.ping.call_count, 1)
-        self.assertEqual(self.ctx.ping.call_args.kwargs['priority'], 'high')
+        self.assertEqual(self.ctx.ping.call_args.kwargs.get('priority', 'default'), 'default')
         self.assertIn('ensure_private_dir', self.ctx.ping.call_args.args[1])
         self.assertIn('/Volumes/ExtSSD160/worktrees/2-run4', self.ctx.ping.call_args.args[1])
         self.assertIn('macOS permission dialog', self.ctx.ping.call_args.args[1])
@@ -639,7 +639,7 @@ class LaunchHealthTests(unittest.TestCase):
         self.prep.side_effect = runner._FsTimeout("ensure_private_dir", "/repo/b", 10)
         self.assertFalse(self.start('b', 1))
         self.assertEqual(self.ctx.ping.call_count, 1)
-        self.assertEqual(self.ctx.ping.call_args.kwargs['priority'], 'high')
+        self.assertEqual(self.ctx.ping.call_args.kwargs.get('priority', 'default'), 'default')
         self.assertEqual(self.ctx.ping.call_args.kwargs['project'], 'b')
         self.assertEqual(self.ctx.ping.call_args.kwargs['number'], 1)
 
@@ -658,7 +658,7 @@ class LaunchHealthTests(unittest.TestCase):
         self.ctx.tick_id = 5
         self.assertFalse(self.start('a', 2))
         self.assertEqual(self.ctx.ping.call_count, 2)
-        self.assertEqual(self.ctx.ping.call_args.kwargs['priority'], 'high')
+        self.assertEqual(self.ctx.ping.call_args.kwargs.get('priority', 'default'), 'default')
 
     def test_host_stalls_must_be_on_consecutive_ticks_and_same_operation(self):
         self.ctx.tick_id = 10

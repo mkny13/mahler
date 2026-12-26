@@ -962,7 +962,7 @@ def _report_host_problem(ctx, project, n, operation, path):
              "Check the Mac mini screen for a macOS permission dialog "
              "(e.g. removable-volume access). No platform is being held "
              "for this; launches resume once the stall clears."),
-            project=project, number=n, priority="high", tags="warning")
+            project=project, number=n, tags="warning")
     else:
         led.set_kv(key, json.dumps(records))
 
@@ -1098,7 +1098,7 @@ def _observe_pin_block(ctx, p, it, st):
     if not delivered.get("ping"):
         try:
             ctx.ping(f"Pinned platform blocked — {name} #{n}", message,
-                     project=name, number=n, priority="high", tags="warning")
+                     project=name, number=n, tags="warning")
             delivered["ping"] = True
             led.set_kv(alert_key, json.dumps(delivered))
         except Exception as e:

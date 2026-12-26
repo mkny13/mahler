@@ -745,7 +745,7 @@ def _groups(cfg):
     return seen
 
 
-def _alert_once(ctx, key, value, title, message, priority="high"):
+def _alert_once(ctx, key, value, title, message, priority="default"):
     """Ping when a condition starts or changes, never again while it holds."""
     if ctx.led.get_kv(key) == value:
         return
@@ -804,7 +804,7 @@ def _refresh_group(ctx, group, name, run, opener):
                 led.event("api_credits_key_ok", detail=f"{group}: API key accepted again")
                 ctx.ping(f"Mahler: {name} API key works again",
                          "The parked Team-plan API credits pool is back in rotation.",
-                         priority="high", tags="white_check_mark")
+                         tags="white_check_mark")
             else:
                 led.set_kv(_key("auth", group), json.dumps({**parked, "checked_at": iso(now)}))
     api_key = None
@@ -862,7 +862,7 @@ def _refresh_group(ctx, group, name, run, opener):
                  f"The {key['name']} key for the Team-plan API credits ({group}) {when} "
                  f"({key['expires']}). Make a new one in the Console, store it in the mini's "
                  f"login keychain and update api_credits.{key['name'].lower()}_key_expires.",
-                 priority="high" if days <= 3 else "default", tags="warning,key")
+                 tags="warning,key")
 
     # 5. Console gauge: Mahler spend against the allowance, resetting at cycle end.
     snap = snapshot(led, name, pconf)
@@ -908,7 +908,7 @@ def mark_exhausted(led, ping, group, grant, run_id=None, platform=None):
         source = f"Run {run_id} on {platform} hit" if run_id else "A request hit"
         ping(f"Mahler: Team API credits exhausted ({group})",
              f"{source} 'credit balance too low'. No more credits spending until {when}.",
-             priority="high", tags="warning")
+             tags="warning")
 
 
 def mark_auth_parked(led, ping, group, run_id=None, platform=None):
@@ -958,7 +958,7 @@ def after_run(ctx, run, pconf, log):
         ctx.led.event("api_credits_gateway", detail=f"{group}: run {run['id']} lost its gateway")
         ctx.ping(f"Mahler: credits gateway unreachable ({group})",
                  f"Run {run['id']} on {run['platform']} could not reach the credits gateway "
-                 "and was retried, not accepted as done.", priority="high", tags="warning")
+                 "and was retried, not accepted as done.", tags="warning")
     if is_auth_error(text):
         log["auth_failed"] = True
         mark_auth_parked(ctx.led, ctx.ping, group, run_id=run["id"], platform=run["platform"])

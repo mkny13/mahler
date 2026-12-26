@@ -281,7 +281,7 @@ def refresh_codex(cfg, led, name, force=False):
         if led.now() - first_time >= timedelta(hours=4) and not state.get("notified"):
             notify.send(cfg, f"Codex ({account}) unsupported quota shape: {shape_label}",
                         f"Codex platform {name} ({account}) reported unsupported quota shape '{shape_label}' continuously for 4 hours.",
-                        priority="high", tags="warning")
+                        tags="warning")
             state["notified"] = iso(led.now())
         led.set_kv(alert_key, json.dumps(state))
     if isinstance(samples, platforms.CodexUsage):
@@ -301,7 +301,7 @@ def refresh_codex(cfg, led, name, force=False):
                 else:
                     msg = f"Codex ({account}) reached 100% quota."
                 notify.send(cfg, f"Codex ({account}) quota exhausted", msg,
-                            priority="high", tags="warning,hourglass")
+                            tags="warning,hourglass")
                 led.set_kv(notified_key, iso(led.now()))
         else:
             if led.get_kv(notified_key):
@@ -339,7 +339,7 @@ def refresh_agy(cfg, led, accounts, wanted):
         if status == "drift" and not led.get_kv(alert_key):
             notify.send(cfg, f"Antigravity ({account}) quota contract drift",
                         "Antigravity usage output no longer matches the expected quota contract.",
-                        priority="high", tags="warning")
+                        tags="warning")
             led.set_kv(alert_key, iso(led.now()))
         elif status == "ok" and led.get_kv(alert_key):
             led.set_kv(alert_key, "")
@@ -375,7 +375,7 @@ def note_quota_contract(cfg, led, service, account, status, counted):
             notify.send(cfg, f"{service.title()} ({account}) quota contract drift",
                         f"{service.title()} usage output for account {account} no longer "
                         "matches the expected quota contract.",
-                        priority="high", tags="warning")
+                        tags="warning")
             led.set_kv(alert_key, iso(led.now()))
 
 
