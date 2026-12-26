@@ -1484,6 +1484,53 @@ class TestReviewMarkerLookup(unittest.TestCase):
             self.assertEqual(gh.issue_by_marker(marker), 'created')
             self.assertEqual(call.call_count, 3)
 
+    def test_open_state_ignores_closed_issues(self):
+        gh = GH("owner/repo")
+        marker = "<!-- mahler:ci-slowdown -->"
+        closed = {"body": marker, "state": "closed", "html_url": "closed",
+                  "author_association": "OWNER"}
+        opened = dict(closed, state="open", html_url="open")
+        for search, recent, expected in (([closed], [closed], None),
+                                         ([closed, opened], [], "open"),
+                                         ([closed], [closed, opened], "open")):
+            with self.subTest(search=search, recent=recent):
+                gh._markers, gh._recent_issues = {}, None
+                with patch.object(gh, "_gh", side_effect=[
+                        json.dumps({"items": search}), json.dumps(recent)]) as call:
+                    self.assertEqual(gh.issue_by_marker(marker, state="open"), expected)
+                    self.assertEqual(gh.issue_by_marker(marker, state="open"), expected)
+                    self.assertIn("is%3Aopen", str(call.call_args_list[0]))
+
+    def test_open_and_any_state_lookups_are_cached_apart(self):
+        marker = "<!-- mahler:ci-slowdown -->"
+        closed = {"body": marker, "state": "closed", "html_url": "closed",
+                  "author_association": "OWNER"}
+        replies = {True: json.dumps({"items": []}), False: json.dumps({"items": [closed]})}
+
+        def reply(*args, **_):
+            if args[1].startswith("search/"):
+                return replies["is%3Aopen" in args[1]]
+            return json.dumps([closed])
+
+        for order in (("open", None), (None, "open")):
+            with self.subTest(order=order):
+                gh = GH("owner/repo")
+                with patch.object(gh, "_gh", side_effect=reply) as call:
+                    for state in order:
+                        self.assertEqual(gh.issue_by_marker(marker, state=state),
+                                         None if state else "closed")
+                    if order[0] is None:
+                        self.assertNotIn("is%3Aopen", str(call.call_args_list[0]))
+
+    def test_creation_updates_negative_open_marker_cache(self):
+        gh = GH('owner/repo')
+        marker = '<!-- mahler:ci-slowdown -->'
+        with patch.object(gh, '_gh', side_effect=['{"items": []}', '[]', 'created']) as call:
+            self.assertIsNone(gh.issue_by_marker(marker, state="open"))
+            gh.create_issue('CI slowdown', marker)
+            self.assertEqual(gh.issue_by_marker(marker, state="open"), 'created')
+            self.assertEqual(call.call_count, 3)
+
     def test_gh_and_usage_probes_have_bounded_timeouts(self):
         from mahler.gh import _gh
         from mahler import platforms
@@ -1572,7 +1619,7 @@ class MarkerAuthorTests(unittest.TestCase):
                 failing.side_effect = GHError("offline")
                 with self.assertRaisesRegex(GHError, "offline"):
                     self.lookup_issue([self.row("maybe")])
-                self.assertNotIn(self.MARKER, self.gh._markers)
+                self.assertNotIn((self.MARKER, None), self.gh._markers)
                 with self.assertRaisesRegex(GHError, "offline"):
                     self.lookup_comment(("stranger", "NONE"))
                 failing.side_effect = None
