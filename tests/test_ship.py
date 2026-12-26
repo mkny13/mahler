@@ -2415,6 +2415,39 @@ class ShipTests(unittest.TestCase):
                                      ("waiting", (0, 0, 0)))
                     self.assertEqual(len(self.fixes), 1)
 
+    def test_refused_ci_retry_with_two_runs_charges_later_run_rerun_by_hand(self):
+        self.hold_refused(10, 11)
+        self.gh.rerun_failed_jobs.assert_called_once_with(10)
+        record = self.rerun_record()
+        self.assertTrue(record["waiting"])
+        self.assertEqual([(run["id"], bool(run.get("requested"))) for run in record["runs"]],
+                         [(10, True), (11, False)])
+        self.runs[11].update(run_attempt=2, conclusion="failure")
+        self.at(hours=1)
+        self.gh.rerun_failed_jobs.reset_mock()
+        expire_waits(self.led)
+        fixes = len(self.fixes)
+        self.ship()
+        self.assertEqual((self.item()["state"], len(self.fixes), self.item()["attempts"]),
+                         ("working", fixes + 1, 1))
+        self.assertIn(mock.call(11), self.gh.actions_run.call_args_list)
+        self.gh.rerun_failed_jobs.assert_called_once_with(10)
+
+    def test_refused_ci_retry_charges_fresh_failure_even_if_awaited_check_never_reports(self):
+        self.confirm_flake()
+        self.gh.required_checks = {"build", "checks"}
+        self.ship()
+        self.restart()
+        record = self.rerun_record("push-1")
+        self.assertTrue(record["done"])
+        self.assertEqual(record["awaiting"], {"checks": self.red_checks(10)[0]["detailsUrl"]})
+        self.gh.rollup = [{"name": "build", "conclusion": "FAILURE",
+                           "detailsUrl": "https://github.com/o/r/actions/runs/20/job/101"}]
+        fixes = len(self.fixes)
+        self.ship()
+        self.assertEqual((self.item()["state"], len(self.fixes), self.item()["attempts"]),
+                         ("working", fixes + 1, 1))
+
     def test_refused_ci_retry_never_waits_over_a_session_that_took_the_item(self):
         self.confirm_flake()
 
