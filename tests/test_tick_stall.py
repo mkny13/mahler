@@ -55,7 +55,7 @@ class StallGuardTests(unittest.TestCase):
             scheduler._stall_guard({}, stop, poll=.01, exit_fn=exits.append,
                                    clock=lambda: 1.0)
         self.assertEqual(exits, [scheduler.STALL_EXIT_CODE])
-        self.assertEqual(send.call_args.kwargs["priority"], "high")
+        self.assertEqual(send.call_args.kwargs.get("priority", "default"), "default")
 
     def test_guard_idle_without_a_pass(self):
         stop = threading.Event()

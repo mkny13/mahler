@@ -492,7 +492,7 @@ def _review_triggered_fix(ctx, project, item, pr, view, findings, *, base_confli
                  (f"PR #{pr}: conflicts with its target; " if base_conflict else
                   f"PR #{pr}: the independent review found blocking issues; ") +
                  "the conductor starts a fix run on it",
-                 project, n, priority="high", tags="warning", card=True)
+                 project, n, tags="warning", card=True)
 
     active = led.active_runs()
     effective_min_tier = max(cur_tier, router.risk_min_tier(row_get(item, "title", "")))

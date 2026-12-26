@@ -192,7 +192,7 @@ class PostMergeTests(unittest.TestCase):
         self.assertIn("type:bug", labels)
         self.assertIn("p1", labels)
         ping.assert_called_once()
-        self.assertEqual(ping.call_args.kwargs["priority"], "high")
+        self.assertEqual(ping.call_args.kwargs.get("priority", "default"), "default")
 
     def refused_jobs(self):
         """A run whose first job billing refused: the rest was cancelled or skipped."""
@@ -2089,7 +2089,7 @@ class PostMergeTests(unittest.TestCase):
         self.assertEqual(self.led.get_kv("post_merge_paused:p"), "1")
         alerts = [call for call in ping.call_args_list if "paused" in call.args[1].lower()]
         self.assertEqual(len(alerts), 1)
-        self.assertEqual(alerts[0].kwargs["priority"], "high")
+        self.assertEqual(alerts[0].kwargs.get("priority", "default"), "default")
         with mock.patch.object(post_merge, "_advance") as advance:
             self.tick()
             self.tick()

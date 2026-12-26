@@ -8,7 +8,7 @@ import tests
 
 
 ALLOWLIST = Counter([
-    ("launch_health", "Mahler can't launch any runs: "),
+    ("launch_health", "Mahler can't launch any runs: {}"),
     ("watchdog", "Mahler: {} run drawing paid extra usage"),
     ("backup", "Backup failed — {} {}"),
     ("backup", "Backup failed — mahler ledger"),

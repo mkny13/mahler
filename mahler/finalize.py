@@ -1620,7 +1620,7 @@ def _record_credit_recovery(ctx, platform):
     led.event("credit_recovered", detail=f"{platform} recovered from an out-of-credit outage")
     if state.get("alerted"):
         ctx.ping(f"Mahler: {platform} credits recovered",
-                 f"{platform} passed startup and is back in rotation.", priority="high", tags="white_check_mark")
+                 f"{platform} passed startup and is back in rotation.", tags="white_check_mark")
 
 
 def _record_run_usage(ctx, run, kind, log):
@@ -1676,7 +1676,7 @@ def _push_failed_done(e):
                     f"the commits are in the kept worktree {where}")
         e.set_state("needs_you", question, question=question, options=json.dumps([]), **refund)
         e.ping(f"Push keeps failing — {e.project} #{e.number}", question,
-               priority="high", tags="warning", console=True, card=True)
+               tags="warning", console=True, card=True)
         return True
     e.set_state("ready", f"DONE but the snapshot push failed ({n}/{MAX_PUSH_FAILURES}) — "
                          f"retrying, no attempt spent", **refund)
@@ -1716,7 +1716,7 @@ def retry_unpushed(ctx, project, item):
             led.set_state(project, number, "needs_you", question,
                           question=question, options=json.dumps([]))
             ctx.ping(f"Push keeps failing — {project} #{number}", question, project, number,
-                     priority="high", tags="warning", console=True, card=True)
+                     tags="warning", console=True, card=True)
         else:
             led.set_kv(key, str(n))
         return True
@@ -2283,7 +2283,7 @@ def _hold_platform(ctx, run):
              "min. Usually a macOS permission dialog is waiting on the Mac mini (e.g. Documents "
              "access for python3 after a Homebrew upgrade): click Allow. "
              f"{run['platform']} is on hold until {until.astimezone():%H:%M}.",
-             run["project"], run["number"], priority="high", tags="warning")
+             run["project"], run["number"], tags="warning")
 
 
 def _auth_denied(log, code, verb):
@@ -2740,7 +2740,7 @@ def retry_or_fail(ctx, project, n, item, reason, outcome, platform=None, duratio
         send(failures.report, ctx, project, n, reason or outcome, run=run)
         send(ctx.ping, f"Stuck — {project} #{n}",
                  f"{attempts} attempts failed ({outcome}). Comment `/mahler go` to retry.",
-                 project, n, priority="high", tags="warning")
+                 project, n, tags="warning")
     else:
         back = ("verifying" if row_get(item, "pr") else
                 "ready" if item["sorted_at"] else "inbox")

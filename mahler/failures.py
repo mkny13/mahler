@@ -339,7 +339,7 @@ def report_post_merge(ctx, project, number, merge_sha, phase, failure_code, *,
         click = ctx.url(project, bug) if hasattr(ctx, "url") else None
         ping_title = f"Post-merge {phase} failed: {project}#{number}"
         ping_msg = f"Check failed ({failure_code}) on {merge_sha[:10]}. Bug: #{bug}."
-        notify.send(ctx.cfg, ping_title, ping_msg, click=click, priority="high")
+        notify.send(ctx.cfg, ping_title, ping_msg, click=click)
     ctx.led.set_kv(ping_key, "sent")
 
     return bug
@@ -410,7 +410,7 @@ def deliver_post_merge_pause_alert(ctx, project):
         ctx.cfg, f"Post-merge checks paused: {project}",
         f"{alert['count']} consecutive {alert['phase']} failures "
         f"({alert['failure_code']}). Bug: #{bug}.",
-        click=click, priority="high")
+        click=click)
     if sent:
         alert["status"] = "sent"
         ctx.led.set_kv(alert_key, json.dumps(alert))

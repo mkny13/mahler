@@ -821,7 +821,7 @@ def _review_wait_followup(ctx, project, item, wait_key, ping_key, pol, pin, busy
     ctx.ping(f"Review waiting {minutes} min — {project} #{n}",
              f"No eligible reviewer for {target} after {minutes} minutes."
              + (f" Blockers — {groups}." if groups else ""),
-             project, n, priority="high", tags="warning,hourglass")
+             project, n, tags="warning,hourglass")
 
 
 def _capacity_wait(ctx, project, item, status_key, cycle, reason, role,
@@ -944,7 +944,7 @@ def _stall_ping(ctx, project, item, role, reasons=None):
     try:
         sent = ctx.ping(f"Project stalled — {project} #{item['number']}",
                         f"No build slot has opened for {minutes} minutes. {message}",
-                        project, item["number"], priority="high", tags="warning,hourglass")
+                        project, item["number"], tags="warning,hourglass")
     except Exception as exc:                    # noqa: BLE001 — other projects still proceed
         ctx.say(f"{project}#{item['number']}: project-stall notification failed — {exc}")
         return

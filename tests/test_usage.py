@@ -195,7 +195,7 @@ class QuotaContractAlertTests(unittest.TestCase):
         self.refresh(names, bad)
         self.assertEqual(self.send.call_count, 2)
         for call in self.send.call_args_list:
-            self.assertEqual(call.kwargs["priority"], "high")
+            self.assertEqual(call.kwargs.get("priority", "default"), "default")
             self.assertIn("personal", call.args[1])
             self.assertIn(service, call.args[1].lower())
             self.assertNotIn(self.SECRET, repr(call))

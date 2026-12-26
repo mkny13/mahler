@@ -695,6 +695,7 @@ MCP tool named `mahler_handoff` (the local MCP tool is `handoff`).
   and they record `#N` in TASKS.md Now items.
 
 ### D10 — How you talk to Mahler
+**Status:** Amended (2026-12-24, mahler#2456): High-priority notifications are reserved for urgent issues requiring owner action.
 **Status:** Amended (2026-12-23, mahler#2355): Completion evidence counts only from a trusted actor or Mahler's own configured account or App.
 **Status:** Amended (2026-10-06, mahler#741): Manual shipment UAT and verdict panels give way to automated evidence and failure reports.
 
@@ -721,7 +722,7 @@ MCP tool named `mahler_handoff` (the local MCP tool is `handoff`).
 - **`/mahler` skill** for Claude Code, plus a short Mahler section in each repo's
   `CLAUDE.md`/`AGENTS.md` (read by Claude, Cline and agy), with the claim/heartbeat/handoff rules.
 - **ntfy** pings: *needs you* · *shipped work* · *handoff happened* · *failed and parked* ·
-  *daily digest* · *Codex quota exhausted* (high-priority on quota probe, cleared on recovery).
+  *daily digest* · *Codex quota exhausted* (cleared on recovery).
   Messages carry titles, summary bodies and console links; the digest includes
   roll-up counts, item titles and handoff descriptions (D45). Credential redaction
   covers titles/bodies and unsafe click URLs are omitted. This heuristic is not
@@ -731,6 +732,13 @@ MCP tool named `mahler_handoff` (the local MCP tool is `handoff`).
   - `/mahler go` · `/mahler park` (alias: `/mahler stop`) · `/mahler platform <name|auto>`
   - Commands from the owner are also accepted on open pull requests (e.g. `/mahler park` or `/mahler stop` interrupts active runs and parks the item); plain non-command PR comments are ignored and never resume an item.
   - Any reply on a `needs-you` item is taken as the answer.
+
+**Notification priority.** High priority is reserved for issues both requiring Mike's
+action and urgent or critical: all work is blocked, money is being spent unnecessarily,
+data is at risk, or a broken credential or permission blocks a platform or project.
+Other notifications use default priority. Stale ticks notify at default after 15 minutes
+and high after 60 minutes, once per threshold per episode. The approved high-priority
+sites are guarded by `tests/test_notify_priority.py`.
 
 #### Shipment evidence and optional failure reports (mahler#741, #749–#751)
 

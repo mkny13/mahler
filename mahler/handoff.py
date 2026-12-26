@@ -633,10 +633,10 @@ def _ping(ctx, root, want, need):
     project, n = root["project"], root["number"]
     if want == "Stuck":
         ctx.ping(f"Stuck — {project} #{n}", need or root["title"] or "", project, n,
-                 priority="high", tags="warning", console=True)
+                 tags="warning", console=True)
     else:
         ctx.ping(f"Your move — {project} #{n}", root["title"] or "", project, n,
-                 priority="high", tags="bell", console=True)
+                 tags="bell", console=True)
 
 
 def _your_steps(checklists):

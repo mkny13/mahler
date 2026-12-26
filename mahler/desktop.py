@@ -395,8 +395,7 @@ def _send_lock_alert(cfg, pid, cmd):
             sent = notify.send(cfg, f"Desktop lock held by PID {pid}",
                                message=f"{cmd} (PID {pid}) holds the desktop lock and is not a "
                                        "GUI run wrapper; GUI runs are denied until it exits. "
-                                       f"Fix: {_lock_fix(pid, cmd)}",
-                               priority="high")
+                                       f"Fix: {_lock_fix(pid, cmd)}")
             rec["pinged"] = sent is not False
         except Exception:
             pass

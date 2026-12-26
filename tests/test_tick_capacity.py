@@ -58,7 +58,7 @@ class LaunchCapacityTests(unittest.TestCase):
                                  "claude", reason, "mahler grant", "platform:claude"):
                     self.assertIn(expected, body)
                 ctx.ping.assert_called_once()
-                self.assertEqual(ctx.ping.call_args.kwargs["priority"], "high")
+                self.assertEqual(ctx.ping.call_args.kwargs.get("priority", "default"), "default")
                 self.assertIsNotNone(led.get_kv("pin-blocked-alerted:a#1:claude"))
                 self.assertEqual(led.item("a", 1)["pin"], "claude")
 

@@ -157,7 +157,7 @@ class TickHealthTests(unittest.TestCase):
         for duration in (601, 602, 603, 604):
             self.run_tick(duration)
         self.assertEqual(self.send.call_count, 1)
-        self.assertEqual(self.send.call_args.kwargs["priority"], "high")
+        self.assertEqual(self.send.call_args.kwargs.get("priority", "default"), "default")
         message = self.send.call_args.args[2]
         for duration in ("601", "602", "603"):
             self.assertIn(duration, message)
@@ -365,7 +365,7 @@ class TickHealthTests(unittest.TestCase):
             self.assertEqual(self.send.call_count, 1)
             tick_health.check_stale(led, self.cfg, start + timedelta(seconds=1805))
             self.assertEqual(self.send.call_count, 2)
-            self.assertEqual(self.send.call_args.kwargs["priority"], "high")
+            self.assertEqual(self.send.call_args.kwargs["priority"], "default")
 
     def test_competing_checks_claim_only_once_and_release_lock_before_send(self):
         import threading
@@ -579,7 +579,7 @@ class SustainedSlowdownTests(unittest.TestCase):
         self.send.assert_not_called()           # median of the last 6 is not yet slow
         self.tick(540)
         self.assertEqual(self.titles(), ["Mahler ticks are slow"])
-        self.assertEqual(self.send.call_args.kwargs["priority"], "high")
+        self.assertEqual(self.send.call_args.kwargs.get("priority", "default"), "default")
         message = self.send.call_args.args[2]
         for expected in ("9.0 min", "6.0 min", "sync:proj"):
             self.assertIn(expected, message)

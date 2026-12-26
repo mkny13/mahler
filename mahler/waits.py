@@ -229,7 +229,7 @@ def _wake_ci_billing(ctx, project, item, record):
                     + ". Any of these that does not restart by itself within a day needs "
                     "the same." if others else "")
             ctx.ping(f"CI rerun refused — {project}", record["reason"] + "." + also,
-                     project=project, priority="high", tags="warning", card=False)
+                     project=project, tags="warning", card=False)
         return False, f"GitHub refused the CI rerun: {exc}"
     tried["done"] = True
     led.set_kv(key, json.dumps(rec))

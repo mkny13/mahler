@@ -241,7 +241,7 @@ class CodexRefreshTests(unittest.TestCase):
 
     def test_notify_when_codex_exhausted_and_cleared_on_recovery(self):
         with mock.patch("mahler.notify.send") as notify_send:
-            # 1. Exhausted with 3 reset credits -> sends high priority notification
+            # 1. Exhausted with 3 reset credits -> sends a default priority notification
             exhausted_usage = platforms._codex_usage(response(blocked=True))
             with mock.patch.object(platforms, "probe_codex", return_value=exhausted_usage):
                 usage.refresh_codex(self.cfg, self.led, "codex-work", force=True)
@@ -250,7 +250,7 @@ class CodexRefreshTests(unittest.TestCase):
             self.assertEqual(args[1], "Codex (work) quota exhausted")
             self.assertIn("3 reset credits available", args[2])
             self.assertIn("Hit reset in ChatGPT to refresh", args[2])
-            self.assertEqual(kwargs.get("priority"), "high")
+            self.assertEqual(kwargs.get("priority", "default"), "default")
             self.assertEqual(kwargs.get("tags"), "warning,hourglass")
             self.assertTrue(self.led.get_kv("notified:codex-exhausted:work"))
 
@@ -372,7 +372,7 @@ class CodexRefreshTests(unittest.TestCase):
                 self.assertIn("work", args[1] + args[2])
                 self.assertIn("codex-work", args[1] + args[2])
                 self.assertIn("10m", args[1] + args[2])
-                self.assertEqual(kwargs.get("priority"), "high")
+                self.assertEqual(kwargs.get("priority", "default"), "default")
 
                 # Duplicate refresh after 4h does not send again
                 notify_send.reset_mock()
