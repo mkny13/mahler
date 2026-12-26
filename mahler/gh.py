@@ -753,23 +753,51 @@ class GH:
         Returns WorkflowRuns of (created_at, updated_at, seconds from
         run_started_at to updated_at). Raises GHError if the result is incomplete.
         """
-        all_runs = []
-        page = 1
-        while True:
-            # The value is `>=DATE`. Unescaped `created>=DATE` names a parameter
-            # `created>`, which GitHub ignores, returning the whole run history.
-            out = self._gh('api', f"repos/{self.repo}/actions/runs?status=success"
-                           f"&created={quote('>=' + since_iso, safe='')}&per_page=100&page={page}")
-            data = json.loads(out)
-            if not isinstance(data, dict):
-                raise GHError('actions/runs response not JSON')
-            batch = data.get('workflow_runs', [])
-            if not isinstance(batch, list):
-                raise GHError('actions/runs: workflow_runs not a list')
-            all_runs.extend(batch)
-            if len(batch) < 100:
-                break
-            page += 1
+        def run_key(run):
+            run_id = run.get('id')
+            if run_id is None:
+                return ('run', run.get('name'), run.get('created_at'), run.get('updated_at'))
+            return ('id', run_id)
+
+        def fetch_window(lower, upper=None):
+            runs = []
+            total_count = 0
+            for page in range(1, 11):
+                if upper is None:
+                    created = '>=' + lower
+                else:
+                    created = lower + '..' + upper
+                out = self._gh(
+                    'api', f"repos/{self.repo}/actions/runs?status=success"
+                    f"&created={quote(created, safe='')}&per_page=100&page={page}")
+                data = json.loads(out)
+                if not isinstance(data, dict):
+                    raise GHError('actions/runs response not JSON')
+                batch = data.get('workflow_runs', [])
+                if not isinstance(batch, list):
+                    raise GHError('actions/runs: workflow_runs not a list')
+                runs.extend(batch)
+                total_count = data.get('total_count', len(runs))
+                if len(batch) < 100:
+                    break
+
+            if total_count <= len(runs):
+                return runs
+            if len(runs) != 1000 or total_count <= 1000:
+                raise GHError('actions/runs: incomplete result')
+
+            # GitHub caps a filtered Actions run listing at 1,000 results.
+            # Split at the oldest fetched run; inclusive ranges may overlap,
+            # so the combined result is deduplicated below.
+            boundary = min(run.get('created_at', '') for run in runs)
+            if not boundary or boundary <= lower or (upper is not None and boundary >= upper):
+                raise GHError('actions/runs: incomplete result')
+            older = fetch_window(lower, boundary)
+            older_keys = {run_key(run) for run in older}
+            newer = fetch_window(boundary, upper)
+            return older + [run for run in newer if run_key(run) not in older_keys]
+
+        all_runs = fetch_window(since_iso)
         # Filter by workflow name
         names = [workflow]
         if workflow.casefold() == 'ci':
@@ -781,9 +809,6 @@ class GH:
                 break
         else:
             matched = workflow
-        # Raise if incomplete
-        if data.get('total_count', len(all_runs)) > len(all_runs):
-            raise GHError('actions/runs: incomplete result')
         # Build (created_at, updated_at, duration) entries
         from datetime import datetime, timezone
         result = WorkflowRuns(matched)

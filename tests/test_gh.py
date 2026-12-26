@@ -1,6 +1,7 @@
 import json
 import tempfile
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import unittest
 from unittest.mock import patch, MagicMock
@@ -73,6 +74,45 @@ class TestGH(unittest.TestCase):
         found = self.gh.workflow_runs_since(workflow, "2026-12-01")
         return found.workflow, [seconds for _, _, seconds in found]
 
+    def _mock_created_run_listing(self, runs):
+        def response(_command, endpoint):
+            query = parse_qs(endpoint.partition("?")[2])
+            created = query["created"][0]
+            if ".." in created:
+                lower, upper = created.split("..", 1)
+            else:
+                self.assertTrue(created.startswith(">="))
+                lower, upper = created[2:], None
+            matching = [
+                run for run in runs
+                if run["created_at"] >= lower
+                and (upper is None or run["created_at"] <= upper)
+            ]
+            matching.sort(key=lambda run: run["created_at"], reverse=True)
+            page = int(query["page"][0])
+            page_runs = matching[(page - 1) * 100:min(page * 100, 1000)]
+            return json.dumps({"total_count": len(matching), "workflow_runs": page_runs})
+
+        self.gh._gh.side_effect = response
+
+    @staticmethod
+    def _many_runs(count, *, run_ids=True, same_timestamp=False):
+        base = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        runs = []
+        for index in range(count):
+            created = base if same_timestamp else base + timedelta(seconds=index + 1)
+            timestamp = created.isoformat().replace("+00:00", "Z")
+            run = {
+                "name": "ci", "created_at": timestamp,
+                "run_started_at": timestamp,
+                "updated_at": (created + timedelta(seconds=10)).isoformat().replace(
+                    "+00:00", "Z"),
+            }
+            if run_ids:
+                run["id"] = index
+            runs.append(run)
+        return runs
+
     def test_workflow_runs_since_matches_the_name_in_any_case(self):
         for asked, name in (("ci", "ci"), ("ci", "CI"), ("CI", "ci"), ("Build", "build")):
             with self.subTest(asked=asked, name=name):
@@ -111,6 +151,41 @@ class TestGH(unittest.TestCase):
         found = self.gh.workflow_runs_since("ci", "2026-12-01")
         self.assertEqual((found.workflow, len(found)), ("ci", 1))
         self.assertIn("&page=2", self.gh._gh.call_args.args[1])
+
+    def test_workflow_runs_since_splits_large_windows_and_deduplicates_by_id(self):
+        runs = self._many_runs(1001)
+        self._mock_created_run_listing(runs)
+
+        found = self.gh.workflow_runs_since("ci", "2026-12-01")
+
+        self.assertEqual((found.workflow, len(found)), ("ci", 1001))
+        self.assertTrue(all(seconds == 10 for _, _, seconds in found))
+        self.assertGreater(self.gh._gh.call_count, 10)
+
+    def test_workflow_runs_since_deduplicates_overlapping_windows_without_ids(self):
+        runs = self._many_runs(1001, run_ids=False)
+        self._mock_created_run_listing(runs)
+
+        found = self.gh.workflow_runs_since("ci", "2026-12-01")
+
+        self.assertEqual(len(found), 1001)
+
+    def test_workflow_runs_since_fallback_includes_runs_from_all_windows(self):
+        runs = self._many_runs(1001)
+        runs[0]["name"] = "ci"
+        for run in runs[1:]:
+            run["name"] = "verify"
+        self._mock_created_run_listing(runs)
+
+        found = self.gh.workflow_runs_since("ci", "2026-12-01")
+
+        self.assertEqual((found.workflow, len(found)), ("ci", 1))
+
+    def test_workflow_runs_since_rejects_a_stalled_created_window(self):
+        self._mock_created_run_listing(self._many_runs(1001, same_timestamp=True))
+
+        with self.assertRaisesRegex(GHError, "actions/runs: incomplete result"):
+            self.gh.workflow_runs_since("ci", "2026-12-01")
 
     def test_workflow_runs_since_rejects_an_incomplete_result(self):
         self.gh._gh.return_value = json.dumps(
