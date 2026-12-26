@@ -143,7 +143,7 @@ def plan_blockers(body, project=None, number=None, projects=None):
 def issue_filing_demands(body):
     """Find actionable plan lines requiring a run to file issues."""
     action = re.compile(
-        r"^(?:file|create)\s+(?:(?:an?|the|new|github|follow[- ]?up)\s+)*"
+        r"^(?:file|create)\s+(?:(?:an?|the|one|single|new|github|follow[- ]?up)\s+)*"
         r"issues?\b(?=\s*(?:$|[.,;:!?)\"]|\b(?:for|per|with|on|about|to|in|of|that|which)\b))",
         re.I)
     per_finding = re.compile(

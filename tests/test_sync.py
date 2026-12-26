@@ -92,7 +92,9 @@ class PlanBlockerTests(unittest.TestCase):
         ctx, _, _ = self._verify_ctx()
         demands = (
             "File an issue for the failure.",
+            "File one issue for each finding.",
             "Create GitHub issues for the findings.",
+            "Create a single issue for each finding.",
             "One canonical issue link per finding.",
             "A filed issue for each item is required.",
             "An issue link for every finding is required.",
@@ -1618,4 +1620,3 @@ class PRCommentTests(unittest.TestCase):
         self.assertEqual(self.gh.issue_comments.call_count, 2)
         self.assertEqual(self.led.item("x", 1)["state"], "parked")
         self.assertEqual(self.led.run(run_id)["stop_reason"], "parked")
-
