@@ -5,12 +5,15 @@ merges it by hand."""
 import contextlib
 import copy
 import io
+import json
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 import tests
-from mahler import cli, config
+from mahler import cli, config, scheduler, sync
 from mahler.ledger import Ledger
 from mahler.gh import GHError
 
@@ -177,6 +180,118 @@ class ShipCommandTests(unittest.TestCase):
             cli.main(["ship", "x#7", "--pr", "395"])
         a = fn.call_args[0][0]
         self.assertEqual((a.item, a.pr), (("x", 7), 395))
+
+    def make_verification_item(self):
+        self.led.upsert_item("x", 7, issue_body="<!-- mahler:parent-verify:10:abc -->")
+
+    def evidence_file(self, content):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "evidence.txt"
+        path.write_text(content, encoding="utf-8")
+        return str(path)
+
+    def evidence_records(self):
+        return [json.loads(row["value"]) for row in self.led.q(
+            "SELECT value FROM kv WHERE key LIKE 'parent_evidence:x#7:session-%'")]
+
+    def test_verification_evidence_is_required_and_invalid_input_changes_nothing(self):
+        self.make_verification_item()
+        malformed = self.evidence_file("PARENT-EVIDENCE:\n- met | incomplete\nEND-PARENT-EVIDENCE")
+        unreadable = str(Path(malformed).parent / "missing")
+        before_item = dict(self.led.item("x", 7))
+        before_lease = dict(self.led.lease("x", 7))
+        for path, problem in ((None, "--evidence-file"), (unreadable, "read"),
+                              (malformed, "malformed")):
+            with self.subTest(path=path):
+                rc, out = self.run_ship(pr=395, evidence_file=path)
+                self.assertEqual(rc, 1)
+                self.assertIn(problem, out)
+                self.assertIn("PARENT-EVIDENCE:", out)
+                self.assertIn("END-PARENT-EVIDENCE", out)
+                self.assertEqual(dict(self.led.item("x", 7)), before_item)
+                self.assertEqual(dict(self.led.lease("x", 7)), before_lease)
+                self.gh.pr_view.assert_not_called()
+                self.gh.pr_edit_body.assert_not_called()
+                self.assertEqual(self.evidence_records(), [])
+
+    def test_evidence_file_is_rejected_for_ordinary_item(self):
+        path = self.evidence_file("PARENT-EVIDENCE:\n- met | Works | tested\nEND-PARENT-EVIDENCE")
+        before_item = dict(self.led.item("x", 7))
+        before_lease = dict(self.led.lease("x", 7))
+        rc, _ = self.run_ship(pr=395, evidence_file=path)
+        self.assertEqual(rc, 1)
+        self.assertEqual(dict(self.led.item("x", 7)), before_item)
+        self.assertEqual(dict(self.led.lease("x", 7)), before_lease)
+        self.gh.pr_view.assert_not_called()
+        self.gh.pr_edit_body.assert_not_called()
+
+    def test_verification_ship_records_evidence_for_parent_with_or_without_lease(self):
+        path = self.evidence_file("PARENT-EVIDENCE:\n- met | Docs updated | checked\nEND-PARENT-EVIDENCE")
+        for claimed in (True, False):
+            with self.subTest(claimed=claimed):
+                self.make_verification_item()
+                if not claimed:
+                    self.led.release("x", 7, holder="interactive:me", to_state=None)
+                rc, out = self.run_ship(pr=395, evidence_file=path)
+                self.assertEqual(rc, 0, out)
+                [record] = self.evidence_records()
+                self.assertEqual((record["parent"], record["verify"], record["run"]),
+                                 (10, 7, "session-1"))
+                self.assertFalse(record["done"])
+                self.assertFalse(record["claim_review_required"])
+                ctx = scheduler.Ctx(self.cfg, self.led)
+                ctx._gh["x/y"] = self.gh
+                self.gh.issue_body.return_value = "## Done when\n- [ ] Docs updated\n"
+                self.gh.issue_comments.return_value = []
+                sync.post_parent_evidence(ctx, [{"name": "x"}])
+                self.gh.edit_issue_body.assert_called_with(10, "## Done when\n- [x] Docs updated\n")
+                self.gh.comment.assert_called_once()
+                self.assertTrue(json.loads(self.led.get_kv(
+                    sync.evidence_key("x", 7, "session-1")))["done"])
+                self.led.set_kv(sync.evidence_key("x", 7, "session-1"), None)
+                self.led.set_kv("ship_evidence_seq:x#7", None)
+                self.gh.reset_mock()
+
+    def test_repeated_ship_updates_pending_evidence_even_after_reclaim(self):
+        self.make_verification_item()
+        first = self.evidence_file("PARENT-EVIDENCE:\n- unmet | Docs updated | missing\nEND-PARENT-EVIDENCE")
+        second = self.evidence_file("PARENT-EVIDENCE:\n- met | Docs updated | checked\nEND-PARENT-EVIDENCE")
+        self.assertEqual(self.run_ship(pr=395, evidence_file=first)[0], 0)
+        self.assertEqual(self.run_ship(pr=395, evidence_file=second)[0], 0)
+        self.led.claim("x", 7, "interactive:me", "interactive", 30)
+        self.assertEqual(self.run_ship(pr=395, evidence_file=first)[0], 0)
+        [record] = self.evidence_records()
+        self.assertEqual(record["run"], "session-1")
+        self.assertEqual(record["entries"], sync.parse_parent_evidence(Path(first).read_text()))
+
+    def test_retry_or_applied_evidence_allocates_new_session(self):
+        self.make_verification_item()
+        path = self.evidence_file("PARENT-EVIDENCE:\n- met | Docs updated | checked\nEND-PARENT-EVIDENCE")
+        self.assertEqual(self.run_ship(pr=395, evidence_file=path)[0], 0)
+        self.led.upsert_item("x", 7, state="failed")
+        self.assertEqual(self.run_ship(pr=395, evidence_file=path)[0], 0)
+        self.assertEqual({r["run"] for r in self.evidence_records()}, {"session-1", "session-2"})
+        key = sync.evidence_key("x", 7, "session-2")
+        record = json.loads(self.led.get_kv(key))
+        record["done"] = True
+        self.led.set_kv(key, json.dumps(record))
+        # All previous records must be applied before this is a fresh active handoff.
+        key = sync.evidence_key("x", 7, "session-1")
+        record = json.loads(self.led.get_kv(key))
+        record["done"] = True
+        self.led.set_kv(key, json.dumps(record))
+        self.assertEqual(self.run_ship(pr=395, evidence_file=path)[0], 0)
+        self.assertEqual({r["run"] for r in self.evidence_records()},
+                         {"session-1", "session-2", "session-3"})
+
+    def test_parser_accepts_evidence_file(self):
+        with mock.patch.object(cli, "cmd_ship", return_value=0) as fn, \
+                mock.patch.object(cli.config, "load", return_value=self.cfg), \
+                mock.patch.object(cli, "RoutedLedger"), \
+                mock.patch.object(cli, "Ledger"):
+            cli.main(["ship", "x#7", "--pr", "395", "--evidence-file", "evidence.txt"])
+        self.assertEqual(fn.call_args[0][0].evidence_file, "evidence.txt")
 
 
 if __name__ == "__main__":
