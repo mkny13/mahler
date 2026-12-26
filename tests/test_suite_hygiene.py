@@ -288,6 +288,11 @@ class SuiteHygieneTests(unittest.TestCase):
             'conditional isolation': 'try:\n    import tests\nexcept ImportError:\n    pass\nimport mahler',
             'relative isolation': 'from . import test_ship\nfrom mahler import config',
             'similar name': 'import tests_support\nimport mahler',
+            'missing, console helper': 'import console_snapshot',
+            'missing, from console helper': 'from console_snapshot import snapshot',
+            'late, console helper': 'import console_snapshot\nimport tests',
+            'late, from console helper': 'from console_snapshot import snapshot\nimport tests',
+            'late, same statement with console helper': 'import console_snapshot, tests',
         }
         for name, source in samples.items():
             with self.subTest(name=name):
@@ -302,6 +307,9 @@ class SuiteHygieneTests(unittest.TestCase):
             'by submodule': 'from tests.test_trello import settings\nfrom mahler import config',
             'nested Mahler import': 'import tests\ndef helper():\n    from mahler import cli',
             'no Mahler import': 'import json\nimport mahler_tools',
+            'console helper': 'import tests\nimport console_snapshot',
+            'from console helper': 'import tests\nfrom console_snapshot import snapshot',
+            'same statement with console helper': 'import tests, console_snapshot',
         }
         for name, source in samples.items():
             with self.subTest(name=name):
