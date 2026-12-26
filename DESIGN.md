@@ -3604,6 +3604,7 @@ showed for cross-spawn. Three days preserves a settling period for malicious
 releases while allowing existing packages' verified security fixes sooner.
 
 ### D57 — Handoff board lifecycle and monthly Done clearing (mahler#1874, #1878, #1879)
+**Status:** Amended (2026-12-26, mahler#2449): A fresh build does not inherit agent steps from rejected work.
 **Status:** Amended (2026-12-25, mahler#2400): Post-merge agent steps become one follow-up issue, linked from the source card.
 **Status:** Amended (2026-12-24, mahler#2399): A required step that waits on an issue clears once that issue closes.
 **Status:** Amended (2026-12-23, mahler#2398): The builder contract names which steps are the owner's; post-merge agent steps are recorded apart.
@@ -3671,9 +3672,11 @@ because otherwise it would reach nobody. Builders check that a step is possible 
 already done before listing it. Work an agent must do after the merge goes under an optional
 `## Post-merge steps for an agent` section. It is stored, redacted, in the ledger as
 `agent_steps:<project>#<n>` and added to the PR body for the independent reviewer. It never
-enters `manual_steps`, so it can't hold a card in Your move. A later run that omits the
-section keeps the earlier steps; one that includes it replaces them. An unreadable section
-is logged and ignored: it never costs an attempt.
+enters `manual_steps`, so it can't hold a card in Your move. A fix that omits the section
+keeps the earlier steps; a build that omits it records no steps. A run that includes it
+replaces them. An unreadable section is logged and treated as omitted: it never costs an
+attempt. A fresh rebuild after review rejects a PR clears that PR's steps and pending
+body update when it queues the replacement build.
 
 Follow-up for agent steps (mahler#2400): the conductor files an issue and runs nothing itself.
 The filing pass of Decision 2350 turns the stored steps of an item in `shipped` or `done` into

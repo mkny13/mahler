@@ -3982,6 +3982,8 @@ class ShipTests(unittest.TestCase):
     def interrupted_rebuild(self, fault):
         """Close the PR, then break the local handoff at `fault`; return the next-tick result."""
         self.led.upsert_item("x", 5, pr=88, attempts=2, branch="mahler/5-x", esc_fails=1)
+        self.led.set_kv("agent_steps:x#5", json.dumps(["Load old job"]))
+        self.led.set_kv("pr-body:x#5", "## Post-merge steps for an agent\n1. Load old job")
         self.led.claim("x", 5, CONDUCTOR, "auto", 30, capacity=False)
         self.led.set_kv("reviewfindings:x#5", json.dumps([
             {"sha": "head1", "findings": "f", "pr": 88, "run_id": 1,
@@ -4017,6 +4019,8 @@ class ShipTests(unittest.TestCase):
         self.assertTrue(self.led.get_kv("fresh-rebuild-closing:x#5"))
         self.assertIsNone(self.led.get_kv("fresh-rebuild:x#5"))
         self.assertIsNone(waits.load(self.led, "x", 5))
+        self.assertEqual(finalize.stored_agent_steps(self.led, "x", 5), ["Load old job"])
+        self.assertIn("Load old job", self.led.get_kv("pr-body:x#5"))
         # Next normal tick: PR is closed, branch already absent.
         self.gh.view_state = "CLOSED"
         self.led.release("x", 5, holder=CONDUCTOR)
@@ -4030,6 +4034,8 @@ class ShipTests(unittest.TestCase):
         self.assertEqual(parse(rec["next_at"]) - self.led.now(), timedelta(minutes=30))
         self.assertIn("f", self.led.get_kv("rebuild-context:x#5"))
         self.assertFalse(self.led.get_kv("fresh-rebuild-closing:x#5"))
+        self.assertIsNone(self.led.get_kv("agent_steps:x#5"))
+        self.assertIsNone(self.led.get_kv("pr-body:x#5"))
         ping.assert_not_called()
 
     def test_interrupted_fresh_rebuild_handoff_is_atomic_and_retried(self):
