@@ -519,7 +519,7 @@ def link_shared(repo, wt, names):
             os.symlink(src, dst)
 
 
-def prepare(ctx, project, item, role, platform, run_id):
+def prepare(ctx, project, item, role, platform, run_id, epoch=None):
     """Everything a run needs before its CLI starts: a private run dir, the
     worktree on the right ref, the project's linked files, and — for a build —
     the saved work replayed onto current base (D19).
@@ -614,6 +614,11 @@ def prepare(ctx, project, item, role, platform, run_id):
     replayed, kept = False, None
     if role == "build" and start != f"origin/{base}":
         replayed = True
+        led = getattr(ctx, "led", None)
+        expected_epoch = epoch
+        if expected_epoch is None and led is not None:
+            lease = led.lease(project, item["number"])
+            expected_epoch = lease["epoch"] if lease else None
         # To the item's own branch, even when a kept worktree holds that name and this one
         # is on `-r<run>`: start_ref would take the stale copy over later work (mahler#2444).
         kept = catch_up(wt, push_branch, base, item["number"], run_id, env=env)
@@ -624,7 +629,11 @@ def prepare(ctx, project, item, role, platform, run_id):
             # Already pushed, so if this launch fails the next one starts there (mahler#2444).
             head = git(wt, "rev-parse", "HEAD")
             if head not in (staged["work_sha"], staged.get("replayed_sha")):
-                ctx.led.set_kv(handoff_index_key(project, item["number"]),
+                current = (led.lease(project, item["number"])
+                           if led is not None and expected_epoch is not None else None)
+                if (led is not None and (expected_epoch is None
+                        or current and current["epoch"] == expected_epoch)):
+                    led.set_kv(handoff_index_key(project, item["number"]),
                                json.dumps({**staged, "replayed_sha": head}))
     # D44: lessons are scanned against the base ref; whatever the worktree
     # holds that isn't byte-identical to a scan-passed base lesson is removed.
