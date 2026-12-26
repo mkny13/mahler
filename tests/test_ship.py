@@ -3856,6 +3856,35 @@ class ShipTests(unittest.TestCase):
         self.assertTrue(self.led.get_kv("fresh-rebuild:x#5"))
         ping.assert_not_called()
 
+    def test_fresh_rebuild_drops_rejected_agent_steps_before_replacement_pr(self):
+        def finish(report, role="build"):
+            run = {"id": 1, "project": "x", "number": 5, "role": role,
+                   "platform": "claude"}
+            ending = finalize.Ending(
+                self.ctx, run, self.item(), self.ctx.policy("x"),
+                {"final": report + "\nSTATUS: DONE"}, "claude", "DONE", "done", None, "DONE")
+            ending.pr_body = ""
+            ending.saved = {"ref": "mahler/snapshot/5-run1"}
+            finalize._ended_done(ending)
+
+        owner = "## Manual steps for the owner\nNone\n"
+        agent = "## Post-merge steps for an agent\n1. Load com.old.plist\n"
+        finish(owner + agent)
+        self.ship()
+        self.assertIn("Load com.old.plist", self.gh.created[-1][3])
+        self.assertEqual(finalize.stored_agent_steps(self.led, "x", 5), ["Load com.old.plist"])
+
+        # A fix can leave an undelivered PR-body update at the time review rejects the PR.
+        finish(owner, role="fix")
+        self.exhausted([self.blocker(category="security")])
+        self.assertIsNone(self.led.get_kv("agent_steps:x#5"))
+        self.led.upsert_item("x", 5, branch="mahler/snapshot/5-run2")
+        finish(owner)
+        self.ship()
+        self.assertEqual(len(self.gh.created), 2)
+        self.assertIsNone(self.led.get_kv("agent_steps:x#5"))
+        self.assertNotIn("Load com.old.plist", self.gh.created[-1][3])
+
     def test_failed_pr_close_defers_rebuild_without_spending_it(self):
         self.gh.pr_view = lambda n: {**FakeGH.pr_view(self.gh, n), "state": "OPEN"}
         self.led.upsert_item("x", 5, pr=88, attempts=2, branch="mahler/5-x")
