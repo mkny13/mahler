@@ -1734,6 +1734,17 @@ class RunTests(unittest.TestCase):
         ping.assert_called_once()
         self.assertTrue(ping.call_args.kwargs["card"])
 
+    def test_external_block_past_time_never_resumes_again_after_parking(self):
+        reason = "wait until 2026-09-11T12:00Z"
+        self.led.upsert_item("x", 5, issue_body=reason)
+        self.blocked_done(reason)
+        for pings in (1, 0):
+            self.next_no_work_run()
+            ping = self.blocked_done(reason)
+            self.assertEqual(self.led.item("x", 5)["state"], "parked")
+            self.assertEqual(ping.call_count, pings)
+        self.assertTrue(json.loads(self.led.get_kv("blocked:x#5"))["stale_resumed"])
+
     def test_external_block_distant_or_unzoned_time_parks_and_pings(self):
         for reason in ("wait until 2026-10-22T12:00Z", "wait for upstream",
                        "wait until 2026-09-13", "wait until 13:21",

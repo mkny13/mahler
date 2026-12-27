@@ -876,9 +876,14 @@ def _ended_blocked_external(e):
         e.led.set_kv(key, json.dumps(record))
         e.set_state("ready", "stated blocked time already passed", **_fix_charge_refund(e))
         return True
+    if repeated_stale:
+        # Keep the loop guard: a later identical stale BLOCKED parks again
+        # rather than earning another free retry. Ping only the first time.
+        record.update(stale_resumed=True, stale_parked=True)
     e.led.set_kv(key, json.dumps(record))
     e.set_state("parked", f"blocked on an external precondition: {e.rest}")
-    if repeated_stale or previous.get("reason") != e.rest:
+    if ((repeated_stale and not previous.get("stale_parked"))
+            or previous.get("reason") != e.rest):
         e.ping(f"Blocked — {e.project} #{e.number}",
                f"{e.rest} (waiting; /mahler go resumes)", priority="low", card=True)
     return True
