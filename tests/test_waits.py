@@ -95,6 +95,36 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(rec["bound_at"], item["state_changed_at"])
         self.assertEqual(self.pings, [])
 
+    def test_stated_time_wakes_at_due_time_without_ping_or_charge(self):
+        for resume in ("ready", "verifying"):
+            with self.subTest(resume=resume):
+                self.now = T0
+                until = T0 + timedelta(days=5)
+                self.hold("stated_time", resume=resume, wake={"until": iso(until)})
+                self.assertEqual(self.record()["next_at"], iso(until))
+                self.advance(days=3)
+                waits.recheck(self.ctx, "p")
+                self.assertEqual(self.led.item("p", 1)["state"], "waiting")
+                self.assertEqual(self.record()["next_at"], iso(until))
+                self.now = until
+                waits.recheck(self.ctx, "p")
+                item = self.led.item("p", 1)
+                self.assertEqual((item["state"], item["attempts"], item["esc_tier"]),
+                                 (resume, 0, 0))
+                self.assertEqual(self.pings, [])
+
+    def test_stated_time_backstop_starts_at_due_time(self):
+        until = T0 + timedelta(days=5)
+        self.hold("stated_time", wake={"until": iso(until)})
+        self.advance(hours=72)
+        waits.recheck(self.ctx, "p")
+        self.assertEqual(self.led.item("p", 1)["state"], "waiting")
+        self.assertEqual(self.pings, [])
+        self.now = until + timedelta(hours=72)
+        waits.recheck(self.ctx, "p")
+        self.assertEqual(self.led.item("p", 1)["state"], "needs_you")
+        self.assertEqual(len(self.pings), 1)
+
     def test_dependency_vetting_is_a_known_cause_with_carry_forward(self):
         self.assertIn("dependency_vetting", waits.CAUSES)
         since, checks = waits.vetting_carry(self.led, "p", 1, 9, "gate")

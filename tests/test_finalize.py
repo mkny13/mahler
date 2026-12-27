@@ -19,7 +19,7 @@ from datetime import datetime, time as dtime, timedelta, timezone
 from unittest import mock
 
 import tests
-from mahler import platforms, model_availability, config, desktop, failures, finalize, issue_drafts, janitor, no_change, prompt, router, runner, scheduler, ship, sync, tick
+from mahler import platforms, model_availability, config, desktop, failures, finalize, issue_drafts, janitor, no_change, prompt, router, runner, scheduler, ship, sync, tick, waits
 from mahler import gh as gh_module
 from mahler.ledger import Ledger, RoutedLedger, iso, remote_lease_operation
 from tests.test_platforms import provider_error_events
@@ -1663,6 +1663,85 @@ class RunTests(unittest.TestCase):
         self.assertEqual((item["attempts"], item["esc_tier"]), (0, 0))
         ping.assert_called_once()
         self.assertTrue(json.loads(self.led.get_kv("blocked:x#5"))["checkable"])
+
+    def test_external_block_incident_waits_until_stated_time(self):
+        self.led.release("x", 5)
+        self.led.clock = lambda: datetime(2026, 12, 25, 21, 44, tzinfo=timezone.utc)
+        self.next_no_work_run()
+        reason = ("hono 4.13.26 is not 14 days old until "
+                  "2026-12-26T13:21:24Z; rerun after that")
+        self.led.upsert_item("x", 5, issue_body=reason)
+        ping = self.blocked_done(reason)
+        item = self.led.item("x", 5)
+        record = waits.load(self.led, "x", 5)
+        until = "2026-12-26T13:21:24+00:00"
+        self.assertEqual((item["state"], item["attempts"], item["esc_tier"], item["esc_fails"]),
+                         ("waiting", 0, 0, 0))
+        self.assertEqual((record["cause"], record["resume"], record["wake"], record["next_at"]),
+                         ("stated_time", "ready", {"until": until}, until))
+        ping.assert_not_called()
+
+    def test_external_block_fix_wait_refunds_charge_and_resumes_verifying(self):
+        self.run["role"] = "fix"
+        self.led.update_run(self.run_id, role="fix")
+        reason = "wait until 2026-09-13T14:30+01:00"
+        self.led.upsert_item("x", 5, issue_body=reason, pr=88,
+                             attempts=2, esc_tier=1, esc_fails=1)
+        self.led.set_kv("red:charged", "1")
+        self.led.set_kv(f"fix-charge:{self.run_id}", json.dumps({
+            "cycle": "red", "before": {"attempts": 1, "esc_tier": 1, "esc_fails": 0},
+            "after": {"attempts": 2, "esc_tier": 1, "esc_fails": 1}}))
+        ping = self.blocked_done(reason)
+        item = self.led.item("x", 5)
+        record = waits.load(self.led, "x", 5)
+        self.assertEqual((item["state"], item["attempts"], item["esc_tier"], item["esc_fails"]),
+                         ("waiting", 1, 1, 0))
+        self.assertEqual((record["resume"], record["wake"]["until"], record["next_at"]),
+                         ("verifying", "2026-09-13T13:30:00+00:00",
+                          "2026-09-13T13:30:00+00:00"))
+        self.assertIsNone(self.led.get_kv("red:charged"))
+        ping.assert_not_called()
+
+    def test_external_block_uses_latest_valid_zoned_time(self):
+        reason = ("wait until 2026-09-13 12:00Z or 2026-09-14T13:30:12.5+0100 "
+                  "and invalid 2026-99-99T12:00Z")
+        self.led.upsert_item("x", 5, issue_body=reason)
+        ping = self.blocked_done(reason)
+        self.assertEqual(waits.load(self.led, "x", 5)["wake"]["until"],
+                         "2026-09-14T12:30:12.500000+00:00")
+        ping.assert_not_called()
+
+    def test_external_block_past_time_retries_once_then_parks_and_pings(self):
+        reason = "wait until 2026-09-11T12:00Z"
+        self.led.upsert_item("x", 5, issue_body=reason)
+        ping = self.blocked_done(reason)
+        self.assertEqual(self.led.item("x", 5)["state"], "ready")
+        self.assertTrue(json.loads(self.led.get_kv("blocked:x#5"))["stale_resumed"])
+        ping.assert_not_called()
+        self.next_no_work_run()
+        ping = self.blocked_done(reason.upper())
+        self.assertEqual((self.led.item("x", 5)["state"], self.led.item("x", 5)["attempts"]),
+                         ("parked", 0))
+        ping.assert_called_once()
+        self.assertTrue(ping.call_args.kwargs["card"])
+
+    def test_external_block_distant_or_unzoned_time_parks_and_pings(self):
+        for reason in ("wait until 2026-10-22T12:00Z", "wait for upstream",
+                       "wait until 2026-09-13", "wait until 13:21",
+                       "wait until 2026-09-13T13:21"):
+            with self.subTest(reason=reason):
+                case = RunTests(methodName="runTest")
+                case.setUp()
+                try:
+                    case.led.upsert_item("x", 5, issue_body=reason)
+                    ping = case.blocked_done(reason)
+                    self.assertEqual(case.led.item("x", 5)["state"], "parked")
+                    self.assertEqual(case.led.item("x", 5)["attempts"], 0)
+                    ping.assert_called_once()
+                    self.assertEqual(ping.call_args.kwargs["priority"], "low")
+                    self.assertTrue(ping.call_args.kwargs["card"])
+                finally:
+                    case.doCleanups()
 
     def test_blocked_repeat_replans_but_different_reason_retries(self):
         self.blocked_done("waiting for the upstream thing")
