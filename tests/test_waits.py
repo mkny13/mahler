@@ -125,6 +125,17 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(self.led.item("p", 1)["state"], "needs_you")
         self.assertEqual(len(self.pings), 1)
 
+    def test_stated_time_early_check_keeps_original_due_time(self):
+        until = T0 + timedelta(days=5)
+        self.hold("stated_time", wake={"until": iso(until)})
+        record = self.record()
+        record["next_at"] = iso(T0)
+        self.led.set_kv(waits.key("p", 1), json.dumps(record))
+        waits.recheck(self.ctx, "p")
+        self.assertEqual(self.led.item("p", 1)["state"], "waiting")
+        self.assertEqual(self.record()["next_at"], iso(until))
+        self.assertEqual(self.pings, [])
+
     def test_dependency_vetting_is_a_known_cause_with_carry_forward(self):
         self.assertIn("dependency_vetting", waits.CAUSES)
         since, checks = waits.vetting_carry(self.led, "p", 1, 9, "gate")

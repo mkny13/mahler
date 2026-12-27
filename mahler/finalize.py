@@ -792,6 +792,20 @@ _PR_REF = re.compile(r"(?:\bPRs?\s*)?#(\d+)")
 _BRANCH_REF = re.compile(r"\bbranch\s+[`'\"]?([\w][\w./-]*)", re.IGNORECASE)
 _TAG_REF = re.compile(r"\btag\s+[`'\"]?([\w][\w./-]*)", re.IGNORECASE)
 _RELEASE_WORD = re.compile(r"\b(?:release|beta)\b", re.IGNORECASE)
+_STATED_TIME = re.compile(
+    r"(?<![\w-])\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}"
+    r"(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})(?![\w:+-])")
+
+
+def _stated_time(reason):
+    times = []
+    for match in _STATED_TIME.finditer(reason or ""):
+        try:
+            times.append(datetime.fromisoformat(match.group().replace("Z", "+00:00"))
+                         .astimezone(timezone.utc))
+        except (ValueError, OverflowError):
+            continue
+    return max(times, default=None)
 
 
 def _check_blocked_condition(ctx, project, number, reason):
@@ -844,9 +858,27 @@ def _ended_blocked_external(e):
     previous = json.loads(e.led.get_kv(key) or "{}")
     record = {"reason": e.rest, "since": previous.get("since") or iso(e.led.now()),
               "checkable": met is not None}
+    stated = _stated_time(e.rest)
+    now = e.led.now()
+    if stated and now < stated <= now + timedelta(days=waits.STATED_TIME_MAX_DAYS):
+        refund = _fix_charge_refund(e)
+        if refund:
+            e.led.upsert_item(e.project, e.number, **refund)
+        e.led.set_kv(key, json.dumps(record))
+        waits.hold(e.led, e.project, e.number, "stated_time", e.rest,
+                   resume="verifying" if e.item["pr"] else "ready",
+                   wake={"until": iso(stated)})
+        return True
+    repeated_stale = (stated and stated <= now and previous.get("stale_resumed")
+                      and _norm(previous.get("reason")) == _norm(e.rest))
+    if stated and stated <= now and not repeated_stale:
+        record["stale_resumed"] = True
+        e.led.set_kv(key, json.dumps(record))
+        e.set_state("ready", "stated blocked time already passed", **_fix_charge_refund(e))
+        return True
     e.led.set_kv(key, json.dumps(record))
     e.set_state("parked", f"blocked on an external precondition: {e.rest}")
-    if previous.get("reason") != e.rest:
+    if repeated_stale or previous.get("reason") != e.rest:
         e.ping(f"Blocked — {e.project} #{e.number}",
                f"{e.rest} (waiting; /mahler go resumes)", priority="low", card=True)
     return True

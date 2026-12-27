@@ -1711,6 +1711,15 @@ class RunTests(unittest.TestCase):
                          "2026-09-14T12:30:12.500000+00:00")
         ping.assert_not_called()
 
+    def test_external_block_at_thirty_day_limit_waits(self):
+        reason = "wait until 2026-10-12T12:00Z"
+        self.led.upsert_item("x", 5, issue_body=reason)
+        ping = self.blocked_done(reason)
+        self.assertEqual(self.led.item("x", 5)["state"], "waiting")
+        self.assertEqual(waits.load(self.led, "x", 5)["next_at"],
+                         "2026-10-12T12:00:00+00:00")
+        ping.assert_not_called()
+
     def test_external_block_past_time_retries_once_then_parks_and_pings(self):
         reason = "wait until 2026-09-11T12:00Z"
         self.led.upsert_item("x", 5, issue_body=reason)
