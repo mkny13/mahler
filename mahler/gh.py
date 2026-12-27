@@ -84,6 +84,8 @@ def _etag_of(out):
 # not one of them; open_issues() reads it from the REST listing instead.
 ISSUE_LIST_FIELDS = ("number,title,labels,body,createdAt,updatedAt,comments,url,"
                      "author,blocking,blockedBy")
+# `gh issue list` truncates comments to the oldest 100.
+LIST_COMMENT_CAP = 100
 
 
 class GHError(RuntimeError):

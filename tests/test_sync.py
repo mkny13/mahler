@@ -1633,15 +1633,15 @@ class CappedIssueCommentsTests(unittest.TestCase):
 
     def test_commands_processed_in_timestamp_order(self):
         first = self.comment(100, "/mahler park")
-        second = self.comment(101, "/mahler inbox")
+        second = self.comment(101, "/mahler go")
         self.gh.issue_comments.return_value = self.old + [second, first]
         sync.sync(self.ctx, "x")
-        self.assertEqual(self.led.item("x", 1)["state"], "inbox")
+        self.assertEqual(self.led.item("x", 1)["state"], "ready")
         self.assertEqual(self.led.item("x", 1)["last_comment_at"], second["createdAt"])
         instructions = [line for line in self.ctx.lines if "instruction '" in line]
         self.assertEqual(len(instructions), 2)
         self.assertIn("instruction 'park'", instructions[0])
-        self.assertIn("instruction 'inbox'", instructions[1])
+        self.assertIn("instruction 'go'", instructions[1])
 
     def test_short_list_does_not_fetch_comments(self):
         self.issue["comments"] = self.old[:99]
