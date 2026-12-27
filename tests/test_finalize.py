@@ -1545,6 +1545,7 @@ class RunTests(unittest.TestCase):
                     case.led.update_run(case.run_id, role=role)
                     if role == "fix":
                         case.led.upsert_item("x", 5, pr=88)
+                        case.gh.pr_ci_toolchain_files = mock.Mock(return_value=[])
                     for verb in ("READY", "REVIEW-FAIL", "SPLIT"):
                         case.wrong_status(f"STATUS: {verb}\n")
                         item = case.led.item("x", 5)
@@ -1571,6 +1572,40 @@ class RunTests(unittest.TestCase):
         self.next_no_work_run()
         self.no_work_done()
         self.assertIsNone(self.led.get_kv("wrong-status:x#5"))
+
+    def test_incomplete_parent_evidence_retries_without_claim(self):
+        self.led.upsert_item("x", 5, issue_body="<!-- mahler:parent-verify:9:abc -->")
+        self.wrong_status("PARENT-EVIDENCE:\n- met | Docs | verified\nSTATUS: READY\n")
+        self.assertEqual(self.led.item("x", 5)["state"], "ready")
+        self.assertEqual(self.led.item("x", 5)["attempts"], 0)
+        self.assertEqual(no_change.read(self.led, "x", 5), {})
+        self.assertIsNone(self.led.get_kv(sync.evidence_key("x", 5, self.run_id)))
+
+    def test_wrong_status_fix_refunds_launch_charge(self):
+        self.run["role"] = "fix"
+        self.led.update_run(self.run_id, role="fix")
+        self.led.upsert_item("x", 5, pr=88, attempts=2, esc_fails=2, esc_tier=1)
+        self.led.set_kv(f"fix-charge:{self.run_id}", json.dumps({
+            "cycle": "red:x#5:88:abc", "before": {"attempts": 1, "esc_fails": 1, "esc_tier": 0},
+            "after": {"attempts": 2, "esc_fails": 2, "esc_tier": 1}}))
+        self.wrong_status()
+        item = self.led.item("x", 5)
+        self.assertEqual((item["state"], item["attempts"], item["esc_fails"], item["esc_tier"]),
+                         ("verifying", 1, 1, 0))
+
+    def test_other_wrong_role_statuses_and_timeout_are_uncharged(self):
+        for verb in ("SPLIT", "REVIEW-PASS", "REVIEW-FAIL", "DESIGNED", "PASS", "REVISE"):
+            with self.subTest(verb=verb):
+                case = RunTests(methodName="runTest")
+                case.setUp()
+                try:
+                    case.run["stop_reason"] = "timeout"
+                    case.wrong_status(f"STATUS: {verb}\n")
+                    item = case.led.item("x", 5)
+                    self.assertEqual((item["state"], item["attempts"], item["esc_fails"]),
+                                     ("ready", 0, 0))
+                finally:
+                    case.doCleanups()
 
     def blocked_done(self, reason, check=None):
         with open(self.log, "w") as stream:

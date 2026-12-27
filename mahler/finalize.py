@@ -33,6 +33,17 @@ MAX_OPTIONS = 3
 MAX_OPTION_LEN = 40
 MAX_PR_BODY_CONTENT = 16_000
 MAX_BLOCKER_REPLANS = 2
+BUILD_STATUSES = frozenset(("DONE", "NEEDS-YOU", "BLOCKED", "YIELDED", "WAITING"))
+WRONG_STATUS_RETRIES = 2
+
+
+def _wrong_status(e):
+    return (e.run["role"] in ("build", "fix") and e.verb is not None
+            and e.verb not in BUILD_STATUSES and e.reason in (None, "timeout"))
+
+
+def _wrong_status_key(project, number):
+    return f"wrong-status:{project}#{number}"
 
 
 def _log_status_line(log):
@@ -1596,6 +1607,32 @@ def _ended_unconfirmed(e):
     return _retry(e)
 
 
+def _wrong_status_retry(e):
+    key = _wrong_status_key(e.project, e.number)
+    record = json.loads(e.led.get_kv(key) or "{}")
+    count = record.get("count", 0) + (record.get("run") != e.run["id"])
+    e.led.set_kv(key, json.dumps({"count": count, "verb": e.verb, "run": e.run["id"]}))
+    state = ("parked" if count > WRONG_STATUS_RETRIES else
+             "verifying" if e.run["role"] == "fix" and e.item["pr"] else "ready")
+    e.set_state(state, f"invalid build/fix STATUS {e.verb}; "
+                      + ("retry limit reached" if state == "parked" else "retry with allowed statuses"),
+                **_fix_charge_refund(e))
+    return True
+
+
+def _wrong_status_evidence(e):
+    from . import sync
+    if (e.run["role"] != "build" or not e.no_work_base or e.item["pr"]
+            or sync.parent_verify_parent(e.item) is None):
+        return False
+    text = e.log.get("final") or e.log.get("terminal_report") or e.log.get("last_text") or ""
+    try:
+        sync.parse_parent_evidence(text)
+    except ValueError:
+        return False
+    return True
+
+
 # Tried in order: the first rule that matches decides the ending. The order is
 # the contract — a NEEDS-YOU question outranks the reason the run stopped, and
 # a confirmed yield outranks watchdog stop reasons. The verify-green fallback
@@ -1623,6 +1660,9 @@ ENDINGS = (
     (lambda e: e.verb == "BLOCKED" and e.run["role"] in ("build", "fix")
      and e.blocked_external, _ended_blocked_external),
     (lambda e: e.verb == "BLOCKED", _retry),
+    (lambda e: _wrong_status(e) and getattr(e, "wrong_status_work", False), _ended_unconfirmed),
+    (lambda e: _wrong_status(e) and _wrong_status_evidence(e), _ended_done),
+    (_wrong_status, _wrong_status_retry),
     (lambda e: e.verb is None and e.reason == "hung"
      and e.run["role"] in ("build", "fix")
      and _verification_in_progress(e.log, reason=e.reason), _ended_unconfirmed),
@@ -1874,7 +1914,7 @@ def _save_work(e):
         e.keep_worktree = True          # the only copy of what was staged (mahler#2361)
         e.led.set_kv(runner.unsaved_index_key(e.run["id"]), "1")    # past the janitor's grace too
         ctx.say(f"{e.project}#{e.number}: staged changes not saved, keeping worktree")
-    done = e.verb == "DONE" and e.reason in (None, "quota")
+    done = (e.verb == "DONE" and e.reason in (None, "quota")) or _wrong_status(e)
     if (not e.saved and not e.keep_worktree
             and (not done or (e.run["role"] == "build" and not e.stale))):
         try:
@@ -2250,6 +2290,8 @@ def finalize(ctx, run):
     # transaction below must recheck the epoch after these calls return.
     _mark_stale(ending)
     if not ending.stale and not ending.closed:
+        if _wrong_status(ending) and _shippable(ending.saved):
+            ending.wrong_status_work = _saved_work_ahead(run, pol, ending.saved) > 0
         if run["role"] == "sort" and verb == "READY":
             from . import sync
             try:
@@ -2296,6 +2338,11 @@ def finalize(ctx, run):
         _mark_stale(ending)
         if not ending.stale:
             led.reset_setup_fails(project, n)
+            if (run["role"] in ("build", "fix")
+                    and ((verb in BUILD_STATUSES and reason is None)
+                         or (_wrong_status(ending)
+                             and (ending.verify_green or _wrong_status_evidence(ending))))):
+                led.set_kv(_wrong_status_key(project, n), None)
             if ending.pr_body:
                 led.set_kv(f"pr-body:{project}#{n}", ending.pr_body)
             issue_drafts.record(ctx, run, item, drafts)
