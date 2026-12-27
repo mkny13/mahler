@@ -363,6 +363,12 @@ def build(ctx, project, item, role, platform, prep, context=None, quota_resume=N
             "\nRuns hold no GitHub push or write token: a refused `git push` or `gh` write "
             "(HTTP 403) is expected. The conductor pushes the saved branch/snapshot. "
             "Never end `NEEDS-YOU` or `BLOCKED` over push or issue-write access.\n")
+        if led is not None:
+            wrong_status = json.loads(led.get_kv(f"wrong-status:{project}#{item['number']}") or "{}")
+            if wrong_status.get("verb"):
+                handoff += (f"\nThe previous run ended with STATUS: {wrong_status['verb']}, "
+                            "which this recipe does not offer. End with STATUS: DONE, "
+                            "NEEDS-YOU, BLOCKED, YIELDED, or WAITING as appropriate.\n")
         if prep.get("index_ref"):
             handoff += (
                 "\nYour index holds staged changes that an earlier run left "

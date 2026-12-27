@@ -1525,6 +1525,7 @@ A newer `origin/main` remains eligible for the normal update checks. The launche
 is still hand-installed: re-run `launcher/install.sh` to activate these changes.
 
 ### D18 — Agents build; the conductor ships
+**Status:** Amended (2026-12-27, mahler#2438): Wrong-role build/fix STATUS words preserve finished work for independent checking and otherwise get bounded, uncharged retries.
 **Status:** Amended (2026-12-23, mahler#2411): CI that GitHub refuses to start for billing reasons waits without a charge, a fix run or a repo-wide blocker.
 **Status:** Amended (2026-12-23, mahler#2350): the conductor also files the issue drafts a build or fix run leaves in its run directory.
 **Status:** Amended (2026-12-23, mahler#2362): the missing-STATUS fallback verifies a clean checkout of the saved commit, and a verify command that changes tracked files doesn't count as green.
@@ -1560,6 +1561,11 @@ on mahler#8 (run 23) pushed working commits, then ended on "Now opening the PR:"
   replayed HEAD. If verification cannot confirm green, that missing-STATUS run waits without
   an attempt charge (D52), preserving the work for retry; ordinary dead runs without
   verification evidence still fail (mahler#1754).
+- **A wrong-role STATUS is not a failed build** (mahler#2438). A build or fix ending
+  with another role's STATUS sends saved commits through the same verify-green fallback,
+  or a clean parent-verification evidence block through independent no-change review.
+  Without either, two uncharged retries restate the allowed endings; a third parks.
+  Other stop reasons and actual verification failures retain their existing handling.
 - Red CI first gets one durable failed-job rerun allowance per project/issue/PR/head
   when the exact Actions workflow/job succeeded at the actual target tip, or a current
   CI-triggered fix reports `STATUS: BLOCKED CI-RETRY <evidence>` with a clean,
