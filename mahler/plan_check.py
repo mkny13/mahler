@@ -5,7 +5,11 @@ import re
 
 from .gh import GHError
 from .ledger import iso
+from . import router
 from .router import SIZES
+
+
+SKIP_REASON = "no eligible plan-check platform in project accounts"
 
 
 def key(project, number):
@@ -24,6 +28,14 @@ def awaiting_revision(led, project, number):
     return bool(load(led, project, number).get("revising"))
 
 
+def skip_unavailable(ctx, project, number):
+    record = load(ctx.led, project, number)
+    record.update(checked=True, skipped=SKIP_REASON)
+    if not ctx.dry_run:
+        save(ctx.led, project, number, record)
+    ctx.say(f"{project}#{number}: plan-check skipped — {SKIP_REASON}")
+
+
 def sorted_state(ctx, project, number, baseline=None):
     led = ctx.led
     item = led.item(project, number)
@@ -37,6 +49,9 @@ def sorted_state(ctx, project, number, baseline=None):
     labels = json.loads(item["labels"] or "[]")
     if not record.get("checked") and should_check(
             labels, ctx.cfg.get("plan_check", {}).get("min_size", "m"), goal):
+        if not router.permanent_candidates(ctx.cfg, ctx.policy(project), "plan-check"):
+            skip_unavailable(ctx, project, number)
+            return "ready"
         if baseline:
             record["baseline"] = baseline
             save(led, project, number, record)

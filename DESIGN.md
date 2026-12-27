@@ -3757,6 +3757,7 @@ moves raise needs-you, and comments on mapped needs-you or failed items use the 
 GitHub answer outbox. Installation and operational details are in docs/trello-handoff.md.
 
 ### D59 — One bounded plan check before building (mahler#2082)
+**Status:** Amended (2026-12-27, mahler#2485): An omitted priority plan-check route falls back to the project's sort route when the global route has no candidates in its accounts; an item with no permanently eligible unpinned route skips the check with a recorded reason.
 
 After sorting, items at or above the configured size threshold (default `size:m`)
 and goal children get a read-only plan check at the planning baseline; smaller
