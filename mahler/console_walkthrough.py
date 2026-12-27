@@ -7,7 +7,7 @@ from string import Template
 from http.server import ThreadingHTTPServer
 
 from . import config, serve, platforms
-from tests.test_serve import make_cfg, make_led
+from .console.fixture import make_cfg, make_led
 
 def run(cfg, platform_name):
     """Stand up a fixture-seeded console the agent walks through, then launch

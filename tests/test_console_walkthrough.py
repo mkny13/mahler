@@ -21,6 +21,14 @@ from test_serve import make_cfg
 
 
 class WalkthroughTests(unittest.TestCase):
+    def test_walkthrough_does_not_import_the_test_suite(self):
+        # Product code must not depend on tests/ (mahler#2379).
+        import ast, inspect
+        tree = ast.parse(inspect.getsource(console_walkthrough))
+        imported = [n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module]
+        imported += [a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names]
+        self.assertFalse([m for m in imported if m == "tests" or m.startswith("tests.")])
+
     def test_fixture_needs_you_renders_answer_controls(self):
         cfg = make_cfg()
         cfg.setdefault("platforms", {})["claude"] = {"kind": "claude"}
