@@ -12,7 +12,7 @@ import uuid
 from datetime import timedelta
 
 from . import ci_blockers, config, issue_drafts, no_change, plan_check, releases, waits
-from .gh import (GHError, is_missing_issue_error, AGENT_MARK, AGENT_NOTE, LABEL_STATES, STATE_LABELS, close_words, depends_of,
+from .gh import (GHError, is_missing_issue_error, AGENT_MARK, AGENT_NOTE, LABEL_STATES, LIST_COMMENT_CAP, STATE_LABELS, close_words, depends_of,
                  dependency_ref, dependency_target, files_of, has_sections,
                  label_names, parse_command, part_of, pin_of, priority_of, trusted_actor,
                  completion_evidence, evidence_logins)
@@ -717,6 +717,15 @@ def sync(ctx, project):
         labels = label_names(iss)
         if in_scope_nums is not None and n not in in_scope_nums:
             continue                      # not (yet) handed to Mahler
+        comments_available = True
+        if len(iss.get("comments") or []) >= LIST_COMMENT_CAP:
+            try:
+                iss = {**iss, "comments": gh.issue_comments(n)}
+            except GHError as exc:
+                ctx.say(f"{project}#{n}: error reading issue comments — {exc}")
+                comments_available = False
+                poll_etag = None
+                led.set_kv(etag_key, None)
         if pol.get("scope") == "label" and pol["scope_label"] not in labels:
             labels.append(pol["scope_label"])
             if not ctx.dry_run:
@@ -807,17 +816,19 @@ def sync(ctx, project):
                     poll_etag = None
                     continue              # its comments wait for the confirmed reopen too
                 item = led.item(project, n)
-            try:
-                _reconcile_open_completion(ctx, project, item, iss)
-            except (GHError, ValueError):
-                led.set_kv(etag_key, "")
-                raise
+            if comments_available:
+                try:
+                    _reconcile_open_completion(ctx, project, item, iss)
+                except (GHError, ValueError):
+                    led.set_kv(etag_key, "")
+                    raise
             item = led.item(project, n)
             _note_source_reopen(ctx, project, item)
             _adopt_label_edits(ctx, project, item, labels)
         if plan_note and led.item(project, n)["state"] == "ready":
             led.set_state(project, n, "inbox", plan_note, sorted_at=None)
-        _process_comments(ctx, project, led.item(project, n), iss.get("comments") or [])
+        if comments_available:
+            _process_comments(ctx, project, led.item(project, n), iss.get("comments") or [])
         item_now = led.item(project, n)
         if item_now and item_now["pr"]:
             if not _process_pr_comments(ctx, project, item_now):
