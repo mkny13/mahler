@@ -1694,6 +1694,7 @@ class PRCommentTests(unittest.TestCase):
 
     def test_full_sync_retries_pr_comments_after_transient_read_failure(self):
         self.cfg["projects"]["x"]["scope"] = "all"
+        self.gh.blocked_by_of.return_value = []
         self.led.set_kv("depends_format:x", sync.DEPENDS_FORMAT)
         self.led.set_kv("unmerged_reconciled:x", "1")
         self.led.set_kv("release_baseline_checked:x", "1")

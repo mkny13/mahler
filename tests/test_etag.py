@@ -174,7 +174,7 @@ class SyncETagTests(unittest.TestCase):
         sync.sync(self.ctx, "mahler")
         self.assertEqual(json.loads(self.led.item("mahler", 11)["depends"]),
                          [{"repo": "other/repo", "number": 12}])
-        self.assertEqual(self.led.get_kv("depends_format:mahler"), "5")
+        self.assertEqual(self.led.get_kv("depends_format:mahler"), "6")
         sync.sync(self.ctx, "mahler")
         self.gh.open_issues.assert_called_once()
 
