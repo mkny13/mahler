@@ -12,6 +12,35 @@ from mahler.ledger import Ledger, iso
 
 
 class PlanCheckRouteTests(unittest.TestCase):
+    def work_config(self):
+        cfg = copy.deepcopy(config.DEFAULTS)
+        cfg['platforms']['work-copilot'] = copy.deepcopy(cfg['platforms']['cline-free'])
+        cfg['platforms']['work-copilot']['account'] = 'work'
+        return cfg
+
+    def test_priority_plan_check_falls_back_to_account_scoped_sort(self):
+        cfg = self.work_config()
+        route = {'sort': ['claude', 'work-copilot']}
+        self.assertEqual(router.candidates_for_priority(cfg, 'plan-check', ['work'], route),
+                         ['work-copilot'])
+        self.assertEqual(router.candidates_for_priority(cfg, 'plan-check', ['other'], route),
+                         [])
+
+    def test_explicit_plan_check_route_never_falls_back(self):
+        cfg = self.work_config()
+        route = {'sort': ['work-copilot'], 'plan-check': ['claude']}
+        self.assertEqual(router.candidates_for_priority(cfg, 'plan-check', ['work'], route), [])
+
+    def test_empty_project_route_has_reason(self):
+        cfg = self.work_config()
+        led = Ledger(':memory:')
+        self.addCleanup(led.close)
+        pol = {'name': 'work', 'accounts': ['work'], 'account_mode': 'priority',
+               'routing': {'sort': ['claude']}}
+        chosen, reasons = router.pick_for_project(cfg, led, pol, 'plan-check')
+        self.assertIsNone(chosen)
+        self.assertTrue(reasons)
+
     def test_plan_check_uses_own_route_default_and_is_read_only(self):
         cfg = copy.deepcopy(config.DEFAULTS)
         cfg['routing']['build'] = ['claude']

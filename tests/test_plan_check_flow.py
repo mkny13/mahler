@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest import mock
 
 import tests
-from mahler import cline_free, config, finalize, plan_check, platforms, prompt, runner, scheduler, sync, tick, waits
+from mahler import cline_free, config, finalize, plan_check, platforms, prompt, router, runner, scheduler, sync, tick, waits
 from mahler.gh import GHError
 from mahler.ledger import Ledger, iso
 
@@ -60,6 +60,61 @@ class PlanCheckFlowTests(unittest.TestCase):
     def candidates(self):
         return [(role, row["number"]) for _, role, row in
                 tick._candidates(self.ctx, [self.ctx.policy("x")])]
+
+    def work_project(self, route):
+        self.cfg["platforms"]["work-copilot"] = copy.deepcopy(self.cfg["platforms"]["cline-free"])
+        self.cfg["platforms"]["work-copilot"]["account"] = "work"
+        self.cfg["projects"]["x"].update(accounts=["work"], account_mode="priority", routing=route)
+
+    def test_sort_skips_when_no_permanent_plan_check_route(self):
+        self.work_project({"sort": ["claude"]})
+        self.assertEqual(plan_check.sorted_state(self.ctx, "x", 5), "ready")
+        record = plan_check.load(self.led, "x", 5)
+        self.assertTrue(record["checked"])
+        self.assertTrue(record["skipped"])
+        self.assertTrue(any(record["skipped"] in line for line in self.ctx.lines))
+
+    def test_existing_plan_check_without_route_moves_to_ready_once(self):
+        self.work_project({"sort": ["claude"]})
+        self.led.set_state("x", 5, "plan-check")
+        self.assertNotIn(("plan-check", 5), self.candidates())
+        self.assertEqual(self.state(), "ready")
+        record = plan_check.load(self.led, "x", 5)
+        self.assertTrue(record["checked"])
+        self.assertTrue(record["skipped"])
+        self.assertEqual(sum(record["skipped"] in line for line in self.ctx.lines), 1)
+        self.candidates()
+        self.assertEqual(sum(record["skipped"] in line for line in self.ctx.lines), 1)
+
+    def test_existing_plan_check_uses_work_sort_route(self):
+        self.work_project({"sort": ["work-copilot"]})
+        self.led.set_state("x", 5, "plan-check")
+        self.assertIn(("plan-check", 5), self.candidates())
+        pol = self.ctx.policy("x")
+        with mock.patch.object(platforms, "available", return_value=True), \
+             mock.patch.object(router, "usage_state", return_value=("ok", "")):
+            chosen, _, _ = tick._route(self.ctx, pol, "plan-check",
+                                       self.led.item("x", 5),
+                                       {"busy": set(), "burst_lines": None})
+        self.assertEqual(chosen, "work-copilot")
+
+    def test_temporary_blocks_do_not_skip_plan_check(self):
+        self.work_project({"sort": ["work-copilot"]})
+        self.led.set_state("x", 5, "plan-check")
+        pol = self.ctx.policy("x")
+        with mock.patch.object(platforms, "available", return_value=True), \
+             mock.patch.object(router, "usage_state", return_value=("hard", "quota")):
+            chosen, _ = router.pick_for_project(self.cfg, self.led, pol, "plan-check")
+        self.assertIsNone(chosen)
+        self.assertIn(("plan-check", 5), self.candidates())
+        self.assertEqual(self.state(), "plan-check")
+        self.assertFalse(plan_check.load(self.led, "x", 5).get("skipped"))
+
+    def test_approval_only_route_skips_check(self):
+        self.work_project({"sort": ["work-copilot"]})
+        self.cfg["platforms"]["work-copilot"]["approval"] = True
+        self.assertEqual(plan_check.sorted_state(self.ctx, "x", 5), "ready")
+        self.assertTrue(plan_check.load(self.led, "x", 5)["skipped"])
 
     def test_small_non_child_skips_check(self):
         self.led.upsert_item("x", 5, labels='["size:s"]')
