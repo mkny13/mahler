@@ -181,6 +181,19 @@ class DesignRecordTests(unittest.TestCase):
     def test_checked_in_record(self):
         self.assertEqual([], design_errors((ROOT / "DESIGN.md").read_text()))
 
+    def test_consolidated_rules_have_no_stale_wording(self):
+        text = (ROOT / "DESIGN.md").read_text()
+        normalized = " ".join(text.casefold().split())
+        for phrase in ("(Rule 6)", "Schema/design only", "schema and storage only",
+                       "future runner"):
+            with self.subTest(phrase=phrase):
+                self.assertFalse(phrase.casefold() in normalized, f"stale phrase: {phrase}")
+
+    def test_autonomy_links_to_owner_stop_rule(self):
+        text = (ROOT / "DESIGN.md").read_text()
+        section = text.split("### D13 — Autonomy", 1)[1].split("\n### ", 1)[0]
+        self.assertIn("#d52--waiting-on-the-world-is-not-waiting-on-you-mahler1259", section)
+
     def test_every_decision_keeps_its_heading(self):
         self.assertEqual([], missing_decisions((ROOT / "DESIGN.md").read_text()))
 
