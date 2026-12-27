@@ -1500,6 +1500,78 @@ class RunTests(unittest.TestCase):
         self.run.update(id=run_id, epoch=epoch, role=role)
         self.led.set_state("x", 5, "working", "test run")
 
+    def wrong_status(self, text="STATUS: READY\n", saved=None, base="base-sha"):
+        Path(self.log).write_text(text)
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                mock.patch.object(runner, "snapshot", return_value=saved), \
+                mock.patch.object(runner, "no_work_base", return_value=base), \
+                mock.patch.object(runner, "remove_worktree"):
+            finalize.finalize(self.ctx, self.run)
+
+    def test_wrong_status_parent_evidence_requires_independent_review(self):
+        self.led.upsert_item("x", 5, issue_body="<!-- mahler:parent-verify:9:abc -->")
+        self.wrong_status(
+            "PARENT-EVIDENCE:\n- met | First | PR #10 merged\n"
+            "- met | Second | commit abc\n- met | Third | test passed\n"
+            "END-PARENT-EVIDENCE\n## Manual steps for the owner\nNone\nSTATUS: READY\n")
+        item = self.led.item("x", 5)
+        self.assertEqual(item["state"], "verifying")
+        self.assertEqual((item["attempts"], item["esc_fails"], item["esc_tier"]), (0, 0, 0))
+        record = no_change.read(self.led, "x", 5)
+        self.assertEqual((record["phase"], record["base_sha"]), ("waiting", "base-sha"))
+        evidence = json.loads(self.led.get_kv(sync.evidence_key("x", 5, self.run_id)))
+        self.assertEqual(len(evidence["entries"]), 3)
+        self.assertTrue(evidence["claim_review_required"])
+
+    def test_wrong_status_with_commits_uses_verify_fallback(self):
+        saved = {"ref": "mahler/snapshot/5-run7", "head_sha": "a" * 40, "sha": "aaaaaaa",
+                 "ahead": 1, "stat": None}
+        with mock.patch.object(finalize, "_try_verify_fallback", return_value=True) as verify, \
+                mock.patch.object(runner, "commits_ahead", return_value=1):
+            self.wrong_status("## Manual steps for the owner\nNone\nSTATUS: READY\n", saved)
+        item = self.led.item("x", 5)
+        verify.assert_called_once()
+        self.assertEqual(item["state"], "verifying")
+        self.assertEqual((item["attempts"], item["esc_fails"], item["esc_tier"]), (0, 0, 0))
+        self.assertEqual(self.led.get_kv("unconfirmed:x#5"), "1")
+
+    def test_wrong_status_retries_are_free_bounded_and_prompted(self):
+        for role in ("build", "fix"):
+            with self.subTest(role=role):
+                case = RunTests(methodName="runTest")
+                case.setUp()
+                try:
+                    case.run["role"] = role
+                    case.led.update_run(case.run_id, role=role)
+                    if role == "fix":
+                        case.led.upsert_item("x", 5, pr=88)
+                    for verb in ("READY", "REVIEW-FAIL", "SPLIT"):
+                        case.wrong_status(f"STATUS: {verb}\n")
+                        item = case.led.item("x", 5)
+                        self.assertEqual((item["attempts"], item["esc_fails"], item["esc_tier"]),
+                                         (0, 0, 0))
+                        if verb != "SPLIT":
+                            self.assertEqual(item["state"], "verifying" if role == "fix" else "ready")
+                            prep = {"worktree": case.run["worktree"], "branch": case.run["branch"],
+                                    "replayed": False, "kept": False}
+                            with mock.patch.object(case.ctx, "gh", return_value=case.gh):
+                                text = prompt.build(case.ctx, "x", item, role, "cline-free", prep,
+                                                    context="retry")
+                            for word in (verb, "DONE", "NEEDS-YOU", "BLOCKED", "YIELDED"):
+                                self.assertIn(word, text)
+                            case.next_no_work_run(role)
+                        else:
+                            self.assertEqual(item["state"], "parked")
+                finally:
+                    case.doCleanups()
+
+    def test_wrong_status_retry_counter_clears_after_clean_run(self):
+        self.wrong_status()
+        self.assertIsNotNone(self.led.get_kv("wrong-status:x#5"))
+        self.next_no_work_run()
+        self.no_work_done()
+        self.assertIsNone(self.led.get_kv("wrong-status:x#5"))
+
     def blocked_done(self, reason, check=None):
         with open(self.log, "w") as stream:
             stream.write("STATUS: BLOCKED " + reason + "\n")
