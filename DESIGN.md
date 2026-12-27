@@ -3536,6 +3536,7 @@ replaced. The console must name that project and require confirmation before rep
   project or global concurrency, change eligibility, or stop/preempt running work.
 
 ### D52 — Waiting on the world is not waiting on you (mahler#1259)
+**Status:** Amended (2026-12-27, mahler#2486): External BLOCKED reasons with a stated zoned time wait until that time, subject to a 30-day limit and a stale-block loop guard.
 
 `needs_you` is only for D13 owner-only decisions. About 84% of stuck items were not that:
 the conductor hit something outside the item (repo-wide CI red, capacity, GitHub, setup)
@@ -3548,6 +3549,8 @@ and gave up onto the owner. Those now use a separate `waiting` state (label
 - Each tick `waits.recheck` evaluates the cause's wake in `waits.WAKES`. When met, the item
   resumes by itself; otherwise `next_at` backs off 15m, 30m, 1h, 2h, 4h, capped at 6h.
   Causes without a specific wake simply retry when `next_at` arrives.
+- A `stated_time` wait wakes at the latest zoned ISO time in an external BLOCKED reason;
+  its backstop starts at that time. A time over 30 days away parks and pings instead.
 - A record that is missing or whose `bound_at` no longer matches `state_changed_at`
   (the item moved on) is treated as cause `other` with a fresh record.
 - Backstop (not for `ci_billing`, which can last a month and has already pinged once for

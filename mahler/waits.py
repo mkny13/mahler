@@ -17,7 +17,7 @@ from .ledger import iso, parse
 CAUSES = ("ci_repo_wide", "ci_stalled", "ci_missing", "ci_cancelled", "ci_rerun_refused",
           "ci_billing", "merge_queue", "capacity", "github", "setup",
           "worktree_conflict", "review_inconclusive", "review_nonconvergent", "launch",
-          "dependency_vetting", "conductor_gap", "conductor_check", "issue_drafts", "other")
+          "dependency_vetting", "stated_time", "conductor_gap", "conductor_check", "issue_drafts", "other")
 RESUMES = ("verifying", "ready", "inbox", "plan-check")
 BACKOFF_MINUTES = (15, 30, 60, 120, 240, 360)   # capped at the last value
 # A cause whose first retry must not come sooner than this (mahler#1261).
@@ -28,6 +28,7 @@ NO_BACKSTOP = ("conductor_gap", "ci_billing")
 # Rerun requests per PR head and reason when GitHub's answer is lost (mahler#2411).
 BILLING_RERUN_TRIES = 3
 AGE_MARGIN = timedelta(minutes=10)
+STATED_TIME_MAX_DAYS = 30
 # Bump when the age-fixability logic changes: existing age waits are re-checked once.
 FIXABLE_CHECK_VERSION = 2
 # Bump after fixing a cause of discarded verdicts, so held heads get one fresh review.
@@ -74,6 +75,10 @@ def hold(led, project, n, cause, reason, *, resume, wake=None, since=None, check
         eligible_dt = parse(wake["eligible_at"])
         if eligible_dt and led.now() < eligible_dt + AGE_MARGIN:
             next_at_dt = eligible_dt + AGE_MARGIN
+    elif cause == "stated_time" and isinstance(wake, dict) and wake.get("until"):
+        until = parse(wake["until"])
+        if until and led.now() < until:
+            next_at_dt = until
     record = {
         "cause": cause, "reason": reason, "resume": resume, "since": since,
         "bound_at": led.item(project, n)["state_changed_at"], "wake": wake,
@@ -94,6 +99,11 @@ def _wake_ci_repo_wide(ctx, project, item, record):
 def _wake_time(ctx, project, item, record):
     """Default: the backoff interval elapsed, so just retry."""
     return True, "retrying"
+
+
+def _wake_stated_time(ctx, project, item, record):
+    until = parse((record.get("wake") or {}).get("until"))
+    return bool(until and ctx.led.now() >= until), "stated time reached"
 
 
 def _wake_ci_stalled(ctx, project, item, record):
@@ -646,6 +656,7 @@ WAKES["capacity"] = _wake_capacity
 WAKES["worktree_conflict"] = _wake_worktree_conflict
 WAKES["review_inconclusive"] = _wake_review_inconclusive
 WAKES["dependency_vetting"] = _wake_dependency_vetting
+WAKES["stated_time"] = _wake_stated_time
 WAKES["conductor_gap"] = _wake_conductor_gap
 WAKES["conductor_check"] = _wake_conductor_check
 WAKES["issue_drafts"] = _wake_issue_drafts
@@ -685,7 +696,8 @@ def _recheck_item(ctx, project, item):
     since = parse(record["since"])
     limit = ctx.policy(project)["wait_escalate_hours"]
     wake = record.get("wake") or {}
-    eligible_str = wake.get("eligible_at") if (cause == "dependency_vetting" and isinstance(wake, dict)) else None
+    eligible_str = (wake.get("eligible_at" if cause == "dependency_vetting" else "until")
+                    if cause in ("dependency_vetting", "stated_time") and isinstance(wake, dict) else None)
     eligible_dt = parse(eligible_str) if eligible_str else None
     transient = cause == "dependency_vetting" and bool(record.get("transient"))
 
@@ -734,7 +746,10 @@ def _recheck_item(ctx, project, item):
     wake = record.get("wake") or {}
     eligible_str = wake.get("eligible_at") if (cause == "dependency_vetting" and isinstance(wake, dict)) else None
     eligible_dt = parse(eligible_str) if eligible_str else None
-    if eligible_dt and now < eligible_dt + AGE_MARGIN:
+    if cause == "stated_time" and isinstance(wake, dict) and wake.get("until"):
+        until = parse(wake["until"])
+        record["next_at"] = iso(until if until and now < until else now + next_delay)
+    elif eligible_dt and now < eligible_dt + AGE_MARGIN:
         if record.get("transient"):
             record["next_at"] = iso(min(now + next_delay, eligible_dt + AGE_MARGIN))
         else:
