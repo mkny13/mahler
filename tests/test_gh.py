@@ -1604,6 +1604,20 @@ class TestReviewMarkerLookup(unittest.TestCase):
             self.assertEqual(saved['rows'], [changed])
             self.assertNotEqual(saved['since'], old_since)
 
+    def test_inventory_finishes_bootstrap_when_last_page_is_empty(self):
+        from mahler.ledger import Ledger
+        key = 'parent_inventory:v1:owner/repo'
+        started = '2026-01-01T00:00:00Z'
+        rows = [{'number': 1}]
+        with closing(Ledger(':memory:')) as led:
+            led.set_kv(key, json.dumps({'rows': rows, 'page': 2, 'started': started}))
+            gh = GH('owner/repo')
+            gh.rate_ledger = led
+            with patch.object(gh, '_gh', return_value='[]') as call:
+                self.assertEqual(gh.parent_issue_inventory(), rows)
+                self.assertIn('page=2', call.call_args.args[1])
+            self.assertEqual(json.loads(led.get_kv(key)), {'rows': rows, 'since': started})
+
     def test_git_timeout_at_most_ninety_seconds(self):
         from mahler.gh import _git
         with patch('mahler.gh.subprocess.run') as call:

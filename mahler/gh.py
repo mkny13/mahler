@@ -80,6 +80,22 @@ def _etag_of(out):
     return m.group(1) if m else None
 
 
+def _parent_issue_projection(row):
+    fields = ("number", "title", "state", "state_reason", "stateReason",
+              "updated_at", "closed_at", "closedAt", "html_url", "url", "body")
+    projected = {key: row[key] for key in fields if key in row}
+    if "labels" in row:
+        labels = row["labels"]
+        projected["labels"] = ([{key: label[key] for key in ("name",) if key in label}
+                                if isinstance(label, dict) else label for label in labels]
+                               if labels is not None else None)
+    if "closed_by" in row:
+        closer = row["closed_by"]
+        projected["closed_by"] = ({key: closer[key] for key in ("login",) if key in closer}
+                                  if closer is not None else None)
+    return projected
+
+
 # Fields `gh issue list --json` accepts (gh 2.101/2.102). authorAssociation is
 # not one of them; open_issues() reads it from the REST listing instead.
 ISSUE_LIST_FIELDS = ("number,title,labels,body,createdAt,updatedAt,comments,url,"
@@ -595,7 +611,8 @@ class GH:
         key = f"parent_inventory:v1:{self.repo}"
         saved = self.rate_ledger.get_kv(key) if self.rate_ledger is not None else None
         cache = json.loads(saved) if saved else {}
-        rows = {r['number']: r for r in cache.get('rows', [])}
+        stored_rows = cache.get('rows', [])
+        rows = {r['number']: _parent_issue_projection(r) for r in stored_rows}
         since = cache.get('since')
         started = cache.get('started') or datetime.now(timezone.utc).isoformat(timespec='seconds')
         page = cache.get('page', 1)
@@ -606,10 +623,12 @@ class GH:
             batch = json.loads(self._gh('api', f"{endpoint}&per_page=100&page={page}"))
             if not isinstance(batch, list):
                 raise GHError('invalid parent inventory page')
-            rows.update((r['number'], r) for r in batch if 'pull_request' not in r)
+            rows.update((r['number'], _parent_issue_projection(r))
+                        for r in batch if 'pull_request' not in r)
             if len(batch) < 100:
                 self._parent_inventory = list(rows.values())
-                if self.rate_ledger is not None:
+                if (self.rate_ledger is not None
+                        and (not since or self._parent_inventory != stored_rows)):
                     self.rate_ledger.set_kv(key, json.dumps({'rows': self._parent_inventory,
                                                            'since': started}))
                 return self._parent_inventory
