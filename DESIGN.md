@@ -3536,7 +3536,6 @@ replaced. The console must name that project and require confirmation before rep
   project or global concurrency, change eligibility, or stop/preempt running work.
 
 ### D52 — Waiting on the world is not waiting on you (mahler#1259)
-
 **Status:** Amended (2026-12-27, mahler#2486): External BLOCKED reasons with a stated zoned time wait until that time, subject to a 30-day limit and a stale-block loop guard.
 
 `needs_you` is only for D13 owner-only decisions. About 84% of stuck items were not that:
