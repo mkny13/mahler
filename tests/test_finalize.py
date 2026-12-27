@@ -4764,3 +4764,28 @@ class LongStatusLineTests(unittest.TestCase):
         log = {"final": "STATUS: DONE ok", "terminal_report": "STATUS: BLOCKED x",
                "last_text": ""}
         self.assertEqual(finalize._log_status_line(log), ("DONE", "ok"))
+
+
+class ZeroWorkQuotaFinalizeTests(unittest.TestCase):
+    def test_three_zero_work_quota_endings_exclude_platform(self):
+        cfg = copy.deepcopy(config.DEFAULTS)
+        cfg["routing"]["build"] = ["kilo"]
+        cfg["platforms"]["kilo"]["enabled"] = True
+        pol = config.project_policy(cfg, "x")
+        led = Ledger(":memory:", clock=lambda: NOW)
+        self.addCleanup(led.close)
+        led.upsert_item("x", 11, state="working", title="t")
+        ctx = mock.MagicMock(cfg=cfg, led=led, dry_run=False, burst_lines=None)
+        ctx.policy.return_value = pol
+        for _ in range(3):
+            rid = led.create_run(project="x", number=11, role="build", platform="kilo", epoch=0)
+            run = led.run(rid)
+            e = finalize.Ending(ctx, run, led.item("x", 11), pol,
+                                {"quota_hit": True, "tokens": {}, "usage": []},
+                                "kilo", None, None, "quota", "no status line")
+            e.saved = {"ahead": 0, "dirty": False}
+            finalize._record_zero_work_quota(e)
+        item = led.item("x", 11)
+        with mock.patch.object(platforms, "available", return_value=True):
+            chosen, _ = router.pick_for_project(cfg, led, pol, "build", size="s", item=item)
+        self.assertIsNone(chosen)

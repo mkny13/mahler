@@ -839,7 +839,9 @@ def _capacity_wait(ctx, project, item, status_key, cycle, reason, role,
     pr = row_get(item, "pr")
     target = f"PR #{pr}" if pr else "no-change claim"
     ci = _kv_json(led, f"ci:{project}#{n}:{pr}") if pr else {}
-    if eligible and recovery is None and led.now() - parse(at) >= timedelta(hours=hours):
+    if eligible and (
+            (recovery is None and led.now() - parse(at) >= timedelta(hours=hours))
+            or (recovery is not None and recovery - led.now() > timedelta(hours=hours))):
         state = "capacity_wait_expired"
     led.set_kv(status_key, json.dumps({
         "state": state, "sha": cycle, "at": at, "reason": reason,
@@ -854,6 +856,8 @@ def _capacity_wait(ctx, project, item, status_key, cycle, reason, role,
     why = (f"No configured eligible platform for {role}"
            f" at required tier {required_tier or 0} on {target}: {reason}"
            if state == "missing_tier" else
+           f"{role.capitalize()} capacity recovery ({iso(recovery)}) exceeds {hours} hours "
+           f"for {target}: {reason}" if recovery is not None else
            f"{role.capitalize()} capacity wait exceeded {hours} hours with no known recovery "
            f"for {target}: {reason}")
     waits.hold(led, project, n, "capacity", why, resume="verifying", wake={"role": role})

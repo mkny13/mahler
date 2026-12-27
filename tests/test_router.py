@@ -804,3 +804,59 @@ class RejectedNoChangeRouteTests(unittest.TestCase):
         no_change.save(led, "p", 3, {"phase": "rejected", "claim_run": rid,
                                      "refusals": [{"run": 99, "platform": "cline-free"}]})
         self.assertEqual(router.last_failed_platform(led, "p", item, "build"), "cline-free")
+
+
+class ZeroWorkQuotaBackstopTests(unittest.TestCase):
+    def test_repeated_zero_work_quota_excludes_platform_without_fallback(self):
+        now = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
+        cfg = copy.deepcopy(config.DEFAULTS)
+        cfg["routing"]["build"] = ["kilo"]
+        cfg["platforms"]["kilo"]["enabled"] = True
+        pol = config.project_policy(cfg, "p")
+        led = Ledger(":memory:", clock=lambda: now)
+        self.addCleanup(led.close)
+        led.upsert_item("p", 7, state="ready", title="t")
+        item = led.item("p", 7)
+
+        with mock.patch.object(platforms, "available", return_value=True):
+            for i in range(2):
+                rid = led.create_run(project="p", number=7, role="build", platform="kilo", epoch=0)
+                led.update_run(rid, status="ended", stop_reason="quota", outcome="no status line",
+                               cost_usd=0.0, tokens_out=0)
+            # After 2 failures, kilo is still eligible as fallback when nothing else exists
+            chosen, _ = router.pick_for_project(cfg, led, pol, "build", size="s", item=item)
+            self.assertEqual(chosen, "kilo")
+
+            # After 3rd consecutive zero-work quota failure, kilo is excluded without fallback
+            rid = led.create_run(project="p", number=7, role="build", platform="kilo", epoch=0)
+            led.update_run(rid, status="ended", stop_reason="quota", outcome="no status line",
+                           cost_usd=0.0, tokens_out=0)
+            chosen, reasons = router.pick_for_project(cfg, led, pol, "build", size="s", item=item)
+            self.assertIsNone(chosen)
+            self.assertTrue(any("kilo" in r for r in reasons))
+
+
+class LongHorizonCapacityWaitTests(unittest.TestCase):
+    def test_known_recovery_exceeding_max_hours_frees_slot_into_capacity_wait(self):
+        import json
+        from mahler import review_gate
+        now = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
+        cfg = copy.deepcopy(config.DEFAULTS)
+        pol = config.project_policy(cfg, "p")
+        led = Ledger(":memory:", clock=lambda: now)
+        self.addCleanup(led.close)
+        led.upsert_item("p", 9, state="verifying", title="t", pr=42)
+        item = led.item("p", 9)
+        ctx = mock.MagicMock(cfg=cfg, led=led)
+        ctx.policy.return_value = pol
+        far_recovery = now + timedelta(hours=100)
+
+        review_gate._capacity_wait(
+            ctx, "p", item, "reviewfix-status:p#9", "sha1",
+            "workspace API usage limit", "fix",
+            (["work-claude-api"], far_recovery, far_recovery),
+        )
+        self.assertEqual(led.item("p", 9)["state"], "waiting")
+        wait = json.loads(led.get_kv("wait:p#9"))
+        self.assertEqual(wait["cause"], "capacity")
+        self.assertEqual(wait["resume"], "verifying")

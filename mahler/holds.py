@@ -8,7 +8,7 @@ another platform's state or a metered platform's genuine usage.
 
 import json
 
-from . import router, model_availability
+from . import api_credits, router, model_availability
 
 
 def _credit_state(led, platform):
@@ -40,27 +40,40 @@ def inspect(cfg, led, platform):
         if not router.is_metered(led, platform, pconf) or same_hold:
             windows.append(window)
 
+    pool = pconf.get("credit_pool")
+    pool_hold = api_credits.active_hold(led, pool["group"]) if pool else None
+    hold_reason = led.get_kv(f"hold_reason:{platform}")
+    until = hold.get("resets_at") if hold else None
+    if pool_hold:
+        hold_reason = hold_reason or pool_hold.get("reason") or "no_credit"
+        until = until or pool_hold.get("until")
+
     return {
         "model_block": model_availability.blocked(led, platform, pconf, migrate=False),
         "platform": platform,
         "windows": windows,
-        "hold_reason": led.get_kv(f"hold_reason:{platform}"),
+        "hold_reason": hold_reason,
         "credit_state": _credit_state(led, platform),
-        "until": hold.get("resets_at") if hold else None,
+        "credit_pool_holds": pool_hold.get("kinds", []) if pool_hold else [],
+        "until": until,
     }
 
 
 def clear(cfg, led, platform, *, by):
     """Clear one platform's explicit hold and record who requested it."""
     found = inspect(cfg, led, platform)
-    model_availability.blocked(led, platform, cfg["platforms"][platform])
+    pconf = cfg["platforms"][platform]
+    model_availability.blocked(led, platform, pconf)
+    pool = pconf.get("credit_pool")
     with led._tx():
         led.clear_usage(platform, found["windows"])
         led.set_kv(f"hold_reason:{platform}", None)
         led.set_kv(f"credit_state:{platform}", "{}")
+        cleared_pool = api_credits.clear_hold(led, pool["group"]) if pool else []
         led.event("hold_cleared", detail={
             "platform": platform,
             "windows": found["windows"],
+            "credit_pool_holds": cleared_pool,
             "reason": found["hold_reason"],
             "by": by,
         })

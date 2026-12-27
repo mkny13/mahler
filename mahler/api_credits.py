@@ -626,8 +626,12 @@ def snapshot(led, name, pconf):
         "keys": key_expiries(pool, now.date()),
     }
     exhausted = _kv_json(led, _key("exhausted", group))
+    spend_limit = _kv_json(led, _key("spend_limit", group))
+    spend_until = parse(spend_limit.get("until")) if spend_limit.get("until") else None
+    spend_active = bool(spend_until and spend_until > now)
     key_state = _kv_json(led, _key("key", group))
     parked = _kv_json(led, _key("auth", group))
+    snap["spend_limit_until"] = iso(spend_until) if spend_active else None
     if not pool["enabled"]:
         state, why = "hard", "disabled ([api_credits] enabled = false)"
     elif key_state.get("status") and key_state["status"] != KEY_OK:
@@ -638,6 +642,10 @@ def snapshot(led, name, pconf):
         state, why = "hard", f"API key rejected (expired or revoked) since {parked['since']} — parked"
     elif exhausted.get("grant_id") == gid:
         state, why = "no_credit", "credit balance too low — exhausted until the grant resets"
+    elif spend_active:
+        state = "no_credit"
+        why = (f"workspace API usage limit reached — resumes {spend_until:%Y-%m-%d %H:%M} UTC "
+               f"(in {_countdown(spend_until - now)})")
     elif remaining <= 0:
         state, why = "hard", "line reached"
     elif remaining - active * reserve < reserve:
@@ -911,6 +919,88 @@ def mark_exhausted(led, ping, group, grant, run_id=None, platform=None):
              tags="warning")
 
 
+def mark_spend_limit(led, ping, group, *, until=None, run_id=None, platform=None):
+    """Workspace API usage/spend limit — park the pool until the named UTC
+    reset time, or for a bounded exponential backoff when no date is known.
+    Idempotent across gateway and after_run; pings once per hold."""
+    now = led.now()
+    key = _key("spend_limit", group)
+    existing = _kv_json(led, key)
+    existing_until = parse(existing.get("until")) if existing.get("until") else None
+    valid_until = until if until and until > now else None
+
+    if existing_until and existing_until > now:
+        if valid_until and (not existing.get("known_until") or valid_until > existing_until):
+            existing["until"] = iso(valid_until)
+            existing["known_until"] = True
+            led.set_kv(key, json.dumps(existing))
+        return existing
+
+    failures = int(existing.get("failures") or 0) + 1
+    if valid_until is not None:
+        target_until = valid_until
+        known_until = True
+        when = f"{target_until:%Y-%m-%d %H:%M} UTC"
+    else:
+        minutes = min(24 * 60, 60 * (2 ** (failures - 1)))
+        target_until = now + timedelta(minutes=minutes)
+        known_until = False
+        when = f"{target_until:%Y-%m-%d %H:%M} UTC (backoff {minutes}m; no reset date given)"
+
+    already_pinged = bool(existing.get("pinged") and not existing.get("known_until") and not known_until)
+    state = {
+        "since": existing.get("since") if already_pinged else iso(now),
+        "until": iso(target_until),
+        "known_until": known_until,
+        "reason": "workspace API usage limits reached",
+        "failures": failures,
+        "pinged": True,
+    }
+    led.set_kv(key, json.dumps(state))
+    led.event("api_credits_spend_limit", detail={
+        "group": group, "until": iso(target_until), "known_until": known_until,
+        "failures": failures, "run_id": run_id,
+    })
+    if not already_pinged:
+        source = (f"Run {run_id} on {platform} hit" if run_id and platform else
+                  f"Run {run_id} hit" if run_id else "A request hit")
+        ping(f"Mahler: workspace API usage limit ({group})",
+             f"{source} workspace API usage limits. Pool held until {when}.",
+             tags="warning")
+    return state
+
+
+def active_hold(led, group):
+    """Describe any active or recorded pool-level hold for `group`, or None."""
+    now = led.now()
+    kinds = []
+    reason = None
+    until = None
+    spend_limit = _kv_json(led, _key("spend_limit", group))
+    spend_until = parse(spend_limit.get("until")) if spend_limit.get("until") else None
+    if spend_until and spend_until > now:
+        kinds.append("spend_limit")
+        reason = spend_limit.get("reason") or "no_credit"
+        until = iso(spend_until)
+    if _kv_json(led, _key("exhausted", group)):
+        kinds.append("exhausted")
+        reason = reason or "no_credit"
+    if not kinds:
+        return None
+    return {"kinds": kinds, "reason": reason, "until": until}
+
+
+def clear_hold(led, group):
+    """Clear pool-level spend-limit and exhausted holds for `group`."""
+    cleared = []
+    for kind in ("spend_limit", "exhausted"):
+        key = _key(kind, group)
+        if _kv_json(led, key):
+            led.set_kv(key, None)
+            cleared.append(kind)
+    return cleared
+
+
 def mark_auth_parked(led, ping, group, run_id=None, platform=None):
     """An authentication failure (expired or revoked key) parks the pool
     until a free recheck succeeds — shared by the log scan and the gateway."""
@@ -948,8 +1038,13 @@ def after_run(ctx, run, pconf, log):
     text = " ".join(str(x) for x in (log.get("last_error"), log.get("last_text"),
                                       log.get("final")) if x)
     refused = is_gateway_unreachable(text)
-    if not is_auth_error(text):
+    if not (log.get("spend_limit") or platforms.is_workspace_spend_limit(text) or is_auth_error(text)):
         text = _log_tail(run["log_path"]) if run["log_path"] else ""
+    if log.get("spend_limit") or platforms.is_workspace_spend_limit(text):
+        until = parse(log.get("spend_limit_until")) or platforms.regain_access_at(text)
+        mark_spend_limit(ctx.led, ctx.ping, group, until=until,
+                         run_id=run["id"], platform=run["platform"])
+        return
     if refused or is_gateway_unreachable(text):
         # The gateway process is gone: the run's API calls were refused until
         # it gave up. Its half-done work is not "verify-green" (mahler#951);
@@ -1391,6 +1486,13 @@ class Gateway:
             self.led.release_credit(self.group, grant["id"], attempt_key,
                                     note="credit balance too low")
             mark_exhausted(self.led, self.ping, self.group, grant, run_id=run_id)
+        elif platforms.is_workspace_spend_limit(_body_text(resp_body)):
+            body_text = _body_text(resp_body)
+            self.led.release_credit(self.group, grant["id"], attempt_key,
+                                    note="workspace API usage limit")
+            mark_spend_limit(self.led, self.ping, self.group,
+                             until=platforms.regain_access_at(body_text),
+                             run_id=run_id)
         elif is_auth_error(_body_text(resp_body)):
             self.led.release_credit(self.group, grant["id"], attempt_key, note="auth rejected")
             mark_auth_parked(self.led, self.ping, self.group, run_id=run_id)
