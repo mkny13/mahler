@@ -1520,6 +1520,90 @@ class TestReviewMarkerLookup(unittest.TestCase):
                 gh.parent_issue_inventory()
             self.assertLessEqual(call.call_count, 20)
 
+    def test_inventory_projects_fetched_rows(self):
+        from mahler.ledger import Ledger
+        issue = {
+            "number": 1, "title": "Parent", "state": "closed",
+            "state_reason": "completed", "stateReason": "COMPLETED",
+            "updated_at": "2026-01-02T00:00:00Z",
+            "closed_at": "2026-01-01T00:00:00Z", "closedAt": "2026-01-01T00:00:00Z",
+            "html_url": "https://github.com/owner/repo/issues/1",
+            "url": "https://api.github.com/repos/owner/repo/issues/1",
+            "body": "Part of #2",
+            "labels": [{"name": "type:goal", "id": 5, "url": "label"}, "pass:verify"],
+            "closed_by": {"login": "owner", "id": 7, "url": "user"},
+            "user": {"login": "author"}, "reactions": {"total_count": 3},
+            "node_id": "node", "comments_url": "comments", "events_url": "events",
+            "labels_url": "labels",
+        }
+        expected = {key: value for key, value in issue.items() if key not in {
+            "user", "reactions", "node_id", "comments_url", "events_url", "labels_url"}}
+        expected["labels"] = [{"name": "type:goal"}, "pass:verify"]
+        expected["closed_by"] = {"login": "owner"}
+        with closing(Ledger(':memory:')) as led:
+            gh = GH('owner/repo')
+            gh.rate_ledger = led
+            with patch.object(gh, '_gh', return_value=json.dumps([
+                    issue, {"number": 2, "closed_by": None}, {"number": 3, "pull_request": {}}])):
+                rows = gh.parent_issue_inventory()
+            self.assertEqual(rows, [expected, {"number": 2, "closed_by": None}])
+            self.assertEqual(json.loads(led.get_kv('parent_inventory:v1:owner/repo'))['rows'], rows)
+
+    def test_inventory_slims_legacy_cache_on_delta(self):
+        from mahler.ledger import Ledger
+        key = 'parent_inventory:v1:owner/repo'
+        old_since = '2000-01-01T00:00:00Z'
+        with closing(Ledger(':memory:')) as led:
+            led.set_kv(key, json.dumps({'rows': [
+                {'number': 1, 'body': 'text', 'user': {'login': 'author'},
+                 'labels': [{'name': 'goal', 'id': 42}]}], 'since': old_since}))
+            gh = GH('owner/repo')
+            gh.rate_ledger = led
+            with patch.object(gh, '_gh', return_value='[]') as call, \
+                    patch.object(led, 'set_kv', wraps=led.set_kv) as save:
+                self.assertEqual(gh.parent_issue_inventory(), [
+                    {'number': 1, 'body': 'text', 'labels': [{'name': 'goal'}]}])
+                self.assertIn('since=', call.call_args.args[1])
+                save.assert_called_once()
+            self.assertEqual(json.loads(led.get_kv(key))['rows'], gh.parent_issue_inventory())
+            self.assertNotEqual(json.loads(led.get_kv(key))['since'], old_since)
+
+    def test_inventory_unchanged_delta_does_not_write_or_advance_watermark(self):
+        from mahler.ledger import Ledger
+        key = 'parent_inventory:v1:owner/repo'
+        row = {'number': 1, 'updated_at': '2026-01-01T00:00:00Z',
+               'labels': [{'name': 'goal'}]}
+        saved = json.dumps({'rows': [row], 'since': '2000-01-01T00:00:00Z'})
+        with closing(Ledger(':memory:')) as led:
+            led.set_kv(key, saved)
+            for batch in ([], [{**row, 'user': {'login': 'author'},
+                                'labels': [{'name': 'goal', 'id': 42}]}]):
+                with self.subTest(batch=batch):
+                    gh = GH('owner/repo')
+                    gh.rate_ledger = led
+                    with patch.object(gh, '_gh', return_value=json.dumps(batch)) as call, \
+                            patch.object(led, 'set_kv', wraps=led.set_kv) as save:
+                        self.assertEqual(gh.parent_issue_inventory(), [row])
+                        self.assertIn('since=', call.call_args.args[1])
+                        save.assert_not_called()
+                    self.assertEqual(led.get_kv(key), saved)
+
+    def test_inventory_changed_delta_advances_watermark(self):
+        from mahler.ledger import Ledger
+        key = 'parent_inventory:v1:owner/repo'
+        old_since = '2000-01-01T00:00:00Z'
+        old = {'number': 1, 'updated_at': '2026-01-01T00:00:00Z'}
+        changed = {'number': 1, 'updated_at': '2026-01-02T00:00:00Z'}
+        with closing(Ledger(':memory:')) as led:
+            led.set_kv(key, json.dumps({'rows': [old], 'since': old_since}))
+            gh = GH('owner/repo')
+            gh.rate_ledger = led
+            with patch.object(gh, '_gh', return_value=json.dumps([changed])):
+                self.assertEqual(gh.parent_issue_inventory(), [changed])
+            saved = json.loads(led.get_kv(key))
+            self.assertEqual(saved['rows'], [changed])
+            self.assertNotEqual(saved['since'], old_since)
+
     def test_git_timeout_at_most_ninety_seconds(self):
         from mahler.gh import _git
         with patch('mahler.gh.subprocess.run') as call:
