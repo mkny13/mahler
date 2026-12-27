@@ -56,7 +56,53 @@ class WorkflowWatchBatchTests(unittest.TestCase):
             self.assertTrue(json.loads(self.led.get_kv(
                 f"workflow-watch:p:{i}:{run['head_sha']}"))["done"])
         self.tick()
-        self.assertEqual(self.gh.workflow_runs_for_branch.call_count, 2)
+        self.assertEqual(self.gh.workflow_runs_for_branch.call_count, 1)
+        self.gh.workflow_runs_for_commit.assert_not_called()
+
+    def test_no_live_watches_skip_all_workflow_reads(self):
+        self.tick()
+        self.ctx.gh.assert_not_called()
+        self.gh.default_branch_settings.assert_not_called()
+        self.gh.workflow_runs_for_branch.assert_not_called()
+        self.gh.workflow_runs_for_commit.assert_not_called()
+
+    def test_done_and_expired_watches_skip_all_workflow_reads(self):
+        done_sha = self.watch(1)
+        old_sha = self.watch(2)
+        self.led.set_kv(f"workflow-watch:p:1:{done_sha}", json.dumps({
+            "number": 1, "sha": done_sha, "since": iso(NOW), "done": True}))
+        self.led.set_kv(f"workflow-watch:p:2:{old_sha}", json.dumps({
+            "number": 2, "sha": old_sha,
+            "since": iso(NOW - timedelta(days=15))}))
+
+        self.tick()
+
+        self.ctx.gh.assert_not_called()
+        self.gh.default_branch_settings.assert_not_called()
+        self.gh.workflow_runs_for_branch.assert_not_called()
+        self.gh.workflow_runs_for_commit.assert_not_called()
+
+    def test_recently_checked_live_watch_still_reads_branch_runs(self):
+        sha = self.watch(1)
+        self.led.set_kv(f"workflow-watch:p:1:{sha}", json.dumps({
+            "number": 1, "sha": sha, "since": iso(NOW), "checked": iso(NOW)}))
+
+        self.tick()
+
+        self.gh.default_branch_settings.assert_called_once_with()
+        self.gh.workflow_runs_for_branch.assert_called_once_with("main")
+        self.gh.workflow_runs_for_commit.assert_not_called()
+
+    def test_uat_without_watch_is_registered_and_read_same_tick(self):
+        sha = "b" * 40
+        self.led.add_uat("p", 1, 4, sha, "shipped", "verify", shipped_at=iso(NOW))
+        self.gh.workflow_runs_for_branch.return_value = [self.run_for(sha, 1)]
+
+        self.tick()
+
+        self.assertIsNotNone(self.led.get_kv(f"workflow-watch:p:1:{sha}"))
+        self.gh.default_branch_settings.assert_called_once_with()
+        self.gh.workflow_runs_for_branch.assert_called_once_with("main")
         self.gh.workflow_runs_for_commit.assert_not_called()
 
     @mock.patch("mahler.failures.report_post_merge")

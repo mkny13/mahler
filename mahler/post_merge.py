@@ -223,6 +223,8 @@ def _watch_workflows(ctx, name, policy):
         except Exception:
             ctx.say(f"{name}: post-merge workflow observation unavailable")
     live.sort(key=lambda w: w[1].get("checked", ""))     # longest unread first
+    if not live:
+        return
     gh = ctx.gh(name)
     runs_by_sha = {}
     try:
