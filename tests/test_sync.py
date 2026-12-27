@@ -1599,6 +1599,97 @@ class DiscussionContextTests(unittest.TestCase):
         self.assertEqual(led.get_kv('console-comment:x#1'), '<!-- mahler:agent -->\nLatest blocker')
 
 
+class CappedIssueCommentsTests(unittest.TestCase):
+    def setUp(self):
+        CapacityMigrationTests.setUp(self)
+        self.ctx.cfg["projects"]["x"]["scope"] = "all"
+        self.gh.issues_changed.return_value = (True, "new-etag")
+        self.gh.blocked_by_of.return_value = []
+        self.old = [self.comment(i, "<!-- mahler:agent -->\nOld note") for i in range(100)]
+        self.led.upsert_item("x", 1, state="ready", last_comment_at=self.old[-1]["createdAt"])
+        self.issue = self.make_issue(1, self.old)
+        self.gh.open_issues.return_value = [self.issue]
+
+    def comment(self, minute, body):
+        return {"createdAt": iso(datetime(2026, 9, 1, tzinfo=timezone.utc)
+                                 + timedelta(minutes=minute)),
+                "body": body, "author": {"login": "x"}, "authorAssociation": "OWNER"}
+
+    def make_issue(self, number, comments):
+        return {"number": number, "title": "Issue", "body": "", "labels": [],
+                "createdAt": iso(self.led.now()), "comments": comments,
+                "authorAssociation": "OWNER"}
+
+    def test_newest_command_processed_once_and_cached(self):
+        newest = self.comment(100, "/mahler park")
+        self.gh.issue_comments.return_value = self.old + [newest]
+        sync.sync(self.ctx, "x")
+        self.assertEqual(self.led.item("x", 1)["state"], "parked")
+        self.assertEqual(self.led.item("x", 1)["last_comment_at"], newest["createdAt"])
+        self.assertEqual(self.led.get_kv("console-comment:x#1"), newest["body"])
+        sync.sync(self.ctx, "x")
+        self.assertEqual(sum("instruction 'park'" in line for line in self.ctx.lines), 1)
+        self.assertEqual(self.gh.issue_comments.call_count, 2)
+
+    def test_commands_processed_in_timestamp_order(self):
+        first = self.comment(100, "/mahler park")
+        second = self.comment(101, "/mahler inbox")
+        self.gh.issue_comments.return_value = self.old + [second, first]
+        sync.sync(self.ctx, "x")
+        self.assertEqual(self.led.item("x", 1)["state"], "inbox")
+        self.assertEqual(self.led.item("x", 1)["last_comment_at"], second["createdAt"])
+        instructions = [line for line in self.ctx.lines if "instruction '" in line]
+        self.assertEqual(len(instructions), 2)
+        self.assertIn("instruction 'park'", instructions[0])
+        self.assertIn("instruction 'inbox'", instructions[1])
+
+    def test_short_list_does_not_fetch_comments(self):
+        self.issue["comments"] = self.old[:99]
+        sync.sync(self.ctx, "x")
+        self.gh.issue_comments.assert_not_called()
+
+    def test_newest_plain_answer_resumes_needs_you(self):
+        self.led.set_state("x", 1, "needs_you")
+        newest = self.comment(100, "Use the first option")
+        self.gh.issue_comments.return_value = self.old + [newest]
+        sync.sync(self.ctx, "x")
+        self.assertEqual(self.led.item("x", 1)["state"], "inbox")
+        self.assertEqual(self.led.item("x", 1)["last_comment_at"], newest["createdAt"])
+
+    def test_failed_fetch_retries_without_losing_cursor_or_other_items(self):
+        self.led.set_kv("etag:x", "old-etag")
+        self.gh.open_issues.return_value.append(
+            self.make_issue(2, [self.comment(100, "/mahler park")]))
+        self.gh.issue_comments.side_effect = [GHError("offline"), self.old + [
+            self.comment(100, "/mahler park")]]
+        sync.sync(self.ctx, "x")
+        self.assertEqual(self.led.item("x", 1)["last_comment_at"], self.old[-1]["createdAt"])
+        self.assertEqual(self.led.item("x", 1)["state"], "ready")
+        self.assertEqual(self.led.item("x", 2)["state"], "parked")
+        self.assertFalse(self.led.get_kv("etag:x"))
+        sync.sync(self.ctx, "x")
+        self.assertEqual(self.led.item("x", 1)["state"], "parked")
+        self.assertEqual(self.gh.issue_comments.call_count, 2)
+
+    def test_reconciliation_sees_marker_beyond_list_cap(self):
+        self.led.set_state("x", 1, "done", pr=88)
+        self.gh.pr_view.return_value = {"state": "CLOSED", "mergedAt": None}
+        self.gh.closing_prs.return_value = []
+        marker = self.comment(100, "<!-- mahler:agent -->\n<!-- mahler:unmerged-completion:88 -->")
+        self.gh.issue_comments.return_value = self.old + [marker]
+        sync.sync(self.ctx, "x")
+        self.assertEqual(self.led.item("x", 1)["state"], "ready")
+        self.gh.comment.assert_not_called()
+
+    def test_failed_fetch_does_not_reconcile_using_truncated_comments(self):
+        self.led.set_state("x", 1, "done", pr=88)
+        self.gh.issue_comments.side_effect = GHError("offline")
+        sync.sync(self.ctx, "x")
+        self.assertEqual(self.led.item("x", 1)["state"], "done")
+        self.gh.comment.assert_not_called()
+        self.gh.pr_view.assert_not_called()
+
+
 class PRCommentTests(unittest.TestCase):
     def setUp(self):
         self.led = Ledger(':memory:')
