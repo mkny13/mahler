@@ -89,6 +89,30 @@ class HoldTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unknown platform"):
             holds.clear(self.cfg, self.led, "missing", by="test")
 
+    def test_unhold_clears_api_credits_spend_limit_hold(self):
+        from mahler import api_credits
+        cfg = copy.deepcopy(self.cfg)
+        cfg["platforms"]["work-claude-api"] = {
+            "enabled": True, "kind": "agent-sdk", "account": "work",
+            "api_credits": True, "metered": True, "windows": ["cycle"],
+            "soft": {"cycle": 100}, "hard": {"cycle": 100},
+            "credit_pool": {**api_credits.DEFAULT_API_CREDITS, "enabled": True,
+                            "group": "work", "peers": ["work-claude-api"]},
+        }
+        self.led.set_kv("api_credits:key:work", json.dumps({"status": "ok", "at": iso(NOW)}))
+        until = NOW + timedelta(days=5)
+        api_credits.mark_spend_limit(self.led, lambda *a, **k: None, "work", until=until)
+        self.assertEqual(api_credits.snapshot(self.led, "work-claude-api",
+                                              cfg["platforms"]["work-claude-api"])["state"], "no_credit")
+
+        output = io.StringIO()
+        with redirect_stdout(output):
+            rc = cli.cmd_unhold(SimpleNamespace(platform="work-claude-api", dry_run=False),
+                                cfg, self.led)
+        self.assertEqual(rc, 0)
+        self.assertEqual(api_credits.snapshot(self.led, "work-claude-api",
+                                              cfg["platforms"]["work-claude-api"])["state"], "ok")
+
 
 if __name__ == "__main__":
     unittest.main()

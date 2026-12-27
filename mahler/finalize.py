@@ -1893,6 +1893,41 @@ def _save_work(e):
     _handoff_comment(ctx, e.run, e.item, e.reason, e.outcome, e.saved, e.log, e.keep_worktree)
 
 
+def _did_zero_work_for_quota(e):
+    """Whether a run ended on a quota/no_credit stop without making progress."""
+    if e.reason not in ("quota", "no_credit"):
+        return False
+    if e.run["role"] in ("sort", "review", "design", "plan-check"):
+        return not e.verb
+    if e.run["worktree"] and _did_no_work(e.ctx, e.run, e.log, runner.exit_code(e.run), saved=e.saved):
+        return True
+    saved = e.saved or {}
+    return saved.get("ahead", 0) == 0 and not saved.get("dirty")
+
+
+def _record_zero_work_quota(e, threshold=3):
+    """Track consecutive zero-work quota/no_credit endings per item and exclude
+    looping platforms after `threshold` consecutive failures."""
+    led = e.led
+    key = f"zero_work_quota:{e.project}#{e.number}"
+    try:
+        state = json.loads(led.get_kv(key) or "{}")
+    except (TypeError, ValueError):
+        state = {}
+    if not isinstance(state, dict):
+        state = {}
+    plat = e.run["platform"]
+    if _did_zero_work_for_quota(e):
+        count = int(state.get("count") or 0) + 1 if state.get("platform") == plat else 1
+        excluded = list(state.get("excluded") or [])
+        if count >= threshold and plat not in excluded:
+            excluded.append(plat)
+        led.set_kv(key, json.dumps({"platform": plat, "count": count, "excluded": excluded}))
+    elif e.reason not in ("quota", "no_credit"):
+        if state:
+            led.set_kv(key, None)
+
+
 def _close_the_books(e, code):
     """The lease, the run row and the worktree, once the ending is decided."""
     ctx, led, run = e.ctx, e.led, e.run
@@ -1920,6 +1955,7 @@ def _close_the_books(e, code):
     from .run_usage import columns
     update_cols.update(columns(e.log, run, ctx.cfg))
     led.update_run(run["id"], **update_cols)
+    _record_zero_work_quota(e)
     from . import history
     final_run = led.q1("SELECT * FROM runs WHERE id=?", (run["id"],))
     history.index_run(led, final_run,

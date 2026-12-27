@@ -99,6 +99,44 @@ def is_credit_exhausted(text):
     lower = str(text).lower()
     return any(word in lower for word in CREDIT_EXHAUSTED_WORDS)
 
+
+WORKSPACE_SPEND_LIMIT_WORDS = (
+    "workspace api usage limits",
+    "reached your specified workspace api usage limits",
+)
+
+_REGAIN_ACCESS_RE = re.compile(
+    r"regain\s+access\s+on\s+(\d{4}-\d{2}-\d{2})\s+at\s+(\d{2}:\d{2})\s+UTC\b",
+    re.IGNORECASE,
+)
+
+
+def is_workspace_spend_limit(text):
+    """Whether text reports a workspace API spend/usage limit."""
+    if not text:
+        return False
+    if isinstance(text, (dict, list)):
+        return is_workspace_spend_limit(json.dumps(text))
+    lower = str(text).lower()
+    return any(word in lower for word in WORKSPACE_SPEND_LIMIT_WORDS)
+
+
+def regain_access_at(text):
+    """Parse 'regain access on YYYY-MM-DD at HH:MM UTC' -> UTC datetime or None."""
+    if not text:
+        return None
+    if isinstance(text, (dict, list)):
+        text = json.dumps(text)
+    matches = list(_REGAIN_ACCESS_RE.finditer(str(text)))
+    if not matches:
+        return None
+    m = matches[-1]
+    try:
+        dt = datetime.strptime(f"{m.group(1)} {m.group(2)}", "%Y-%m-%d %H:%M")
+        return dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
 # Free-tier exhaustion doesn't always say "quota": Kilo's out-of-credits error
 # (mahler#29) is "Add credits to continue" / error_type "usage_limit_exceeded".
 QUOTA_WORDS = ("rate limit", "429", "quota", "credit", "usage limit",
@@ -1798,6 +1836,17 @@ def _note_credit_exhausted(res, ev):
     _note_quota_hit(res, ev)
 
 
+def _note_spend_limit(res, ev):
+    """Record a workspace API spend-limit error and any named UTC reset time."""
+    res["spend_limit"] = True
+    until = regain_access_at(ev)
+    if until is not None:
+        iso_until = until.isoformat()
+        if res.get("spend_limit_until") is None or iso_until > res["spend_limit_until"]:
+            res["spend_limit_until"] = iso_until
+    _note_quota_hit(res, ev)
+
+
 def _classify_error(res, ev):
     """Classify an error before the broad quota vocabulary."""
     if is_model_unavailable(ev):
@@ -1805,6 +1854,8 @@ def _classify_error(res, ev):
     blob = json.dumps(ev).lower()
     if is_credit_exhausted(blob):
         _note_credit_exhausted(res, ev)
+    elif is_workspace_spend_limit(blob):
+        _note_spend_limit(res, ev)
     elif any(word in blob for word in QUOTA_WORDS) or CAPACITY_ERROR_PATTERN.search(blob):
         _note_quota_hit(res, ev)
 
@@ -1851,6 +1902,8 @@ def _read_plaintext(res, line, texts):
             res["available_models"] = (res.get("available_models", "") + "\n" + line_str)[-4096:]
         if is_credit_exhausted(line_str):
             _note_credit_exhausted(res, line_str)
+        elif is_workspace_spend_limit(line_str):
+            _note_spend_limit(res, line_str)
         if (is_network_error(line_str) or line_str.lower().startswith("error:")
                 or resume_rejected({"last_error": line_str})):
             res["last_error"] = line_str

@@ -726,9 +726,12 @@ def _quota_row(cfg, led, peak, name, members, builders, active_by_platform):
         # D41: spend so far, the line in force and the cycle reset, in dollars
         snap = api_credits.snapshot(led, name, pconf)
         tone = {"ok": "acc", "soft": "warn", "stale": "mut"}.get(snap["state"], "bad")
+        spend_until = parse(snap["spend_limit_until"]) if snap.get("spend_limit_until") else None
+        until = spend_until or parse(snap["cycle_end"])
+        label = "credits" if snap["state"] == "no_credit" else row.get("label", "—")
+        width = 100 if snap["state"] == "no_credit" else row.get("width", 0)
         row.update(detail=api_credits.describe(snap, now), tone=tone,
-                   label=row.get("label", "—"),
-                   until=parse(snap["cycle_end"]))
+                   label=label, width=width, until=until)
     if worst:
         row["soft_pct"] = worst["soft"]
     row["windows"] = [{"window": x["window"], "pct": x["pct"], "soft": x["soft"],

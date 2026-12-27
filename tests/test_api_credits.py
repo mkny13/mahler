@@ -1799,5 +1799,123 @@ class PlanModelTests(AutoBase):
                     self.assertEqual(argv[argv.index("--model") + 1], expected_model)
 
 
+SPEND_LIMIT_MSG = (
+    "API Error: 400 You have reached your specified workspace API usage limits. "
+    "You will regain access on 2027-01-01 at 00:00 UTC."
+)
+
+
+class WorkspaceSpendLimitTests(AutoBase):
+    NOW = datetime(2026, 12, 27, 1, 37, tzinfo=UTC)
+
+    def test_platforms_detects_and_parses_workspace_spend_limit(self):
+        self.assertTrue(platforms.is_workspace_spend_limit(SPEND_LIMIT_MSG))
+        self.assertEqual(
+            platforms.regain_access_at(SPEND_LIMIT_MSG),
+            datetime(2027, 1, 1, 0, 0, tzinfo=UTC),
+        )
+        self.assertIsNone(platforms.regain_access_at("You have reached your specified workspace API usage limits."))
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = os.path.join(tmp, "run.log")
+            with open(log_path, "w") as fh:
+                fh.write(json.dumps({
+                    "type": "result",
+                    "is_error": True,
+                    "errors": [SPEND_LIMIT_MSG],
+                    "total_cost_usd": 0.0,
+                }) + "\n")
+            log = platforms.read_log(log_path, "agent-sdk")
+        self.assertTrue(log["spend_limit"])
+        self.assertEqual(log["spend_limit_until"], "2027-01-01T00:00:00+00:00")
+        self.assertTrue(log["quota_hit"])
+
+    def test_gateway_and_after_run_park_until_named_date_ping_once_and_expire(self):
+        from mahler.console import state as console_state
+        self.build()
+        upstream = FakeUpstream(400, json.dumps({
+            "type": "error",
+            "error": {"type": "invalid_request_error", "message": SPEND_LIMIT_MSG},
+        }).encode())
+        gw = make_gateway(
+            self.led,
+            {"id": "2026-12-15", "ceiling_usd": 100.0, "end": datetime(2027, 1, 15, tzinfo=UTC)},
+            upstream=upstream,
+            allowed_models=(SONNET_56,),
+            pricing=api_credits.model_pricing(self.pconf["credit_pool"]),
+            group=self.group,
+        )
+        token = gw.register(1)
+        status, _, _ = gw.handle(
+            "POST", "/v1/messages", {"x-api-key": token},
+            json.dumps({**MESSAGE, "model": SONNET_56}).encode(),
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(len(gw.pings), 1)
+        self.assertIn("2027-01-01 00:00 UTC", gw.pings[0][0][1])
+
+        # after_run on the same error does not send a duplicate ping
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = os.path.join(tmp, "run.log")
+            with open(log_path, "w") as fh:
+                fh.write(json.dumps({
+                    "type": "result", "is_error": True,
+                    "errors": [SPEND_LIMIT_MSG], "total_cost_usd": 0.0,
+                }) + "\n")
+            log = platforms.read_log(log_path, "agent-sdk")
+            ctx = mock.MagicMock(led=self.led, cfg=self.cfg)
+            ctx.ping = lambda *a, **kw: gw.pings.append((a, kw))
+            api_credits.after_run(ctx, {"id": 1, "platform": self.name, "log_path": log_path},
+                                  self.pconf, log)
+        self.assertEqual(len(gw.pings), 1)
+
+        snap = self.snap()
+        self.assertEqual(snap["state"], "no_credit")
+        self.assertEqual(snap["spend_limit_until"], "2027-01-01T00:00:00+00:00")
+        desc = api_credits.describe(snap, self.led.now())
+        self.assertIn("2027-01-01 00:00 UTC", desc)
+        self.assertEqual(router.usage_state(self.led, self.name, self.pconf)[0], "no_credit")
+
+        # Console quota card surfaces the spend-limit end time and reason
+        row = console_state._quota_row(self.cfg, self.led, None, self.name, [self.name], [self.name], {})
+        self.assertEqual(row["state"], "no_credit")
+        self.assertEqual(row["until"], datetime(2027, 1, 1, 0, 0, tzinfo=UTC))
+        self.assertIn("2027-01-01 00:00 UTC", row["detail"])
+
+        # Hold lifts automatically at 2027-01-01 00:00 UTC
+        self.clock.now = datetime(2027, 1, 1, 0, 0, tzinfo=UTC)
+        self.assertEqual(self.snap()["state"], "ok")
+        self.assertEqual(router.usage_state(self.led, self.name, self.pconf)[0], "ok")
+
+    def test_missing_date_uses_bounded_backoff_and_single_ping(self):
+        self.build()
+        pings = []
+        msg = "API Error: 400 You have reached your specified workspace API usage limits."
+        ctx = mock.MagicMock(led=self.led, cfg=self.cfg)
+        ctx.ping = lambda title, body, **kw: pings.append((title, body, kw))
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = os.path.join(tmp, "run.log")
+            with open(log_path, "w") as fh:
+                fh.write(json.dumps({
+                    "type": "result", "is_error": True,
+                    "errors": [msg], "total_cost_usd": 0.0,
+                }) + "\n")
+            log = platforms.read_log(log_path, "agent-sdk")
+            api_credits.after_run(ctx, {"id": 1, "platform": self.name, "log_path": log_path},
+                                  self.pconf, log)
+            self.assertEqual(self.snap()["state"], "no_credit")
+            first_until = api_credits.parse(self.snap()["spend_limit_until"])
+            self.assertEqual(first_until, self.NOW + timedelta(minutes=60))
+            self.assertEqual(len(pings), 1)
+
+            # After 60m expires, another failure backs off 120m without re-pinging
+            self.clock.now = first_until
+            self.assertEqual(self.snap()["state"], "ok")
+            api_credits.after_run(ctx, {"id": 2, "platform": self.name, "log_path": log_path},
+                                  self.pconf, log)
+            second_until = api_credits.parse(self.snap()["spend_limit_until"])
+            self.assertEqual(second_until, first_until + timedelta(minutes=120))
+            self.assertEqual(len(pings), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

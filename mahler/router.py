@@ -1160,6 +1160,43 @@ def _pick_for_project(cfg, led, pol, role, pin=None, busy=(), size=None,
     return None, reasons
 
 
+def repeated_zero_work_quota_platforms(led, project, item, role, threshold=3):
+    """Platforms that ended `threshold` times in a row on this item with a
+    quota/no_credit stop reason and zero work done."""
+    if not item or not project or led is None:
+        return set()
+    from .ledger import row_get
+    number = row_get(item, "number")
+    if not number:
+        return set()
+    excluded = set()
+    try:
+        kv = json.loads(led.get_kv(f"zero_work_quota:{project}#{number}") or "{}")
+    except (TypeError, ValueError):
+        kv = {}
+    if isinstance(kv, dict):
+        excluded.update(p for p in (kv.get("excluded") or []) if isinstance(p, str))
+    roles = retry_roles_for(role)
+    runs = led.q(
+        "SELECT platform, stop_reason, outcome, cost_usd, tokens_out "
+        "FROM runs WHERE project=? AND number=? AND status='ended' AND role IN ("
+        + ",".join("?" for _ in roles) + ") ORDER BY id DESC LIMIT ?",
+        (project, number, *roles, threshold),
+    )
+    if len(runs) >= threshold:
+        plats = {r["platform"] for r in runs}
+        if len(plats) == 1 and all(
+            r["stop_reason"] in ("quota", "no_credit")
+            and (r["cost_usd"] or 0) <= 0
+            and (r["tokens_out"] or 0) <= 0
+            and (r["outcome"] or "").split(" ", 1)[0].upper()
+            not in ("READY", "SPLIT", "DONE", "MERGED", "REVIEW-PASS", "REVIEW-FAIL", "DESIGNED")
+            for r in runs
+        ):
+            excluded.update(plats)
+    return excluded
+
+
 def pick_for_project(cfg, led, pol, role, pin=None, busy=(), size=None,
                       burst_lines=None, min_tier=0, exclude=(), scorecard_rows=None,
                       *, item=None, exclude_reason=None, allow_soft_quota=False):
@@ -1177,20 +1214,23 @@ def pick_for_project(cfg, led, pol, role, pin=None, busy=(), size=None,
     """
     from .ledger import row_get
     proj = (pol.get("name") if pol else None) or row_get(item, "project")
+    loop_excluded = (repeated_zero_work_quota_platforms(led, proj, item, role)
+                     if item is not None and led is not None else set())
+    base_exclude = set(exclude) | {p for p in loop_excluded if p != pin}
     failed_p = last_failed_platform(led, proj, item, role) if item is not None and led is not None else None
     if (failed_p and failed_p != pin
-            and platform_slot(cfg, failed_p) not in {platform_slot(cfg, x) for x in exclude}):
+            and platform_slot(cfg, failed_p) not in {platform_slot(cfg, x) for x in base_exclude}):
         platform, reasons = _pick_for_project(
             cfg, led, pol, role, pin=pin, busy=busy, size=size,
             burst_lines=burst_lines, min_tier=min_tier,
-            exclude=set(exclude) | {failed_p}, scorecard_rows=scorecard_rows,
+            exclude=base_exclude | {failed_p}, scorecard_rows=scorecard_rows,
             exclude_reason="previous attempt failed on this platform",
             allow_soft_quota=allow_soft_quota, item=item)
         if platform:
             return platform, reasons
     return _pick_for_project(
         cfg, led, pol, role, pin=pin, busy=busy, size=size,
-        burst_lines=burst_lines, min_tier=min_tier, exclude=exclude,
+        burst_lines=burst_lines, min_tier=min_tier, exclude=base_exclude,
         scorecard_rows=scorecard_rows, exclude_reason=exclude_reason,
         allow_soft_quota=allow_soft_quota, item=item)
 
@@ -1263,6 +1303,19 @@ def capacity_recovery(cfg, led, pol, role, pin=None, busy=(), size=None,
                               and not pin else hold)
             continue
         state, _ = usage_state(led, name, pc, burst_lines)
+        if pc.get("api_credits"):
+            from . import api_credits
+            snap = api_credits.snapshot(led, name, pc)
+            if snap["state"] == "no_credit":
+                recoveries.append(parse(snap["spend_limit_until"]) if snap.get("spend_limit_until")
+                                  else parse(snap["cycle_end"]))
+                continue
+            if snap["state"] == "hard":
+                recoveries.append(parse(snap["cycle_end"]) if snap.get("remaining_usd", 0) <= 0 else None)
+                continue
+            if snap["state"] in ("ok", "soft"):
+                recoveries.append(None)
+                continue
         times = [peak_until] if peak and pc.get("kind") == "claude" and not pin else []
         quota = codex_quota(led, name, pc)
         if quota.get("blocked"):
