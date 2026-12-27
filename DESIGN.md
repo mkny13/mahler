@@ -1525,6 +1525,7 @@ A newer `origin/main` remains eligible for the normal update checks. The launche
 is still hand-installed: re-run `launcher/install.sh` to activate these changes.
 
 ### D18 — Agents build; the conductor ships
+**Status:** Amended (2026-12-27, mahler#2461): A reviewed PR keeps its pass after a clean base update only when its normalized patch is identical.
 **Status:** Amended (2026-12-27, mahler#2438): Wrong-role build/fix STATUS words preserve finished work for independent checking and otherwise get bounded, uncharged retries.
 **Status:** Amended (2026-12-23, mahler#2411): CI that GitHub refuses to start for billing reasons waits without a charge, a fix run or a repo-wide blocker.
 **Status:** Amended (2026-12-23, mahler#2350): the conductor also files the issue drafts a build or fix run leaves in its run directory.
@@ -1730,11 +1731,20 @@ Throughput counts merged changes, not finished runs. So:
   fresh CI: no rebuild, no run, no attempt. If the base moves again meanwhile, the next green
   head is updated again, so there is at most one update per finished CI run. The update never
   grants a review and never makes a low-risk PR need one; a reviewed PR keeps its pass only if
-  its patch is unchanged. If the old head had checks, the new one must report some before it
-  can merge: an empty list right after the push means CI has not registered, not that there is
-  none, and it ends in the normal CI timeout. A conflict found while updating takes the conflict path above, and a
-  failed update waits on the same PR. Before this, a PR with no review pass was rebuilt every
-  time main moved.
+  its patch is unchanged as defined below. If the old head had checks, the new one must report
+  some before it can merge: an empty list right after the push means CI has not registered,
+  not that there is none, and it ends in the normal CI timeout. A conflict found while
+  updating takes the conflict path above, and a failed update waits on the same PR. Before
+  this, a PR with no review pass was rebuilt every time main moved.
+- **A reviewed patch is unchanged** (mahler#2461) only when comparing the diff from the old
+  merge base to the reviewed head with the diff from the current base to the updated head
+  shows byte-for-byte identical added, removed and context lines, file names and change
+  headers (including modes, additions, deletions and renames), and identical binary patches
+  and blob hashes. Ignore only text-file blob hashes on `index` lines and the line numbers in
+  `@@` hunk headers; keep any trailing hunk heading and all hunk-body content exact. Binary
+  `index` hashes and patches remain exact. Any difference drops the review pass, and a merge
+  conflict takes the conflict path above. The updated head still requires fresh CI before
+  merging.
 - **A replaced PR is closed.** A rebuild records the PR it leaves behind. Once a different PR
   has merged for that item, the conductor closes the old one with a link to the new one, unless
   another item now tracks it. A GitHub error there is logged and never affects the shipment;

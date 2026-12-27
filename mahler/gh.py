@@ -180,6 +180,30 @@ def _git(path, *args, env=None):
     return r.stdout.strip()
 
 
+def _git_bytes(path, *args, env=None):
+    """Run git without decoding or normalizing its output."""
+    for attempt in range(3):
+        if attempt:
+            time.sleep((0.2, 0.5)[attempt - 1])
+        try:
+            r = subprocess.run(["git", "-C", path, *args], capture_output=True,
+                               timeout=90, env=env)
+        except InterruptedError as e:
+            if attempt < 2:
+                continue
+            raise GHError(f"git {' '.join(args[:3])}: {_safe_error(str(e), env)}") from None
+        except (subprocess.SubprocessError, OSError) as e:
+            raise GHError(f"git {' '.join(args[:3])}: {_safe_error(str(e), env)}") from None
+        if (r.returncode and attempt < 2
+                and b"interrupted system call" in (r.stderr or r.stdout).lower()):
+            continue
+        break
+    if r.returncode != 0:
+        detail = (r.stderr or r.stdout).decode("utf-8", "replace").strip()
+        raise GHError(f"git {' '.join(args[:3])}: {_safe_error(detail, env)[:400]}")
+    return r.stdout
+
+
 def _git_blob_bytes(path, revision_path, env=None):
     """Raw blob bytes (git show in text mode would corrupt binaries)."""
     try:
@@ -191,6 +215,59 @@ def _git_blob_bytes(path, revision_path, env=None):
         raise GHError("git cat-file: " + _safe_error(
             r.stderr.decode("utf-8", "replace").strip(), env)[:400])
     return r.stdout
+
+
+_DIFF_INDEX_RE = re.compile(rb"^index [0-9a-f]+\.\.[0-9a-f]+(?: (.*))?$")
+_DIFF_HUNK_RE = re.compile(rb"^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@")
+
+
+def _normalize_diff(diff):
+    """Ignore text blob hashes and hunk line numbers when comparing patches (D18)."""
+    result = []
+    state = "header"
+    pending_index = None
+
+    def flush_index(binary=False):
+        nonlocal pending_index
+        if pending_index is None:
+            return
+        line = pending_index
+        pending_index = None
+        if binary:
+            result.append(line)
+            return
+        match = _DIFF_INDEX_RE.fullmatch(line)
+        if match and match.group(1):
+            result.append(b"index " + match.group(1))
+        elif not match:
+            result.append(line)
+
+    for line in diff.split(b"\n"):
+        if line.startswith(b"diff --git "):
+            flush_index(state == "binary")
+            state = "header"
+            result.append(line)
+        elif state == "header":
+            if line.startswith(b"index "):
+                flush_index()
+                pending_index = line
+            elif line.startswith(b"--- "):
+                flush_index()
+                state = "hunks"
+                result.append(line)
+            elif line == b"GIT binary patch" or line.startswith(b"Binary files "):
+                flush_index(binary=True)
+                state = "binary"
+                result.append(line)
+            else:
+                result.append(line)
+        elif state == "hunks":
+            match = _DIFF_HUNK_RE.match(line)
+            result.append(b"@@ @@" + line[match.end():] if match else line)
+        else:
+            result.append(line)
+    flush_index(state == "binary")
+    return b"\n".join(result)
 
 
 def project_client(cfg, pol):
@@ -1572,7 +1649,7 @@ class GH:
     def update_reviewed_branch(self, path, branch, base, head, authorize, *, before_push=None):
         """Merge current target into the reviewed head in an isolated checkout.
 
-        Return (new SHA, identical patch), or None for a proven conflict.
+        Return (new SHA, unchanged normalized patch), or None for a proven conflict.
         Errors never change the source checkout or discard the remote branch.
         """
         if not re.fullmatch(r"[0-9a-fA-F]{40}", head or ""):
@@ -1603,8 +1680,9 @@ class GH:
                 raise
             updated = self._git(wt, "rev-parse", "HEAD")
             def patch(parent, tip):
-                return self._git(wt, "diff", "--no-ext-diff", "--no-textconv",
-                                 "--binary", "--full-index", parent, tip, "--")
+                return _normalize_diff(_git_bytes(
+                    wt, "diff", "--no-color", "--no-ext-diff", "--no-textconv",
+                    "--binary", "--full-index", parent, tip, "--", env=self._git_env()))
             unchanged = patch(old_base, head) == patch(target, updated)
             if before_push is not None:
                 before_push(updated, unchanged)

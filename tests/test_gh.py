@@ -1758,6 +1758,28 @@ class ReviewedBranchUpdateTests(unittest.TestCase):
     def update(self, authorize=lambda: True):
         return self.client.update_reviewed_branch(self.repo, 'topic', 'release', self.head, authorize)
 
+    def _write_files(self, files):
+        import os
+        for name, content in files.items():
+            with open(os.path.join(self.repo, name), 'wb') as fh:
+                fh.write(content)
+
+    def _scenario(self, initial, reviewed, target):
+        self.git('checkout', '-q', 'release')
+        self._write_files(initial)
+        self.commit('scenario base')
+        self.git('push', '-q', 'origin', 'release')
+        self.git('checkout', '-qB', 'topic', 'release')
+        self._write_files(reviewed)
+        self.commit('scenario reviewed')
+        self.head = self.git('rev-parse', 'HEAD')
+        self.git('push', '-qf', 'origin', 'topic')
+        self.git('checkout', '-q', 'release')
+        self._write_files(target)
+        self.commit('scenario target')
+        self.git('push', '-q', 'origin', 'release')
+        return self.update()
+
     def remote_head(self):
         return self.git('ls-remote', 'origin', 'refs/heads/topic').split()[0]
 
@@ -1771,6 +1793,59 @@ class ReviewedBranchUpdateTests(unittest.TestCase):
         self.assertEqual(self.git('rev-parse', 'HEAD'), before)
         self.assertEqual(self.git('status', '--porcelain'), '')
         self.assertTrue(self.client.base_in_head(self.repo, 'release', updated))
+
+    @staticmethod
+    def _lines(edits=None, prefix=()):
+        lines = [f'line {number}' for number in range(1, 41)]
+        for number, value in (edits or {}).items():
+            lines[number - 1] = value
+        return ''.join(f'{line}\n' for line in [*prefix, *lines]).encode()
+
+    def test_distant_edit_of_same_file_keeps_review(self):
+        original = self._lines()
+        reviewed = self._lines({20: 'reviewed'})
+        target = self._lines({38: 'target'}, prefix=('new line above',))
+        _, unchanged = self._scenario(
+            {'work.txt': original}, {'work.txt': reviewed}, {'work.txt': target})
+        self.assertTrue(unchanged)
+
+    def test_edit_inside_hunk_context_drops_review(self):
+        initial = self._lines()
+        reviewed = self._lines({20: 'reviewed'})
+        target = self._lines({18: 'target'})
+        _, unchanged = self._scenario(
+            {'work.txt': initial}, {'work.txt': reviewed}, {'work.txt': target})
+        self.assertFalse(unchanged)
+
+    def test_diff_header_looking_file_content_is_not_normalized(self):
+        for marker in ('index 1111111..2222222', '@@ -1,1 +1,1 @@'):
+            with self.subTest(marker=marker):
+                initial = self._lines({18: marker})
+                reviewed = self._lines({18: marker, 20: 'reviewed'})
+                target = self._lines({18: marker + ' changed'})
+                _, unchanged = self._scenario(
+                    {'work.txt': initial}, {'work.txt': reviewed}, {'work.txt': target})
+                self.assertFalse(unchanged)
+
+    def test_conflicting_binary_changes_do_not_keep_review(self):
+        self.assertIsNone(self._scenario(
+            {'data.bin': b'\0base'}, {'data.bin': b'\0reviewed'},
+            {'data.bin': b'\0target'}))
+
+    def test_binary_patch_hashes_remain_part_of_identity(self):
+        from mahler.gh import _normalize_diff
+        self.assertIsNone(self._scenario(
+            {'data.bin': b'\0base'}, {'data.bin': b'\0reviewed'},
+            {'data.bin': b'\0target'}))
+        old_base = self.git('merge-base', self.head, 'release')
+        old_patch = self.git('diff', '--binary', '--full-index', old_base, self.head)
+        self.git('checkout', '-qB', 'resolved', 'release')
+        self._write_files({'data.bin': b'\0reviewed'})
+        self.commit('resolve binary change')
+        resolved = self.git('rev-parse', 'HEAD')
+        new_patch = self.git('diff', '--binary', '--full-index', 'release', resolved)
+        self.assertNotEqual(_normalize_diff(old_patch.encode()),
+                            _normalize_diff(new_patch.encode()))
 
     def test_conflict_keeps_remote_head(self):
         self.advance('conflicting base\n')
