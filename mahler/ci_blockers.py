@@ -73,13 +73,15 @@ def unbuilt_dependents(cfg, led):
 
 def only_run_reported(cfg, led, project, number, target):
     """True when item `number` waits for `target` only because a run said so. Its
-    issue has no such dependency to remove: the owner's `/mahler go` drops the wait."""
+    issue has no body or native dependency to remove: the owner's `/mahler go`
+    drops the wait."""
     if target[0] != project or target[1] not in recorded(led, project, number):
         return False
     item = led.item(project, number)
     enabled = config.enabled_projects(cfg)
-    return target not in {dependency_target(d, project, enabled)
-                          for d in depends_of(item["issue_body"] if item else "")}
+    native = json.loads(led.get_kv(f"native-deps:{project}#{number}") or "[]")
+    declared = depends_of(item["issue_body"] if item else "") + native
+    return target not in {dependency_target(d, project, enabled) for d in declared}
 
 
 def active(led, project, *, clear=True):
