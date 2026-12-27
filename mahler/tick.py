@@ -534,6 +534,12 @@ def _candidates(ctx, projects):
             if pending and pending.get("expect") == it["state"] and pending.get("since") == it["state_changed_at"]:
                 ctx.hold("park_pending", project=name, number=it["number"])
                 continue
+            if not led.lease(name, it["number"]) and not router.permanent_candidates(ctx.cfg, p, "plan-check"):
+                from . import plan_check
+                plan_check.skip_unavailable(ctx, name, it["number"])
+                if not ctx.dry_run:
+                    led.set_state(name, it["number"], "ready", plan_check.SKIP_REASON)
+                continue
             work.append((p, "plan-check", it))
         blocker = ci_blockers.active(led, name, clear=not ctx.dry_run)
         parked = blocker and (blocker.get("parked_number") or blocker.get("number"))

@@ -64,6 +64,7 @@ class PlanCheckFlowTests(unittest.TestCase):
     def work_project(self, route):
         self.cfg["platforms"]["work-copilot"] = copy.deepcopy(self.cfg["platforms"]["cline-free"])
         self.cfg["platforms"]["work-copilot"]["account"] = "work"
+        self.cfg["platforms"]["work-copilot"]["enabled"] = True
         self.cfg["projects"]["x"].update(accounts=["work"], account_mode="priority", routing=route)
 
     def test_sort_skips_when_no_permanent_plan_check_route(self):
@@ -115,6 +116,22 @@ class PlanCheckFlowTests(unittest.TestCase):
         self.cfg["platforms"]["work-copilot"]["approval"] = True
         self.assertEqual(plan_check.sorted_state(self.ctx, "x", 5), "ready")
         self.assertTrue(plan_check.load(self.led, "x", 5)["skipped"])
+
+    def test_existing_plan_check_with_lease_is_not_skipped(self):
+        self.work_project({"sort": ["claude"]})
+        self.led.set_state("x", 5, "plan-check")
+        self.led.claim("x", 5, "human", "manual", 30)
+        self.candidates()
+        self.assertEqual(self.state(), "plan-check")
+        self.assertFalse(plan_check.load(self.led, "x", 5).get("skipped"))
+
+    def test_dry_run_does_not_skip_persistently(self):
+        self.work_project({"sort": ["claude"]})
+        self.led.set_state("x", 5, "plan-check")
+        self.ctx.dry_run = True
+        self.assertNotIn(("plan-check", 5), self.candidates())
+        self.assertEqual(self.state(), "plan-check")
+        self.assertFalse(plan_check.load(self.led, "x", 5).get("skipped"))
 
     def test_small_non_child_skips_check(self):
         self.led.upsert_item("x", 5, labels='["size:s"]')

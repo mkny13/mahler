@@ -16,6 +16,7 @@ class PlanCheckRouteTests(unittest.TestCase):
         cfg = copy.deepcopy(config.DEFAULTS)
         cfg['platforms']['work-copilot'] = copy.deepcopy(cfg['platforms']['cline-free'])
         cfg['platforms']['work-copilot']['account'] = 'work'
+        cfg['platforms']['work-copilot']['enabled'] = True
         return cfg
 
     def test_priority_plan_check_falls_back_to_account_scoped_sort(self):
@@ -28,6 +29,10 @@ class PlanCheckRouteTests(unittest.TestCase):
 
     def test_explicit_plan_check_route_never_falls_back(self):
         cfg = self.work_config()
+        cfg['platforms']['work-review'] = copy.deepcopy(cfg['platforms']['work-copilot'])
+        route = {'sort': ['work-copilot'], 'plan-check': ['work-review']}
+        self.assertEqual(router.candidates_for_priority(cfg, 'plan-check', ['work'], route),
+                         ['work-review'])
         route = {'sort': ['work-copilot'], 'plan-check': ['claude']}
         self.assertEqual(router.candidates_for_priority(cfg, 'plan-check', ['work'], route), [])
 

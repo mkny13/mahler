@@ -703,9 +703,24 @@ def candidates_for_priority(cfg, role, accounts, routing, pin=None, burst_lines=
     allowed = set(accounts)
     kept = [n for n in order if n in cfg["platforms"] and is_enabled(cfg["platforms"][n])
             and account_of(cfg["platforms"][n]) in allowed]
+    if not pin and role == "plan-check" and "plan-check" not in routing and not kept:
+        route = routing.get("sort") or []
+        kept = [n for n in expand_route(cfg, route)
+                if n in cfg["platforms"] and is_enabled(cfg["platforms"][n])
+                and account_of(cfg["platforms"][n]) in allowed]
     if not pin and route:
         kept = _with_credits(cfg, kept, allowed)
     return kept
+
+
+def permanent_candidates(cfg, pol, role):
+    """Unpinned route candidates independent of temporary capacity and quota."""
+    accounts = accounts_of(pol)
+    if account_mode_of(pol) == "priority":
+        names = candidates_for_priority(cfg, role, accounts, pol.get("routing") or {})
+    else:
+        names = candidates_for_accounts(cfg, role, accounts)
+    return [name for name in names if not cfg["platforms"][name].get("approval")]
 
 
 def tier_of(pconf):
@@ -878,6 +893,8 @@ def pick(cfg, led, role, pin=None, busy=(), size=None, burst_lines=None,
     cand = (candidate_order if candidate_order is not None else
             candidates_for_accounts(cfg, role, accts, pin, route_burst)
             if accounts is not None else candidates(cfg, role, pin, route_burst, account))
+    if not cand and not reasons:
+        reasons.append(f"no {role} route within project accounts ({', '.join(accts)})")
     if not pin and measured:
         cand = measured_order(cfg, cand, scorecard_rows or [], role, size, burst_lines)
     if not pin:
