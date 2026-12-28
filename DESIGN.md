@@ -637,18 +637,10 @@ service and account sends one high-priority alert naming only those two. `ok` re
 and `unavailable` changes nothing. Antigravity and Codex keep their own checks.
 
 ### D9 — Handoff protocol
+**Status:** Amended (2026-12-27, mahler#2389): The handoff format remains here and its execution rules live in D12 and D18.
 **Status:** Amended (2026-12-24, mahler#2361): A handoff saves staged changes that differ from the working files on a ref of their own, and the next build or fix run gets both versions back.
 **Status:** Amended by D18 (2026-09-12): The conductor ships build snapshots and handles role-specific finalization.
 
-**Current state (2026-11-27):** D18 and `mahler/finalize.py` specialize this
-original universal handoff model: build/fix runs use code snapshots and issue
-handoffs; sort/review have separate finalizers. The tick supervises yield and
-termination. Mahler-aware pickup skills below remain a target, not a shipped
-MCP tool named `mahler_handoff` (the local MCP tool is `handoff`).
-
-- **Checkpoint continuously:** every build/fix recipe says to commit after each meaningful step and
-  at least every 10 minutes. The conductor snapshots and pushes at handoff (D18).
-  A hard kill loses minutes, not hours.
 - **Handoff note** is an issue comment. It's durable, readable on the phone, and readable by any
   platform:
   ```
@@ -660,39 +652,6 @@ MCP tool named `mahler_handoff` (the local MCP tool is `handoff`).
   Watch out: `ThemeProvider` re-renders on every route change — see commit a1b2c3d msg
   Verify: fast ✅  full ⏳ not run
   ```
-- **Yield delivery:**
-  - **Claude:** a `PreToolUse` hook checks `~/.mahler/runs/<id>/yield`. If present, it blocks
-    the tool call with the instruction to checkpoint, call `mahler_handoff`, and stop.
-  - **agy and cline:** no hook support is confirmed yet, so the runner sends a termination
-    signal after the grace period.
-- **Mahler writes the note itself when an agent couldn't.** After a crash, hang or kill, it
-  snapshots the worktree (the same non-destructive commit as D6), pushes it, and writes an
-  automatic handoff note. The note contains the branch and diffstat, the last verify result,
-  and the tail of the run transcript.
-- **Staged and working versions are both saved** (mahler#2361). When the index holds changes
-  that differ from the working files, it goes to `mahler/snapshot/<n>-run<id>-index` beside the
-  snapshot of the files, and `kv: handoff_index:<project>#<n>` names that ref and the commit it
-  was staged against. The next build or fix run that starts from that commit (or, for staged
-  changes alone, from a newer base) gets the staged version back in its index and the working
-  version in its files, and its prompt says so. Other roles, a different starting point, or a
-  staged version that no longer applies leave the index at HEAD and the ref and record in place.
-  Only a later snapshot replaces the record. A launch that replays the saved work onto a newer
-  base adds the new commit to the record, so if that launch fails the next one still matches it
-  (mahler#2444).
-  - Staged changes alone are not finished work: they never ship and never trigger D18's
-    fallback. A DONE run that leaves nothing else is retried.
-  - Lessons suppressed under D44 stay intact in both versions.
-  - The worktree is kept when the index can't be saved (an unresolved merge, for example), or
-    when an unfinished run saved nothing and its worktree isn't proved clean. In the first case
-    it is the only copy, so `kv: unsaved_index:<run>` keeps it from the janitor until the item is
-    done. That record doesn't hold the item's next launch, and while the kept worktree has the
-    item's branch checked out, later runs still replay onto that branch on the remote
-    (mahler#2444).
-- **Successor prompt** = the item + project goals + the latest handoff note +
-  `git log main..branch` + the verify contract. The successor starts from the branch, replayed
-  onto current `main` first (D19).
-- The existing `handoff`/`pickup` skills become Mahler-aware. They write and read this comment,
-  and they record `#N` in TASKS.md Now items.
 
 ### D10 — How you talk to Mahler
 **Status:** Amended (2026-12-24, mahler#2456): High-priority notifications are reserved for urgent issues requiring owner action.
@@ -789,6 +748,7 @@ linked p1 bug with the note, attachment and shipment identity. No pass is needed
 The separate console walkthrough remains a software test practice, not a shipment gate.
 
 ### D11 — The agents' feedback loop
+**Status:** Amended (2026-12-27, mahler#2389): Post-merge and review-ending rules are consolidated here.
 **Status:** Amended (2026-12-24, mahler#2373): The automatic risk preference no longer waits for a Claude that cannot read GitHub when the item is labelled `needs:gh-read`.
 **Status:** Amended (2026-12-22, mahler#2327): scope/spec quotes fall back to the issue body without a Done-when heading, rejection is per finding and recorded, and held rejected reviews recover.
 **Status:** Amended (2026-11-21, mahler#1604): Explicit production targets are accepted under the detector identity rules.
@@ -853,226 +813,14 @@ are best-effort and never gate finalization or prompt construction.
   - `secrets` (required for public repos): an inventory of each secret's name and type and the
     external place it is stored (Keychain item, Cloudflare Worker secret, untracked `.env`),
     never the values. Agents must not print, log or commit secret values (D4; the "Secrets" safety rule).
-- **Optional project smoke contract (mahler#617).** The operator config's
-  `[projects.<name>] smoke` is a command string alongside `verify`, inheriting
-  `[defaults]` through normal project-policy merging. The built-in default is
-  `""` (disabled); a project can also set `""` to disable an inherited command.
-  This is distinct from the repo's descriptive `.mahler/project.toml` contract.
-  - **Timing and inputs:** after a release, target the latest preview/beta artifact
-    for that release, not an unreleased worktree or production by default. Mahler
-    must supply the project identity, released version/tag, commit SHA, and
-    artifact/preview reference when known. The report must remain attributable to
-    that release even if a newer beta appears. Exact argument/environment transport
-    is deferred to the runner implementation.
-  - **Minimum report:** following couch-tour#357, a report (for example,
-    `smoke-reports/<tag>.md`) contains exactly one `Tag: <tag>` line matching the
-    supplied release/tag and exactly one standalone `Smoke: PASS` or `Smoke: FAIL`
-    line. Per-journey details and `Waived: <journey-id> - <reason>` lines may accompany
-    it. Skipped journeys are not passes; any waiver must be explicit.
-  - **Result:** success requires both exit status zero and a valid, matching PASS
-    report. A nonzero exit, FAIL, missing/malformed report, duplicate verdict or
-    mismatched tag is never evidence for done, even if some journeys passed.
-  - **Evidence handoff:** a future runner may cite a successful report on the
-    relevant shipped issue using D10's single evidence path (mahler#616), for
-    example the complete comment `Smoke: PASS report=smoke-reports/v1.2-beta.md`.
-    The report's bare verdict is not itself an evidence comment: the comment needs
-    a reference and must satisfy D10's author, source and post-merge timestamp rules.
-    Only covered shipments may receive that evidence; do not invent a second done
-    transition or treat an unrun/disabled command as a pass.
-  - **Privacy:** reports and posted references must not expose credentials,
-    personal screenshots or personal fixture data. Keep sensitive captures local
-    and out of Mahler and committed/public evidence; sanitize journey details.
-  - **Schema/design only:** this setting does not execute commands, post reports,
-    or change release/merge behavior. Runtime integration waits for the Couch Tour
-    prototype to land and needs a separate implementation issue unless later work
-    already supplies it. No live project or private operator config is changed.
-- **Durable post-merge contract (mahler#744).** Operator configuration alone
-  controls `[projects.<name>.post_merge]`, recursively overlaid on
-  `[defaults.post_merge]`. Repository `project.toml` remains descriptive, never
-  executable authority. This foundation adds schema and storage only: no commands,
-  provider polling, evidence posting, failure bugs, reverts or console changes.
-  - `enabled = false` is the default. An absent/disabled contract or disabled
-    project creates no check row and runs no command; existing merge/release
-    behavior is unchanged. Disabling a contract later leaves historical rows
-    intact and stops future execution, including pending checks.
-  - `deploy_strategy = "watch"` observes an externally triggered deployment;
-    `deploy_command` must be empty. `"command"` requires a nonempty deploy
-    command that starts deployment of the exact merge. `live_strategy =
-    "command"` requires `live_command`
-    when enabled; it observes readiness and deployed identity in either mode.
-    These are command contracts, not provider adapters. Unknown fields/strategies,
-    wrong types and incomplete enabled policies fail configuration loading with
-    the project name and field. Disabled templates may leave commands empty.
-  - `environment = "staging"` defaults to staging/preview, never implicitly
-    production. An enabled contract requires a nonempty environment. Production
-    must be explicitly named in operator policy. `timeout_seconds = 1800` is an
-    integer in 1–86400, bounding the entire check from first durable creation;
-    polls, phase changes, process restarts and policy reloads never reset its
-    deadline. `auto_revert = false` is a strict boolean, opt-in policy only;
-    setting true does not itself perform or authorize an unfenced rollback.
-  - Reuse the existing project `smoke` command; there is no nested smoke field.
-    Empty smoke means no smoke execution and no automatic PASS evidence. Live
-    readiness alone must not complete an issue. A future runner records a terminal
-    FAIL with `failure_code = "smoke_disabled"` when it cannot run the smoke phase.
-  - `post_merge_checks` has one immutable identity `(project, issue number,
-    merge_sha)`, using the full lowercase merge commit SHA, never a PR head or
-    moving branch. Several issues may reference the same merge; a newer merge
-    gets its own row. Creation is idempotent and never replaces an existing row.
-    The row carries phase (`deploy`, `live`, `smoke`), status (`pending`, `PASS`,
-    `FAIL`), creation/update/phase-start/deadline/finish timestamps, frozen target
-    environment and optional tag, artifact reference, observed live SHA, bounded
-    sanitized summary, terminal evidence reference and failure code.
-  - Phases move forward one at a time, with same-phase pending polls allowed.
-    Writes compare the expected phase inside an immediate transaction; stale
-    phases are ignored. FAIL ends the current phase and requires a failure code.
-    PASS requires smoke phase, exact live SHA and a report reference. Both terminal
-    states are immutable, including all metadata, on retries and later polls.
-    Timeouts and command/provider/report errors become FAIL, never success.
-  - **Identity fence:** deploy, live observation and smoke must all address the
-    recorded merge SHA and its pinned artifact/tag. A tag is usable only after
-    resolving it to that exact SHA; store that resolution as `live_sha`. A moving
-    tag, mismatched SHA, unknown identity, or another release's report cannot
-    advance to smoke or PASS. The future runner must validate provider/report
-    identity before invoking the ledger transition; an exit-zero HTTP response
-    alone is insufficient. Smoke retains the matching-tag report grammar above.
-  - **Tick integration contract:** future execution polls each pending check once
-    per tick with bounded calls, persists progress before returning, and isolates
-    each project's errors. It never blocks a tick waiting for deployment. External
-    start commands must be idempotent for the check identity so crash recovery does
-    not deploy twice. Poll results may only apply to the phase and immutable merge
-    identity that launched them. Deadline expiry terminates the current phase.
-  - **Account and privacy boundary:** use the project's declared deployment login
-    with D25 environment isolation, never fall back to personal credentials or
-    another compute login. Commands obtain secrets from that login's external
-    store; neither configuration commands nor database fields may contain secret
-    values. No environment, command, credentials or raw output is copied into the
-    check table. Metadata uses public/non-secret artifact and report references,
-    without signed URLs or credential query strings. Ledger writes apply the
-    existing redaction backstop and cap diagnostics at 2000 characters after
-    redaction; this is not a detector for arbitrary secrets.
-  - **One completion path:** terminal report metadata is a durable handoff for
-    D10's existing accepted post-merge evidence path, not permission to call a
-    second done transition. A future runner validates the report and posts the
-    attributed evidence reference; only D10 acceptance changes shipped to done.
-    A deployment failure does not reopen or complete the source issue here.
-- **Command runner enforcement (mahler#745).** The post-merge foundation above
-  is now executed by `post_merge.advance`, after shipping on unpaused ticks.
-  Enabled contracts register only confirmed merge SHAs; durable shipment rows in the historical `uat` table
-  recover a registration interrupted after shipping. Each check takes at most
-  one phase launch or poll per tick. Private, exclusive phase directories fence
-  launches; workers atomically publish identity/token-bound results. A crash in
-  the launch gap waits for the original deadline rather than deploying twice.
-  Detached workers enforce the remaining deadline, bound stdout to 64 KiB and
-  discard stderr; raw outputs and commands are never written to the ledger.
-  Diagnostics are fixed codes, not exception or command output.
-  - Commands run in the configured project path with its `gh_account` login via
-    D25 `run_env`. They receive `MAHLER_PROJECT`, `MAHLER_ISSUE`,
-    `MAHLER_MERGE_SHA`, `MAHLER_TAG`, `MAHLER_ARTIFACT_REF`,
-    `MAHLER_ENVIRONMENT` and `MAHLER_POST_MERGE_PHASE` as environment data.
-    Automatic registration uses the full merge SHA as its tag when no release
-    tag is known. Commands must address these inputs, never moving checkout HEAD.
-    GUI-driving commands must wrap their GUI work in the D40 desktop gate.
-  - Command deploy requires exit zero; watch deploy advances to live observation.
-    The live command waits for readiness and emits a JSON object with `sha` and
-    `tag`, both exactly matching the supplied identity (resolve release tags to
-    the full SHA). Smoke stdout supplies the #617 report. Nonzero exit, invalid
-    identity/report, missing smoke, launch/result errors and timeout fail closed.
-  - A validated PASS retains only a minimal matching report in private state.
-    A later tick posts `Smoke: PASS report=<immutable-reference>`; retries look
-    up that exact attributed comment before posting. D10's existing comment
-    acceptance performs completion. The runner never changes an item to done.
-    Failure remediation, console display and live contract activation remain
-    separate work (#747–#748).
-- **Post-merge timing and smoke (mahler#1272).** The `mahler` live strategy has
-  a 3600-second deadline floor, covering the launcher's 60-second cadence and
-  waiting for green CI before self-update; larger configured timeouts are kept.
-  Other strategies retain their configured timeout. **Mahler-only exception
-  (mahler#2031):** the first launch after a merge has no finite bound (CI, the
-  launcher poll, its local unit gate, then the next run's `launch_ok`), so a
-  self-host `live`/`smoke` observation never fails on elapsed time. One rule,
-  `launch_health.observe_self_update`: verified launch proof (`exact_live`'s
-  launch_ok/installed-HEAD, ancestry, health and marker-stability fences,
-  unchanged) advances live to smoke and re-observes before PASS; a *confirmed
-  current blocker* fails with a stable code (`self_update_bad_sha`,
-  `self_update_launch_breaker` for the global or this project's breaker,
-  `self_update_gate_rejected` from the launcher's `tests_failed` /
-  `tests_failed_restore_failed` decision for a candidate containing the merge,
-  `self_update_ci_failed` for completed red CI on the merge SHA or a verified
-  containing installed/fetched launcher candidate, queried by pinned full SHA);
-  anything else is pending with a diagnostic summary (awaiting CI, awaiting daemon
-  self-update, or observation unavailable when evidence is missing, malformed
-  or a provider errors). Candidate selection never regresses from an installed
-  descendant to an older fetched ref or attributes unrelated refs to the check.
-  Blockers take precedence over stale proof; CI success or an installed
-  checkout never substitutes for launch proof. The stored deadline is kept for
-  schema compatibility but is not a self-host failure trigger; the one-time
-  deferral and the 2×CANARY_INTERVAL smoke ceiling are gone, existing pending
-  rows and old deferral markers follow the new rule unedited, and
-  `post-merge resume` does not settle such rows for elapsed time. Late reopen
-  of historical `timeout`/`awaiting_self_update` failures after real proof
-  remains as migration compatibility; blocker failures are never reopened. `scripts/post_merge_smoke.py`
-  fetches `MAHLER_ARTIFACT_REF` over HTTPS without credentials or insecure redirects,
-  with a short timeout, emitting the #617 tag/PASS report only for HTTP 2xx.
-  Configure `smoke = "python3 /Users/mike/Mahler/scripts/post_merge_smoke.py"`
-  for Groundwork: workers run in the target project's directory, so the script
-  path must point to Mahler's primary checkout. This URL smoke does not accept
-  the Mahler detector's `mahler:<sha>` artifact; its runtime smoke needs a separate
-  command. Activation and live proof remain tracked in #1038.
-- **Exact built-in live detectors (mahler#746).** The #1287 policy was reaffirmed
-  by the owner in #1604.
-  The reconciled criterion is: Mahler and GitHub live detectors reject stale
-  and ambiguous targets; GitHub accepts explicitly configured Production and
-  rejects production-marked deployments for non-production targets.
-  This does not change the Mahler detector's separately specified identity rules. `live_strategy = "mahler"`
-  or `"github"` requires an empty `live_command`; command mode remains available.
-  The Mahler detector requires `launch_ok` and the installed `$MAHLER_HOME/app`
-  HEAD to agree on one full SHA that equals or contains the requested merge SHA
-  (`git merge-base --is-ancestor <merge> <proven>` exits zero), then exit zero
-  from that installation's `bin/mahler version`, with the marker unchanged
-  afterwards. `known_good` alone proves nothing. It returns
-  `mahler:<proven-sha>` as the artifact reference; `live_sha` remains the
-  requested merge SHA. The smoke tick repeats this bounded observation and
-  requires the same artifact before PASS, retrying only until the original
-  deadline. The retained report names `Tag:`, `Merge:`, `Live:`,
-  `Identity: exact|descendant` and `Smoke: PASS`, making descendant acceptance
-  auditable; the PASS summary distinguishes exact from descendant identity.
-  - GitHub uses the project's existing repository/account client and an exact
-    configured environment. `prod`/`production` names (case-insensitive) do not
-    constrain `production_environment`: Vercel reports false even for Production.
-    Explicitly configured `prod`/`production` targets are valid;
-    other environments require `production_environment = false`. Production
-    proves only the exact merge SHA, never a PR-head Preview deployment. It reads
-    up to 100 environment deployments without filtering away newer SHAs, requires
-    exactly one record for the merge SHA and requires that record to be newest.
-    It then reads up to 100 statuses, requiring one unambiguous newest status with
-    success in the same environment. Failed,
-    inactive, pending, malformed, stale and ambiguous observations cannot pass.
-    The public HTTPS `environment_url` must exist and contain no credentials,
-    query string or fragment; only that URL is passed to smoke, never payloads.
-    Rejections retain a safe diagnostic in the check summary across ticks/restarts;
-    timeouts include it in the failure event and bug/comment while keeping the
-    stable `timeout` failure code for deduplication. Provider errors use a generic
-    diagnostic without retaining exception messages or response payloads.
-    The API contract is GitHub's [deployments API](https://docs.github.com/en/rest/deployments/deployments)
-    and [deployment statuses API](https://docs.github.com/en/rest/deployments/statuses).
-  - Each observation uses at most two calls, each capped at five seconds and
-    half the remaining deadline. It does not wait for a deployment to finish.
-    Lookup/auth/parse errors, unavailable identities and unhealthy version commands
-    remain pending for the next tick until the original durable timeout. Other
-    projects continue. Successful observations persist the exact live SHA and
-    artifact reference before smoke; they are never completion evidence alone.
-    Fixture examples are in `config.example.toml`; tests use temporary homes and
-    synthetic provider records. Live activation/proof remains deferred.
-- **Post-merge failure remediation and guarded auto-revert (mahler#747).**
-  A terminal check FAIL creates one linked `type:bug`, `p1` issue naming the
-  source issue, PR, merge SHA, phase and failure code, with a bounded sanitized
-  log tail (up to 30 lines and 16 KiB, redacted). Retries recover an already-created
-  bug via durable ledger KV records and exact GitHub issue markers. One ntfy
-  notification is sent, keyed durably to the check and linking to the filed bug
-  without secret-bearing output. If `auto_revert = true` is opted in, the shared
-  conductor revert operation prepares a squash revert branch on the project's
-  shipping base with PR, CI and merge safeguards preserved; `auto_revert = false`
-  (the default) never creates a revert.
+- **Post-merge validation** (mahler#617, #744, #745, #747). For an enabled operator
+  contract, `post_merge.advance` observes the confirmed merge's exact identity, deploys or
+  watches it and runs the configured smoke check. Only validated evidence enters D10's
+  completion path; failure never counts as a pass. A terminal failure files one linked p1
+  bug and notifies once; an opted-in auto-revert uses the guarded conductor revert path.
+  The [post-merge reference](docs/post-merge-validation.md) specifies fields, identity,
+  timeout, privacy and failure handling. Explicitly configured `prod`/`production` targets
+  are valid; other environments require `production_environment = false`.
 - **Optional screenshot contract (mahler#723).** Runtime policy comes only from
   operator `[projects.<name>]`, inheriting `[defaults]`; no new project.toml
   loader. The repo may describe `screenshot` beside `preview` in its descriptive
@@ -1144,18 +892,6 @@ are best-effort and never gate finalization or prompt construction.
     is stored beside the squash-merge SHA (`screenshot-final:<project>#<n>`), never
     equated with it. Tradeoff: binary history on the artifact branch is retained
     indefinitely in this first version; cleanup is out of scope.
-- **Trust but verify** (made concrete by D18 and D10). An agent's "done" is a claim.
-  Confirmed merges enter `shipped`; accepted post-merge evidence moves them to `done`.
-  As shipped, the conductor's gates are green CI and, for qualifying items, the
-  independent review below, then the post-merge check (mahler#740-#748): deploy/live
-  identity plus configured smoke, bounded by a timeout that counts as failure, never
-  a pass. The console's "What changed" shows deploying / live / deploy failed from the
-  durable check row, with no pass control; a failure links its single remediation bug
-  (D11 enforced, live proofs in `docs/post-merge-validation.md`). Projects without a
-  feasible contract complete after 14 quiet days.
-  On failure, Mahler feeds the failing log tail (generalised from
-  `ci-wait.sh`) back to the live run. If the run has ended, it starts a fix run from the
-  handoff. Attempts are capped.
 - **Local first, CI second.** The Mac mini runs Xcode, Gradle and emulator checks locally.
   That's fast and free, and GitHub's macOS minutes count 10× against private-repo allowances.
   GitHub Actions stays authoritative for web and Linux jobs. A self-hosted runner is a Phase 6
@@ -1182,6 +918,11 @@ are best-effort and never gate finalization or prompt construction.
   known retries are capped at the preference deadline. Failed launches retain the
   clock; successful fallback records durable reviewer/reason/wait evidence. Explicit
   pins, account permissions, quota gates and independent review remain unchanged.
+- **Runtime signals later:** post-deploy error capture (Vercel logs, a tiny error endpoint,
+  or Sentry's free tier) becomes issues automatically.
+
+#### Review ending rule
+
 - **Review convergence** (mahler#679): `review_green_rounds` is a positive integer,
   default 2 in `[defaults]`, overridable per project. Round N is inclusive. A round is
   one distinct PR head with green CI (or no configured checks) and a usable completed
@@ -1230,9 +971,6 @@ are best-effort and never gate finalization or prompt construction.
     ingests findings through deduplicated follow-up intake, posts classification evidence
     to the PR, and permits merge only after follow-up filing, current-head review, fresh
     green CI, and merge/base safety gates pass.
-  - **Protected blockers:** security, an unsatisfied Done-when criterion, and silent
-    unrecoverable normal-flow data loss can never enter the design follow-up merge path
-    and remain on the bounded fix path.
   - **Reset bounds:** overlapping findings reset disjoint-drift tracking and remain in the
     normal fix flow until attempt exhaustion, missing locations remain inconclusive, and a
     new PR starts a fresh convergence and design window.
@@ -1273,16 +1011,40 @@ are best-effort and never gate finalization or prompt construction.
   and restarts, including creation before a lost local write. Filing failures
   keep merge pending without spending fix attempts; PR comments retain the links.
   Dry-run never files. Fixed findings and historical legacy notes are not backfilled.
-- **Runtime signals later:** post-deploy error capture (Vercel logs, a tiny error endpoint,
-  or Sentry's free tier) becomes issues automatically.
+
+##### Protected blockers
+
+Security problems, an unsatisfied Done-when criterion and silent unrecoverable normal-flow
+data loss never enter the follow-up merge path, except when the owner explicitly chooses
+`merge with follow-ups` after rebuild exhaustion (`owner-followups` / `owner_approved`).
+
+**Exhausted review never ends in `failed` (mahler#1262).** At `max_attempts` (after the one
+design pass), `ship._review_exhausted` takes three steps. (1) If every remaining blocking
+finding is classified and non-protected under [Protected blockers](#protected-blockers) and CI
+is green, it files the follow-ups and merges. (2)
+Otherwise, once per item (kv `fresh-rebuild`), it closes the PR, saves the accumulated findings
+in kv `rebuild-context` (rendered into the build prompt, cleared on ship), resets attempts and
+escalation to the top eligible tier, and holds in `waiting`/`review_nonconvergent`. (3) If that
+fresh cycle also exhausts, the item goes to `needs_you` with one question and the options
+`merge with follow-ups | rethink issue`. The owner's exact answer `merge with follow-ups` (from the owner, with a PR still open) sets kv
+`owner-followups`, returns the item to `verifying`, and the review gate then files the findings as
+follow-ups and merges despite protected blockers; any other answer is a plain re-sort. If the PR
+is closed but its branch cleanup fails, kv `fresh-rebuild-closing` lets `_closed_pr` finish the
+rebuild on a later tick instead of counting the closure as a failed attempt. The local handoff
+(allowance, findings, item reset, wait, marker removal) is one ledger transaction, so an
+interruption rolls back to the pending marker and tracked PR and the next tick retries it whole.
 
 ### D12 — Safety: checkpoints, rollback, data, backups
+**Status:** Amended (2026-12-27, mahler#2389): Build and fix checkpoint frequency is recorded here.
 
 **Current state (2026-11-27):** the data rules below preserve the safety target.
 `mahler/backup.py` ships configured PostgreSQL backups and verified ledger backups,
 not D1 exports, staging seeding, mandatory pre-deploy receipts or unattended
 restore drills. Offsite coverage and the example disk path are historical machine
 observations. Console revert PRs are shipped; platform rollback remains planned.
+
+**Checkpoint continuously:** build/fix recipes commit after each meaningful step and at least
+every 10 minutes; D18 governs the handoff snapshot.
 
 **Code is always reversible.**
 
@@ -1340,7 +1102,8 @@ observations. Console revert PRs are shipped; platform rollback remains planned.
 
 - global concurrency 3, per project 2, per platform set by quota
 - a 60-minute wall clock per run
-- 3 attempts per item, then `needs-you`
+- 3 attempts per item; [D52](#d52--waiting-on-the-world-is-not-waiting-on-you-mahler1259)
+  states when Mahler asks the owner
 - **Pause all** (console, `mahler pause`)
 - per-project opt-in (as in dispatch)
 
@@ -1372,6 +1135,7 @@ observations. Console revert PRs are shipped; platform rollback remains planned.
   platform snapshot once, compressed.
 
 ### D13 — Autonomy
+**Status:** Amended (2026-12-27, mahler#2389): Owner-stop routes are stated in D52.
 
 - **Everything sorted is fair game** (your answer). The sorting run makes an item `ready`
   unless it hits a question only you can answer. Then the item goes to `needs-you` with that
@@ -1382,13 +1146,7 @@ observations. Console revert PRs are shipped; platform rollback remains planned.
   onboards. Its manual beta → production *promotion* goes too (D16), but its test
   *environment* stays.
 - A `gated` tier remains available per project, since you said it "depends on the project."
-- **What always pauses:**
-  - product decisions only you can make
-  - anything needing your credentials, payment or a new account
-  - a destructive data operation beyond the guardrails
-  - three failed attempts
-  - Conductor-side waits (CI red repo-wide, capacity, GitHub, setup…) are **not** on
-    this list: they use `waiting` (D52).
+- **When Mahler asks you:** see [D52](#d52--waiting-on-the-world-is-not-waiting-on-you-mahler1259).
 - **Local apps** (e.g. mental-jukebox runs from its checkout): "deploy" means Mahler
   fast-forwards the primary checkout, but only when it's clean and has no lease. Otherwise it
   pings you.
@@ -1525,6 +1283,7 @@ A newer `origin/main` remains eligible for the normal update checks. The launche
 is still hand-installed: re-run `launcher/install.sh` to activate these changes.
 
 ### D18 — Agents build; the conductor ships
+**Status:** Amended (2026-12-27, mahler#2389): Handoff execution lives here and review endings and owner stops are stated in D11 and D52.
 **Status:** Amended (2026-12-27, mahler#2461): A reviewed PR keeps its pass after a clean base update only when its normalized patch is identical.
 **Status:** Amended (2026-12-27, mahler#2438): Wrong-role build/fix STATUS words preserve finished work for independent checking and otherwise get bounded, uncharged retries.
 **Status:** Amended (2026-12-23, mahler#2411): CI that GitHub refuses to start for billing reasons waits without a charge, a fix run or a repo-wide blocker.
@@ -1537,6 +1296,41 @@ This amends D9's universal handoff model.
 Decided 2026-09-12, after weak free models kept finishing the code and then dropping the tail
 of the build recipe. Gemini skipped the PR and STATUS steps on groundwork#81 (run 17). Cline
 on mahler#8 (run 23) pushed working commits, then ended on "Now opening the PR:".
+
+- **Yield delivery:**
+  - **Claude:** a `PreToolUse` hook checks `~/.mahler/runs/<id>/yield`. If present, it blocks
+    the tool call with the instruction to checkpoint, call `mahler_handoff`, and stop.
+  - **agy and cline:** no hook support is confirmed yet, so the runner sends a termination
+    signal after the grace period.
+- **Mahler writes the note itself when an agent couldn't.** After a crash, hang or kill, it
+  snapshots the worktree (the same non-destructive commit as D6), pushes it, and writes an
+  automatic handoff note. The note contains the branch and diffstat, the last verify result,
+  and the tail of the run transcript.
+- **Staged and working versions are both saved** (mahler#2361). When the index holds changes
+  that differ from the working files, it goes to `mahler/snapshot/<n>-run<id>-index` beside the
+  snapshot of the files, and `kv: handoff_index:<project>#<n>` names that ref and the commit it
+  was staged against. The next build or fix run that starts from that commit (or, for staged
+  changes alone, from a newer base) gets the staged version back in its index and the working
+  version in its files, and its prompt says so. Other roles, a different starting point, or a
+  staged version that no longer applies leave the index at HEAD and the ref and record in place.
+  Only a later snapshot replaces the record. A launch that replays the saved work onto a newer
+  base adds the new commit to the record, so if that launch fails the next one still matches it
+  (mahler#2444).
+  - Staged changes alone are not finished work: they never ship and never trigger D18's
+    fallback. A DONE run that leaves nothing else is retried.
+  - Lessons suppressed under D44 stay intact in both versions.
+  - The worktree is kept when the index can't be saved (an unresolved merge, for example), or
+    when an unfinished run saved nothing and its worktree isn't proved clean. In the first case
+    it is the only copy, so `kv: unsaved_index:<run>` keeps it from the janitor until the item is
+    done. That record doesn't hold the item's next launch, and while the kept worktree has the
+    item's branch checked out, later runs still replay onto that branch on the remote
+    (mahler#2444).
+- **Successor prompt** = the item + project goals + the latest handoff note +
+  `git log main..branch` + the verify contract. The successor starts from the branch, replayed
+  onto current `main` first (D19).
+- Handoff/pickup skills are intended to write/read D9's note and record `#N` in
+  TASKS.md Now items; the shipped local MCP tool is `handoff`, not `mahler_handoff`.
+- Owner-stop routes are in [D52](#d52--waiting-on-the-world-is-not-waiting-on-you-mahler1259).
 
 - **A run does one job that needs judgment,** then ends:
   - **build:** implement, run `verify`, commit locally, then end with `STATUS: DONE <one-line
@@ -1665,23 +1459,12 @@ on mahler#8 (run 23) pushed working commits, then ended on "Now opening the PR:"
   most, for any open PR at least `unowned_pr_hours` old (default 2) that no item tracks.
   Drafts and bot branches are skipped.
 
-**Exhausted review never ends in `failed` (mahler#1262).** At `max_attempts` (after the one
-design pass), `ship._review_exhausted` takes three steps. (1) If every remaining blocking
-finding is non-protected (Rule 6) and CI is green, it files the follow-ups and merges. (2)
-Otherwise, once per item (kv `fresh-rebuild`), it closes the PR, saves the accumulated findings
-in kv `rebuild-context` (rendered into the build prompt, cleared on ship), resets attempts and
-escalation to the top eligible tier, and holds in `waiting`/`review_nonconvergent`. (3) If that
-fresh cycle also exhausts, the item goes to `needs_you` with one question and the options
-`merge with follow-ups | rethink issue`. The owner's exact answer `merge with follow-ups` (from the owner, with a PR still open) sets kv
-`owner-followups`, returns the item to `verifying`, and the review gate then files the findings as
-follow-ups and merges despite protected blockers; any other answer is a plain re-sort. If the PR
-is closed but its branch cleanup fails, kv `fresh-rebuild-closing` lets `_closed_pr` finish the
-rebuild on a later tick instead of counting the closure as a failed attempt. The local handoff
-(allowance, findings, item reset, wait, marker removal) is one ledger transaction, so an
-interruption rolls back to the pending marker and tracked PR and the next tick retries it whole.
+Review exhaustion follows [D11](#review-ending-rule), including its
+[Protected blockers](#protected-blockers) rule.
 
 
 ### D19 — A change is in flight until it merges
+**Status:** Amended (2026-12-27, mahler#2389): Confirmed merge polling and request deduplication are stated here.
 **Status:** Amended (2026-12-24, mahler#2437): A mergeable PR that is only behind its base is updated in place whether or not it has a review pass, and a PR replaced by a rebuild is closed once its successor merges.
 **Status:** Amended by D63 (2026-12-23): A fix or review that could launch now reserves a run slot ahead of new sorts and plan-checks.
 **Status:** Amended (2026-12-20, mahler#2253): A verifying item waiting on its CI-blocker dependency no longer holds the in-flight gate against that dependency.
@@ -1693,6 +1476,7 @@ three had to be re-run. D6 had counted on "the later run rebases" at merge time,
 merging away from agents, and nobody took the rebase over.
 
 Throughput counts merged changes, not finished runs. So:
+The merge-confirmation rules from D28 are included here.
 
 - **Run capacity ends when execution ends** (mahler#486). Build, fix and review runs
   take a project slot; sorting and the conductor's PR watch lease do not. The conductor
@@ -1702,8 +1486,6 @@ Throughput counts merged changes, not finished runs. So:
   `max_parallel` for new builds until it merges or leaves that state.
   The earlier narrow exception (mahler#449) released capacity while a failed review or
   red CI waited for a fix platform; all idle conductor waits now release capacity.
-  Its fix-wait timeout still moves the item to `needs_you` and pings after
-  `verify_timeout_minutes` without a fix starting.
 - **A dependency wait doesn't starve its dependency** (mahler#2253). A `verifying` item held
   on a recorded CI-blocker dependency (`blocked-deps`, still unmerged) does not hold the
   in-flight gate, or its area/file claims, against that dependency's build. Unrelated builds
@@ -1757,8 +1539,14 @@ Throughput counts merged changes, not finished runs. So:
   **The base check and merge are not atomic.** An independent writer can advance the base
   after the final fetch; this narrows the window and detects visible drift, but cannot offer
   a server-side merge queue's atomic guarantee. Interactive sessions follow the same rule
-  in CLAUDE.md. D28's `queue:` request deduplication, timeout and confirmed-merge polling
-  remain separate; already requested heads don't enter the freshness rebuild path.
+  in CLAUDE.md. Already requested heads don't enter the freshness rebuild path.
+- **Confirmation and queue requests.** A change stays in flight until GitHub confirms the
+  merge. Request once per PR head SHA, recording the SHA and request time in ledger KV
+  `queue:`; immediately re-read the PR so synchronous merges finish in the same tick.
+  Otherwise keep verifying with the non-capacity conductor lease and poll on later ticks.
+  A new head gets a fresh request and timeout; red CI and textual conflicts retain their
+  fix/rebuild paths. CI listens for `merge_group` to test a queue's combined state; no merge
+  queue is enabled on this personal-account repository.
 - Snapshot diffstats are measured from the merge base, so a stale branch no longer looks like
   it deletes everything that landed after it.
 
@@ -2335,27 +2123,9 @@ is [docs/console/design.md](docs/console/design.md): desktop `3a`, phone `2a`, c
   item from scheduling, and its state and timestamp are checked again before applying it.
 
 ### D28 — Wait for GitHub to confirm a requested merge
+**Status:** Superseded by D19 (2026-12-27): Merge confirmation and queue requests are stated in D19.
 
-Decided 2026-09-15 (mahler#211; D28 reserved in the issue). A successful
-`gh pr merge` can request an asynchronous merge. The conductor must observe
-GitHub's PR state before announcing that the change shipped.
-
-- Request the merge once per PR head SHA, recording the SHA and request time
-  in ledger KV. Re-read the PR immediately so synchronous merges still finish
-  in the same tick. Otherwise keep the item verifying and retain its non-capacity item lease (D19).
-- Poll on later ticks. An open, green PR that has not merged after
-  `verify_timeout_minutes` goes to `needs_you`, releases the conductor lease,
-  and sends the same console-linked notification as a pending-CI timeout.
-  A new head SHA gets a fresh request and timeout; red CI and textual conflicts
-  keep their existing fix/rebuild paths.
-- CI also listens for `merge_group`, allowing the workflow to test a queue's
-  combined state on repositories where a native queue is enabled.
-- **No queue is enabled here.** The earlier run reported GitHub rejecting the
-  merge-queue ruleset for this personal-account repository, and Mike ruled out
-  moving it to an organization. This change lands the asynchronous plumbing.
-  D19 documents mahler#239's conservative pre-request ancestry check and its
-  residual base-write race; interactive merges make it relevant even with
-  `max_parallel = 1`.
+See [D19](#d19--a-change-is-in-flight-until-it-merges).
 
 ### D29 — Console: hold-reason rows link to their items; a Dependencies graph for the big picture
 **Status:** Amended (2026-09-25, mahler#490): The Graph view uses lazy-loaded Mermaid with an SVG fallback.
@@ -3546,12 +3316,33 @@ replaced. The console must name that project and require confirmation before rep
   project or global concurrency, change eligibility, or stop/preempt running work.
 
 ### D52 — Waiting on the world is not waiting on you (mahler#1259)
+**Status:** Amended (2026-12-27, mahler#2389): The routes to an owner stop are listed here.
 **Status:** Amended (2026-12-27, mahler#2486): External BLOCKED reasons with a stated zoned time wait until that time, subject to a 30-day limit and a stale-block loop guard.
 
-`needs_you` is only for D13 owner-only decisions. About 84% of stuck items were not that:
+About 84% of stuck items were not owner decisions:
 the conductor hit something outside the item (repo-wide CI red, capacity, GitHub, setup)
 and gave up onto the owner. Those now use a separate `waiting` state (label
 `mahler:waiting`).
+
+**When Mahler stops and asks the owner (`needs_you`):**
+
+1. A sort/build/fix/review `STATUS: NEEDS-YOU` declares `[product]`, `[money]`,
+   `[credentials]`, `[data-policy]` or `[irreversible]`; or a second untagged or
+   disallowed question occurs in the same attempt cycle.
+2. Snapshot pushes repeatedly fail (`finalize.MAX_PUSH_FAILURES`); the worktree is kept.
+3. A build or fix `BLOCKED` matches the access blocker in `finalize._access_blocked`.
+4. The same "Rewrite the plan…" bounce occurs three times in a row (mahler#2055).
+5. A no-change claim has an owner-category `owner_question`; a disallowed question is
+   recorded as a human-check observation instead.
+6. Review remains non-convergent after the fresh rebuild, as described in
+   [D11](#review-ending-rule).
+7. A wait reaches its backstop (`waits.py`), except `ci_billing`; a stated time more than
+   30 days away also parks and pings.
+8. A dependency cycle is detected (`tick.py`).
+9. A Handoff card is moved backward (`handoff.py`).
+
+Exhausted ordinary attempts become `failed`, not `needs_you`. Other conductor-side waits
+use `waiting` and retry; the wait backstop is the exception above.
 
 - `waits.hold(led, project, n, cause, reason, resume=…)` sets `waiting` and writes a
   `wait:<project>#<n>` KV record: machine-readable `cause` (one of `waits.CAUSES`), the
@@ -3560,7 +3351,7 @@ and gave up onto the owner. Those now use a separate `waiting` state (label
   resumes by itself; otherwise `next_at` backs off 15m, 30m, 1h, 2h, 4h, capped at 6h.
   Causes without a specific wake simply retry when `next_at` arrives.
 - A `stated_time` wait wakes at the latest zoned ISO time in an external BLOCKED reason;
-  its backstop starts at that time. A time over 30 days away parks and pings instead.
+  its backstop starts at that time.
 - A record that is missing or whose `bound_at` no longer matches `state_changed_at`
   (the item moved on) is treated as cause `other` with a fresh record.
 - Backstop (not for `ci_billing`, which can last a month and has already pinged once for
@@ -3577,8 +3368,6 @@ and gave up onto the owner. Those now use a separate `waiting` state (label
   the next build/fix/review prompt carries "The previous run asked: …, decide it yourself"
   (`decide-yourself:<project>#<n>` kv, cleared when a run ends DONE). A second one in the same
   cycle parks as `needs_you` and pings, so a mis-tagged real owner question still arrives.
-  A no-change claim's `owner_question` follows the same rule; a disallowed one becomes a
-  "Needs a human to check" line in the evidence comment instead of a park.
 - **Permission-gated review evidence (mahler#1611).** Reviewers cannot block on live
   checks requiring capabilities agents lack (such as `workflow_dispatch` / `actions:write`,
   repo settings or admin actions) when a documented fallback is met or a linked follow-up
@@ -3826,7 +3615,7 @@ and sends one owner notification per expiry. Host-load sensing is separate work.
 Agent-generated advisory work needs a depth brake to prevent unbounded chains.
 When the reviewed PR's source issue is already a `Review follow-up:`, the
 conductor records further follow-up findings on the PR instead of filing more
-issues. Concrete blocking findings retain their existing behavior.
+issues. Concrete blocking findings follow [D11](#review-ending-rule).
 
 ### D63 — Fixes and reviews that can launch come before new sorts (mahler#2328)
 
