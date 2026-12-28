@@ -14,7 +14,11 @@ import tests
 ROOT = Path(__file__).resolve().parents[1]
 DOCUMENTS = ('ARCHITECTURE.md', 'ROADMAP.md', 'README.md', 'DESIGN.md')
 # Documents below the root that DESIGN.md points to for evidence and detail.
-REFERENCE_DOCS = ('docs/platforms/investigations.md', 'docs/post-merge-validation.md')
+REFERENCE_DOCS = ('docs/platforms/investigations.md', 'docs/post-merge-validation.md',
+                  'docs/audits/maintenance-pass-decisions.md',
+                  'docs/audits/desktop-gate-options-1172.md',
+                  'docs/practices-audit.md', 'docs/release-feed.md',
+                  'docs/console/design.md')
 
 
 def decision_claim_matches(architecture, design):

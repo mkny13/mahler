@@ -861,3 +861,72 @@ ordering remains unchanged. Expiry is reconciled by every scheduler tick, not by
 page refresh, and logged once. This affects only the next free slot: project/global
 concurrency limits and running work are unchanged. The console writes locally to
 the shared ledger and makes no GitHub call.
+
+
+## Console decisions and screen details
+
+The governing rules and write boundary remain in [D27](../../DESIGN.md#d27--the-operator-console-server-rendered-standard-library-writes-through-the-tick); shipment evidence is in [D10](../../DESIGN.md#d10--how-you-talk-to-mahler).
+
+- **What changed** (a hidden view; neither layout's Needs you shows it, and Built is
+  the visible shipment history) shows recent shipments with their evidence,
+  links and optional **This is broken** capture. It is history, not an owner inbox:
+  no pending-verdict count, pass control or backlog reminder. D10's 2026-10-06
+  decision (277 pending changes versus 5 historical passes) retires manual verdicts.
+  Automated evidence or a 14-day quiet period completes work; adverse evidence
+  inside that window reopens an early automated completion. Reports file linked
+  p1 fix work, while shipment and historical verdict storage remain intact.
+- The event stream is a view one click away, never ambient. Banners appear only in Triage
+  and Needs you, one expanded at a time.
+- **Six jobs and More (mahler#2043, #2048).** The primary navigation follows the owner's
+  recurring questions, not internal surfaces: Running, Needs you, Capacity, Bottlenecks,
+  Backlog, Built, then More. Desktop shows them as the left rail; the phone shows the same
+  seven as a bottom tab bar. More holds Projects, Releases, Stats, Models, Event stream and
+  Settings, unchanged; there is no second Settings control in the header. A stored view the
+  console no longer has falls back to the landing job (Needs you when something waits, else
+  Running).
+- **Plain English first, details second.** In Running and Capacity the primary copy is
+  owner-facing: who is doing what, progress against the estimate (warning colour only once
+  past it), and per account one pill (working, ready, resting, no reading) with a why-and-
+  until line. Technical identifiers (platform, epoch, lease, quota windows, state names)
+  appear only inside each row's Details. Accounts with no recent reading are hidden behind
+  a toggle. The idle sentence is built from the `_idle` reasons plus the exact count of
+  ready items.
+- **Live text is cached, never generated in a render.** The Running and Capacity headlines
+  are cache reads (D43, mahler#2047) with these plain-English sentences as the template, so
+  a render does no provider call and warm renders stay well under a second.
+- **Backlog is the scheduler's queue (mahler#2050).** It is one cross-project list, with
+  project filter chips, project Boost and Pause/Resume, and item Top/Up/Down/Park. The Add
+  composer at the top retains the existing attachment upload, picker, image paste and file
+  drop. Paused and otherwise held work remains visible, with technical state in Details.
+
+### Hold reasons and dependencies (D29)
+
+The original D29 design below describes a desktop Backlog List/Graph toggle. The current renderer instead shows the dependency SVG on project Overview in both layouts; the global Backlog is the scheduler queue. The original decision remains in [D29](../../DESIGN.md#d29--console-hold-reason-rows-link-to-their-items-a-dependencies-graph-for-the-big-picture).
+
+- **Hold-reason rows expand in place.** The scheduler already threads `project`/`number` through
+  almost every hold (mahler#249's `ctx.hold(...)` calls); the console just isn't showing them.
+  Attach the concrete item list to each reason and render it with the same client-only `data-toggle`
+  mechanism the digest chip already uses (`console.js`) — no new POST, no new server state, just more
+  of what `state._idle` already computes exposed to the page.
+- **A Dependencies view, not a literal force-directed graph.** A spatial node-link layout at this
+  density invites exactly the clutter the console's "no shadows, no filled cards" ethos exists to
+  avoid, and pulling in a server layout library would cross the "no dependency outside the standard library"
+  line before the MCP phase means to. Instead: one **server-rendered SVG per project**, laid out in
+  ranked columns — a plain longest-path rank computed in `state.py` (root items with no parent and no
+  unmet dependency at rank 0, everything else one rank past its farthest predecessor), no client
+  layout code in the offline fallback. Node color reuses the existing three-tone system (`_state_tone`: bad/acc/mut); edges
+  are solid for parent→child and dashed for depends-on; every node links straight to its GitHub
+  issue, same as a backlog row does today.
+- **Desktop only.** The phone console's whole premise is triage from a Pixel in under a minute
+  (docs/console/design.md's overview); a ranked graph doesn't fit 390px or that job. The `List` /
+  `Graph` toggle lives only in the desktop Backlog view, next to the existing per-project group
+  headers; phone Browse keeps its flat list.
+- This is new surface beyond the Phase 2 mock, not a deviation from it — `docs/console/design.md`'s
+  screens don't cover it. It's designed here, in the same voice and constraints as D27, rather than
+  redone in Claude Design, since it's additive to an existing view rather than a new screen.
+
+- The Graph view renders with Mermaid,
+  lazy-loaded in the browser from a pinned, SRI-checked CDN URL only when Graph
+  is opened; the server emits Mermaid text from the same `_graph` data and still
+  ships the ranked SVG as the offline fallback. The standard-library rule (D27)
+  governs the daemon, which this doesn't touch.
