@@ -677,7 +677,7 @@ This owner decision amends D14's UAT-author proposal and amends D27's manual ver
 The historical `uat` table held **277 changes awaiting a verdict**, shipped 2026-09-15 through
 2026-10-06 (phish-in 103, mahler 81, groundwork 31, hockey 29, others 33), against
 **5 verdicts ever, all passes**, last recorded 2026-09-27. Mike is the sole user of
-these personal apps and discovers problems through ordinary use. Ship, verify
+these personal apps and discovers problems through ordinary use. Manual shipment UAT has ended. Ship, verify
 automatically, and fix on failure; do not create a manual pass queue or backlog nag.
 
 Every confirmed merge records its PR, merge SHA and merge time. A shipment completes
@@ -1534,7 +1534,7 @@ establishes a baseline without triggering a pass. Later changes are recorded in
 ledger `platform_default_models` and `platform_models_changed_at`; each project's
 guidance filing checkpoint determines whether it still needs review. This trigger
 respects the project's enabled passes, cooldown after a closed pass, and the
-one-pass-in-flight rule. The issue asks agents to review and prune instructions
+configured in-flight limit. The issue asks agents to review and prune instructions
 compensating for older models; successful filing resets the guidance checkpoint.
 
 The default-on `gate-coverage` pass (mahler#614) inventories every shipped artifact
@@ -1552,7 +1552,7 @@ check. The audit recommends changes; it does not modify workflows, build scripts
 verify commands, run release-only jobs, or edit `~/.mahler/config.toml`. Changing the
 operator's verify command remains an owner decision. Repository fixes follow normal
 issues and PRs. With no checkpoint this pass is immediately due, subject to the
-existing one-pass-in-flight rule; an explicit project `maintenance.passes` list can
+existing configured in-flight limit; an explicit project `maintenance.passes` list can
 omit it. Reports explain project non-applicability.
 
 The default-on `escapes` pass (mahler#613) reviews only bugs closed since the
@@ -1562,7 +1562,7 @@ one cadence window of history. It groups bugs by escape cause, assesses checks
 already added, and files one mechanical-check proposal per uncovered class, citing
 all source bugs. Existing adequate gate issues are linked instead of re-filed.
 No qualifying bugs or gaps means a report without new issues. It shares the normal
-D20 cadence, shipped-volume trigger, cooldown and one-pass-in-flight rule, and can
+D20 cadence, shipped-volume trigger, cooldown and configured in-flight limit, and can
 be omitted from `maintenance.passes`. Project-specific checks ship separately.
 
 The broader `tests` pass also looks for fixtures hand-written to match the decoder
@@ -1587,7 +1587,7 @@ removed and configured/built-in order preserved. `passes = []` selects only cust
 passes; `enabled = false` disables all maintenance for the project.
 
 Custom passes use the same project/pass checkpoints, cadence, merged-PR threshold,
-cooldown, checkpoint reset, normalized exact-title deduplication and one-pass-in-flight
+cooldown, checkpoint reset, normalized exact-title deduplication and configurable in-flight
 gate as built-ins. Issues contain the configured title and plain text body and carry
 `type:chore`, `size:l`, `p2`, `pass:<key>` and any project scope label. Normal planning
 and building, including D21 routing, still apply. Adding the project-specific entry
@@ -1643,51 +1643,7 @@ bug (fixed by #410), moving apparent platform done-rates by 10–40× and blindi
 inversion check. Launch failures remain visible here and through the launch-health
 circuit breaker, without being mistaken for capability evidence.
 
-**Decision record (2026-09-25, mahler#469):** Keep every checked-in `tier`, `min_size`,
-and `max_size` default unchanged. All `DESIGN.md` verification mentions were fresh at
-11–13 days against the 90-day threshold, and no same-size comparison had at least 10
-started runs on both sides with a done-rate gap of 15 points or more. Retired-name
-outcomes support the current ladder where attribution is clear: `codex-work` (79.5% of
-88 started runs) is consistent with its medium successor at tier 2, and `claude-work`
-(86.4% of 22) with its medium successor at tier 3. The audit keeps those historical
-names separate; ambiguous rename attribution must not become automatic aliasing. These
-ledger outcomes do not advance any `verified <date>` annotation.
-
-**Decision record (2026-09-27, mahler#517):** Retain every checked-in tier, size
-gate, model pin, and routing default. The reported inversions reflect effective runtime
-overrides and mixed account/project/task/model-era workloads: `agy-gemini` is already
-tier 3 in `config.py`, although the report shows runtime tier 2, and
-`work-codex-makastel-medium` is an account-specific derived slot. Aggregate done-rate
-is an anomaly signal, not like-for-like evidence for changing escalation tiers. D33's
-per-role/per-size first-attempt success and cost scorecard supplies routing evidence.
-Kilo's observed models are dynamic choices behind `kilo/kilo-auto/free`; its missing
-price remains an accepted unknown for that free aggregate route. Dominated rows cover
-historical/base-slot observations or account-specific runtime variants, so they do not
-justify a checked-in pin change. Measured routing ranks proven variants; pin changes
-need attributable per-variant evidence.
-
-The missing annotations on D33 synthetic variants were false positives. The audit now
-follows their `slot` owner and then any D25 `from` chain to the root annotation, with
-an entry's own annotation taking precedence. Unknown owners and cyclic provenance
-remain missing evidence, without a misleading inheritance suffix. This corrects
-attribution only: no live CLI/model verification was performed and no existing
-verification date is advanced.
-
-**Decision record (2026-09-28, mahler#559):** Keep every checked-in `tier`, `min_size`,
-`max_size`, model pin, price, and routing default unchanged. All verification mentions
-remain fresh (3–16 days old against the 90-day threshold), and this review did not
-perform new live CLI, account, model, or quota verification, so no `DESIGN.md`
-verification date is advanced. The two aggregate tier inversions repeat the runtime,
-private-override, account, project, task, and model-era confounding already recorded in
-mahler#517; they are not like-for-like repository evidence. Dominated rows likewise
-describe historical base-slot or private account-variant observations, while D33's
-per-role/per-size scorecard remains the routing authority.
-
-The newly visible unpriced Cline pin, `z-ai/glm-5.3-flash`, remains explicitly unknown,
-as does the dynamic `kilo/kilo-auto/free` aggregate. A free operator route is not
-evidence of a zero API-equivalent list price; neither price is added or invented without
-trustworthy list-price evidence. This is a documentation judgment only: no checked-in
-tiers, size gates, model pins, prices, or routes change.
+The three dated platform-audit decisions are preserved in [the maintenance records](docs/audits/maintenance-pass-decisions.md).
 
 ### D21 — Opus plans; the free tiers build what it planned
 **Status:** Amended (2026-12-27, mahler#2390): Goal and parent completion rules are recorded here.
@@ -2128,14 +2084,6 @@ is [docs/console/design.md](docs/console/design.md): desktop `3a`, phone `2a`, c
 - **An answer is a GitHub comment.** The tick posts it on the issue after a 60-second grace,
   which is what Undo cancels, and the existing reply-means-answer path re-sorts the item.
   No second state machine.
-- **What changed** (a hidden view; neither layout's Needs you shows it, and Built is
-  the visible shipment history) shows recent shipments with their evidence,
-  links and optional **This is broken** capture. It is history, not an owner inbox:
-  no pending-verdict count, pass control or backlog reminder. D10's 2026-10-06
-  decision (277 pending changes versus 5 historical passes) retires manual verdicts.
-  Automated evidence or a 14-day quiet period completes work; adverse evidence
-  inside that window reopens an early automated completion. Reports file linked
-  p1 fix work, while shipment and historical verdict storage remain intact.
 - **Undo a merge goes through the normal pipeline.** The tick makes the revert commit,
   files the issue and hands it to the conductor, so CI gates a revert like any change. The
   console always asks first.
@@ -2145,25 +2093,6 @@ is [docs/console/design.md](docs/console/design.md): desktop `3a`, phone `2a`, c
 - **The peak override from the console holds until you switch it back**, as the design's
   copy says. `mahler peak --off` keeps its timed default, and `mahler peak --on` or Restore
   clears either.
-- The event stream is a view one click away, never ambient. Banners appear only in Triage
-  and Needs you, one expanded at a time.
-- **Six jobs and More (mahler#2043, #2048).** The primary navigation follows the owner's
-  recurring questions, not internal surfaces: Running, Needs you, Capacity, Bottlenecks,
-  Backlog, Built, then More. Desktop shows them as the left rail; the phone shows the same
-  seven as a bottom tab bar. More holds Projects, Releases, Stats, Models, Event stream and
-  Settings, unchanged; there is no second Settings control in the header. A stored view the
-  console no longer has falls back to the landing job (Needs you when something waits, else
-  Running).
-- **Plain English first, details second.** In Running and Capacity the primary copy is
-  owner-facing: who is doing what, progress against the estimate (warning colour only once
-  past it), and per account one pill (working, ready, resting, no reading) with a why-and-
-  until line. Technical identifiers (platform, epoch, lease, quota windows, state names)
-  appear only inside each row's Details. Accounts with no recent reading are hidden behind
-  a toggle. The idle sentence is built from the `_idle` reasons plus the exact count of
-  ready items.
-- **Live text is cached, never generated in a render.** The Running and Capacity headlines
-  are cache reads (D43, mahler#2047) with these plain-English sentences as the template, so
-  a render does no provider call and warm renders stay well under a second.
 - **Backlog is the scheduler's queue (mahler#2050).** It is one cross-project list, with
   project filter chips, project Boost and Pause/Resume, and item Top/Up/Down/Park. The Add
   composer at the top retains the existing attachment upload, picker, image paste and file
@@ -2186,6 +2115,8 @@ is [docs/console/design.md](docs/console/design.md): desktop `3a`, phone `2a`, c
   Park uses the delayed attention outbox and Undo; a pending, still-current park holds the
   item from scheduling, and its state and timestamp are checked again before applying it.
 
+Screen details are in the [console reference](docs/console/design.md).
+
 ### D28 — Wait for GitHub to confirm a requested merge
 **Status:** Superseded by D19 (2026-12-27): Merge confirmation and queue requests are stated in D19.
 
@@ -2201,34 +2132,11 @@ have no platform with headroom — busy: kilo; past the line: agy-claude, agy-ge
 backlog at a glance — with couch-tour alone running 25+ open items under several `parent` trackers,
 that's the thing actually missing.
 
-- **Hold-reason rows expand in place.** The scheduler already threads `project`/`number` through
-  almost every hold (mahler#249's `ctx.hold(...)` calls); the console just isn't showing them.
-  Attach the concrete item list to each reason and render it with the same client-only `data-toggle`
-  mechanism the digest chip already uses (`console.js`) — no new POST, no new server state, just more
-  of what `state._idle` already computes exposed to the page.
-- **A Dependencies view, not a literal force-directed graph.** A spatial node-link layout at this
-  density invites exactly the clutter the console's "no shadows, no filled cards" ethos exists to
-  avoid, and pulling in a server layout library would cross the "no dependency outside the standard library"
-  line before the MCP phase means to. Instead: one **server-rendered SVG per project**, laid out in
-  ranked columns — a plain longest-path rank computed in `state.py` (root items with no parent and no
-  unmet dependency at rank 0, everything else one rank past its farthest predecessor), no client
-  layout code in the offline fallback. Node color reuses the existing three-tone system (`_state_tone`: bad/acc/mut); edges
-  are solid for parent→child and dashed for depends-on; every node links straight to its GitHub
-  issue, same as a backlog row does today.
-- **Desktop only.** The phone console's whole premise is triage from a Pixel in under a minute
-  (docs/console/design.md's overview); a ranked graph doesn't fit 390px or that job. The `List` /
-  `Graph` toggle lives only in the desktop Backlog view, next to the existing per-project group
-  headers; phone Browse keeps its flat list.
-- This is new surface beyond the Phase 2 mock, not a deviation from it — `docs/console/design.md`'s
-  screens don't cover it. It's designed here, in the same voice and constraints as D27, rather than
-  redone in Claude Design, since it's additive to an existing view rather than a new screen.
-
-- The Graph view renders with Mermaid,
-  lazy-loaded in the browser from a pinned, SRI-checked CDN URL only when Graph
-  is opened; the server emits Mermaid text from the same `_graph` data and still
-  ships the ranked SVG as the offline fallback. The standard-library rule (D27)
-  governs the daemon, which this doesn't touch.
-
+Hold-reason rows expand to link to their items. The decision calls for a desktop-only
+Dependencies graph with ranked columns and issue links, using lazy-loaded Mermaid with
+an SVG fallback. A ranked graph avoids visual clutter and a server layout dependency;
+the [console reference](docs/console/design.md#hold-reasons-and-dependencies-d29)
+describes the screen and the current implementation's placement.
 
 ### D30 — Work-repo compute strategy: decompose to size:s
 
@@ -2251,85 +2159,7 @@ Decided 2026-09-17 (mahler#356; D31 reserved in the issue). Mahler knows when in
 - **Readiness suggestion**: A draft is marked "release suggested" when it contains at least 5 unreleased items or its oldest unreleased item is at least 7 days old. This signal is advisory only and never publishes automatically.
 - **No automatic publishing initially**: Releases publish only when explicitly initiated by the operator. Goal-completion automation and automatic publishing are deferred until real release boundaries and notes have been validated in practice.
 
-#### Managed-app What's New feed contract (schema v1)
-
-Decided 2026-09-17 (mahler#358). Managed apps consume release notes via an HTTP JSON feed exposed by Mahler. The contract is versioned, strictly read-only, project-scoped, and privacy-conscious.
-
-- **Backed only by published releases**: The feed reflects only sealed, published releases from the release ledger (never unreleased drafts, in-progress runs, or unmerged branches).
-- **Schema versioning & compatibility**:
-  - The contract starts at `schema_version = 1`.
-  - Evolution within `schema_version = 1` is strictly additive (new fields may be added; existing fields cannot be removed or have their types altered).
-  - Clients must ignore unrecognized fields.
-  - Any breaking change (structural restructuring, field removal, or semantic changes) requires incrementing `schema_version` (e.g. `2`).
-- **Feed payload format (JSON)**:
-  Project-scoped feed (e.g., `GET /api/projects/<project>/releases.json` or `/api/releases/<project>.json`):
-  ```json
-  {
-    "schema_version": 1,
-    "project": "couch-tour",
-    "generated_at": "2026-09-17T02:00:00Z",
-    "releases": [
-      {
-        "version": "1.2.0",
-        "checkpoint_sha": "a1b2c3d4e5f678901234567890abcdef12345678",
-        "published_at": "2026-09-17T01:30:00Z",
-        "remote_url": "https://github.com/mkny13/couch-tour/releases/tag/v1.2.0",
-        "sections": {
-          "features": [
-            {
-              "number": 42,
-              "pr": 43,
-              "title": "Add dark mode toggle",
-              "summary": "Persist theme preference across launches"
-            }
-          ],
-          "fixes": [
-            {
-              "number": 45,
-              "pr": 46,
-              "title": "Fix audio stutter on route transition",
-              "summary": "Prevent audio buffer underrun when switching screens"
-            }
-          ],
-          "other": []
-        },
-        "maintenance": [
-          {
-            "number": 48,
-            "pr": 49,
-            "title": "Bump dependencies and update test harness",
-            "summary": "Update build tooling and library versions"
-          }
-        ]
-      }
-    ]
-  }
-  ```
-- **Fields & Stable Identifiers**:
-  - Top level: `schema_version` (integer), `project` (string), `generated_at` (ISO 8601 string), `releases` (array of release objects).
-  - Release object: `version` (the project's established `X.Y` or SemVer `X.Y.Z` form), `checkpoint_sha` (git commit SHA), `published_at` (ISO 8601 string), `remote_url` (GitHub release link or null/empty), `sections` (object with `features`, `fixes`, and `other` lists), and `maintenance` (list).
-  - Item object: `number` (issue integer, stable unique identifier), `pr` (pull request integer or null), `title` (string), `summary` (concise human-facing summary string).
-- **Ordering and limits**:
-  - Releases are ordered newest first (descending by `published_at` / SemVer).
-  - Feeds may accept an optional `limit` query parameter (defaulting to the latest 20 releases) to bound payload size on mobile networks.
-- **Empty state and error resilience**:
-  - If a project has no published releases, the feed returns HTTP 200 with `"releases": []`.
-  - Missing, network-unreachable, or HTTP error responses must be handled gracefully by client apps. An unreachable feed or invalid JSON payload must never crash the app or block app startup.
-- **Privacy and operational boundaries**:
-  - The feed contains release metadata only.
-  - Sensitive and operational data are strictly excluded: no issue comments, agent run logs, platform prompts, credentials/tokens, or D10 UAT checklist items are ever exposed in the feed.
-- **Client acknowledgement and read state**:
-  - Acknowledgement is **strictly local to each app installation** (stored in local SQLite, `localStorage`, `UserDefaults`, `SharedPreferences`, etc.).
-  - Version comparison: the client stores `last_acknowledged_version` (e.g. `"1.1.0"` or `"0.83"`). Any release with greater numeric component precedence is treated as unread/new.
-  - Mark-read timing: a release is marked read/acknowledged **only after the user views or dismisses** the What's New surface, never automatically during background fetch or app boot.
-  - The client UI may link directly to the durable GitHub Release URL (`remote_url`) for users who want complete commit history.
-- **Maintenance visibility in clients**:
-  - Features and bug fixes form the primary human-facing surface.
-  - Maintenance entries (`maintenance`) are provided in the payload for completeness, but must be collapsed or hidden by default in client UIs to avoid cluttering the user experience with chore/audit noise.
-- **Read-only transport**:
-  - The feed transport is strictly read-only (`GET`).
-  - Managed apps **never** publish releases, modify draft state, or report acknowledgement state back to Mahler. All release publication remains on the Mahler host via operator command (`mahler release` / console).
-
+Managed apps consume published release notes through the read-only, project-scoped, privacy-conscious [schema v1 JSON contract](docs/release-feed.md); it supports managed-app surfaces without exposing operational data.
 
 ### D33 — The cheapest variant that does the job, measured on our own work
 **Status:** Amended (2026-12-22, mahler#2305): The API-credits lane moves to the 5.6 models too.
@@ -2503,71 +2333,7 @@ repositories. The read-only scanner and proposal engine shipped in #754;
 cadence/tick integration is now implemented in `practices_audit.queue`. They do not
 change D18 merge behavior.
 
-**Finite scope and checklist.** The runtime inventory is exactly
-`config.enabled_projects(cfg)`, using each project's configured repository and
-path. The discovery snapshot in #743 is not an allowlist; report snapshot
-repositories outside that inventory as skipped. Do not discover or enable
-additional repositories. `config.PRACTICES_AUDIT_CHECKS` fixes these seven stable
-identifiers; they are not configurable or entries in `maintenance.passes`:
-
-| Check ID | Mechanical question and evidence |
-|---|---|
-| `ci-tests` | Does PR CI run tests, beyond a build? Cite workflow triggers, jobs and test commands or referenced scripts; a workflow name alone proves nothing. |
-| `agent-instructions` | Is AGENTS.md the instruction source of truth, with CLAUDE.md a pointer or identical copy? Missing AGENTS.md, divergent content, or effective AGENTS.md exceeding 150 lines is a gap; cite the resolved source and line count. A one-line pointer is valid, but its effective target must meet the <= 150-line budget. Keep detailed protocols in linked docs. |
-| `mahler-guidance` | Is the canonical Mahler participation guidance below present and current in the effective agent instructions? Cite missing or stale markers. |
-| `verify-command` | Is a verify command documented in agent docs or `.mahler/project.toml`, consistent with the effective configured `verify`, and run by PR CI? Cite commands and paths; a configured command absent from both docs and CI is a gap. |
-| `tracked-secrets` | Do tracked files contain suspected credentials or private data contrary to D4? Report candidates for review, never assert that heuristics prove absence of all secrets. History scanning is outside this initial check. |
-| `branch-protection` | Are default-branch protection and required checks consistent with D18's squash merge and test gate? Cite GitHub settings and check names; unavailable or unsupported settings are unknown, not a pass. |
-| `quality-gates` | Does PR CI invoke complexity or duplication analysis (radon cc, xenon, lizard, jscpd, flake8 with --max-complexity, or pylint explicitly enabling duplicate-code/R0801)? Cite workflow lines and tool commands, including resolved package/shell scripts. Recognized invocations pass; absent analysis is a gap; unresolved execution is unknown. This proves tool invocation, not baseline comparison semantics. Proposals recommend regression comparison against the base branch, starting report-only, then blocking new regressions rather than absolute legacy thresholds. |
-
-Canonical guidance for `mahler-guidance` is the following contract, with the
-project name substituted: interactive sessions use `mahler claim <project>#N`
-before work, `mahler heartbeat <project>#N` while working, `mahler ship
-<project>#N` after pushing, and `mahler release <project>#N` when stopping
-unfinished. Work uses branch `mahler/<N>-short-slug` and PR body `Fixes #N`.
-Autonomous build runs verify and commit locally, then end with a STATUS line;
-the conductor snapshots, pushes, opens, reviews and merges their PR (D18).
-A pointer to canonical instructions is followed before checking these markers, rather than flagged
-as missing text in the pointer file itself.
-
-Each project produces one result per check: pass, gap, or unknown, with cited
-file/line, command or API evidence and a reason. Ambiguous workflow semantics,
-unavailable metadata and suspected secret matches remain explicit review
-candidates, never clean compliance claims. Secret evidence contains only path,
-line, detector ID and redacted context, never candidate values in reports,
-issues, logs or errors. Checks are cheap, deterministic and standard-library;
-model judgments about test quality or spreading practices are deferred.
-
-`mahler.practices_audit.scan` reads that configured inventory;
-`scan_project` provides the seven-result mechanical check for one policy and
-GitHub client. Literal PR workflow commands and referenced package/shell
-scripts supply CI evidence. Conditional, dynamic, reusable or otherwise
-unresolved execution is unknown; arbitrary Python runner control flow is not
-inferred. The tracked-text scan excludes recognized binary assets; unrecognized binary,
-unreadable and over-2-MB files produce explicit unknown evidence. An optional,
-versioned (`version: 1`), tracked
-`.mahler/secret-reviews.json` manifest allows recording explicit reviews of
-proven non-secret candidates (runtime expressions, prose/examples, synthetic test
-fixtures). Each entry binds an exact repository-relative path, complete-file
-SHA-256 byte digest, line number, detector ID (`credential-assignment`,
-`credential-shape`, or `private-key`), and a nonempty safe rationale. Candidate
-values are never stored in the manifest, and the manifest is scanned like any
-tracked file. Reviews apply strictly to exact matching candidates in unchanged
-files; changed files, moved lines, and new candidates remain findings. Malformed
-schemas, unsafe paths, invalid detector IDs, and duplicate entries are rejected
-with a redacted unknown diagnostic. Stale reviews (unmatched against current
-candidates) remain visible as diagnostics and prevent a clean pass. The check
-preserves `gap > unknown > pass` precedence: unreviewed candidates yield `gap`,
-while unrecognized binary or oversized files and review metadata diagnostics yield
-`unknown`, exposing the count of reviewed candidates without asserting that the
-repository is credential-free or proving absence of secrets. Instruction pointers
-are local, cycle-bounded and cannot escape the configured repository.
-
-Documented architectural decisions/exemptions in `.mahler/project.toml`,
-`docs/DECISIONS.md`, `DECISIONS.md`, or effective agent instructions can resolve a
-non-pass check to a cited pass. The scanner records that rationale explicitly; it
-is not proof that an exempted mechanism exists. Recognized binary assets alone do
-not prevent a clean tracked-text result.
+The runtime inventory, checklist, report format and deduplication rules are in the [practices audit reference](docs/practices-audit.md).
 
 **Global cadence, one anchor.** `config.practices_audit_policy` supplies complete,
 independent defaults even for a minimal config: `enabled = true`, `project =
@@ -2583,48 +2349,9 @@ checkpoint the pass is immediately due. Afterwards either elapsed cadence or
 merged volume makes it due, but the cooldown is a separate minimum interval
 that neither trigger bypasses. Only conductor-confirmed shipped PRs in the
 anchor increment its counter, once per merge; other projects' merges and raw
-runs do not. The anchor obeys the same one-open-`pass:*`/one-pass-filed-per-tick
-gate as D20 and the platform audit. This is a distinct global pass, not another
+runs do not. The anchor obeys the platform audit's one-open-`pass:*` gate and the
+one-pass-filed-per-tick gate shared with D20. This is a distinct global pass, not another
 per-project maintenance pass or a platform-tier audit.
-
-**Report, proposals and deduplication.** Create the anchor audit report first,
-labelled `pass:practices-audit`, then create or reuse one proposal in the
-*affected repository* per project/check gap or unresolved evidence question.
-The report lists the inventory, results, skips, errors and proposal links.
-Each proposal links back to that report and includes evidence, a recommended
-change and an executable acceptance check. Proposals carry `type:chore`,
-`size:m` and `p2`; they are ordinary remediation issues, not additional
-`pass:*` audits. For both reports and proposals, consult the destination's
-`config.project_policy`: when `scope == "label"`, include its `scope_label`.
-Thus groundwork/phish-in receive `mahler` under their label policies (#605),
-and custom labels work without any hard-coded repository names.
-
-The durable deduplication identity is `(configured project name, check ID)`,
-encoded in an issue-body marker, scoped to the affected repository. Look for
-that marker in open **and closed** issues before creating anything; titles and
-an in-memory cache are insufficient. Reuse an existing matching issue even
-when closed, link it from the current report and attach the current audit link
-and evidence without automatically reopening it. A repeated or recurring gap
-must not create another issue. Multiple evidence locations for one check stay
-in that single proposal. Failed/incomplete issue lookup must not be interpreted
-as absence. GitHub markers preserve reuse across restarts and partial retries.
-
-`file_audit` creates the anchor report before proposals and returns its URL,
-proposal links and filing errors. A caller resuming partial filing supplies
-`report_url`; it must persist that identity and retry errors as part of the
-#755 scheduling work. Closed proposals receive current evidence as a comment
-without reopening. When a check becomes pass, an existing open proposal is closed
-with resolution evidence; this changes issue metadata, not repository contents.
-Failed marker lookup never creates a replacement issue.
-
-Reset the D20 checkpoint only after the anchor report is successfully filed;
-failed report creation and dry runs leave it unchanged. Persist the report
-identity and incomplete filing work so retries resume that audit and reuse
-markers without requiring a new cadence trigger or another report. Complete
-projects proceed even if another project's read or filing fails; failures stay
-visible as errors/unknowns, never empty successful scans. Dry run reports
-intended work without GitHub or ledger writes. A no-gap run still records an
-anchor report and advances its checkpoint, avoiding a due-on-every-tick loop.
 
 **Proposal-only boundary.** The audit may read evidence and write audit/issues,
 labels, links and its own execution checkpoints. It never edits repository
@@ -2637,6 +2364,7 @@ permit this read-only, redacted candidate check, not automatic remediation or
 claims about Git history. No model calls enter the control plane.
 
 ### D40 — The desktop gate: GUI-driving work only when the mini is idle
+**Status:** Amended (2026-12-27, mahler#2391): The unattended smoke gate rules are consolidated here.
 
 Decided 2026-10-06 (owner; mahler#779). Couch-tour fix run 10977 ran XCUITest on the live
 desktop while the owner was using the mini, and presence (D6/D23) only reads Claude
@@ -2680,6 +2408,30 @@ locked-screen assumption in risk 8: agents may drive the GUI, but only through t
   job only with evidence it covers the skipped work. A skip is never a pass. A locked screen
   or a missing GUI session also denies, and a run whose deliverable *is* the GUI step parks
   until the gate opens instead of using up attempts (D50).
+- **The gate checks the session too.** Besides HIDIdleTime, `mahler desktop` now requires
+  that this user owns the one console session, that login has finished, and that the screen
+  is open (`ioreg -n Root -d1 -a`: `IOConsoleUsers`, `CGSSessionScreenIsLocked`,
+  `IOConsoleLocked`). Unreadable readings fail closed. A shielded screen counts as open
+  only when waking needs no password (`sysadminctl -screenLock status` says off). Then
+  `run` declares user activity (`caffeinate -u -t 2`), waits 3 s and reads the session
+  again, deferring if the shield is still up. A lock that needs a password always defers.
+- **A deferred GUI deliverable parks; it doesn't fail.** When the GUI run *is* the task, as
+  with a smoke run, the recipe ends `STATUS: BLOCKED desktop gate: GATE-DENIED <reason>`.
+  Finalize accepts only that marker, which the gate prints with every denial and a child that
+  itself exits 75 never prints. Prose about a locked screen keeps the ordinary BLOCKED path.
+  It applies to build and fix runs after the usual stale-epoch checks. The item parks without
+  charging an attempt and pings once. A PR fix run that ship.py charged at launch gets that
+  charge back: `fix-charge:<run>` holds the counters from before and after, and the cycle's
+  `:charged` mark is cleared so the relaunch is charged exactly once.
+- **Unparking.** Each tick, `recheck_blocked` asks `desktop.run_check` as a `--scheduled`
+  run would (desktop lock free, inside `gui_window`, idle, session open). Only when that
+  passes does the item go back to `ready`, or to `verifying` for a PR fix run, so ship.py
+  resumes its CI/review cycle instead of starting a fresh build. A gate that opens again
+  the same night or during a preferred weekday window is used then: the issue asked for a retry
+  in the next idle window, and that is the next one. A locked mini costs no runs, only a wait.
+  `/mahler go` still resumes at once.
+- **Owner-approved posture (2026-10-22).** Full local macOS smoke on the signed-in mini with the display asleep and no password on wake is acceptable. The chosen posture has no screen saver or auto-logout; FileVault remains on. Agents never change these settings, because security settings are the owner's. The dated incident, alternatives and observations are in the [desktop gate study](docs/audits/desktop-gate-options-1172.md).
+
 - Scheduling a weekly smoke inside the window (using `--scheduled`) stays in couch-tour#358.
 
 ### D41 — Team-plan API credits: credits first with grant-derived allowance (mahler#903)
@@ -3196,75 +2948,9 @@ project.
   conductor shipping workflow remains the default.
 
 ### D50 — Unattended macOS smoke: the desktop gate and a sleeping display (mahler#1172, #1173)
+**Status:** Amended by D40 (2026-12-27): The desktop gate rules are consolidated in D40.
 
-Decided 2026-10-21 (gate) and 2026-10-22 (posture, owner): full local macOS smoke runs on the
-signed-in mini with its current settings, with no password on wake. couch-tour#686 (smoke for
-v0.91) used all three attempts on 2026-10-20 at `CGSSessionScreenIsLocked=true`. A sleeping
-display looks idle, so D40's idle check passed, the run started, and the smoke runner found
-the lock shield. Android passed on the `phishin_test` AVD, but macOS never ran.
-couch-tour#251 wants promotion gated on a smoke PASS, so macOS smoke has to run with nobody
-present.
-
-- **Why it was "locked".** With "Require password" = Never, a sleeping display still raises
-  loginwindow's lock shield (`kLWLockFromDisplayDim`), and `CGSSessionScreenIsLocked` reads
-  true. Any user activity lifts it in under a second with no password; the 2026-10-20 20:26
-  unlock shows this. The display had been off since 08:03, so the 14:26 runs met the shield.
-  It was no manual lock, and no Screen Sharing session either: the MBP's session connected at
-  20:26 that evening and detached 2026-10-21 12:59.
-- **The gate checks the session too.** Besides HIDIdleTime, `mahler desktop` now requires
-  that this user owns the one console session, that login has finished, and that the screen
-  is open (`ioreg -n Root -d1 -a`: `IOConsoleUsers`, `CGSSessionScreenIsLocked`,
-  `IOConsoleLocked`). Unreadable readings fail closed. A shielded screen counts as open
-  only when waking needs no password (`sysadminctl -screenLock status` says off). Then
-  `run` declares user activity (`caffeinate -u -t 2`), waits 3 s and reads the session
-  again, deferring if the shield is still up. A lock that needs a password always defers.
-- **A deferred GUI deliverable parks; it doesn't fail.** When the GUI run *is* the task, as
-  with a smoke run, the recipe ends `STATUS: BLOCKED desktop gate: GATE-DENIED <reason>`.
-  Finalize accepts only that marker, which the gate prints with every denial and a child that
-  itself exits 75 never prints. Prose about a locked screen keeps the ordinary BLOCKED path.
-  It applies to build and fix runs after the usual stale-epoch checks. The item parks without
-  charging an attempt and pings once. A PR fix run that ship.py charged at launch gets that
-  charge back: `fix-charge:<run>` holds the counters from before and after, and the cycle's
-  `:charged` mark is cleared so the relaunch is charged exactly once.
-- **Unparking.** Each tick, `recheck_blocked` asks `desktop.run_check` as a `--scheduled`
-  run would (desktop lock free, inside `gui_window`, idle, session open). Only when that
-  passes does the item go back to `ready`, or to `verifying` for a PR fix run, so ship.py
-  resumes its CI/review cycle instead of starting a fresh build. A gate that opens again
-  the same night or during a preferred weekday window is used then: the issue asked for a retry
-  in the next idle window, and that is the next one. A locked mini costs no runs, only a wait.
-  `/mahler go` still resumes at once.
-- **Options weighed.**
-  - **Unlocked session, display asleep.** The display may sleep, but no screen saver, no
-    "require password" on wake, and no auto-logout. *Chosen* (already configured). Pros: it uses the real
-    signed-in beta, its fixtures and AX permissions, so every journey runs; it costs nothing
-    and needs no new code beyond the above. Con: anyone physically at the mini gets Mike's
-    signed-in session. The mini is in his home and personal (no other users). FileVault
-    stays on, so a reboot or a stolen disk is still protected, and after a reboot the gate
-    defers ("no GUI session") until he logs in once.
-  - **Compromise: "require password 8 hours after the display turns off".** This keeps a
-    lock, but the window drifts with his last use: if he stops at 17:00 the mini locks at
-    about 01:10, mid-window. It's less predictable, and runs then park rather than fail.
-  - **Headless dummy display (HDMI plug).** This solves a missing display, not a lock. It's
-    only needed if the monitor is unplugged rather than switched off.
-  - **GitHub-hosted macOS runner.** couch-tour is public, so `macos-14` minutes are free, and
-    `macos-tests.yml` already runs a small XCUITest suite there. But the smoke journeys need
-    a signed-in Phish.in fixture. That would mean real account credentials as secrets in a
-    public repo, which is a worse exposure than an unlocked mini at home. Without them, the
-    signed-in and sync journeys SKIP, and a SKIP is not a PASS. AX access for the
-    shell-driven runner isn't guaranteed on hosted images either. It suits deterministic UI
-    checks, not the promotion gate.
-  - **Local macOS VM (tart).** This gives the best isolation, with no lock and a disposable
-    signed-in state. But it needs a 50+ GB image with Xcode on the ExtSSD, its own fixture
-    account and TCC grants, and upkeep with each Xcode update. It's the fallback if the
-    owner won't run unlocked.
-  - **Hybrid (Android local, macOS in CI).** This inherits the hosted runner's coverage gap,
-    so it can't produce a full PASS.
-- **Chosen (owner, 2026-10-22): the existing unlocked-on-wake session.** In the owner's
-  words: "full local macOS smoke on the signed-in mini, with my current settings (no
-  password on wake), is acceptable." On 2026-10-21 the mini already
-  had `sysadminctl -screenLock` off (Lock Screen → "Require password after screen saver
-  begins or display is turned off" = Never), screen saver idleTime 0, no auto-logout, system
-  sleep 0, and the display off after 3 hours. No settings change was needed. Agents never change these settings, because security settings are the owner's.
+See [D40](#d40--the-desktop-gate-gui-driving-work-only-when-the-mini-is-idle) and the [dated options study](docs/audits/desktop-gate-options-1172.md).
 
 ### D51 — Timed project priority (mahler#1123)
 
