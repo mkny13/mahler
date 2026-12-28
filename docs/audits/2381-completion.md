@@ -40,9 +40,10 @@ comments; they are not asserted to be the revisions actually reviewed.
 
 Each linked comment states that its named reviewer found no blocking issues;
 all were posted by `mahler-conductor[bot]`. The author of the #2388 change was
-Claude Code and the other four were authored by Copilot; the recorded reviewer
-platforms differ from those builders, as D11 requires. This is evidence of
-independent-platform verdicts, not of their content beyond the comments.
+Claude Code and the other four were authored by Copilot. Commit attribution
+and reviewer labels alone do not prove which builder platform ran each change
+or establish platform independence; nor do they establish review content
+beyond the comments.
 
 For #2436, a further merge commit `b479b38f9da909d0289a35023eeded6d7d508c9b`
 followed kilo's comment and preceded the squash merge. Its changes relative to
