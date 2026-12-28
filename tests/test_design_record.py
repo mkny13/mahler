@@ -194,6 +194,13 @@ class DesignRecordTests(unittest.TestCase):
         section = text.split("### D13 — Autonomy", 1)[1].split("\n### ", 1)[0]
         self.assertIn("#d52--waiting-on-the-world-is-not-waiting-on-you-mahler1259", section)
 
+    def test_dispatch_authority_and_state_destination(self):
+        text = (ROOT / "DESIGN.md").read_text()
+        d2 = text.split("### D2 — ", 1)[1].split("\n### ", 1)[0]
+        d5 = text.split("### D5 — ", 1)[1].split("\n### ", 1)[0]
+        self.assertIn("sole autonomous dispatch authority", d2)
+        self.assertIn("ARCHITECTURE.md#persistent-state", d5)
+
     def test_every_decision_keeps_its_heading(self):
         self.assertEqual([], missing_decisions((ROOT / "DESIGN.md").read_text()))
 
