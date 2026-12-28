@@ -21,6 +21,12 @@ approval, are successful verification results; they do not prevent REVIEW-PASS
 or require an owner_question. The conductor applies accepted evidence, ticks met
 criteria and files unmet-criterion issues. Do not perform GitHub writes.
 
+For GitHub-only criteria, corroborate using the admitted parent context, cited
+evidence URLs and conductor-verified `github_facts` when available. Do not treat
+unreachable evidence as proof; when appropriate, request a supported
+`conductor_checks` entry (`base_ci`, `pr_merged`, `pr_closed` or `pr_open`) with
+its `text` and, for a PR, its number in `pr`.
+
 A false or unsupported met assertion must not pass. For a concrete mismatch,
 REVIEW-FAIL evidence must identify the criterion and missing or counter-evidence.
 If the evidence needed to judge the report is unavailable, return an empty

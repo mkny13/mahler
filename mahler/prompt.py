@@ -73,7 +73,7 @@ def template_text(recipe, claim_mode=False, parent_verify=False):
     if recipe == "review":
         claim, normal = text.split("<!-- normal-pr-review -->\n", 1)
         text = claim if claim_mode else normal
-        if claim_mode:
+        if claim_mode and "<!-- ordinary-claim-review -->\n" in text:
             parent, ordinary = text.split("<!-- ordinary-claim-review -->\n", 1)
             text = parent if parent_verify else ordinary
     return text

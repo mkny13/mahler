@@ -1347,7 +1347,7 @@ on mahler#8 (run 23) pushed working commits, then ended on "Now opening the PR:"
   findings. After rejection, ordinary build claims remain refused; a fresh, well-formed
   parent-verification report enters independent review even on the same base. A truthful
   unmet line is a successful assessment, not parent completion; only the accepted run's
-  evidence is applied. Historical defects unrelated to report accuracy are nonblocking
+  evidence is applied. Defects in previously merged code unrelated to report accuracy are nonblocking
   findings filed by the conductor, with unmet criteria using the parent-evidence outbox.
   An evidenced pass posts a deduplicated comment and closes only after GitHub confirms
   closure. Optional `human_checks` observations remain evidence, not UAT gates (#741).
