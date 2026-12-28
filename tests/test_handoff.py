@@ -1118,6 +1118,20 @@ class LinkedIssueGrammar(unittest.TestCase):
         self.assertIsNone(handoff.linked_issues(
             "Decide on mkny13/couch-tour#7", "switchboard", 22, projects))
 
+    def test_only_standalone_pr_closure_questions_match(self):
+        projects = [{"name": n, "repo": r, "enabled": True} for n, r in MANAGED.items()]
+        for text in ("Check whether PR #233 is closed",
+                     "Verify if pull request mkny13/couch-tour#233 is closed or superseded"):
+            with self.subTest(text=text):
+                want = ("phish-in" if "couch-tour" in text else "switchboard", 233)
+                self.assertEqual(handoff.linked_pr(text, "switchboard", projects), want)
+                self.assertFalse(handoff.classify_step(text)[0])
+        for text in ("Check whether PR #233 is closed and grant permission",
+                     "Check whether PR #233 is closed or approve the change",
+                     "Check whether PR #233 is closed and paste your token"):
+            with self.subTest(text=text):
+                self.assertIsNone(handoff.linked_pr(text, "switchboard", projects))
+
 
 class GitHub:
     """The one read the reconciler makes, for one repo; unlisted issues are open."""

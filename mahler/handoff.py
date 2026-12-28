@@ -504,10 +504,10 @@ def linked_issues(text, project, number, projects):
 
 
 _PR_CHECK = re.compile(
-    r"^(?:confirm|check|verify)\s+(?:that\s+)?(?:PR|pull\s+request)\s+"
+    r"^(?:confirm|check|verify)\s+(?:(?:that|whether|if)\s+)?(?:PR|pull\s+request)\s+"
     r"(?:(?P<repo>[\w.-]+(?:/[\w.-]+)?)?#(?P<number>\d+)|"
     r"https://github\.com/(?P<url_repo>[\w.-]+/[\w.-]+)/pull/(?P<url_number>\d+))"
-    r"\s+(?:is|was|has\s+been)\s+closed(?:\s*/\s*superseded)?"
+    r"\s+(?:is|was|has\s+been)\s+closed(?:\s*(?:/|\bor\b)\s*superseded)?"
     r"(?:\s+(?:after|once)\s+(?:this|the)\s+(?:issue's\s+)?(?:PR|pull\s+request)"
     r"\s+is\s+merged)?[.!]?$", re.I)
 
