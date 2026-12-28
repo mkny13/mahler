@@ -542,6 +542,12 @@ class GH:
             raise GHError(f"#{number} is not an issue")
         return issue["state"], issue["closedAt"] or None
 
+    def pr_closure(self, number):
+        """(state, close time) of a pull request, including merged PRs."""
+        pr = json.loads(self._gh("pr", "view", str(number), "-R", self.repo,
+                                 "--json", "state,closedAt", timeout=15))
+        return pr["state"], pr["closedAt"] or None
+
     def issue_close_reason(self, number):
         """One of CLOSE_REASONS, or None when GitHub records none (old closes).
 

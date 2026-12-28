@@ -410,6 +410,30 @@ class PostMergeFollowUpTests(DraftCase):
         [issue] = self.gh.issues
         self.assertIn(step, issue["body"])
 
+    def test_existing_follow_up_without_legacy_step_gets_a_supplement(self):
+        self.merged()
+        self.file()
+        step = "Pull the branch on the Mac mini and restart the service once merged."
+        self.led.upsert_item("x", 56, manual_steps=f"1. {step}")
+        self.file()
+        self.file()
+        self.assertEqual(len(self.gh.issues), 2)
+        self.assertIn(step, self.gh.issues[1]["body"])
+        self.assertTrue(issue_drafts.follow_up_contains(self.led, "x", 56, step))
+
+    def test_legacy_step_needs_confirmed_merge_and_is_not_silently_discarded(self):
+        step = "Pull the branch on the Mac mini and restart the service once merged."
+        self.led.upsert_item("x", 56, state="shipped", pr=71, manual_steps=f"1. {step}")
+        self.file()
+        self.assertEqual(self.gh.issues, [])
+        self.led.event("shipped", "x", 56, {"pr": 71, "merged": True})
+        self.gh.fail = {"create_issue"}
+        self.file()
+        self.assertFalse(issue_drafts.follow_up_contains(self.led, "x", 56, step))
+        self.gh.fail = set()
+        self.file()
+        self.assertTrue(issue_drafts.follow_up_contains(self.led, "x", 56, step))
+
     def merged(self, number=56, state="shipped", steps=None, pr=71, **fields):
         self.led.upsert_item("x", number, state=state, pr=pr, **fields)
         self.led.event("shipped", "x", number, {"pr": pr, "merged": True})
