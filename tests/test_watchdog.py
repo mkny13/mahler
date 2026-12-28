@@ -13,7 +13,7 @@ from unittest import mock
 # Imported first: it repoints config.RUNS_DIR, so a later import (from a setUp,
 # say) would undo setUpModule's patch for the rest of the module (mahler#2345).
 import tests
-from mahler import config, finalize, router, runner, scheduler, usage, watchdog
+from mahler import config, finalize, janitor, router, runner, scheduler, usage, watchdog
 from mahler.ledger import Ledger, iso
 
 NOW = datetime(2026, 9, 12, 12, 0, tzinfo=timezone.utc)
@@ -640,6 +640,54 @@ class SamePassFinalizeTests(unittest.TestCase):
         self.assertEqual(self.order.count("cleanup"), 1)
         self.assertIsNone(self.led.lease("x", 1))
         self.assertEqual(self.led.active_runs(), [])
+
+    def assert_reap_failure_finalizes_and_retries(self, *, already_dead):
+        with tempfile.TemporaryDirectory() as root:
+            wt = os.path.join(root, "x", "1-run9")
+            os.makedirs(wt)
+            self.led.update_run(9, worktree=wt)
+            order = []
+
+            def fin(ctx, run):
+                order.append("finalize")
+                self.led.update_run(run["id"], status="ended")
+                self.led.release("x", 1, holder=f"run:{run['id']}")
+
+            with mock.patch.object(runner, "alive",
+                                   side_effect=[False] if already_dead else [True, False]), \
+                    mock.patch.object(runner, "kill"), \
+                    mock.patch.object(runner, "reap_run"), \
+                    mock.patch.object(runner, "reap_run_worktree",
+                                      side_effect=OSError("worktree unavailable")), \
+                    mock.patch.object(runner, "cleanup_cli_state",
+                                      side_effect=lambda *a: order.append("cleanup")), \
+                    mock.patch.object(watchdog, "finalize", side_effect=fin):
+                watchdog.watchdog(self.ctx)
+
+            self.assertEqual(order, ["finalize", "cleanup"])
+            self.assertIsNone(self.led.lease("x", 1))
+            self.assertEqual(self.led.active_runs(), [])
+            self.assertEqual(self.led.run(9)["worktree"], wt)
+            self.assertTrue(any("worktree unavailable" in line for line in self.ctx.lines))
+
+            process = {"pid": 123, "exe": os.path.join(wt, "helper")}
+            reaped = {**process, "signal": "SIGKILL"}
+            with mock.patch.object(config, "enabled_projects",
+                                   return_value=[{"name": "x", "worktree_root": root}]), \
+                    mock.patch.object(runner, "find_worktree_processes",
+                                      return_value=[process]), \
+                    mock.patch.object(runner, "reap_worktree_processes",
+                                      return_value=[reaped]) as reap:
+                janitor.reap_orphan_processes(self.ctx)
+            reap.assert_called_once_with(wt)
+            event = self.led.q1("SELECT * FROM events WHERE kind='reaped_worktree_process'")
+            self.assertEqual(json.loads(event["detail"])["run_id"], 9)
+
+    def test_already_dead_run_finalizes_when_worktree_reaping_fails(self):
+        self.assert_reap_failure_finalizes_and_retries(already_dead=True)
+
+    def test_killed_run_finalizes_when_worktree_reaping_fails(self):
+        self.assert_reap_failure_finalizes_and_retries(already_dead=False)
 
     def test_cli_state_is_cleaned_after_finalize_even_when_it_raises(self):
         self.watch(dies=True, finalize_error=RuntimeError("boom"))

@@ -125,7 +125,11 @@ def _finish_dead(ctx, run):
     if not ctx.dry_run:
         runner.kill(run["pid"])
         runner.reap_run(run["id"])
-        runner.reap_run_worktree(ctx, run)
+        try:
+            runner.reap_run_worktree(ctx, run)
+        except Exception as e:
+            ctx.say(f"{run['project']}#{run['number']}: run {run['id']}: "
+                    f"worktree process cleanup failed (deferred to janitor) — {e!r}")
     try:
         finalize(ctx, run)
     finally:
