@@ -2,6 +2,8 @@
 
 import copy
 import json
+import os
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
@@ -1598,6 +1600,84 @@ class DiscussionContextTests(unittest.TestCase):
             {'createdAt': '2026-10-19T00:00:00Z', 'body': 'Relevant <text>', 'author': {'login': 'x'}},
             {'createdAt': '2026-10-20T00:00:00Z', 'body': '<!-- mahler:agent -->\nLatest blocker'}])
         self.assertEqual(led.get_kv('console-comment:x#1'), '<!-- mahler:agent -->\nLatest blocker')
+
+
+class CommentCursorCollisionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "ledger.db")
+        self.cfg = copy.deepcopy(config.DEFAULTS)
+        self.cfg["projects"]["x"] = {"repo": "owner/repo", "path": "."}
+        self.gh = mock.MagicMock()
+        self.open_ledger()
+        self.addCleanup(lambda: self.led.close())
+
+    def open_ledger(self):
+        self.led = Ledger(self.path)
+        self.ctx = scheduler.Ctx(self.cfg, self.led, dry_run=False)
+        self.ctx.gh = lambda project: self.gh
+
+    def restart(self):
+        self.led.close()
+        self.open_ledger()
+
+    def comment(self, body, ident=None):
+        comment = {"createdAt": "2026-11-23T20:00:00Z", "body": body,
+                   "author": {"login": "owner"}, "authorAssociation": "OWNER"}
+        if ident is not None:
+            comment["id"] = ident
+        return comment
+
+    def poll(self, stream, comments):
+        item = self.led.item("x", 1)
+        if stream == "issue":
+            sync._process_comments(self.ctx, "x", item, comments)
+        else:
+            self.gh.issue_comments.return_value = comments
+            self.assertTrue(sync._process_pr_comments(self.ctx, "x", item))
+
+    def test_later_same_second_comment_is_applied_once_after_restart(self):
+        for stream in ("issue", "pr"):
+            for has_ids in (True, False):
+                with self.subTest(stream=stream, has_ids=has_ids):
+                    self.led.upsert_item("x", 1, state="working", pr=42 if stream == "pr" else None,
+                                         last_comment_at=None)
+                    self.led.set_kv("pr-last-comment:x#42", None)
+                    old = self.comment("ordinary comment", 101 if has_ids else None)
+                    new = self.comment("the answer" if stream == "issue" else "/mahler park",
+                                       102 if has_ids else None)
+                    self.poll(stream, [old])
+                    self.restart()
+                    self.led.set_state("x", 1, "needs_you" if stream == "issue" else "working")
+                    self.poll(stream, [old, new])
+                    self.assertEqual(self.led.item("x", 1)["state"],
+                                     "inbox" if stream == "issue" else "parked")
+                    self.restart()
+                    self.led.set_state("x", 1, "needs_you" if stream == "issue" else "working")
+                    self.poll(stream, [old, new])
+                    self.assertEqual(self.led.item("x", 1)["state"],
+                                     "needs_you" if stream == "issue" else "working")
+
+    def test_legacy_cursor_baselines_existing_comments_then_accepts_collision(self):
+        for stream in ("issue", "pr"):
+            with self.subTest(stream=stream):
+                self.led.upsert_item("x", 1, state="working", pr=42 if stream == "pr" else None,
+                                     last_comment_at="2026-11-23T20:00:00+00:00")
+                self.led.set_kv("pr-last-comment:x#42", "2026-11-23T20:00:00+00:00")
+                old = self.comment("/mahler park", 201)
+                new = self.comment("the answer" if stream == "issue" else "/mahler park", 202)
+                self.poll(stream, [old])
+                self.assertEqual(self.led.item("x", 1)["state"], "working")
+                self.restart()
+                self.led.set_state("x", 1, "needs_you" if stream == "issue" else "working")
+                self.poll(stream, [old, new])
+                self.assertEqual(self.led.item("x", 1)["state"],
+                                 "inbox" if stream == "issue" else "parked")
+                self.led.set_state("x", 1, "needs_you" if stream == "issue" else "working")
+                self.poll(stream, [old, new])
+                self.assertEqual(self.led.item("x", 1)["state"],
+                                 "needs_you" if stream == "issue" else "working")
 
 
 class CappedIssueCommentsTests(unittest.TestCase):
