@@ -586,6 +586,90 @@ class LapsedLeaseTests(unittest.TestCase):
         self.assertEqual(led.run(11)["stop_reason"], "lost-lease")
 
 
+class SamePassFinalizeTests(unittest.TestCase):
+    """A forced kill that works is finalized in the same pass (mahler#2512)."""
+
+    def setUp(self):
+        self.ctx = ctx_for()
+        self.led = self.ctx.led
+        self.addCleanup(self.led.close)
+        self.led.upsert_item("x", 1, state="working", sorted_at=iso(NOW))
+        self.led.claim("x", 1, "run:9", "auto", 10)
+        self.led.create_run(id=9, project="x", number=1, role="build",
+                            platform="cline-free", epoch=self.led.lease("x", 1)["epoch"],
+                            pid=4242, worktree="/tmp/wt9", branch="b9", base_ref="main",
+                            log_path="/nonexistent/9/agent.log",
+                            status_path="/nonexistent/9/exit",
+                            started_at=iso(NOW - timedelta(minutes=61)))
+        self.led.update_run(9, status="stopping", stop_reason="timeout")
+        self.order = []
+        self.killed = False
+        self.slept = []
+
+    def watch(self, dies, finalize_error=None):
+        def kill(pid):
+            self.killed = True
+            self.order.append("kill")
+
+        def fin(ctx, run):
+            self.order.append("finalize")
+            if finalize_error:
+                raise finalize_error
+            self.led.update_run(run["id"], status="ended")
+            self.led.release("x", 1, holder=f"run:{run['id']}")
+
+        def record(name):
+            return lambda *a, **k: self.order.append(name)
+
+        with mock.patch.object(runner, "alive",
+                               side_effect=lambda pid: not (dies and self.killed)), \
+                mock.patch.object(runner, "kill", side_effect=kill) as self.kill, \
+                mock.patch.object(runner, "terminate") as self.term, \
+                mock.patch.object(runner, "reap_run", side_effect=record("reap")), \
+                mock.patch.object(runner, "reap_run_worktree", side_effect=record("worktree")), \
+                mock.patch.object(runner, "cleanup_cli_state", side_effect=record("cleanup")), \
+                mock.patch.object(watchdog, "sleep", create=True,
+                                  side_effect=self.slept.append), \
+                mock.patch.object(watchdog, "finalize", side_effect=fin):
+            watchdog.watchdog(self.ctx)
+
+    def test_a_killed_run_is_finalized_once_in_the_same_pass(self):
+        self.watch(dies=True)
+        self.assertEqual(self.order.count("finalize"), 1)
+        self.assertEqual(self.order[-2:], ["finalize", "cleanup"])
+        self.assertEqual(self.order.count("cleanup"), 1)
+        self.assertIsNone(self.led.lease("x", 1))
+        self.assertEqual(self.led.active_runs(), [])
+
+    def test_cli_state_is_cleaned_after_finalize_even_when_it_raises(self):
+        self.watch(dies=True, finalize_error=RuntimeError("boom"))
+        self.assertEqual(self.order[-2:], ["finalize", "cleanup"])
+        self.assertEqual(self.order.count("cleanup"), 1)
+
+    def test_a_survivor_of_the_bounded_wait_stays_stopping(self):
+        self.watch(dies=False)
+        self.assertEqual(self.order, ["kill", "reap", "worktree", "cleanup"])
+        self.assertEqual(self.led.run(9)["status"], "stopping")
+        self.assertIsNotNone(self.led.lease("x", 1))
+        self.assertGreater(len(self.slept), 1)
+        self.assertLessEqual(sum(self.slept), 2.0 + 1e-9)
+
+    def test_a_dry_run_neither_signals_sleeps_nor_finalizes(self):
+        self.ctx.dry_run = True
+        self.watch(dies=True)
+        self.kill.assert_not_called()
+        self.term.assert_not_called()
+        self.assertEqual((self.order, self.slept), ([], []))
+
+    def test_a_newly_stopped_run_only_gets_the_polite_signal(self):
+        self.led.update_run(9, status="running", stop_reason=None)
+        self.watch(dies=False)
+        self.term.assert_called_once_with(4242)
+        self.kill.assert_not_called()
+        self.assertNotIn("finalize", self.order)
+        self.assertEqual(self.slept, [])
+
+
 class TimeoutHandoffTests(unittest.TestCase):
     """A run stopped past a duration limit is snapshotted and handed off with
     an automatic comment on the issue (mahler#91)."""
