@@ -109,6 +109,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the shipped components and source map
 
 ## Builds board
 
+This section is for interactive sessions; autonomous runs (`MAHLER_ISSUE` set) skip it.
+
 The private Trello board "Builds" (https://trello.com/b/8duQzPiI/builds; lists: In flight,
 Stuck, Your move, Done) has one card per thing Mike asked for. Handle your own card with
 `mahler board find "<text>"`, `mahler board add "<outcome>" --source ... --repo ...` and
