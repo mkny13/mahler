@@ -258,6 +258,7 @@ The shipped schema is in `mahler/ledger.py` and
   and scheduling records. Items, handoffs and code are in GitHub; the DB is backed up nightly (D12).
 
 ### D6 — Ownership and locking (the core decision)
+**Status:** Amended (2026-12-27, mahler#2390): Capacity and parent completion are recorded in D61 and D21, and exhausted attempts are failed.
 **Status:** Amended (2026-12-23, mahler#2366): a heartbeat no longer revives an expired lease; only the conductor resumes one, with the same epoch, while its slot is still free, and a renewal that starts taking a slot checks capacity.
 **Status:** Amended (2026-12-22, mahler#2322): ending a claim without shipping resumes the state the item was claimed from instead of `ready`, and finished work can't be claimed.
 
@@ -376,7 +377,7 @@ The configured hold window still applies; read-only messages never extend it.
   (D19), so they rarely collide; when one does, the conductor sends it back for a rebuild. Items
   sharing an `area:` label aren't run concurrently — `tick.schedule()` gates `build`/`fix`
   starts on area collision against both running and in-flight (`verifying`) items
-  (mahler#197). Per-project `max_parallel` defaults to 2.
+  (mahler#197). Per-project `max_parallel` defaults to 2. Capacity limits combine as described in [D61](#d61--host-concurrency-envelope-mahler2165).
 - **Planned-file collision is mechanical, not label-based** (mahler#210). `area:` adoption was
   0%: the sort recipe's instruction to hand-label overlap had no procedure behind it — nothing
   told the sort agent to look at *other* open issues at all. Rather than ask an LLM to predict a
@@ -426,7 +427,7 @@ inbox ─sort─▶ ready ─claim─▶ working ─PR─▶ verifying ─merge�
   │             │  └─handoff────┤ (quota · pre-empted · hung ·     │
   │             │               │  crashed · partial)              │
   ▼             │               ▼                                  ▼
-needs-you ──────┘            failed (attempts ≥3 → needs-you)   reopened → ready (p1)
+needs-you ──────┘            failed (attempts ≥3)   reopened → ready (p1)
 parked (you said "not now")
 ```
 
@@ -447,23 +448,7 @@ On GitHub, `shipped` and `done` are closed issues. Everything else is open, with
 `mahler:<state>` label. Confirmed merges retain `mahler:shipped` on the closed
 issue, replacing `mahler:verifying`. Shipped items release leases and capacity,
 and satisfy `Depends on:` targets — merged code is enough to build on; post-merge
-evidence does not gate the next build (mahler#683). Parent completion accepts
-closed children with confirmed merged PRs, including `shipped`, when the parent
-has a nonempty, fully checked Done-when checklist (mahler#897). Relationships
-combine ledger links, unquoted `Part of #N`, native sub-issues and leading issue
-references in numbered/bulleted Plan Steps or named Children/Sub-issues lists.
-Unknown relationships, missing merge evidence and unchecked criteria never
-prove completion; terminal blockers receive deduplicated explanations and pings.
-Nested trackers use recorded parent-completion evidence; cycles remain waiting.
-Completion comments and local state reconcile safely after partial failures.
-Free-text criteria get one verification item per parent (mahler#975). Its identity is the
-parent number — the `parent-verify:N:` marker, or for sorted-and-stripped bodies the
-`pass:verify` label plus the exact title `Verify remaining completion criteria for #N` —
-never the blocker fingerprint. An open item is reused (lowest number if several; none are
-closed automatically) and only its delimited `verify-blockers` section is rewritten. If every
-item is closed and the criteria remain, exactly one linked follow-up is filed per blocker
-fingerprint; if that also closes unresolved, one diagnostic comment and ping replace
-further attempts. Lookups use the exhaustive inventory, so failures never authorize creates.
+evidence does not gate the next build (mahler#683). Parent completion follows [D21](#d21--opus-plans-the-free-tiers-build-what-it-planned).
 Release snapshots,
 historical-table (`uat`) shipment entries and shipped events are recorded at merge time. Startup preserves both
 shipped rows and historical done rows. Only accepted D10 evidence promotes a
@@ -488,6 +473,7 @@ With explicit leases, "nobody's picked this up in an hour" stops being a judgeme
 `ready` item is simply available.
 
 ### D8 — Platforms, quota sensing and routing
+**Status:** Amended (2026-12-27, mahler#2390): Concurrency budgets are recorded in D61.
 **Status:** Amended (2026-12-23, mahler#2388): Build order and tiers are recorded only in settings, and platform investigations are in `docs/platforms/investigations.md`.
 **Status:** Amended (2026-12-23, mahler#2347): The scheduled Claude and Kiro reads alert when the reply changes shape.
 **Status:** Amended (2026-12-04, mahler#1927): Eligible API credits go before Claude subscriptions.
@@ -603,22 +589,7 @@ Platforms without a usage percentage are treated as 100% on the first quota erro
 unavailable until the reset time, parsed or with a backoff default. All of these numbers live in
 `~/.mahler/config.toml`.
 
-**Tier-weighted concurrency budgets** (mahler#200). `concurrency.total` (`tick.schedule()`) is
-one flat global ceiling: an expensive Claude Opus run and three cheap Cline/Kilo runs compete
-for the exact same pool of slots. `concurrency.by_tier` (optional) layers a second, finer cap
-underneath it, reusing the `tier` field every platform already carries for D8 rule-4 escalation
-(`router.tier_of`). Each platform's tier is in settings. `tier` is the closest
-existing signal to "how scarce/strong is this platform" — not a perfect proxy for cost (some
-higher-tier slots are free, while others spend real AI credits or a work plan) — refining that
-further is its own project, not worth blocking this on. An entry
-`by_tier = { 1 = 3, 2 = 2 }` caps tier 1 (and above) at 3 concurrent runs, and tier 2 (and above)
-at 2; tiers 3 and 4 stay unrestricted, still bounded by `total`. **Budgets are "at or above,"
-not "exactly":** a tier-4 run also counts against a tier-"2 and up" budget, so a scarce platform
-can't dodge a laxer cap by being even scarcer. `total` stays the hard outer ceiling regardless —
-`by_tier` only ever restricts further, never loosens it. Absent/empty `by_tier` reproduces
-today's exact behavior (every tier bounded only by `total`), so it's opt-in and backward
-compatible. This is a different mechanism from the per-platform `max_runs` (one specific
-platform's own slot count, e.g. shared quota) — both apply at once, neither replaces the other.
+**Concurrency budgets:** see [D61](#d61--host-concurrency-envelope-mahler2165).
 
 **Sensing Claude:** every Mahler Claude run's log is scanned for `rate_limit_event`. When no
 run has reported in 15 minutes and a Claude run is about to start, Mahler takes a lean probe
@@ -654,6 +625,7 @@ and `unavailable` changes nothing. Antigravity and Codex keep their own checks.
   ```
 
 ### D10 — How you talk to Mahler
+**Status:** Amended (2026-12-27, mahler#2390): Parent completion is recorded in D21.
 **Status:** Amended (2026-12-24, mahler#2456): High-priority notifications are reserved for urgent issues requiring owner action.
 **Status:** Amended (2026-12-23, mahler#2355): Completion evidence counts only from a trusted actor or Mahler's own configured account or App.
 **Status:** Amended (2026-10-06, mahler#741): Manual shipment UAT and verdict panels give way to automated evidence and failure reports.
@@ -715,12 +687,7 @@ claim that a person tested it. Closed shipments are polled independently of the
 open-issue ETag; failed lookups cannot establish a clean window. Legacy shipments
 complete in bounded batches; historical done rows are not backfilled.
 
-**Parents blocked only on human criteria (mahler#1501).** A parent whose children are
-all closed and whose only unmet Done-when criteria are "manual check" items follows the
-same rule: it gets no verification run, one owner ping naming the completion date, and
-completes after exactly 14 days (`parent_human:<project>:<n>` records when the blocker set
-was first seen; any change to it restarts the clock). One unmet automated criterion, or an
-open child, keeps the ordinary blocked/verify behaviour and never quiet-completes.
+Parent completion, including human-only criteria, follows [D21](#d21--opus-plans-the-free-tiers-build-what-it-planned).
 
 Automated comments use `Smoke: PASS <reference>` with an HTTP(S) report URL or
 `report=<path/id>`, `tag=<tag>` or `artifact=<path/id>` (`:` is also accepted).
@@ -1035,6 +1002,7 @@ rebuild on a later tick instead of counting the closure as a failed attempt. The
 interruption rolls back to the pending marker and tracked PR and the next tick retries it whole.
 
 ### D12 — Safety: checkpoints, rollback, data, backups
+**Status:** Amended (2026-12-27, mahler#2390): Capacity is recorded in D61 and exhausted attempts are failed.
 **Status:** Amended (2026-12-27, mahler#2389): Build and fix checkpoint frequency is recorded here.
 
 **Current state (2026-11-27):** the data rules below preserve the safety target.
@@ -1100,9 +1068,9 @@ every 10 minutes; D18 governs the handoff snapshot.
 
 **Blast-radius limits:**
 
-- global concurrency 3, per project 2, per platform set by quota
+- concurrency limits combine as described in [D61](#d61--host-concurrency-envelope-mahler2165)
 - a 60-minute wall clock per run
-- 3 attempts per item; [D52](#d52--waiting-on-the-world-is-not-waiting-on-you-mahler1259)
+- 3 attempts per item, then `failed`; [D52](#d52--waiting-on-the-world-is-not-waiting-on-you-mahler1259)
   states when Mahler asks the owner
 - **Pause all** (console, `mahler pause`)
 - per-project opt-in (as in dispatch)
@@ -1155,11 +1123,10 @@ every 10 minutes; D18 governs the handoff snapshot.
   rebase/merge/cherry-pick in progress and only when the fetched base is a strict descendant.
 
 ### D14 — Stack and runtime
+**Status:** Amended (2026-12-27, mahler#2390): Account and identity rules are recorded in D25 and D47.
 **Status:** Amended by D47 (2026-10-20): Agent GitHub access uses scoped identity where required.
 **Status:** Amended by D10 (2026-10-06): Manual UAT authoring is no longer a shipment role.
 **Status:** Amended by D27 (2026-09-15): The console uses the standard library instead of FastAPI and HTMX.
-**Status:** Amended by D26 (2026-09-13): Project and GitHub identities can be selected separately.
-**Status:** Amended by D25 (2026-09-13): GitHub identities are bound to project accounts.
 
 The control plane remains standard library.
 The optional `sdk_runner/` has separately installed dependencies (D41/D43).
@@ -1198,6 +1165,10 @@ Source checkout paths are examples, not requirements.
 - **Recipes** (after Gas City's formulas): the shipped agent roles are `sort`, `build`,
   `fix` and `review`, plus the manually triggered `console_walkthrough`. Releases are
   conductor code (D31), not a recipe.
+
+#### History
+
+Project and GitHub identities became separately selectable (D26); earlier GitHub identities were bound to project accounts (D25).
 
 ### D16 — Environments: testing never touches your real data
 
@@ -1464,6 +1435,7 @@ Review exhaustion follows [D11](#review-ending-rule), including its
 
 
 ### D19 — A change is in flight until it merges
+**Status:** Amended (2026-12-27, mahler#2390): Run slot accounting is recorded in D61.
 **Status:** Amended (2026-12-27, mahler#2389): Confirmed merge polling and request deduplication are stated here.
 **Status:** Amended (2026-12-24, mahler#2437): A mergeable PR that is only behind its base is updated in place whether or not it has a review pass, and a PR replaced by a rebuild is closed once its successor merges.
 **Status:** Amended by D63 (2026-12-23): A fix or review that could launch now reserves a run slot ahead of new sorts and plan-checks.
@@ -1478,14 +1450,7 @@ merging away from agents, and nobody took the rebase over.
 Throughput counts merged changes, not finished runs. So:
 The merge-confirmation rules from D28 are included here.
 
-- **Run capacity ends when execution ends** (mahler#486). Build, fix and review runs
-  take a project slot; sorting and the conductor's PR watch lease do not. The conductor
-  retains item ownership and fencing, and requests at most one merge per project per tick.
-  Each later merge rechecks the current base. Interactive work still takes capacity.
-  The separate in-flight build gate is unchanged: a `verifying` item counts against
-  `max_parallel` for new builds until it merges or leaves that state.
-  The earlier narrow exception (mahler#449) released capacity while a failed review or
-  red CI waited for a fix platform; all idle conductor waits now release capacity.
+- **Run capacity ends when execution ends.** [D61](#d61--host-concurrency-envelope-mahler2165) states slot accounting and the separate in-flight build gate.
 - **A dependency wait doesn't starve its dependency** (mahler#2253). A `verifying` item held
   on a recorded CI-blocker dependency (`blocked-deps`, still unmerged) does not hold the
   in-flight gate, or its area/file claims, against that dependency's build. Unrelated builds
@@ -1725,6 +1690,7 @@ trustworthy list-price evidence. This is a documentation judgment only: no check
 tiers, size gates, model pins, prices, or routes change.
 
 ### D21 — Opus plans; the free tiers build what it planned
+**Status:** Amended (2026-12-27, mahler#2390): Goal and parent completion rules are recorded here.
 **Status:** Amended (2026-12-23, mahler#2388): Platform tiers are recorded only in settings.
 **Status:** Amended by D33 (2026-09-23): Planning candidates are measured with Opus as incumbent.
 
@@ -1772,7 +1738,34 @@ never run.
   `claude-opus-5-5` inside the plan, not on overage; checked 2026-09-13). So they count together
   against `max_runs`, and an Opus run starts only below 5h 45%, leaving room to finish under the
   70% hard line. A planning run stopped halfway starts over, so this matters.
-- **A goal closes when all its sub-issues are done.**
+- **A goal closes when all its sub-issues are done.** See the conditions below.
+
+#### When a goal closes
+
+Parent completion accepts
+closed children with confirmed merged PRs, including `shipped`, when the parent
+has a nonempty, fully checked Done-when checklist (mahler#897). Relationships
+combine ledger links, unquoted `Part of #N`, native sub-issues and leading issue
+references in numbered/bulleted Plan Steps or named Children/Sub-issues lists.
+Unknown relationships, missing merge evidence and unchecked criteria never
+prove completion; terminal blockers receive deduplicated explanations and pings.
+Nested trackers use recorded parent-completion evidence; cycles remain waiting.
+Completion comments and local state reconcile safely after partial failures.
+Free-text criteria get one verification item per parent (mahler#975). Its identity is the
+parent number — the `parent-verify:N:` marker, or for sorted-and-stripped bodies the
+`pass:verify` label plus the exact title `Verify remaining completion criteria for #N` —
+never the blocker fingerprint. An open item is reused (lowest number if several; none are
+closed automatically) and only its delimited `verify-blockers` section is rewritten. If every
+item is closed and the criteria remain, exactly one linked follow-up is filed per blocker
+fingerprint; if that also closes unresolved, one diagnostic comment and ping replace
+further attempts. Lookups use the exhaustive inventory, so failures never authorize creates.
+
+**Parents blocked only on human criteria (mahler#1501).** A parent whose children are
+all closed and whose only unmet Done-when criteria are "manual check" items follows the
+same rule: it gets no verification run, one owner ping naming the completion date, and
+completes after exactly 14 days (`parent_human:<project>:<n>` records when the blocker set
+was first seen; any change to it restarts the clock). One unmet automated criterion, or an
+open child, keeps the ordinary blocked/verify behaviour and never quiet-completes.
 
 ### D22 — Claude's peak window
 
@@ -1788,7 +1781,9 @@ headroom rule, because it's when you're most likely using Claude yourself. Revis
 evidence settles.
 
 ### D23 — Use it or lose it: burst before a Claude window resets
+**Status:** Amended (2026-12-27, mahler#2390): Window warm-up and banked reset rules are recorded here.
 **Status:** Amended (2026-12-25, mahler#2393): API credits keep credits-first routing but have no expiry burst.
+**Status:** Amended (2026-12-24, mahler#2368): An expiring credit is pinged when it cannot be spent even if a rule fired.
 **Status:** Amended (2026-12-21, mahler#2302): Burst overrides can target Claude quota groups without changing other groups' normal bursts.
 **Status:** Amended (2026-12-04, mahler#1927): Eligible API credits go before Claude subscriptions.
 
@@ -1797,15 +1792,11 @@ first Claude subscription at any time, not only near expiry:
 [D41](#d41--team-plan-api-credits-credits-first-with-grant-derived-allowance-mahler903)
 holds the rule.
 
-Decided 2026-09-13 (your call). The reserve (D8) keeps Claude quota back for you. In the last
-hours before a window resets, whatever is still in reserve expires unused. On 2026-09-13 the
-weekly window stood at 81%, over the 70% soft line, so Claude sat idle until the reset on
-2026-09-15 at 5am, while a queue of Opus planning waited.
+Decided 2026-09-13 (your call). The reserve (D8) keeps Claude quota back for you;
+unused reserve expires when the window resets.
 
 - **The weekly burst.** In the last `weekly_lead_hours` (5) before the weekly window resets,
-  every Claude line (weekly *and* 5-hour) rises to the burst lines: soft 90%, hard 97%. That
-  covers midnight to 5am before the 5am reset. The 5-hour lines rise too, or a single session
-  would cap the burst well short of the weekly remainder.
+  every Claude line (weekly *and* 5-hour) rises to the burst lines: soft 90%, hard 97%.
 - **The session burst.** In the last `session_lead_minutes` (60) before the 5-hour window
   resets, the 5-hour lines rise to the burst lines, and the weekly lines don't. So leftover
   session quota turns into work, and the weekly reserve stays yours.
@@ -1843,6 +1834,120 @@ weekly window stood at 81%, over the 70% soft line, so Claude sat idle until the
   continuous project-stall episode. This is not a general quota escalation or a change to
   build, sort, or plan routing.
 
+#### Window warm-up (D34)
+
+Decided 2026-09-27 (mahler#535). The first small turn starts at 05:00 local time
+on weekdays; subsequent turns start an idle login's next five-hour window as
+soon as the previous one expires, until 24:00. Chaining gives the most resets
+in any stretch of the day; weekly quota remains the binding cap. A window
+already started by Mike or a build needs no warm-up. Learning different start
+times is deferred to mahler#536.
+
+- This is a global tick pass after usage refresh and before scheduling, with
+  separate targets for personal Claude, work Claude, personal Antigravity's
+  Gemini pool, and the work and work-makastel ChatGPT logins. Defaults include
+  only configured account/platform pairs; explicit target lists replace them.
+  `[warmup] enabled = false` disables the pass. Each target has `name`, `kind`,
+  `account`, `platform`, `start`, `end`, and `days` (weekdays, daily, or off).
+- Known active windows require no probe. A missing/expired reset or zero usage
+  triggers a free OAuth, app-server, or Antigravity `/usage` read. Failure to
+  obtain a five-hour reading means skip, never spend blind. Exhausted quota,
+  account blocks, overage represented as exhaustion, and global pause all
+  prevent nudges. The pass does not consume reset credits.
+- Persist the fire time under `warmup:<name>:last` before spending. Four hours
+  must pass before another nudge, except when a free reading proves a later
+  window has already ended. Failed nudges back off thirty minutes, persisted
+  under `warmup:<name>:failed`. Exceptions are isolated per target. Re-read and
+  fan out usage only within that login's quota group after a successful turn.
+- D22's peak restriction applies to builds, not these single small turns.
+  Claude reuses the lean Haiku probe; Antigravity uses Flash at low effort;
+  Codex uses its configured low-slot model at low effort, an ephemeral session
+  and a read-only sandbox in a temporary directory. All have 90-second limits.
+- D25 still applies. Account environments come from `run_env`; work logins
+  require their own CLI home. Strip inherited personal credentials and API
+  billing keys. Personal nudges also remove an invoking work agent's login
+  variables. Unknown accounts and mismatched platforms fail configuration load.
+- No GitHub Actions: exporting work OAuth logins to GitHub secrets would violate
+  the on-Mini boundary, and cron cannot cheaply determine an active window.
+- `mahler warmup --dry-run [target]` shows window state, expected scheduled nudge,
+  and the action without writes or paid turns. `mahler warmup [target]` requests
+  a nudge now, outside the schedule if necessary, while preserving all quota,
+  pause, disabled-target, and retry guards. It takes the tick lock to prevent
+  overlapping CLI/tick nudges. Events record target and fired/skipped/failed.
+
+#### Banked resets (D35)
+
+Decided 2026-09-27 (mahler#557). Codex grants rate-limit reset credits that
+bank up and expire if unused; nothing in the loop spends them, so free weekly
+resets are lost. A new exception-safe tick pass, `resets.spend_banked`, runs
+per Codex login right after the usage refresh and before scheduling, and
+consumes a banked credit through the app-server RPC
+`account/rateLimitResetCredit/consume` when one of two rules fires:
+
+- (a) The login's weekly window is at or above its hard line, the next natural
+  weekly reset is more than 24 hours away, and there is ready work routed to
+  this login: full with work waiting, so a reset converts the wall into a
+  fresh week now.
+- (b) A banked credit expires within 48 hours, the week is at least 60% used,
+  and the natural weekly reset is not due before the credit expires — without
+  this the credit would expire against a nearly fresh week. A credit that
+  outlives the weekly rollover can still be spent later; it is not wasted.
+
+- Only provably banked credits are spent. A credit is targeted only when the
+  same-tick rate-limits read showed it available *with* an expiry; the consume
+  call always names that `creditId` and never lets the backend choose. A
+  counter without expiry rows proves nothing, so nothing is spent — purchased
+  resets are never bought. The scoped consume endpoint cannot spend them.
+- Attempts are idempotent per login: the attempt key (`reset:attempt:<account>`)
+  names the credit and carries the idempotency key; a retry after a failed
+  call reuses it, a new credit replaces it, and the same credit is not retried
+  for 30 minutes.
+- After a spend, a free reading refreshes the login's new window state and is
+  fanned out within its quota group, so routing sees the fresh week at once.
+  Every spend pings ntfy with the login and the new weekly reset time, and
+  emits a `reset_spent` event. A credit about to expire unspent (no rule
+  fired, or a rule fired but the credit could not be spent, such as when the
+  login is signed out) pings once per expiry (`reset_expiring` event) so Mike
+  can still spend it in ChatGPT.
+- D25 applies unchanged: per-account env via `usage.codex_env` (the env
+  construction shared with the Codex probe), work logins with their own CLI
+  home, personal means the default login, API billing keys stripped.
+- The Console Capacity page shows banked resets per Codex login with a
+  humanized countdown to the next expiry.
+- The pass is silent-safe: one broken login or failed call never blocks the
+  others or the tick; nothing is spent on stale readings (fail closed).
+
+**Claude logins (mahler#1598, 2026-11-18).** Claude now banks reset grants
+too, so the same pass covers each Claude subscription login (one per account
+and quota group; API-credit platforms, D41, are excluded) with rules (a) and
+(b) unchanged:
+
+- Reading: the zero-token `GET /api/oauth/usage?cedar_ember=1` read
+  (`platforms.oauth_usage`) also parses `cedar_ember`. Only an `eligible`
+  object whose every grant validates counts; anything missing, null or
+  malformed means no credits. A grant counts when `usable_now` is true,
+  `paused` is not, and `resets_left > 0`. The count and expiries (never grant
+  ids) are kept under `claude:quota:<platform>` across the login's peers.
+- Spending: `POST /api/organizations/<org>/reset_rate_limits` with
+  `{"program": "cedar_ember", "grant_id", "request_id"}` (as t3code's
+  `claudeResetCredits.ts` sends it), the login's own OAuth token and the
+  `oauthAccount.organizationUuid` from its own `.claude.json`. Only the
+  earliest-expiring grant the same-tick targeting read shows usable *with* an
+  `ends_at` is spent — mirroring Codex's "known expiry" proof. Only `reset`
+  counts as spent; `already_used`, `not_limited`, `cooldown`, `ineligible`,
+  `unavailable`, HTTP 429 and 401/403 end the attempt without a retry loop.
+  The endpoint is undocumented and may change without notice: an unknown
+  answer is never a spend.
+- The attempt key is `reset:attempt:claude:<account>` — namespaced because a
+  personal login has both a Codex and a Claude credit, and one shared key
+  would let each kind's attempt clobber the other's 30-minute back-off. A
+  retry on the same grant reuses its `request_id`; a fresh one is minted after
+  a successful `reset`, since one grant can hold several resets.
+- D25: the token comes from the login's own credentials source
+  (`usage.claude_oauth_source`) and the org id from its own config dir; a work
+  account with neither never falls back to the personal keychain or
+  `~/.claude.json`. The Capacity row shows the banked count and countdown.
+
 ### D24 — One canonical lease table for a project shared across machines
 
 Decided 2026-09-13 (mahler#151). D14's single-machine scheduler remains the default, but the
@@ -1867,13 +1972,7 @@ one project; all other execution state and every other project remain local to e
   A remote run id is never written into the Mini's `runs` table: ids in that table belong to the
   Mini. If the Mini pre-empts a laptop run, the laptop learns by its next failed heartbeat and
   stops safely.
-- `max_parallel` is enforced canonically too. A capacity-taking claim counts live capacity
-  leases for the project and compares the count in the same `BEGIN IMMEDIATE` transaction that
-  grants the item lease. Sorting does not take capacity (D19). A completed build atomically
-  hands its item lease from the run to the conductor with capacity off, preserving fencing
-  while releasing the run slot. Every build, fix and review claims capacity atomically.
-  The conductor holds no slot while watching PRs, CI or quota; merge requests are serialized
-  one per project per tick (D19).
+- Capacity-taking claims are enforced canonically as described in [D61](#d61--host-concurrency-envelope-mahler2165); remote failure remains project-scoped.
 - **Failure is closed and project-scoped.** Timeout, SSH failure, a bad host key, non-zero exit,
   malformed JSON, or a rejected protocol response can never grant, renew, release, or validate
   a lease. A candidate is skipped, a running job loses its heartbeat and yields, a fence check
@@ -1884,15 +1983,17 @@ one project; all other execution state and every other project remain local to e
   asleep or unreachable, the laptop leaves `mahler` alone while continuing its local projects.
 
 ### D25 — Accounts: work logins on the same machine, never crossed
+**Status:** Amended (2026-12-27, mahler#2390): Compute accounts including multi-account projects are recorded here.
 **Status:** Amended (2026-09-27, mahler#544): Presence suppresses bursts only for the affected login or quota group.
+**Status:** Amended (2026-09-18, mahler#383): Priority mode orders platforms across declared accounts.
 **Status:** Amended (2026-09-15, mahler#283): Bursts apply independently to each quota group.
+**Status:** Amended (2026-09-14, mahler#209): Equal mode interleaves account candidates.
 
-This amends D14's original GitHub authentication assumption.
 Decided 2026-09-13 (mahler#163). The Mini is the machine that is always on, so work repos run
 there too, on separate work logins for Claude Code, Copilot and Codex. The laptop is only a way
 to reach the Mini. D24 stays available, but nothing needs it while one machine runs everything.
 The rule that matters is a licensing one. A work project must never spend a personal login, and
-a personal project must never spend a work login.
+a personal project must never spend a work login, except when a project explicitly declares multiple accounts below.
 
 - **An account is a set of logins, selected by environment.** `[accounts.<name>]` sets `env`,
   for example `CLAUDE_CONFIG_DIR`, `COPILOT_HOME`, `CODEX_HOME` and optionally `GH_CONFIG_DIR`.
@@ -1936,48 +2037,28 @@ a personal project must never spend a work login.
   belongs to personal Claude, and each account's `CLAUDE_CONFIG_DIR/projects`
   belongs to that account (amended mahler#544). The peak window (D22)
   still applies to every Claude login.
-- Concurrency: `concurrency.total` stays one global cap. Each login's slot is separate, so a
-  second account usually wants the total raised by one.
+- Login slots and the global concurrency cap combine as described in [D61](#d61--host-concurrency-envelope-mahler2165).
 
-### D26 — Accounts: a project may span more than one account
-**Status:** Amended (2026-12-04, mahler#1927): Eligible API credits go before Claude subscriptions.
-**Status:** Amended (2026-10-01, mahler#609): GitHub App identity is separate from compute accounts.
-**Status:** Amended (2026-09-18, mahler#383): Priority mode orders platforms across declared accounts.
-**Status:** Amended (2026-09-14, mahler#209): Equal mode interleaves account candidates.
+#### Projects spanning compute accounts
 
-This amends D14's original GitHub authentication assumption.
-Account order is kept except for the credits-before-Claude preference, which also applies across
-a project's merged accounts: [D41](#d41--team-plan-api-credits-credits-first-with-grant-derived-allowance-mahler903)
-holds the rule.
-
-Decided 2026-09-13. Mahler-the-project is worked by Mahler-the-daemon, and Mike wants it built
-with both his personal and his work Claude logins — work projects will depend on it too, so it
-isn't purely personal or purely work. That's a deliberate, named exception to D25's "never
-crossed" rule, declared per project in `~/.mahler/config.toml`, not a loophole or a fallback.
+Decided 2026-09-13. A dual-use project can declare a deliberate exception to
+the account boundary in `~/.mahler/config.toml`.
 
 - A project names `accounts = [...]` instead of the singular `account` when it may spend more
   than one. `account = "x"` stays shorthand for `accounts = ["x"]`; a project sets one or the
-  other, never both. Compute routing and quota still work exactly as D25 describes *per
-  account*.
+  other, never both. Compute routing and quota remain per account.
 - **`account_mode` says how those accounts are tried.** Default (`"order"`, the flag absent):
   a multi-account project tries each of its accounts in turn (personal first, since that's the
   pool D23's burst favors), and spends the first with headroom — a fallback chain, not a merged
-  pool. Updated 2026-09-14 (mahler#209): that default under-serves a project that's genuinely
-  dual-use rather than personal-with-a-work-fallback — mahler's own personal build list has
-  ten platforms, so `work` was essentially never tried even with
-  `work-codex-gpt1-medium`/`work-copilot`
-  idle and fully quota'd. `account_mode = "equal"` opts a project into round-robin merging
+  pool. `account_mode = "equal"` opts a project into round-robin merging
   each account's candidate list instead (first candidate from the first account, then the
   second account, then the first account's second candidate, and so on) and picking once
   across the merge — each account's own preference order is preserved, but neither account is
   favored over the other. This is scoped to an explicit opt-in per project: it changes nothing
   for a project that doesn't set it, and nothing for a project with a single `account`.
-  Updated 2026-09-18 (mahler#383): `account_mode = "priority"` is the third, explicit mode.
-  It treats the project's own `routing` table as one exact platform order across all its
-  declared accounts. This covers intentionally asymmetric pools—for example, exhaust one
-  ChatGPT login, then try a second login after the commodity builders but before Claude—that
-  neither account fallback nor round-robin can express. Every route entry must spend a declared
-  account, so the D25 credential boundary remains unchanged. Fix and review use the build
+  `account_mode = "priority"` treats the project's own `routing` table as one exact
+  platform order across all its declared accounts. Every route entry must spend a declared
+  account. Fix and review use the build
   route; an omitted plan-check uses the global plan-check route, still filtered to declared
   accounts. Other omitted roles have no candidates.
   Account-specific platform names go from general to specific: `work-codex-gpt1-low`,
@@ -1988,40 +2069,23 @@ crossed" rule, declared per project in `~/.mahler/config.toml`, not a loophole o
   `config.example.toml` never rewrites the daemon's live `~/.mahler/config.toml`. The operator
   adds the account, inherited platforms, and project routes there, then runs
   `mahler usage --probe` to verify both credential isolation and a fresh reading. The console's
-  Capacity defaults to one row per quota group, so `work-codex-*-high` and
-  `work-codex-*-low` siblings intentionally consolidate under their base login
-  row rather than appearing as extra accounts; every shared pool appears just
-  once in that view. Its capability view exposes the individual routable slots
+  Capacity defaults to one row per quota group; its capability view exposes the individual routable slots
   with the same shared reading and their own lines, grouped by Large, Medium,
   and Small route capacity.
-- Pins keep working the same way, generalized from equality to membership: a pin is valid if the
-  pinned platform's account is one of the project's declared accounts, refused otherwise.
-- Runner's fail-closed check (D25) generalizes the same way: a run must spend an account the
-  project declares — one of its several, not a single fixed one.
+- Pins and the runner's fail-closed check require a platform's account to be one
+  of the project's declared accounts.
 - Builder-fairness accounting ("a sort must not eat the last builder", D25) stays per account. A
   multi-account project counts toward every account bucket it can draw from, competing in each
   pool it's eligible for, same as a single-account project competes in its one.
-- **GitHub identity is separate from compute accounts** (owner decision, mahler#609).
-  When a GitHub App is configured, the conductor, interactive CLI (`add`, `labels`,
-  `ship`, software `release`) and local MCP (`add_item`, `handoff`) all use the
-  project's App installation and shared token cache. Interactive claim and lease
-  release remain ledger operations; the next daemon sync writes their state labels
-  as the App. Compute routing and agent credentials remain governed by D25.
-  The global App installation is inherited only by the effective `personal`
-  GitHub account: explicit `gh_account`, otherwise the first declared account,
-  otherwise personal (owner decision, mahler#780/#811). Other accounts use their
-  own `gh` credentials unless the project explicitly sets
-  `github_app_installation_id`; that override takes precedence for any account.
-  Without App configuration, the existing `gh_account` selection and human `gh auth`
-  login remain the fallback. Invalid App configuration fails instead of silently
-  switching to the human. Ordinary user-run `gh` commands and Git pushes are unchanged.
-- **Bot-authored PRs can be reviewed and approved by the owner** without GitHub's
-  self-approval restriction: the App is the author, while the owner reviews under
-  their human login. The owner can also merge, subject to repository rules; D18's
-  conductor shipping workflow remains the default.
-- Mahler is the deliberate multi-account project; it may list every compute login it is allowed
-  to spend. Nothing else changes: a project that still names a single `account` keeps D25's
-  exact behaviour, unchanged.
+- Mahler may list every compute login it is allowed to spend. Single-account
+  projects keep the same behaviour.
+
+Eligible API credits follow [D41](#d41--team-plan-api-credits-credits-first-with-grant-derived-allowance-mahler903), including across merged accounts.
+
+### D26 — Accounts: a project may span more than one account
+**Status:** Amended (2026-12-27, mahler#2390): Compute accounts and GitHub identity are recorded in D25 and D47.
+
+Projects spanning compute accounts follow [D25](#d25--accounts-work-logins-on-the-same-machine-never-crossed); conductor and interactive GitHub identity follows [D47](#d47--repository-scoped-github-app-tokens-for-agent-runs-mahler1143-1128). API credits follow [D41](#d41--team-plan-api-credits-credits-first-with-grant-derived-allowance-mahler903).
 
 ### D27 — The operator console: server-rendered, standard library, writes through the tick
 **Status:** Amended (2026-12-23, mahler#2367): A queued write is claimed as `sending`, sent outside any ledger transaction, then recorded; an interrupted send is failed, never repeated.
@@ -2379,129 +2443,14 @@ Decided 2026-09-23 (your call). Amends D8's fixed build order and amends D21's "
 - **Reserve:** the share of Claude quota kept for your own chats.
 
 ### D34 — Warm-up: keep the 5-hour windows chained during active hours
+**Status:** Amended (2026-12-27, mahler#2390): The quota rule is recorded in D23.
 
-Decided 2026-09-27 (mahler#535). The first small turn starts at 05:00 local time
-on weekdays; subsequent turns start an idle login's next five-hour window as
-soon as the previous one expires, until 24:00. Chaining gives the most resets
-in any stretch of the day; weekly quota remains the binding cap. A window
-already started by Mike or a build needs no warm-up. Learning different start
-times is deferred to mahler#536.
-
-- This is a global tick pass after usage refresh and before scheduling, with
-  separate targets for personal Claude, work Claude, personal Antigravity's
-  Gemini pool, and the work and work-makastel ChatGPT logins. Defaults include
-  only configured account/platform pairs; explicit target lists replace them.
-  `[warmup] enabled = false` disables the pass. Each target has `name`, `kind`,
-  `account`, `platform`, `start`, `end`, and `days` (weekdays, daily, or off).
-- Known active windows require no probe. A missing/expired reset or zero usage
-  triggers a free OAuth, app-server, or Antigravity `/usage` read. Failure to
-  obtain a five-hour reading means skip, never spend blind. Exhausted quota,
-  account blocks, overage represented as exhaustion, and global pause all
-  prevent nudges. The pass does not consume reset credits.
-- Persist the fire time under `warmup:<name>:last` before spending. Four hours
-  must pass before another nudge, except when a free reading proves a later
-  window has already ended. Failed nudges back off thirty minutes, persisted
-  under `warmup:<name>:failed`. Exceptions are isolated per target. Re-read and
-  fan out usage only within that login's quota group after a successful turn.
-- D22's peak restriction applies to builds, not these single small turns.
-  Claude reuses the lean Haiku probe; Antigravity uses Flash at low effort;
-  Codex uses its configured low-slot model at low effort, an ephemeral session
-  and a read-only sandbox in a temporary directory. All have 90-second limits.
-- D25 still applies. Account environments come from `run_env`; work logins
-  require their own CLI home. Strip inherited personal credentials and API
-  billing keys. Personal nudges also remove an invoking work agent's login
-  variables. Unknown accounts and mismatched platforms fail configuration load.
-- No GitHub Actions: exporting work OAuth logins to GitHub secrets would violate
-  the on-Mini boundary, and cron cannot cheaply determine an active window.
-- `mahler warmup --dry-run [target]` shows window state, expected scheduled nudge,
-  and the action without writes or paid turns. `mahler warmup [target]` requests
-  a nudge now, outside the schedule if necessary, while preserving all quota,
-  pause, disabled-target, and retry guards. It takes the tick lock to prevent
-  overlapping CLI/tick nudges. Events record target and fired/skipped/failed.
-
-Live checks on 2026-09-27 used an isolated ledger, without changing daemon state.
-Antigravity was startable: a Flash turn moved its idle reset to 02:01:57 UTC,
-about five hours after the turn, and usage rose to 0.1%. It consumed 16,288 input
-and 2 output tokens. Makastel Codex moved its idle reset to 02:02:10 UTC, about
-five hours after its turn; 12,907 input (8,960 cached) and 5 output tokens.
-Claude Haiku completed with 647 input and 507 output tokens (304 thinking).
-Both Claude accounts were already active: the personal reset remained at
-00:00 UTC, as expected; starting a fresh idle Claude window remains a live UAT
-check. These CLI contexts make the nudges larger than the two-word prompt.
+See [D23](#d23--use-it-or-lose-it-burst-before-a-claude-window-resets) for window warm-up.
 
 ### D35 — Spend banked Codex resets before they expire (mahler#557)
-**Status:** Amended (2026-12-24, mahler#2368): a credit about to expire is also pinged when a rule fired but the credit could not be spent.
+**Status:** Amended (2026-12-27, mahler#2390): The quota rule is recorded in D23.
 
-Decided 2026-09-27 (mahler#557). Codex grants rate-limit reset credits that
-bank up and expire if unused; nothing in the loop spends them, so free weekly
-resets are lost. A new exception-safe tick pass, `resets.spend_banked`, runs
-per Codex login right after the usage refresh and before scheduling, and
-consumes a banked credit through the app-server RPC
-`account/rateLimitResetCredit/consume` when one of two rules fires:
-
-- (a) The login's weekly window is at or above its hard line, the next natural
-  weekly reset is more than 24 hours away, and there is ready work routed to
-  this login: full with work waiting, so a reset converts the wall into a
-  fresh week now.
-- (b) A banked credit expires within 48 hours, the week is at least 60% used,
-  and the natural weekly reset is not due before the credit expires — without
-  this the credit would expire against a nearly fresh week. A credit that
-  outlives the weekly rollover can still be spent later; it is not wasted.
-
-- Only provably banked credits are spent. A credit is targeted only when the
-  same-tick rate-limits read showed it available *with* an expiry; the consume
-  call always names that `creditId` and never lets the backend choose. A
-  counter without expiry rows proves nothing, so nothing is spent — purchased
-  resets are never bought. The scoped consume endpoint cannot spend them.
-- Attempts are idempotent per login: the attempt key (`reset:attempt:<account>`)
-  names the credit and carries the idempotency key; a retry after a failed
-  call reuses it, a new credit replaces it, and the same credit is not retried
-  for 30 minutes.
-- After a spend, a free reading refreshes the login's new window state and is
-  fanned out within its quota group, so routing sees the fresh week at once.
-  Every spend pings ntfy with the login and the new weekly reset time, and
-  emits a `reset_spent` event. A credit about to expire unspent (no rule
-  fired, or a rule fired but the credit could not be spent, such as when the
-  login is signed out) pings once per expiry (`reset_expiring` event) so Mike
-  can still spend it in ChatGPT.
-- D25 applies unchanged: per-account env via `usage.codex_env` (the env
-  construction shared with the Codex probe), work logins with their own CLI
-  home, personal means the default login, API billing keys stripped.
-- The Console Capacity page shows banked resets per Codex login with a
-  humanized countdown to the next expiry.
-- The pass is silent-safe: one broken login or failed call never blocks the
-  others or the tick; nothing is spent on stale readings (fail closed).
-
-**Claude logins (mahler#1598, 2026-11-18).** Claude now banks reset grants
-too, so the same pass covers each Claude subscription login (one per account
-and quota group; API-credit platforms, D41, are excluded) with rules (a) and
-(b) unchanged:
-
-- Reading: the zero-token `GET /api/oauth/usage?cedar_ember=1` read
-  (`platforms.oauth_usage`) also parses `cedar_ember`. Only an `eligible`
-  object whose every grant validates counts; anything missing, null or
-  malformed means no credits. A grant counts when `usable_now` is true,
-  `paused` is not, and `resets_left > 0`. The count and expiries (never grant
-  ids) are kept under `claude:quota:<platform>` across the login's peers.
-- Spending: `POST /api/organizations/<org>/reset_rate_limits` with
-  `{"program": "cedar_ember", "grant_id", "request_id"}` (as t3code's
-  `claudeResetCredits.ts` sends it), the login's own OAuth token and the
-  `oauthAccount.organizationUuid` from its own `.claude.json`. Only the
-  earliest-expiring grant the same-tick targeting read shows usable *with* an
-  `ends_at` is spent — mirroring Codex's "known expiry" proof. Only `reset`
-  counts as spent; `already_used`, `not_limited`, `cooldown`, `ineligible`,
-  `unavailable`, HTTP 429 and 401/403 end the attempt without a retry loop.
-  The endpoint is undocumented and may change without notice: an unknown
-  answer is never a spend.
-- The attempt key is `reset:attempt:claude:<account>` — namespaced because a
-  personal login has both a Codex and a Claude credit, and one shared key
-  would let each kind's attempt clobber the other's 30-minute back-off. A
-  retry on the same grant reuses its `request_id`; a fresh one is minted after
-  a successful `reset`, since one grant can hold several resets.
-- D25: the token comes from the login's own credentials source
-  (`usage.claude_oauth_source`) and the org id from its own config dir; a work
-  account with neither never falls back to the personal keychain or
-  `~/.claude.json`. The Capacity row shows the banked count and countdown.
+See [D23](#d23--use-it-or-lose-it-burst-before-a-claude-window-resets) for banked Codex and Claude resets.
 
 ### D36 — Learn each login's best warm-up time, data only (mahler#536)
 
@@ -3153,8 +3102,10 @@ current body remains admitted after later edits by another actor; reconstructing
 body-edit provenance is outside this decision.
 
 ### D47 — Repository-scoped GitHub App tokens for agent runs (mahler#1143, #1128)
+**Status:** Amended (2026-12-27, mahler#2390): Conductor and interactive GitHub identity is recorded here.
 **Status:** Amended (2026-10-25, mahler#1265): Project-bound fine-grained PATs are supported for work projects.
 **Status:** Amended (2026-10-23, mahler#1211): Copilot receives project GitHub identity through its private hosts file.
+**Status:** Amended (2026-10-01, mahler#609): GitHub App identity is separate from compute accounts.
 
 This amends D14's original GitHub authentication assumption for agent runs.
 Allocated with `mahler next-id mahler D`. Coding agent runs (sort, build, fix,
@@ -3222,6 +3173,27 @@ project.
   refusal that still happens ends the run as `auth_denied`: no attempt is charged,
   and that platform is held for that project only (`auth_hold:<project>:<platform>`,
   6 h), so it keeps serving projects where its login works.
+
+#### Conductor and interactive identity
+
+- **GitHub identity is separate from compute accounts** (owner decision, mahler#609).
+  When a GitHub App is configured, the conductor, interactive CLI (`add`, `labels`,
+  `ship`, software `release`) and local MCP (`add_item`, `handoff`) all use the
+  project's App installation and shared token cache. Interactive claim and lease
+  release remain ledger operations; the next daemon sync writes their state labels
+  as the App. Compute routing follows [D25](#d25--accounts-work-logins-on-the-same-machine-never-crossed); agent credentials follow the scoped rules above and never fall back to human credentials.
+  The global App installation is inherited only by the effective `personal`
+  GitHub account: explicit `gh_account`, otherwise the first declared account,
+  otherwise personal (owner decision, mahler#780/#811). Other accounts use their
+  own `gh` credentials unless the project explicitly sets
+  `github_app_installation_id`; that override takes precedence for any account.
+  Without App configuration, the existing `gh_account` selection and human `gh auth`
+  login remain the fallback. Invalid App configuration fails instead of silently
+  switching to the human. Ordinary user-run `gh` commands and Git pushes are unchanged.
+- **Bot-authored PRs can be reviewed and approved by the owner** without GitHub's
+  self-approval restriction: the App is the author, while the owner reviews under
+  their human login. The owner can also merge, subject to repository rules; D18's
+  conductor shipping workflow remains the default.
 
 ### D50 — Unattended macOS smoke: the desktop gate and a sleeping display (mahler#1172, #1173)
 
@@ -3571,6 +3543,7 @@ per-item round and result survive restarts, and comment delivery is retried.
 The check gets no GitHub write token and does not change repository files.
 
 ### D61 — Host concurrency envelope (mahler#2165)
+**Status:** Amended (2026-12-27, mahler#2390): Capacity limits and slot accounting are recorded here.
 
 The host defaults to four concurrent runs. `[host] max_concurrent_runs` may
 lower that limit or raise it to a hard ceiling of six. Above-ceiling values
@@ -3579,7 +3552,33 @@ load as six; non-positive or non-integer values load as the default four.
 The effective maximum is the minimum of the total limit, the sum of enabled
 projects' effective `max_parallel`, and the sum of quota-group limits.
 Shared quota groups count once, using the largest enabled member's `max_runs`
-(default one), matching the scheduler's per-platform admission threshold.
+(default one), matching the scheduler's per-platform admission threshold. A run
+starts only when all applicable host, total, project, platform/quota-group and
+tier limits have room; login-specific quota groups have separate slots.
+Sorting does not take a project slot.
+
+- **Run capacity ends when execution ends** (mahler#486). Build, fix and review runs
+  take a project slot; sorting and the conductor's PR watch lease do not. The conductor
+  retains item ownership and fencing, and requests at most one merge per project per tick.
+  Each later merge rechecks the current base. Interactive work still takes capacity.
+  The separate in-flight build gate is unchanged: a `verifying` item counts against
+  `max_parallel` for new builds until it merges or leaves that state.
+  All idle conductor waits release capacity.
+
+- `max_parallel` is enforced canonically. A capacity-taking claim counts live capacity
+  leases for the project and compares the count in the same `BEGIN IMMEDIATE` transaction that
+  grants the item lease. A completed build atomically
+  hands its item lease from the run to the conductor with capacity off, preserving fencing
+  while releasing the run slot. Every build, fix and review claims capacity atomically.
+  The conductor holds no slot while watching PRs, CI or quota.
+
+**Tier-weighted concurrency budgets** (mahler#200). The optional
+`concurrency.by_tier` adds caps below the flat `concurrency.total`, using each
+platform's configured escalation tier (`router.tier_of`). An entry
+`by_tier = { 1 = 3, 2 = 2 }` caps tier 1 (and above) at 3 concurrent runs, and tier 2 (and above)
+at 2. Budgets are **at or above**, not exactly: a tier-4 run also counts against
+the tier-2 budget. An absent/empty `by_tier` adds no limits; `total` and
+per-platform `max_runs` remain in force.
 
 **Clamp and warn at load; refuse in writers.** Load runs every tick: rejecting
 the existing total of eight would stop every project on deployment, breaking
