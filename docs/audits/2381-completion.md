@@ -2,13 +2,19 @@
 
 ## Conclusion and limits
 
-The five children were merged and each has a pre-merge, conductor-posted
-no-blocking-issues verdict from a named reviewer platform. The comments are not
-GitHub review objects: the public PR reviews endpoints returned empty arrays.
-They do **not** identify the reviewed SHA or say that the reviewer compared the
-rule map with the text. Thus they do not establish the parent criterion that
-each merge followed an independent rule-map/text review. The comparison below
-is a later audit, not proof of what those earlier reviewers did.
+The five children were merged, and each has a pre-merge independent review
+verdict bound to a reviewed commit SHA. The verdicts are conductor-posted PR
+comments, not GitHub review objects (the PR reviews endpoints returned empty
+arrays). The comments omit the SHA; it comes from the `review_verdict` events
+in Mahler's ledger, read with SQLite's read-only mode. What each reviewer
+actually inspected comes from that run's transcript.
+
+At least one passing review of #2388, #2389, #2390 and #2392 had both the rule
+map and the changed text in front of it. **#2391 does not meet that bar:** its
+reviewer compared the moved text with the base, but its transcript shows no
+reading of the commit's rule map. The parent criterion is therefore not fully
+established for the pre-merge reviews. The comparison below is a later audit
+and does not change what those reviewers did.
 
 The comparison uses the [design simplification rows 1–17](2304-summary.md#design-simplification),
 each squash-merge diff and its rule map, and the resulting [design record](../../DESIGN.md)
@@ -17,41 +23,43 @@ not runtime code or settings. No new operative-rule drift was established in
 the comparisons below; this does not prove that the documentation matches the
 implementation. Known exceptions are identified rather than counted as passes.
 
-`mahler history` was not run: its CLI calls `history.refresh`, which writes
-the live ledger. This run must not modify live state. The public PR comments,
-commit lists and timelines were read without ambient GitHub credentials. A
-review transcript or other durable head-bound evidence would be needed to
-resolve the remaining pre-merge-review question.
-
 ## Merge and review evidence
 
-Times are UTC. Reviewer names are the platform/account labels in the
-conductor's comments, not independently verified GitHub login names. The
-candidate revisions are branch commits visible in the PR timeline before the
-comments; they are not asserted to be the revisions actually reviewed.
+Times are UTC. Reviewer names are Mahler platform/account names, not GitHub
+logins. Each linked comment says the reviewer found no blocking issues and was
+posted by `mahler-conductor[bot]`.
 
-| Child / PR | Squash merge SHA and timestamp | Pre-merge verdict and time | Candidate branch revision |
-|---|---|---|---|
-| #2388 / [#2436](https://github.com/mkny13/mahler/pull/2436) | `7d01f78baa802b0ba95851d08b6b4843d958813b`, 2026-12-25 14:52:45Z | [agy-gemini](https://github.com/mkny13/mahler/pull/2436#issuecomment-8044385102), 2026-12-24 19:43:04Z; [work-claude-api](https://github.com/mkny13/mahler/pull/2436#issuecomment-8051301762), 2026-12-25 00:48:37Z; [kilo](https://github.com/mkny13/mahler/pull/2436#issuecomment-8069061434), 2026-12-25 14:46:20Z | Respectively `65663b715a6cc4d579e2933788179573c6e0b660`, `0b51d68d681baa203abd224797d20525d630650f`, `7c4f047522e7ce1ab750f654b87f6bf146b2a14c` by timeline order |
-| #2389 / [#2516](https://github.com/mkny13/mahler/pull/2516) | `af69eb0c2379ba808bf4faaa404ea0f0b0cf76cb`, 2026-12-28 00:37:53Z | [work-codex-makastel-low](https://github.com/mkny13/mahler/pull/2516#issuecomment-8134460190), 2026-12-28 00:34:24Z | `0cf918c2f0883b92af8f542fdbbdb0a867f8d385` |
-| #2390 / [#2517](https://github.com/mkny13/mahler/pull/2517) | `35a4ce87674192d70c62e1941f3b9528dbd4f663`, 2026-12-28 01:40:01Z | [work-codex-gpt1-low](https://github.com/mkny13/mahler/pull/2517#issuecomment-8135760129), 2026-12-28 01:39:02Z | `07cf0dce7c2e1146998382bde3388d847d73c3ae` |
-| #2391 / [#2521](https://github.com/mkny13/mahler/pull/2521) | `e4fa0417b2bc167b2e7c3e8cca8f5a5f954c4b22`, 2026-12-28 04:05:47Z | [work-codex-makastel-low](https://github.com/mkny13/mahler/pull/2521#issuecomment-8138585365), 2026-12-28 04:02:46Z | `3fcfe0d54223611221e1ca0a2c68791a13269bcf` |
-| #2392 / [#2522](https://github.com/mkny13/mahler/pull/2522) | `e748fb2f5e384aa3a065e405c35f0d16433de049`, 2026-12-28 05:34:14Z | [work-codex-gpt1-low](https://github.com/mkny13/mahler/pull/2522#issuecomment-8140349126), 2026-12-28 05:31:53Z | `55589f3b7e01703cac55342adc99ab1f014997ed` |
+| Child / PR | Squash merge SHA and timestamp | Reviewer, verdict comment and time | Review run | Reviewed SHA |
+|---|---|---|---|---|
+| #2388 / [#2436](https://github.com/mkny13/mahler/pull/2436) | `7d01f78baa802b0ba95851d08b6b4843d958813b`, 2026-12-25 14:52:45Z | [agy-gemini](https://github.com/mkny13/mahler/pull/2436#issuecomment-8044385102), 2026-12-24 19:43:04Z | 20514 | `65663b715a6cc4d579e2933788179573c6e0b660` |
+| | | [work-claude-api](https://github.com/mkny13/mahler/pull/2436#issuecomment-8051301762), 2026-12-25 00:48:37Z | 20578 | `0b51d68d681baa203abd224797d20525d630650f` |
+| | | [kilo](https://github.com/mkny13/mahler/pull/2436#issuecomment-8069061434), 2026-12-25 14:46:20Z | 20633 | `7c4f047522e7ce1ab750f654b87f6bf146b2a14c` |
+| #2389 / [#2516](https://github.com/mkny13/mahler/pull/2516) | `af69eb0c2379ba808bf4faaa404ea0f0b0cf76cb`, 2026-12-28 00:37:53Z | [work-codex-makastel-low](https://github.com/mkny13/mahler/pull/2516#issuecomment-8134460190), 2026-12-28 00:34:24Z | 21095 | `0cf918c2f0883b92af8f542fdbbdb0a867f8d385` |
+| #2390 / [#2517](https://github.com/mkny13/mahler/pull/2517) | `35a4ce87674192d70c62e1941f3b9528dbd4f663`, 2026-12-28 01:40:01Z | [work-codex-gpt1-low](https://github.com/mkny13/mahler/pull/2517#issuecomment-8135760129), 2026-12-28 01:39:02Z | 21103 | `07cf0dce7c2e1146998382bde3388d847d73c3ae` |
+| #2391 / [#2521](https://github.com/mkny13/mahler/pull/2521) | `e4fa0417b2bc167b2e7c3e8cca8f5a5f954c4b22`, 2026-12-28 04:05:47Z | [work-codex-makastel-low](https://github.com/mkny13/mahler/pull/2521#issuecomment-8138585365), 2026-12-28 04:02:46Z | 21110 | `3fcfe0d54223611221e1ca0a2c68791a13269bcf` |
+| #2392 / [#2522](https://github.com/mkny13/mahler/pull/2522) | `e748fb2f5e384aa3a065e405c35f0d16433de049`, 2026-12-28 05:34:14Z | [work-codex-gpt1-low](https://github.com/mkny13/mahler/pull/2522#issuecomment-8140349126), 2026-12-28 05:31:53Z | 21112 | `55589f3b7e01703cac55342adc99ab1f014997ed` |
 
-Each linked comment states that its named reviewer found no blocking issues;
-all were posted by `mahler-conductor[bot]`. The author of the #2388 change was
-Claude Code and the other four were authored by Copilot. Commit attribution
-and reviewer labels alone do not prove which builder platform ran each change
-or establish platform independence; nor do they establish review content
-beyond the comments.
+The builds of #2389–#2392 were Mahler runs 21092, 21098, 21109 and 21111 on
+`work-copilot`; their reviewers ran on separate Codex platforms. The ledger has
+no build run for #2388, whose commits credit Claude Code. `agy-gemini` and
+`kilo` are separate platforms from it; `work-claude-api` shares its model family.
 
-For #2436, a further merge commit `b479b38f9da909d0289a35023eeded6d7d508c9b`
-followed kilo's comment and preceded the squash merge. Its changes relative to
-the candidate kilo revision did not touch `DESIGN.md` or the platform
-investigations, but did change other files; the comment does not establish a
-review of that final head. The four later PRs' candidate heads and merge trees
-have no differences in their affected design/reference files. That comparison
-does not convert the candidate heads into proven reviewed revisions.
+What each transcript shows about the rule map:
+
+| Run | Evidence of rule-map and text comparison |
+|---|---|
+| 20514 | Yes: checked rows 1, 4 and 6 against the text and noted the commit's rule map. |
+| 20578 | Yes: noted the rule map, and checked that D8's routing items kept their meanings and no investigation finding was lost. |
+| 20633 | No: read the start of the PR diff and ran tests; no rule-map comparison appears. |
+| 21095 | Yes: read the commit's rule map and the `DESIGN.md` diff, and reported the mapping present. |
+| 21103 | Yes: read the commit's rule map and the `DESIGN.md` diff and affected decisions. |
+| 21110 | **Not shown:** compared moved sections with the base, but never displayed or mentioned the rule map. |
+| 21112 | Yes: read the commit's rule map, and checked the D2, D3 and D5 moves against the base. |
+
+The four later reviewed SHAs equal their PR heads at merge. For #2436, merge
+commit `b479b38f9da909d0289a35023eeded6d7d508c9b` followed the last reviewed SHA.
+It did not change `DESIGN.md` or the platform investigations, but did change
+other files; no recorded verdict covers that final head.
 
 The work-claude-api comment also identified an unfinished Copilot routing clause;
 the conductor recorded it as nonblocking and linked [#2460](https://github.com/mkny13/mahler/issues/2460).
