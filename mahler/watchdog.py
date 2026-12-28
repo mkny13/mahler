@@ -9,6 +9,7 @@ process is gone, finalize.py turns what it left into a handoff.
 import os
 import json
 from datetime import timedelta
+from time import sleep
 
 from . import config, platforms, router, runner
 from .finalize import finalize, cancel_fallback_verify
@@ -16,6 +17,8 @@ from .ledger import iso, parse
 from .usage import record_claude_usage
 
 STOP_NOW = ("parked", "handoff")                     # no grace period
+KILL_POLL_SECONDS = 0.1
+KILL_POLLS = 20                                      # 2 seconds in total
 
 
 def watchdog(ctx):
@@ -68,22 +71,14 @@ def _watch_one(ctx, run, now):
         finalize(ctx, run)
         return
     if not runner.alive(run["pid"]):
-        # The shell is gone, but a child can outlive it: a SIGTERM that lands
-        # while the agent is blocked in a syscall is only acted on later, if
-        # at all (mahler#12). Nothing of a run may outlive the run.
-        if not ctx.dry_run:
-            runner.kill(run["pid"])
-            runner.reap_run(run["id"])
-            runner.reap_run_worktree(ctx, run)
-        try:
-            finalize(ctx, run)
-        finally:
-            if not ctx.dry_run:
-                runner.cleanup_cli_state(ctx, run["project"], run["id"])
+        _finish_dead(ctx, run)
         return
     if run["status"] == "stopping":
         if not ctx.dry_run:
             runner.kill(run["pid"])              # asked nicely last tick
+            if _wait_gone(run["pid"]):
+                _finish_dead(ctx, run)           # don't hold the slot a tick longer
+                return
             runner.reap_run(run["id"])
             runner.reap_run_worktree(ctx, run)
             runner.cleanup_cli_state(ctx, run["project"], run["id"])
@@ -111,6 +106,32 @@ def _watch_one(ctx, run, now):
         reason = _health(ctx, run, pol, now)
     if reason:
         stop(ctx, run, reason)
+
+
+def _wait_gone(pid):
+    """Whether a killed process disappears within a short, bounded wait."""
+    for _ in range(KILL_POLLS):
+        if not runner.alive(pid):
+            return True
+        sleep(KILL_POLL_SECONDS)
+    return not runner.alive(pid)
+
+
+def _finish_dead(ctx, run):
+    """Account for a run whose process is gone."""
+    # The shell is gone, but a child can outlive it: a SIGTERM that lands
+    # while the agent is blocked in a syscall is only acted on later, if
+    # at all (mahler#12). Nothing of a run may outlive the run.
+    if not ctx.dry_run:
+        runner.kill(run["pid"])
+        runner.reap_run(run["id"])
+        runner.reap_run_worktree(ctx, run)
+    try:
+        finalize(ctx, run)
+    finally:
+        # Only after finalize, which may still read the CLI state.
+        if not ctx.dry_run:
+            runner.cleanup_cli_state(ctx, run["project"], run["id"])
 
 
 def _log_idle(run, now):
