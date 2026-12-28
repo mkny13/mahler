@@ -713,10 +713,10 @@ class ClaimTests(unittest.TestCase):
         sync.post_parent_evidence(self.ctx, [{"name": "x"}])
         self.assertIn("[x] Phone page has no Fail buttons", self.led.item("x", 653)["issue_body"])
 
-    def test_rejected_claim_remains_refused_on_same_base_and_for_regular_builds(self):
+    def test_rejected_claim_remains_refused_for_regular_builds(self):
         from mahler import sync
 
-        for parent_verify, new_base in ((True, "base"), (False, "new-base")):
+        for parent_verify, new_base in ((False, "base"), (False, "new-base")):
             with self.subTest(parent_verify=parent_verify):
                 body = "<!-- mahler:parent-verify:653:abc -->" if parent_verify else ""
                 self.led.upsert_item("x", 5, state="working", issue_body=body, pr=None)
@@ -737,6 +737,98 @@ class ClaimTests(unittest.TestCase):
                 self.assertTrue(finalize._ended_done(ending))
                 self.assertEqual(self.led.item("x", 5)["state"], "ready")
                 self.assertEqual(no_change.read(self.led, "x", 5)["phase"], "rejected")
+
+    def test_rejected_parent_report_can_be_corrected_on_same_base_and_applied_once(self):
+        from mahler import sync
+
+        bodies = {653: ("## Done when\n- [ ] Docs updated\n- [ ] Smoke passes\n"
+                        "- [ ] Owner approves\n"), 5: ""}
+        self.gh.issue_body.side_effect = lambda n: bodies[n]
+        self.gh.edit_issue_body.side_effect = lambda n, body: bodies.__setitem__(n, body)
+        remote = {}
+        self.gh.issue_by_marker.side_effect = lambda marker: remote.get(marker)
+        def create(title, body, labels):
+            marker = body.splitlines()[0]
+            remote[marker] = f"https://github.com/x/y/issues/{100 + len(remote)}"
+            return remote[marker]
+        self.gh.create_issue.side_effect = create
+        self.led.upsert_item("x", 653, issue_body=bodies[653])
+        first = ("PARENT-EVIDENCE:\n- met | Docs updated | README.md:12\n"
+                 "- met | Smoke passes | incorrectly claimed\n"
+                 "- unmet | Owner approves | awaiting decision\nEND-PARENT-EVIDENCE\n"
+                 "STATUS: DONE report")
+        old_key = self.parent_verify_done(first, 70)
+        payload = json.dumps({"mode": "claim", "evidence": [
+            "Smoke passes: the smoke test fails at step 3"], "human_checks": []})
+        claim = self.read()
+        claim.update(phase="reviewing", run_id=71, epoch=1)
+        self.save_claim(claim)
+        no_change.finish(self.ending_for_claim(payload, "REVIEW-FAIL", 71))
+        self.advance()
+        self.assertEqual(self.read()["phase"], "rejected")
+        self.assertEqual(self.led.item("x", 5)["attempts"], 1)
+        sync.post_parent_evidence(self.ctx, [{"name": "x"}])
+        self.assertNotIn("[x]", bodies[653])
+        self.gh.create_issue.assert_not_called()
+
+        corrected = ("PARENT-EVIDENCE:\n- met | Docs updated | README.md:12\n"
+                     "- unmet | Smoke passes | fails at step 3\n"
+                     "- unmet | Owner approves | awaiting decision\nEND-PARENT-EVIDENCE\n"
+                     "STATUS: DONE report")
+        new_key = self.parent_verify_done(corrected, 72)
+        claim = self.read()
+        self.assertEqual((claim["phase"], claim["base_sha"], claim["claim_run"]),
+                         ("waiting", "base", 72))
+        sync.post_parent_evidence(self.ctx, [{"name": "x"}])
+        self.assertNotIn("[x]", bodies[653])
+        claim.update(phase="reviewing", run_id=73, epoch=1)
+        self.save_claim(claim)
+        payload = json.dumps({"mode": "claim", "evidence": [
+            "Docs updated at README.md:12; smoke fails; owner approval pending"],
+            "human_checks": []})
+        no_change.finish(self.ending_for_claim(payload, "REVIEW-PASS", 73))
+        self.advance()
+        self.assertEqual(self.read()["phase"], "done")
+        sync.post_parent_evidence(self.ctx, [{"name": "x"}])
+        sync.post_parent_evidence(self.ctx, [{"name": "x"}])
+        self.assertIn("- [x] Docs updated", bodies[653])
+        self.assertIn("- [ ] Smoke passes", bodies[653])
+        self.assertIn("- [ ] Owner approves", bodies[653])
+        self.assertEqual(self.gh.create_issue.call_count, 2)
+        self.assertFalse(json.loads(self.led.get_kv(old_key))["done"])
+        self.assertTrue(json.loads(self.led.get_kv(new_key))["done"])
+        self.assertEqual(self.led.item("x", 5)["attempts"], 1)
+
+    def save_claim(self, claim):
+        no_change.save(self.led, "x", 5, claim)
+
+    def ending_for_claim(self, payload, verb, run_id):
+        return finalize.Ending(
+            self.ctx, {"id": run_id, "epoch": 1, "project": "x", "number": 5,
+                       "platform": "claude"}, self.led.item("x", 5),
+            self.ctx.policy("x"), {}, "claude", verb, payload, None, verb)
+
+    def test_claim_followup_is_durable_and_retries_before_closure(self):
+        finding = {"severity": "follow-up", "category": "testing", "location": "test_old.py:4",
+                   "scenario": "Historical test misses a case", "consequence": "Coverage is incomplete"}
+        self.led.upsert_item("x", 5, issue_body="<!-- mahler:parent-verify:653:abc -->")
+        self.record.update(phase="reviewing", run_id=2, epoch=1)
+        self.save()
+        payload = json.dumps({"mode": "claim", "evidence": ["Report accurately identifies unmet work"],
+                              "human_checks": [], "findings": [finding]})
+        no_change.finish(self.ending_for_claim(payload, "REVIEW-PASS", 2))
+        self.assertEqual(self.read()["findings"], [finding])
+        self.gh.issue_by_marker.return_value = None
+        self.gh.create_issue.side_effect = [GHError("temporary"), "https://github.com/x/y/issues/99"]
+        self.advance()
+        self.assertEqual(self.led.item("x", 5)["attempts"], 0)
+        self.assertEqual(self.read()["phase"], "verdict")
+        self.gh.close_issue.assert_not_called()
+        self.advance()
+        self.advance()
+        self.assertEqual(self.read()["phase"], "done")
+        self.assertEqual(self.gh.create_issue.call_count, 2)
+        self.assertNotIn("/pull/", self.gh.create_issue.call_args.args[1])
 
     def test_go_clears_only_a_rejected_no_change_claim(self):
         from mahler import sync
