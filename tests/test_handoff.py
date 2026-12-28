@@ -701,7 +701,48 @@ class AgentFollowUp(Base):
         self.assertIn(f"Agent follow-up: {self.URL}", self.card()["desc"].splitlines())
 
 
+REPORTED_CHECKS = (
+    "On the Mac, open Home and hover the Next Tour Stop and In Progress artist, date and venue text. Check that each underlines and shows the pointing-hand cursor.",
+    "Click a link inside a Next Tour Stop row, a Discover card and a Search result. Confirm that only the link's page opens, and that nothing starts playing.",
+    "Run the UI tests through `mahler desktop run` and then `scripts/smoke/run-smoke.sh` and confirm they pass.",
+    "On a phone, open Home and tap the date, artist and venue on an In Progress row, then confirm the ripple shows and the row's play button still works.",
+    "Play a show, then tap the artist, date and venue in the mini player and on the full Now Playing screen. Confirm they open the artist, show and venue screens and that tapping the track title still opens the player.",
+    "Play until the chief dies, or load a late save. Check that the acclamation card reads well and fits the dramatic tone, and that the age and health word in the status bar feel right.",
+    "Run `npm start` from the main checkout and make, undo, and repair a few picks against `server.js`.",
+    "After merge, reload the unpacked Chrome extension from the main checkout's `yahoo-sync/` directory and run a practice draft (jsdom tests do not prove the real ESPN/Yahoo draft room).",
+    "On your phone (signed in to the same Google account in the browser), open a collection, tap **Add from Google Photos**, pick a few photos, and verify they import and adjust on the Frame.",
+)
+LEGACY_AGENT_STEP = "Pull the branch on the Mac mini and restart the service once merged."
+
+
 class StepClassification(unittest.TestCase):
+    def test_reported_test_only_steps_and_owner_actions(self):
+        for text in REPORTED_CHECKS:
+            with self.subTest(text=text):
+                self.assertEqual(handoff.classify_step(text), (True, text))
+        for text in ("Paste your token into Settings", "Approve in the portal",
+                     "Grant a permission", "Choose which option to use",
+                     "After merge, open the app and paste your token",
+                     "On your phone (signed in to the same Google account), open the app and grant permission"):
+            with self.subTest(text=text):
+                self.assertEqual(handoff.classify_step(text), (False, text))
+
+    def test_test_journey_variants_and_additional_owner_work(self):
+        for text in (
+                "Run the UI tests through `mahler desktop run` and then `scripts/smoke/run-smoke.sh`.",
+                "After merge, reload the unpacked Chrome extension from the main checkout's `extension/` directory and run a practice draft.",
+                "Run `npm start` from the main checkout and make, undo, and repair a few picks against `mock-server.js`.",
+                "On your phone (signed in to the same account), open a collection, tap **Add from Google Photos**, pick a few photos, and verify they import and adjust on the Frame.",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(handoff.classify_step(text)[0])
+        for text in (REPORTED_CHECKS[2] + " Then paste your token.",
+                     REPORTED_CHECKS[7] + " Approve in the portal.",
+                     REPORTED_CHECKS[8] + " Grant permission.",
+                     REPORTED_CHECKS[6] + " Choose a setting."):
+            with self.subTest(text=text):
+                self.assertFalse(handoff.classify_step(text)[0])
+
     def test_stored_checks_are_optional_and_owner_steps_required(self):
         for name, text in STORED_CHECKS.items():
             with self.subTest(step=name):
@@ -1077,18 +1118,39 @@ class LinkedIssueGrammar(unittest.TestCase):
         self.assertIsNone(handoff.linked_issues(
             "Decide on mkny13/couch-tour#7", "switchboard", 22, projects))
 
+    def test_only_standalone_pr_closure_questions_match(self):
+        projects = [{"name": n, "repo": r, "enabled": True} for n, r in MANAGED.items()]
+        for text in ("Check whether PR #233 is closed",
+                     "Verify if pull request mkny13/couch-tour#233 is closed or superseded"):
+            with self.subTest(text=text):
+                want = ("phish-in" if "couch-tour" in text else "switchboard", 233)
+                self.assertEqual(handoff.linked_pr(text, "switchboard", projects), want)
+                self.assertFalse(handoff.classify_step(text)[0])
+        for text in ("Check whether PR #233 is closed and grant permission",
+                     "Check whether PR #233 is closed or approve the change",
+                     "Check whether PR #233 is closed and paste your token"):
+            with self.subTest(text=text):
+                self.assertIsNone(handoff.linked_pr(text, "switchboard", projects))
+
 
 class GitHub:
     """The one read the reconciler makes, for one repo; unlisted issues are open."""
 
     def __init__(self):
         self.closed, self.asked, self.error = {}, [], None
+        self.prs, self.pr_asked = {}, []
 
     def issue_closure(self, number):
         self.asked.append(number)
         if self.error:
             raise self.error
         return ("CLOSED", self.closed[number]) if number in self.closed else ("OPEN", None)
+
+    def pr_closure(self, number):
+        self.pr_asked.append(number)
+        if self.error:
+            raise self.error
+        return self.prs.get(number, ("OPEN", None))
 
 
 class ListedFake(Fake):
@@ -1166,6 +1228,86 @@ class LinkedIssues(Base):
                 self.assertTrue(line.endswith(f" \u2014 {project}#{issue} is closed"))
                 self.assertIn("Cleared (no longer needed):", self.desc(project, n))
                 self.assertIsNone(self.steps(project, n))        # no unticked work left on Done
+
+    def test_pr_closure_only_settles_when_closed(self):
+        step = "Confirm PR #233 is closed/superseded after this issue's PR is merged"
+        for n, state in ((210, "CLOSED"), (211, "MERGED")):
+            with self.subTest(state=state):
+                self.gh["switchboard"].prs.clear()
+                self.later()
+                self.ship("switchboard", n, step)
+                self.tick()
+                self.assertEqual(self.where("switchboard", n), "Your move")
+                self.gh["switchboard"].prs[233] = (state, iso(self.now))
+                self.later()
+                self.tick()
+                self.assertEqual(self.where("switchboard", n), "Done")
+                self.assertIn("233", self.desc("switchboard", n))
+
+    def test_reported_cards_leave_your_move_without_ping(self):
+        cases = {
+            905: REPORTED_CHECKS[:5],
+            376: REPORTED_CHECKS[5:6],
+            210: (*REPORTED_CHECKS[6:8], "Confirm PR #233 is closed/superseded after this issue's PR is merged"),
+            31: (*REPORTED_CHECKS[8:], LEGACY_AGENT_STEP),
+        }
+        self.gh["switchboard"].prs[233] = ("CLOSED", iso(self.now))
+        for n, steps in cases.items():
+            self.ship("switchboard", n, *steps)
+            card = self.fake.create_card("Your move", f"T{n}", "old")
+            self.led.remember_trello_card("switchboard", n, card["id"])
+            self.led.set_kv(f"handoff:switchboard#{n}", json.dumps({"list": "Your move"}))
+            if n == 31:
+                self.led.set_kv("issue-drafts:switchboard#31", json.dumps({
+                    "drafts": {"post-merge-steps": {"url": "https://github.com/x/y/issues/999",
+                                                    "body": f"> 1. {LEGACY_AGENT_STEP}"}}}))
+        self.tick()
+        for n in cases:
+            with self.subTest(card=n):
+                self.assertEqual(self.where("switchboard", n), "Done")
+        self.assertEqual(self.pings, [])
+
+    def test_pr_check_with_additional_work_does_not_settle(self):
+        for n, step in enumerate(("Confirm PR #233 is closed and paste your token",
+                                  "Confirm PR #233 is closed and approve in the portal",
+                                  "Confirm PR #233 is closed and choose a colour"), 300):
+            self.ship("switchboard", n, step)
+        self.gh["switchboard"].prs[233] = ("CLOSED", iso(self.now))
+        self.tick()
+        for n in range(300, 303):
+            self.assertEqual(self.where("switchboard", n), "Your move")
+
+    def test_pr_lookup_is_separate_from_issue_lookup_and_failures_keep_step(self):
+        step = "Confirm PR #233 is closed"
+        self.ship("switchboard", 300, step)
+        self.gh["switchboard"].closed[233] = iso(self.now)
+        self.gh["switchboard"].error = GHError("offline")
+        self.tick()
+        self.assertEqual(self.where("switchboard", 300), "Your move")
+        self.gh["switchboard"].error = None
+        self.later()
+        self.tick()
+        self.assertEqual(self.where("switchboard", 300), "Your move")
+        self.assertEqual(self.gh["switchboard"].asked, [])
+        self.gh["switchboard"].prs[233] = ("MERGED", iso(self.now))
+        self.later()
+        self.tick()
+        self.assertEqual(self.where("switchboard", 300), "Done")
+
+    def test_agent_step_waits_for_follow_up_containing_it(self):
+        self.ship("switchboard", 31, LEGACY_AGENT_STEP)
+        self.led.set_kv("issue-drafts:switchboard#31", json.dumps({
+            "drafts": {"post-merge-steps": {"url": "https://github.com/x/y/issues/999",
+                                            "body": "> 1. An unrelated step."}}}))
+        self.tick()
+        self.assertEqual(self.where("switchboard", 31), "Your move")
+        self.led.set_kv("issue-drafts:switchboard#31", json.dumps({
+            "drafts": {"post-merge-steps": {"url": "https://github.com/x/y/issues/999",
+                                            "body": f"> 1. {LEGACY_AGENT_STEP}"}}}))
+        self.pings.clear()
+        self.tick()
+        self.assertEqual(self.where("switchboard", 31), "Done")
+        self.assertEqual(self.pings, [])
 
     def test_only_the_linked_step_of_several_clears(self):
         others = ["Add the connector in Claude on the phone", "Add it in ChatGPT", "Add it in Gemini"]

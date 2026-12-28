@@ -3027,6 +3027,7 @@ showed for cross-spawn. Three days preserves a settling period for malicious
 releases while allowing existing packages' verified security fixes sooner.
 
 ### D57 — Handoff board lifecycle and monthly Done clearing (mahler#1874, #1878, #1879)
+**Status:** Amended (2026-12-28, mahler#2527): Recognised test journeys are optional; PR closure checks and filed legacy agent work settle themselves.
 **Status:** Amended (2026-12-26, mahler#2449): A fresh build does not inherit agent steps from rejected work.
 **Status:** Amended (2026-12-25, mahler#2400): Post-merge agent steps become one follow-up issue, linked from the source card.
 **Status:** Amended (2026-12-24, mahler#2399): A required step that waits on an issue clears once that issue closes.
@@ -3059,11 +3060,19 @@ expect (mahler#2452):
 - `Open …` or `Repeat …` with a check word. Only a check can be repeated: "Repeat on the
   iPad", never "Repeat the migration". A bare `Repeat …` is optional only when every
   step before it is, and never when it names steps by number.
+- A recognised test journey with bounded actions and objects, including the reported UI,
+  photo-import and practice-draft checks. A signed-in aside states a precondition, not a
+  request to sign in.
 
 One leading place phrase ("On the phone, …") made only of known place words is skipped, and
 merge timing such as "after merge" isn't a marker. The rule lists what is accepted, not what
 is refused, so an action nobody thought of keeps its step required. That is deliberate: a
 step kept by mistake costs one tick, and one hidden by mistake is never seen.
+
+A standalone confirmation that a named PR is closed clears when GitHub reports it closed
+or merged. A narrowly recognised legacy pull-and-restart instruction in `manual_steps`
+is carried into a post-merge follow-up and clears only after a filed follow-up contains it;
+if a previous follow-up omitted it, a supplemental follow-up carries it.
 
 What the rule doesn't check, so builders should tag steps:
 

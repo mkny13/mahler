@@ -88,6 +88,9 @@ _AFTER_MERGE = re.compile(          # when to look, not an instruction to merge
     r"(?:it|(?:this|the)(?:\s+(?:pr|pull\s+request|change|branch))?)\s+"
     r"(?:merges|(?:(?:is|has\s+been)\s+)?merged))\b" + _MERGE_OBJECT +
     r"(?:\s+(?:in)?to\s+(?:`main`|main\b))?", re.I)
+_SIGNED_IN_ASIDE = re.compile(
+    r"\(\s*signed\s+in\s+to\s+the\s+same\s+(?:Google\s+)?account"
+    r"(?:\s+in\s+the\s+browser)?\s*\)", re.I)
 _QUOTED = re.compile(r"`[^`]*`|\"[^\"]*\"|\u201c[^\u201d]*\u201d|\u2018[^\u2019]*\u2019|"
                      r"(?<!\w)'[^']*'(?!\w)")
 _CHECK_WORD = re.compile(
@@ -118,11 +121,13 @@ _DET = (r"(?:the|an?|this|that|these|those|each|every|all|both|any|its|their|you
 _THING = (
     r"(?:player|city|venue|title|subtitle|artist|album|song|playlist|library|settings|colou?r|"
     r"icon|button|row|column|header|footer|caption|heart|menu|tab|window|artwork|video|audio|"
+    r"date|venue|text|card|result|screen|age|health|word|"
     r"loudness|playback|loud|quiet|dark|left|right|top|bottom|phone|iphone|"
     r"ipad|android|ios|ipados|mac|macos|windows|web|desktop|tablet|browser|chrome|safari|"
-    r"firefox|app|shows|tracks)s?")
-_NAMED = (r"(?:" + _THING + r"(?=\s*(?:$|[,.;:!?)/]|(?:and|or|on|in|is|are|should|still)\b))|"
-          r"(?:player|loud|dark|row)\s+(?!" + _DET + r"\b)\w+)")
+    r"firefox|app|show|track)s?")
+_NAMED = (r"(?:" + _THING + r"(?=\s*(?:$|[,.;:!?)/]|(?:and|or|on|in|is|are|should|still|text|word|screens?)\b))|"
+          r"(?:player|loud|dark|row)\s+(?!" + _DET + r"\b)\w+|"
+          r"in\s+progress\s+artist\b|on\s+the\s+full\s+now\s+playing\s+screen\b)")
 # A place: where to look from. Every word must be a known one or a capitalised name.
 _PLACE = re.compile(
     r"^(?i:on|in|from|with|using)\s+(?:(?:(?i:the|an?|your|either|both|new|latest|same|main|real|"
@@ -131,7 +136,8 @@ _PLACE = re.compile(
 _LOOK = (
     r"(?:open|reopen|play|replay|scroll|swipe|zoom|hover|browse|go\s+(?:to|back|into)|navigate|"
     r"view|inspect|look|watch|listen|observe|read|note|compare|see|confirm|check|verify|"
-    r"make\s+sure|test|wait|(?:go|step)\s+through\s+(?:a\s+few|some|several)|" + _REPEATS + r"|"
+    r"make\s+sure|test|wait|load\s+(?:a|the)\s+(?:late\s+)?save|"
+    r"(?:go|step)\s+through\s+(?:a\s+few|some|several)|" + _REPEATS + r"|"
     r"(?:pause|resume)(?:\s+(?:it|playback|(?:the|a|any|that|this)\s+(?:show|track|song|video))\b|" +
     _END + r"))")
 _LOOKING = (
@@ -141,7 +147,9 @@ _LOOKING = (
 _TAP = (
     r"(?:long-press\s+(?:it|them|one)\b|(?:tap|click|press|long-press)\s+(?:on\s+)?(?:"
     r"(?:(?:the|an?|any|first|second|next|previous|same|now|playing)\s+)*"
-    r"(?:play|heart|tab|row|card|show|track|song|album|artist|title|artwork|image|header)s?" + _END +
+    r"(?:play|heart|tab|row|card|show|track|song|album|artist|date|venue|title|artwork|image|header)s?" + _END +
+    r"|a\s+link\s+inside\s+(?:a|the)\s+"
+    r"(?:[A-Z][\w-]*\s+){0,5}(?:row|card|result)\b" +
     r"))")
 _EXPECTED = (       # after "should": what the app does, not the owner
     r"(?:survive|(?:appear|disappear|stay|remain|persist|match|work|succeed|return|play|pause|"
@@ -158,6 +166,18 @@ _CLAUSE = re.compile(
     r"(?P<sep>[,:;(]\s*|\s+[-\u2013\u2014+&/|]\s+|\s*(?:\u2192|->|>)\s*|"
     r"\b(?:and|or|then|but|so(?!\s+that)|plus|afterwards)\b,?\s*)"
     r"(?=(?P<rest>\S.*))", re.I)
+# These bounded journeys name actions whose objects make them tests, not deployment work.
+_JOURNEY = re.compile(
+    r"(?:run\s+`npm start`\s+from\s+the\s+main\s+checkout\s+and\s+make,\s*undo,"
+    r"\s*and\s+repair\s+a\s+few\s+picks\s+against\s+`[\w.-]+\.js`"
+    r"|reload\s+the\s+unpacked\s+Chrome\s+extension\s+from\s+the\s+main\s+checkout's\s+"
+    r"`[\w./-]+/`\s+directory\s+and\s+run\s+a\s+practice\s+draft"
+    r"(?:\s*\(jsdom\s+tests\s+do\s+not\s+prove\s+the\s+real\s+ESPN/Yahoo\s+draft\s+room\))?"
+    r"|run\s+the\s+UI\s+tests\s+through\s+`mahler desktop run`\s+and\s+then\s+"
+    r"`scripts/smoke/run-smoke\.sh`(?:\s+and\s+confirm\s+they\s+pass)?"
+    r"|on\s+your\s+phone\s*,\s*open\s+a\s+collection,\s*tap\s+\*\*Add\s+from\s+Google\s+Photos\*\*,"
+    r"\s*pick\s+a\s+few\s+photos,\s*and\s+verify\s+they\s+import\s+and\s+adjust\s+on\s+the\s+Frame)"
+    r"\.?", re.I)
 _ACTS = re.compile(                 # an instruction no clause boundary gives away
     r"\b(?:must|needs?|needed|have\s+to|has\s+to|having\s+to|remember|forget|ensure|requires?|"
     r"required|please|otherwise|unless|if\s+(?:not|so|it|they|that|this|there)|let|ask|tell)\b(?!\s+when)|"
@@ -183,7 +203,7 @@ _ACTS = re.compile(                 # an instruction no clause boundary gives aw
     r"(?:\w+\s+){0,2}(?:testers?|users?|everyone|anyone|people|public|team|customers?|staff|"
     r"guests?|members?|reviewers?|friends?|family)\b)|"
     # "confirm the transfer" gives consent; "confirm the track plays" looks.
-    r"\bconfirm(?:\s+(?!\w*(?:s|ed)\b)\w+){1,4}(?=\s*(?:$|[.;:!?)]|"
+    r"\bconfirm(?!\s+they\s+open\b)(?:\s+(?!\w*(?:s|ed)\b)\w+){1,4}(?=\s*(?:$|[.;:!?)]|"
     r",(?!\s+[^.;:]*?\band\s+(?!(?:then|" + _LOOK + r")\b)[^,.;:]*\b(?:shows?|renders?|match)\b)|"
     r"(?:and|then|but)\b))", re.I)
 # A command given on its own is an instruction to run it.
@@ -239,8 +259,11 @@ def _only_looks(prose):
 def _is_check(text):
     """Whether an untagged step only checks shipped work (D10, D57)."""
     text = _AFTER_MERGE.sub("", text)
+    text = _SIGNED_IN_ASIDE.sub("", text)
     if _KEEP_REQUIRED.search(text) or _INSTALLS.search(text):
         return False
+    if _JOURNEY.fullmatch(_bare(text).strip()):
+        return True
     text = _PLACE.sub("", _bare(text), count=1)
     prose = _prose(text)
     if not _only_looks(prose):
@@ -253,6 +276,8 @@ def _is_check(text):
     if not checks:
         return False
     if _REPEAT.match(text) or _OPEN.match(text):
+        return True
+    if re.match(r"click\s+a\s+link\s+inside\b", text, re.I) and re.match(_TAP, text, re.I):
         return True
     rerun = _RERUN.match(text)
     return bool(rerun and _TEST_RUN.search(rerun[1]))
@@ -290,6 +315,8 @@ def classify_step(text):
     m = _REQUIRED.match(text)
     if m and text[m.end():].strip():
         return False, text[m.end():].strip()
+    if _PR_CHECK.fullmatch(text):
+        return False, text
     return _is_check(text), text
 
 
@@ -333,6 +360,22 @@ def steps_of(item):
 
 def optional_steps_of(item):
     return [s for optional, s in _classified(item) if optional]
+
+
+_LEGACY_AGENT = re.compile(
+    r"pull\s+(?:the|this)\s+branch\s+on\s+the\s+Mac\s+mini\s+and\s+"
+    r"restart\s+the\s+service\s+(?:once\s+merged|after\s+(?:the\s+)?merge)\.?", re.I)
+
+
+def legacy_agent_step(text):
+    """A narrowly identified post-merge agent action, not an optional check."""
+    return bool(_LEGACY_AGENT.fullmatch(text.strip()))
+
+
+def legacy_agent_steps(item):
+    return [m[1].strip() for line in (item["manual_steps"] or "").splitlines()
+            if (m := re.fullmatch(r"\s*\d+\.\s+(\S.*)", line))
+            and legacy_agent_step(m[1])]
 
 
 def _gather(root, descendants, fn):
@@ -460,6 +503,26 @@ def linked_issues(text, project, number, projects):
     return (not places, targets) if targets else None
 
 
+_PR_CHECK = re.compile(
+    r"^(?:confirm|check|verify)\s+(?:(?:that|whether|if)\s+)?(?:PR|pull\s+request)\s+"
+    r"(?:(?P<repo>[\w.-]+(?:/[\w.-]+)?)?#(?P<number>\d+)|"
+    r"https://github\.com/(?P<url_repo>[\w.-]+/[\w.-]+)/pull/(?P<url_number>\d+))"
+    r"\s+(?:is|was|has\s+been)\s+closed(?:\s*(?:/|\bor\b)\s*superseded)?"
+    r"(?:\s+(?:after|once)\s+(?:this|the)\s+(?:issue's\s+)?(?:PR|pull\s+request)"
+    r"\s+is\s+merged)?[.!]?$", re.I)
+
+
+def linked_pr(text, project, projects):
+    """Only a standalone confirmation of one PR's closure can be settled by it."""
+    m = _PR_CHECK.fullmatch(text.strip())
+    if not m:
+        return None
+    number = int(m["number"] or m["url_number"])
+    repo = m["repo"] or m["url_repo"]
+    ref = {"repo": repo, "number": number} if repo else number
+    return dependency_target(ref, project, projects)
+
+
 class _Links:
     """When linked issues closed, as seen by one pass.
 
@@ -470,9 +533,10 @@ class _Links:
     def __init__(self, ctx):
         self.ctx, self.failures = ctx, 0
 
-    def closed_at(self, project, number):
+    def closed_at(self, project, number, kind="issue"):
         """The close time, or None while the issue is open or its state is unknown."""
-        led, key = self.ctx.led, f"handoff_link:{project}#{number}"
+        led = self.ctx.led
+        key = f"handoff_link:{project}#{number}" if kind == "issue" else f"handoff_pr:{project}#{number}"
         now = led.now()
         try:
             rec = json.loads(led.get_kv(key) or "null")
@@ -484,8 +548,9 @@ class _Links:
             return None                    # GitHub is down: don't spend the Trello pass on it
         closed_at = None
         try:
-            state, when = self.ctx.gh(project).issue_closure(number)
-            closed_at = parse(when) if state == "CLOSED" else None
+            gh = self.ctx.gh(project)
+            state, when = (gh.issue_closure(number) if kind == "issue" else gh.pr_closure(number))
+            closed_at = parse(when) if state in (("CLOSED",) if kind == "issue" else ("CLOSED", "MERGED")) else None
             self.failures = 0
         except Exception as err:
             self.failures += 1
@@ -517,6 +582,15 @@ def _settle(ctx, links, root, descendants, rec, ticked=()):
     cleared = {}
     for item, step, label in _gather(root, descendants, steps_of):
         if label in _settled(rec) or label in ticked:
+            continue
+        if step in legacy_agent_steps(item) and issue_drafts.follow_up_contains(
+                led, item["project"], item["number"], step):
+            cleared[label] = "agent follow-up filed"
+            continue
+        pr = linked_pr(step, item["project"], projects)
+        if pr:
+            if links.closed_at(*pr, kind="pr"):
+                cleared[label] = f"PR {pr[0]}#{pr[1]} is closed"
             continue
         link = linked_issues(step, item["project"], item["number"], projects)
         if link is None:

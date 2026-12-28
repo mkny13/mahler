@@ -290,6 +290,14 @@ class TestGH(unittest.TestCase):
         with self.assertRaises(GHError):
             self.gh.issue_closure(104)
 
+    def test_pr_closure_returns_state_and_close_time(self):
+        for state, closed_at in (("MERGED", "2026-12-20T12:00:00Z"),
+                                 ("CLOSED", "2026-12-20T12:00:00Z"), ("OPEN", None)):
+            with self.subTest(state=state):
+                self.gh._gh.return_value = json.dumps({"state": state, "closedAt": closed_at})
+                self.assertEqual(self.gh.pr_closure(104), (state, closed_at))
+                self.assertEqual(self.gh._gh.call_args.args[:3], ("pr", "view", "104"))
+
     def test_issue_relocation_transferred(self):
         self.gh._gh.return_value = json.dumps({
             "number": 295,

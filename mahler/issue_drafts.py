@@ -29,6 +29,7 @@ CLEAN_ROUNDS = 20
 
 # The draft holding a merged item's agent steps. Reserved: a run may not use it.
 FOLLOW_UP_KEY = "post-merge-steps"
+LEGACY_FOLLOW_UP_KEY = "post-merge-manual-steps"
 FOLLOW_UP_MARKER = "<!-- mahler:post-merge-steps -->"
 FOLLOW_UP_COMMENT_MARKER = "<!-- mahler:post-merge-steps-comment -->"
 _FOLLOW_UP_TITLE = re.compile(r"Post-merge steps from #\d+:")
@@ -105,7 +106,7 @@ def parse(text, source):
         body = _clean(row["body"], source)
         if not key or not title or not body:
             raise ValueError(f"draft {i} is empty once markers are removed")
-        if key == FOLLOW_UP_KEY:
+        if key in (FOLLOW_UP_KEY, LEGACY_FOLLOW_UP_KEY):
             raise ValueError(f"draft {i} uses a reserved key")
         if key in drafts:
             raise ValueError(f"draft {i} repeats a key")
@@ -199,7 +200,7 @@ def unfiled(led, project, number):
     """Keys of the item's run drafts that have no issue yet. The follow-up is the
     conductor's own, so nothing waits on it."""
     return [key for key, d in _load(led, project, number)["drafts"].items()
-            if not d.get("url") and key != FOLLOW_UP_KEY]
+            if not d.get("url") and key not in (FOLLOW_UP_KEY, LEGACY_FOLLOW_UP_KEY)]
 
 
 def _settled(rec):
@@ -216,7 +217,22 @@ def _follow_up_flag(project, number):
 
 def follow_up(led, project, number):
     """URL of the item's filed follow-up issue, or None."""
-    return (_load(led, project, number)["drafts"].get(FOLLOW_UP_KEY) or {}).get("url")
+    drafts = _load(led, project, number)["drafts"]
+    return next((drafts[key]["url"] for key in (FOLLOW_UP_KEY, LEGACY_FOLLOW_UP_KEY)
+                 if drafts.get(key, {}).get("url")), None)
+
+
+def follow_up_contains(led, project, number, step):
+    """A filed follow-up must actually contain the cleaned legacy action."""
+    cleaned = _step_lines([step], number)
+    if not cleaned:
+        return False
+    for key, draft in _load(led, project, number)["drafts"].items():
+        if key in (FOLLOW_UP_KEY, LEGACY_FOLLOW_UP_KEY) and draft.get("url"):
+            lines = (draft.get("body") or "").splitlines()
+            if any(re.fullmatch(r"> \d+\. " + re.escape(cleaned[0]), line) for line in lines):
+                return True
+    return False
 
 
 def is_follow_up(led, project, item):
@@ -309,13 +325,22 @@ def _comment_follow_up(ctx, project, number, steps):
 
 def _queue_follow_up(ctx, project, number):
     """Keep the item's follow-up draft in step with its state, until it is filed."""
-    from . import no_change                     # imports this module
+    from . import handoff, no_change            # imports this module
     from .finalize import stored_agent_steps
     led = ctx.led
-    if follow_up(led, project, number):
-        return                                  # filed: nothing more to do
     item = led.item(project, number)
-    steps = _step_lines(stored_agent_steps(led, project, number), number)
+    legacy = handoff.legacy_agent_steps(item) if item is not None else []
+    existing = _load(led, project, number)["drafts"]
+    standard_filed = bool(existing.get(FOLLOW_UP_KEY, {}).get("url"))
+    if standard_filed:
+        legacy = [s for s in legacy if not follow_up_contains(led, project, number, s)]
+        if not legacy or existing.get(LEGACY_FOLLOW_UP_KEY, {}).get("url"):
+            return
+        key, steps = LEGACY_FOLLOW_UP_KEY, legacy
+    else:
+        key = FOLLOW_UP_KEY
+        steps = list(dict.fromkeys([*stored_agent_steps(led, project, number), *legacy]))
+    steps = _step_lines(steps, number)
     pr = _merged_pr(led, item) if steps else None
     draft = None
     if item is not None and is_follow_up(led, project, item):
@@ -326,17 +351,17 @@ def _queue_follow_up(ctx, project, number):
             _comment_follow_up(ctx, project, number, steps)
     elif pr:
         draft = _follow_up_draft(ctx, project, item, pr, steps)
-    if _load(led, project, number)["drafts"].get(FOLLOW_UP_KEY) == draft:
+    if _load(led, project, number)["drafts"].get(key) == draft:
         return
     with led._tx():
         rec = _load(led, project, number)
-        held = rec["drafts"].get(FOLLOW_UP_KEY)
+        held = rec["drafts"].get(key)
         if held == draft or (held or {}).get("url"):
             return                              # another process got there first
         if draft:
-            rec["drafts"][FOLLOW_UP_KEY] = draft
+            rec["drafts"][key] = draft
         else:                                   # reopened or failed before it was filed
-            del rec["drafts"][FOLLOW_UP_KEY]
+            rec["drafts"].pop(key, None)
         _save(led, project, number, rec)
 
 
@@ -374,7 +399,7 @@ def _file_item(ctx, project, number):
             filed = re.search(r"/issues/(\d+)/?$", url)
             if filed:
                 led.set_kv(_source_key(project, int(filed[1])), str(number))
-                if key == FOLLOW_UP_KEY:
+                if key in (FOLLOW_UP_KEY, LEGACY_FOLLOW_UP_KEY):
                     led.set_kv(_follow_up_flag(project, int(filed[1])), str(number))
         ctx.say(f"{project}#{number}: filed issue draft {key} — {url}")
 
@@ -409,6 +434,17 @@ def _numbers(ctx, project, prefix):
     return [row["key"][len(prefix):] for row in rows]
 
 
+def _legacy_numbers(ctx, project):
+    try:
+        rows = ctx.led.q(
+            "SELECT number FROM items WHERE project=? AND state IN ('shipped','done') "
+            "AND manual_steps LIKE '%pull%branch%restart%service%'", (project,))
+        return [str(row["number"]) for row in rows]
+    except Exception as exc:                    # noqa: BLE001 — retried next tick
+        ctx.say(f"{project}: legacy post-merge lookup failed — {exc}")
+        return []
+
+
 def file_drafts(ctx, projects):
     """Tick pass: file every recorded draft once, then post the links. Each step
     checks for its own earlier result, so any failure is retried next tick."""
@@ -417,7 +453,9 @@ def file_drafts(ctx, projects):
     from .finalize import agent_steps_key
     for p in projects:
         project = p["name"]
-        for number in _numbers(ctx, project, agent_steps_key(project, "")):
+        numbers = set(_numbers(ctx, project, agent_steps_key(project, "")))
+        numbers.update(_legacy_numbers(ctx, project))
+        for number in sorted(numbers):
             try:
                 _queue_follow_up(ctx, project, int(number))
             except Exception as exc:            # noqa: BLE001 — retried next tick
