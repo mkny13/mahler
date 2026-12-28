@@ -205,7 +205,7 @@ class DesignRecordTests(unittest.TestCase):
                                      text, re.MULTILINE | re.DOTALL)
         }
         for decision, targets in {"D26": ("D25", "D47"), "D34": ("D23",),
-                                  "D35": ("D23",)}.items():
+                                  "D35": ("D23",), "D50": ("D40",)}.items():
             with self.subTest(decision=decision):
                 section = sections[decision]
                 self.assertLess(len(section.encode("utf-8")), 1200)
@@ -214,6 +214,10 @@ class DesignRecordTests(unittest.TestCase):
                 for target in targets:
                     self.assertTrue(heading_anchors(sections[target].splitlines()[0]) & anchors,
                                     f"{decision} must link to {target}")
+                if decision == "D50":
+                    self.assertIn("docs/audits/desktop-gate-options-1172.md",
+                                  [unquote(urlsplit((m.group(1) or m.group(2)).strip("<>")).path)
+                                   for m in LINK_TARGET.finditer(section)])
 
     def test_missing_decision_heading_is_reported(self):
         text = "\n".join(f"### {decision} — Rule\n" for decision in DECISION_IDS)
