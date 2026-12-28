@@ -1679,6 +1679,18 @@ class CommentCursorCollisionTests(unittest.TestCase):
                 self.assertEqual(self.led.item("x", 1)["state"],
                                  "needs_you" if stream == "issue" else "working")
 
+    def test_graphql_and_rest_identity_do_not_replay_same_comment(self):
+        self.led.upsert_item("x", 1, state="working")
+        old = self.comment("/mahler park", "IC_graphql")
+        old["url"] = "https://github.com/owner/repo/issues/1#issuecomment-201"
+        self.poll("issue", [old])
+        self.assertEqual(self.led.item("x", 1)["state"], "parked")
+        self.restart()
+        self.led.set_state("x", 1, "working")
+        rest_comment = dict(old, id=201)
+        self.poll("issue", [rest_comment])
+        self.assertEqual(self.led.item("x", 1)["state"], "working")
+
 
 class CappedIssueCommentsTests(unittest.TestCase):
     def setUp(self):
