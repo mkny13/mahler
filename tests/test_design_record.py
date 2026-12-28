@@ -197,6 +197,24 @@ class DesignRecordTests(unittest.TestCase):
     def test_every_decision_keeps_its_heading(self):
         self.assertEqual([], missing_decisions((ROOT / "DESIGN.md").read_text()))
 
+    def test_consolidated_decisions_are_linked_stubs(self):
+        text = (ROOT / "DESIGN.md").read_text()
+        sections = {
+            match.group(1): match.group(0)
+            for match in re.finditer(r"^### (D\d+)\b[^\n]*\n.*?(?=^### |^## |\Z)",
+                                     text, re.MULTILINE | re.DOTALL)
+        }
+        for decision, targets in {"D26": ("D25", "D47"), "D34": ("D23",),
+                                  "D35": ("D23",)}.items():
+            with self.subTest(decision=decision):
+                section = sections[decision]
+                self.assertLess(len(section.encode("utf-8")), 1200)
+                self.assertRegex(section, r"(?m)^\*\*Status:\*\* ")
+                anchors = {anchor for _, _, anchor in design_links(section, "DESIGN.md")}
+                for target in targets:
+                    self.assertTrue(heading_anchors(sections[target]) & anchors,
+                                    f"{decision} must link to {target}")
+
     def test_missing_decision_heading_is_reported(self):
         text = "\n".join(f"### {decision} — Rule\n" for decision in DECISION_IDS)
         self.assertEqual([], missing_decisions(text))
