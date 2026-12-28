@@ -85,6 +85,13 @@ def parse_payload(text):
     question = payload.get("owner_question")
     if question is not None and (not isinstance(question, str) or not question.strip()):
         raise ValueError("invalid owner_question")
+    if "findings" in payload:
+        from . import review
+        findings = review.parse("pass", json.dumps({"findings": payload["findings"]}))
+        if any("criterion" in f and (not isinstance(f["criterion"], str)
+                                    or not f["criterion"].strip()) for f in findings):
+            raise ValueError("invalid finding criterion")
+        payload["findings"] = findings
     return payload
 
 
@@ -118,11 +125,21 @@ def finish(e):
     except (ValueError, TypeError):
         _inconclusive(e.led, e.project, e.number, record, e.run)
     else:
+        findings = payload.get("findings", [])
         record.update(phase="verdict", verdict="pass" if e.verb == "REVIEW-PASS" else "fail",
                       review_evidence=payload["evidence"], human_checks=payload["human_checks"],
+                      findings=findings,
                       pending_practices_checks=payload.get("pending_practices_checks", []),
                       conductor_checks=payload.get("conductor_checks", []),
                       owner_question=payload.get("owner_question"))
+        if e.verb == "REVIEW-PASS" and findings:
+            from . import review, sync
+            raw = e.led.get_kv(sync.evidence_key(e.project, e.number, record["claim_run"]))
+            entries = json.loads(raw).get("entries", []) if raw else []
+            unmet = {sync._criterion_norm(entry["criterion"]) for entry in entries if not entry["met"]}
+            fileable = [f for f in findings
+                        if not f.get("criterion") or sync._criterion_norm(f["criterion"]) not in unmet]
+            review.remember(e, {"sha": record["base_sha"]}, fileable)
     save(e.led, e.project, e.number, record)
     e.set_state("verifying", "no-change claim review awaiting conductor")
 
@@ -312,6 +329,12 @@ def advance(ctx, project, item):
             ctx.ping(f"Decision needed — {project} #{n}", record["owner_question"], project, n, card=True)
             led.release(project, n, holder=CONDUCTOR)
         else:
+            if record.get("findings"):
+                from . import review
+                if not review.file_followups(ctx, project, item, claim_run_id=record["run_id"]):
+                    return True
+                if fetched_base(ctx, project) != sha or not _owned(ctx, project, n, epoch):
+                    return True
             if gh.issue_state(n) != "CLOSED":
                 if not _owned(ctx, project, n, epoch):
                     return True

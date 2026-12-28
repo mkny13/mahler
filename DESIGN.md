@@ -1200,6 +1200,7 @@ A newer `origin/main` remains eligible for the normal update checks. The launche
 is still hand-installed: re-run `launcher/install.sh` to activate these changes.
 
 ### D18 — Agents build; the conductor ships
+**Status:** Amended (2026-12-28, mahler#2525): Parent-verification reports are reviewed for truth, including supported unmet criteria, and corrected reports can be independently reviewed again on the same base.
 **Status:** Amended (2026-12-27, mahler#2389): Handoff execution lives here and review endings and owner stops are stated in D11 and D52.
 **Status:** Amended (2026-12-27, mahler#2461): A reviewed PR keeps its pass after a clean base update only when its normalized patch is identical.
 **Status:** Amended (2026-12-27, mahler#2438): Wrong-role build/fix STATUS words preserve finished work for independent checking and otherwise get bounded, uncharged retries.
@@ -1343,9 +1344,11 @@ on mahler#8 (run 23) pushed working commits, then ended on "Now opening the PR:"
   epoch/base and completion operations. Base drift requires a fresh review; stale runs
   cannot decide. Missing reviewer capacity waits; inconclusive reviews are bounded by
   max_attempts. An evidenced failure charges one normal build retry with actionable
-  findings. After rejection, same-base claims and claims from ordinary builds remain
-  refused; a parent-verification claim on a different configured-base SHA enters a
-  fresh independent review.
+  findings. After rejection, ordinary build claims remain refused; a fresh, well-formed
+  parent-verification report enters independent review even on the same base. A truthful
+  unmet line is a successful assessment, not parent completion; only the accepted run's
+  evidence is applied. Defects in previously merged code unrelated to report accuracy are nonblocking
+  findings filed by the conductor, with unmet criteria using the parent-evidence outbox.
   An evidenced pass posts a deduplicated comment and closes only after GitHub confirms
   closure. Optional `human_checks` observations remain evidence, not UAT gates (#741).
   `pending_practices_checks` defers only finite matching proposal checks to the installed

@@ -67,12 +67,15 @@ def needs_whats_new(item):
                if t)
 
 
-def template_text(recipe, claim_mode=False):
+def template_text(recipe, claim_mode=False, parent_verify=False):
     with open(os.path.join(RECIPES, f"{recipe}.md"), encoding="utf-8") as fh:
         text = fh.read()
     if recipe == "review":
         claim, normal = text.split("<!-- normal-pr-review -->\n", 1)
         text = claim if claim_mode else normal
+        if claim_mode and "<!-- ordinary-claim-review -->\n" in text:
+            parent, ordinary = text.split("<!-- ordinary-claim-review -->\n", 1)
+            text = parent if parent_verify else ordinary
     return text
 
 
@@ -117,7 +120,7 @@ def render(recipe, **vars):
         "Work an agent must do after the merge goes, once, under an optional "
         "`## Post-merge steps for an agent`: a numbered list, no secrets."
     )
-    text = template_text(recipe, vars.get("claim_mode", False))
+    text = template_text(recipe, vars.get("claim_mode", False), vars.get("parent_verify", False))
     return RenderedPrompt(string.Template(text).safe_substitute(**vars), _template_sha(text))
 
 
@@ -464,10 +467,11 @@ def build(ctx, project, item, role, platform, prep, context=None, quota_resume=N
         rejected = no_change.read(led, project, item["number"])
         if rejected.get("phase") == "rejected":
             evidence = (rejected.get("review_evidence") or []) + (rejected.get("practices_evidence") or [])
-            rejection = ("\nDo NOT end DONE with no code changes again: a new claim can get a fresh "
-                         f"review only if the configured base has moved since {rejected.get('base_sha')}. "
-                         "Otherwise that claim will be refused. Change the code and commit it, or end "
-                         "BLOCKED or NEEDS-YOU with a reason.\n")
+            rejection = (f"\nThe rejected report was reviewed at {rejected.get('base_sha')}. "
+                         "Correct the named report lines and their evidence, then end DONE with the "
+                         "complete PARENT-EVIDENCE block. A corrected report can receive independent "
+                         "review on the same base; do not change code or end BLOCKED solely because "
+                         "the base is unchanged.\n")
             from . import sync
             if sync.parent_verify_parent(item) is None:
                 rejection = ("\nDo NOT end DONE with no code changes again: that claim will be refused. "
@@ -481,9 +485,12 @@ def build(ctx, project, item, role, platform, prep, context=None, quota_resume=N
         from . import no_change
         claim = no_change.read(ctx.led, project, item["number"])
 
+    from . import sync
     handoff += lessons_mod.catalog(((getattr(ctx, "cfg", None) or {}).get("platforms", {}).get(platform) or {}).get("kind"),
                                    prep.get("lessons"))
-    return render(role, claim_mode=bool(claim), claim_sha=claim.get("base_sha", ""),
+    return render(role, claim_mode=bool(claim),
+                  parent_verify=bool(claim) and sync.parent_verify_parent(item) is not None,
+                  claim_sha=claim.get("base_sha", ""),
                   claim_evidence=json.dumps({k: claim.get(k) for k in
                                              ("claim_run", "evidence", "build_evidence", "legacy_evidence", "github_facts")}),
                   number=item["number"], title=item["title"], repo=pol["repo"],

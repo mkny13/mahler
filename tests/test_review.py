@@ -66,6 +66,28 @@ class SeverityNormalizationTests(unittest.TestCase):
 
 
 class TestMetadataFollowups(unittest.TestCase):
+    def test_claim_followup_comment_targets_issue_and_retries_without_duplicate(self):
+        led = Ledger(":memory:")
+        self.addCleanup(led.close)
+        gh = mock.Mock()
+        gh.issue_by_marker.return_value = None
+        gh.create_issue.return_value = "https://github.com/x/y/issues/99"
+        gh.comment.side_effect = [GHError("temporary"), None]
+        ctx = SimpleNamespace(led=led, dry_run=False, gh=lambda _: gh,
+                              policy=lambda _: {"repo": "x/y"}, say=mock.Mock())
+        finding = dict(location="parser.py:19", scenario="Parser drops fields",
+                       consequence="Data is missing", severity="follow-up",
+                       category="behavior", marker="<!-- finding:1 -->")
+        led.set_kv("reviewresults:x#5", json.dumps({"1": {
+            "pr": None, "run_id": 1, "sha": "base", "findings": [finding]}}))
+        item = {"number": 5, "pr": None, "title": "Verification"}
+        self.assertFalse(review.file_followups(ctx, "x", item))
+        self.assertTrue(review.file_followups(ctx, "x", item))
+        self.assertTrue(review.file_followups(ctx, "x", item))
+        gh.create_issue.assert_called_once()
+        self.assertNotIn("/pull/", gh.create_issue.call_args.args[1])
+        self.assertEqual([call.args[0] for call in gh.comment.call_args_list], [5, 5])
+
     def test_followup_depth_cap_and_first_generation(self):
         for title, capped in (("Review follow-up: original finding", True),
                               ("Ordinary source issue", False)):

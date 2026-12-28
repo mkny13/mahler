@@ -1399,6 +1399,10 @@ def _no_work_key(e):
 def _repeated_no_work(e):
     if e.run["role"] != "build" or not e.no_work_base:
         return False
+    from . import sync
+    if (sync.parent_verify_parent(e.item) is not None
+            and no_change.read(e.led, e.project, e.number).get("phase") == "rejected"):
+        return False
     key = _no_work_key(e)
     signature = [e.no_work_base, " ".join((e.rest or "").split())]
     record = json.loads(e.led.get_kv(key) or "{}")
@@ -1500,8 +1504,7 @@ def _refuse_repeat_no_change(e):
     if record.get("phase") != "rejected":
         return False
     from . import sync
-    if (sync.parent_verify_parent(e.item) is not None
-            and e.no_work_base != record.get("base_sha")):
+    if sync.parent_verify_parent(e.item) is not None:
         return False
     refusals = record.setdefault("refusals", [])
     if e.run["id"] not in [r.get("run") for r in refusals]:
