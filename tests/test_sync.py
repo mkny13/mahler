@@ -1492,6 +1492,7 @@ class SelfFiledRejectionSyncTests(unittest.TestCase):
                     "closedAt": iso(self.led.now()), "stateReason": reason}
         self.gh.closed_issues_30d.return_value = [
             issue("Review follow-up: finding", reason="NOT_PLANNED"),
+            issue("Practices: duplicate", reason="DUPLICATE"),
             issue("Practices: proposal"),
             issue("other", "<!-- mahler:practices-audit:abc -->"),
             issue("Repo-wide CI failure: checks"),
@@ -1505,7 +1506,7 @@ class SelfFiledRejectionSyncTests(unittest.TestCase):
             sync.sync(self.ctx, "x")
             metric = json.loads(self.led.get_kv("self_filed_rejection:x"))
             self.assertEqual((metric["closed"], metric["not_planned"], metric["percent"]),
-                             (7, 1, round(100 / 7, 2)))
+                             (8, 1, round(100 / 8, 2)))
             self.assertEqual(metric["window_days"], 30)
             self.assertEqual(metric["sampled_at"], iso(self.led.now()))
 
