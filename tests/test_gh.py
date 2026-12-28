@@ -1282,6 +1282,26 @@ class TestGH(unittest.TestCase):
         self.gh._gh.return_value = json.dumps([issue, old, future])
         self.assertEqual(self.gh.closed_issues_30d(now=now), [issue])
 
+    def test_closed_issues_30d_accepts_duplicate_and_future_state_reasons(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 12, 16, 12, tzinfo=timezone.utc)
+        issue = {"number": 1, "title": "Closed issue", "body": "", "labels": [],
+                 "closedAt": "2026-12-16T11:00:00Z", "stateReason": "DUPLICATE"}
+        future = dict(issue, number=2, stateReason="FUTURE_REASON")
+        self.gh._gh.return_value = json.dumps([issue, future])
+        self.assertEqual(self.gh.closed_issues_30d(now=now), [issue, future])
+
+    def test_closed_issues_30d_rejects_missing_or_non_string_state_reason(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 12, 16, 12, tzinfo=timezone.utc)
+        issue = {"number": 1, "title": "Closed issue", "body": "", "labels": [],
+                 "closedAt": "2026-12-16T11:00:00Z"}
+        for invalid in (issue, dict(issue, stateReason=42), dict(issue, stateReason=[])):
+            with self.subTest(invalid=invalid):
+                self.gh._gh.return_value = json.dumps([invalid])
+                with self.assertRaisesRegex(GHError, "invalid closed issue inventory entry"):
+                    self.gh.closed_issues_30d(now=now)
+
     def test_closed_issues_30d_rejects_malformed_response(self):
         for payload in ({}, [{"title": "missing fields"}], "not an issue list"):
             with self.subTest(payload=payload):

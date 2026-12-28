@@ -742,7 +742,8 @@ class GH:
                     or any(not isinstance(label, dict) or not isinstance(label.get("name"), str)
                            for label in issue["labels"])
                     or "stateReason" not in issue
-                    or issue["stateReason"] not in (None, "", "COMPLETED", "NOT_PLANNED")):
+                    or (issue["stateReason"] is not None
+                        and not isinstance(issue["stateReason"], str))):
                 raise GHError("invalid closed issue inventory entry")
             try:
                 closed_at = datetime.fromisoformat(issue["closedAt"].replace("Z", "+00:00"))
