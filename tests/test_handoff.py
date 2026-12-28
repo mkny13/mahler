@@ -701,7 +701,32 @@ class AgentFollowUp(Base):
         self.assertIn(f"Agent follow-up: {self.URL}", self.card()["desc"].splitlines())
 
 
+REPORTED_CHECKS = (
+    "On the Mac, open Home and hover the Next Tour Stop and In Progress artist, date and venue text. Check that each underlines and shows the pointing-hand cursor.",
+    "Click a link inside a Next Tour Stop row, a Discover card and a Search result. Confirm that only the link's page opens, and that nothing starts playing.",
+    "Run the UI tests through `mahler desktop run` and then `scripts/smoke/run-smoke.sh` and confirm they pass.",
+    "On a phone, open Home and tap the date, artist and venue on an In Progress row, then confirm the ripple shows and the row's play button still works.",
+    "Play a show, then tap the artist, date and venue in the mini player and on the full Now Playing screen. Confirm they open the artist, show and venue screens and that tapping the track title still opens the player.",
+    "Play until the chief dies, or load a late save. Check that the acclamation card reads well and fits the dramatic tone, and that the age and health word in the status bar feel right.",
+    "Run `npm start` from the main checkout and make, undo, and repair a few picks against `server.js`.",
+    "After merge, reload the unpacked Chrome extension from the main checkout's `yahoo-sync/` directory and run a practice draft (jsdom tests do not prove the real ESPN/Yahoo draft room).",
+    "On your phone (signed in to the same Google account in the browser), open a collection, tap **Add from Google Photos**, pick a few photos, and verify they import and adjust on the Frame.",
+)
+LEGACY_AGENT_STEP = "Pull the branch on the Mac mini and restart the service once merged."
+
+
 class StepClassification(unittest.TestCase):
+    def test_reported_test_only_steps_and_owner_actions(self):
+        for text in REPORTED_CHECKS:
+            with self.subTest(text=text):
+                self.assertEqual(handoff.classify_step(text), (True, text))
+        for text in ("Paste your token into Settings", "Approve in the portal",
+                     "Grant a permission", "Choose which option to use",
+                     "After merge, open the app and paste your token",
+                     "On your phone (signed in to the same Google account), open the app and grant permission"):
+            with self.subTest(text=text):
+                self.assertEqual(handoff.classify_step(text), (False, text))
+
     def test_stored_checks_are_optional_and_owner_steps_required(self):
         for name, text in STORED_CHECKS.items():
             with self.subTest(step=name):
@@ -1083,12 +1108,19 @@ class GitHub:
 
     def __init__(self):
         self.closed, self.asked, self.error = {}, [], None
+        self.prs, self.pr_asked = {}, []
 
     def issue_closure(self, number):
         self.asked.append(number)
         if self.error:
             raise self.error
         return ("CLOSED", self.closed[number]) if number in self.closed else ("OPEN", None)
+
+    def pr_closure(self, number):
+        self.pr_asked.append(number)
+        if self.error:
+            raise self.error
+        return self.prs.get(number, ("OPEN", None))
 
 
 class ListedFake(Fake):
@@ -1166,6 +1198,55 @@ class LinkedIssues(Base):
                 self.assertTrue(line.endswith(f" \u2014 {project}#{issue} is closed"))
                 self.assertIn("Cleared (no longer needed):", self.desc(project, n))
                 self.assertIsNone(self.steps(project, n))        # no unticked work left on Done
+
+    def test_pr_closure_only_settles_when_closed(self):
+        step = "Confirm PR #233 is closed/superseded after this issue's PR is merged"
+        self.ship("switchboard", 210, step)
+        self.tick()
+        self.assertEqual(self.where("switchboard", 210), "Your move")
+        for state in ("CLOSED", "MERGED"):
+            with self.subTest(state=state):
+                self.gh["switchboard"].prs[233] = (state, iso(self.now))
+                self.later()
+                self.tick()
+                self.assertEqual(self.where("switchboard", 210), "Done")
+                self.assertIn("233", self.desc("switchboard", 210))
+                if state == "CLOSED":
+                    self.ship("switchboard", 211, step)
+                    self.tick()
+                    self.assertEqual(self.where("switchboard", 211), "Done")
+
+    def test_reported_cards_leave_your_move_without_ping(self):
+        cases = {
+            905: REPORTED_CHECKS[:5],
+            376: REPORTED_CHECKS[5:6],
+            210: (*REPORTED_CHECKS[6:8], "Confirm PR #233 is closed/superseded after this issue's PR is merged"),
+            31: (*REPORTED_CHECKS[8:], LEGACY_AGENT_STEP),
+        }
+        self.gh["switchboard"].prs[233] = ("CLOSED", iso(self.now))
+        for n, steps in cases.items():
+            self.ship("switchboard", n, *steps)
+            card = self.fake.create_card("Your move", f"T{n}", "old")
+            self.led.remember_trello_card("switchboard", n, card["id"])
+            self.led.set_kv(f"handoff:switchboard#{n}", json.dumps({"list": "Your move"}))
+            if n == 31:
+                self.led.set_kv("issue-drafts:switchboard#31", json.dumps({
+                    "drafts": {"post-merge-steps": {"url": "https://github.com/x/y/issues/999"}}}))
+        self.tick()
+        for n in cases:
+            with self.subTest(card=n):
+                self.assertEqual(self.where("switchboard", n), "Done")
+        self.assertEqual(self.pings, [])
+
+    def test_pr_check_with_additional_work_does_not_settle(self):
+        for n, step in enumerate(("Confirm PR #233 is closed and paste your token",
+                                  "Confirm PR #233 is closed and approve in the portal",
+                                  "Confirm PR #233 is closed and choose a colour"), 300):
+            self.ship("switchboard", n, step)
+        self.gh["switchboard"].prs[233] = ("CLOSED", iso(self.now))
+        self.tick()
+        for n in range(300, 303):
+            self.assertEqual(self.where("switchboard", n), "Your move")
 
     def test_only_the_linked_step_of_several_clears(self):
         others = ["Add the connector in Claude on the phone", "Add it in ChatGPT", "Add it in Gemini"]

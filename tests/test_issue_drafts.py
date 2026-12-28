@@ -390,6 +390,26 @@ class PostMergeFollowUpTests(DraftCase):
 
     STEPS = ["Reload the job with `launchctl kickstart`.", "Copy the new config to the mini."]
 
+    def test_legacy_manual_agent_step_is_filed_with_stored_agent_steps(self):
+        step = "Pull the branch on the Mac mini and restart the service once merged."
+        self.led.upsert_item("x", 56, state="shipped", pr=71, manual_steps=f"1. {step}")
+        self.led.event("shipped", "x", 56, {"pr": 71, "merged": True})
+        self.steps(["Copy the config."])
+        self.file()
+        [issue] = self.gh.issues
+        self.assertIn(step, issue["body"])
+        self.assertIn("Copy the config.", issue["body"])
+        self.file()
+        self.assertEqual(len(self.gh.issues), 1)
+
+    def test_legacy_manual_agent_step_without_agent_record_is_filed(self):
+        step = "Pull the branch on the Mac mini and restart the service once merged."
+        self.led.upsert_item("x", 56, state="shipped", pr=71, manual_steps=f"1. {step}")
+        self.led.event("shipped", "x", 56, {"pr": 71, "merged": True})
+        self.file()
+        [issue] = self.gh.issues
+        self.assertIn(step, issue["body"])
+
     def merged(self, number=56, state="shipped", steps=None, pr=71, **fields):
         self.led.upsert_item("x", number, state=state, pr=pr, **fields)
         self.led.event("shipped", "x", number, {"pr": pr, "merged": True})
