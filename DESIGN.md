@@ -71,28 +71,7 @@ agents that will build it.
 
 ## What existed at design time, and the gap
 
-This section is the 2026-09-12 starting point, kept as history. The legacy tools in the
-table are retired (D2); the system as built is in [ARCHITECTURE.md](ARCHITECTURE.md).
-
-| Thing | Where | Role today | Fate under Mahler |
-|---|---|---|---|
-| `thread` | `~/ai-tools/thread.py` | Legacy anomaly scanner (dead sessions, stray branches, WIP) | **Retired with `ai-tools`.** A future Mahler-native sensor may preserve its useful scan behaviour, but the legacy scanner must not watch Mahler refs or worktrees (D2) |
-| `dispatch` | `~/ai-tools/dispatch.py`, launchd `com.mike.dispatch` | Legacy anomaly-driven agent launcher; claim/cooldown store, caps | **Retired 2026-09-16.** The owner unloaded its launchd timer; Mahler is the sole autonomous dispatcher |
-| ThreadBar | `~/ai-tools/ThreadBar` | Legacy menu-bar view of thread/dispatch | **Retired 2026-09-16.** It will not be repointed at Mahler |
-| Cline Kanban | `kanban`, `127.0.0.1:3484` | Per-card worktrees for phish-in-app, groundwork | **Retired.** A second board recreates the lost-threads problem |
-| TASKS.md | each repo | Session continuity *and* (accidentally) backlog | **Session continuity only**, as its own header says in phish-in-app |
-| ROADMAP.md | some repos | Vision + "suggested build order" | Vision stays; build order becomes issue priority |
-| UAT.md + `uat-server.py` | phish-in-app | Manual-verification checklist | **Historical manual-UAT prototype**, superseded by D10 |
-| In-app Feedback buttons | phish-in-app (Android, macOS) | Prefilled GitHub-issue URL | Kept; later posts to Mahler with the GitHub URL as fallback |
-| `ci-wait.sh`, `cut-beta.sh` | phish-in-app/scripts | CI wait + log tail; beta release | Generalised into the verify/release contract (D11) |
-| Claude Remote Control | launchd `com.mike.claude-remote-control` | Phone → Claude sessions on the Mac mini | Kept. It's how phone chats reach Mahler's MCP tools |
-| Backblaze | whole Mac + `/Volumes/ExtSSD160` | Continuous offsite backup | Kept; Mahler adds app-data backups on top (D12) |
-
-**The gap** (from [BACKLOG.md](BACKLOG.md)): thread's flags are designed to leave healthy,
-tracked, in-progress work alone. So dispatch can never pick up ordinary planned work. There's no
-fast staleness signal, and no ownership model for "a human might start this any second."
-Beyond that gap, the backlog is spread across five places and three platforms, and nothing
-knows which platform has quota left.
+The [2026-09-12 starting point and gap](docs/design-history.md#what-existed-at-design-time-and-the-gap) are kept as history.
 
 ---
 
@@ -131,31 +110,21 @@ durable store for explicit pins.
 ## Decisions
 
 ### D1 — Scope: one system, top to bottom
+**Status:** Amended (2026-12-27, mahler#2392): The scope remains while the early history moves to a reference.
 
-Mahler covers intake → planning → routing → execution → verification → release → automated evidence / quiet completion →
-rollback → backups, for every project you opt in. Some of this goes beyond "orchestration." It's
-included because each missing piece is a place where a thread gets lost, or where an agent
-can't see its own results.
+For every opted-in project, Mahler covers intake, planning, routing, execution, verification, release, automated evidence or quiet completion, rollback and backups, so threads aren't lost and agents can see their results.
 
 ### D2 — Retire dispatch; absorb thread's behaviour, not its runtime
+**Status:** Amended (2026-12-27, mahler#2392): The retirement account moves to the early design history.
 
-- **dispatch is replaced, not wrapped.** Its load-bearing ideas carry over directly:
-  - per-project opt-in,
-  - the claim store as the safety mechanism (now leases, D6),
-  - concurrency caps,
-  - exponential backoff with an attempt cap,
-  - an exclusive tick lock,
-  - launchd needing an explicit `PATH`,
-  - `bypassPermissions` plus a denylist for Claude.
-
-  Wrapping it would mean two claim stores keyed differently (flag fingerprint vs item), which is
-  exactly the duplication BACKLOG warned about.
-- **The useful behaviour of `thread` becomes a Mahler-native, read-only sensor.** When that
-  sensor is built, every actionable flag becomes an issue labelled `type:anomaly`, with one
-  open issue per fingerprint. Anomalies then flow through the same queue, leases and routing
-  as planned work: one queue, one lock system. Preserve the proven calibration where it still
-  applies (the squash-merge `git cherry` check, default-branch exclusion, and
-  `died_mid_task` requiring TASKS.md), but do not import or run the legacy `ai-tools` scanner.
+- **dispatch is replaced, not wrapped.** Its load-bearing ideas carry over: per-project opt-in,
+  leases (D6), concurrency caps, exponential backoff with an attempt cap, an exclusive tick
+  lock, explicit launchd `PATH`, and Claude `bypassPermissions` plus a denylist (D8, D12).
+  Wrapping it would duplicate claim stores keyed by flag fingerprint and item.
+- **A planned Mahler-native, read-only sensor** turns each actionable flag into a `type:anomaly`
+  issue, one open issue per fingerprint, using the same queue, leases and routing as planned work.
+  Preserve applicable calibration (squash-merge `git cherry`, default-branch exclusion, and
+  `died_mid_task` requiring TASKS.md); do not import or run the legacy `ai-tools` scanner.
 - **Mahler is the sole autonomous dispatch authority for a managed project.** No external
   scheduler, scanner, menu-bar helper, or agent launcher may treat `origin/mahler/*` as an
   anomaly, inspect a configured Mahler worktree root (including `.mahler-worktrees`) as an
@@ -163,29 +132,14 @@ can't see its own results.
   tool must ignore those refs and paths and must never trigger an agent. This is a safety
   invariant, not a scanner calibration preference: a second dispatcher has a separate claim
   store and can spend quota or rewrite work without Mahler's lease fence.
-- **Legacy cutover is complete.** On 2026-09-16 the owner unloaded
-  `com.mike.dispatch`; `dispatch.py`, `thread.py`, ThreadBar, and their `ai-tools` state are
-  retired rather than operated beside Mahler. Cline Kanban is retired for the same one-queue
-  reason. Any future onboarding confirms that no external dispatcher targets the project;
-  it does not add the project to `dispatch.toml` temporarily.
+- **Onboarding** confirms that no external dispatcher targets the project and never adds it
+  temporarily to `dispatch.toml`. The [retirement account](docs/design-history.md#d2-retirement)
+  records the completed cutover.
 
 ### D3 — Borrow vs build
+**Status:** Amended (2026-12-27, mahler#2392): The comparison moves to the early design history.
 
-| Candidate | Verdict | Why |
-|---|---|---|
-| **Gas City** (v1.x, open-source SDK built from Gas Town) | **Borrow patterns, don't adopt** | Built for hundreds of concurrent agents on API budgets. It needs tmux, Go, Dolt and Beads, and it has many overlapping concepts. Its cost profile is the opposite of quota-rationed free and Pro tiers, and you couldn't debug it. Patterns taken: persistent work / disposable sessions; "work on your hook means you run it"; handoff notes a successor reads; reusable per-role templates ("formulas" → Mahler **recipes**); a watchdog that un-sticks workers. Re-evaluated at the post-POC checkpoint |
-| **Beads** (`bd`) | Don't adopt | Agent-first issue graph, but no phone UI or attachments, and v1 wants Dolt. GitHub Issues won on phone access and screenshots (your choice) |
-| **Cline Kanban** | Retire | Good worktree-per-card runner, but no quota awareness, no Antigravity, board-local JSON state, not phone-first. Keeping it means two boards |
-| vibe-kanban, Conductor, claude-squad | Don't adopt | Same category as Cline Kanban; same objections |
-| **claude-code-action** (GitHub Action) | Later option | Runs Claude on issues in GitHub's cloud. It uses the same Pro quota and can't reach the Mac mini's Xcode, emulator or local files. Borrowed idea: commands in issue comments (`/mahler go`, D10) |
-| Claude cloud sessions / routines | Later option (Phase 8) | Extra workers for GitHub-hosted repos, but they share Pro quota; picked up by the presence sensor (D6) meanwhile |
-| **GitHub** Issues, PRs, Actions, Releases, mobile app | **Adopt** | Item store, CI, artifact hosting, phone surface |
-| **Tailscale** (`tailscale serve`) | **Adopt** | Private HTTPS to the Mac mini from the Pixel and the MacBook; nothing exposed to the internet |
-| **ntfy** | **Adopt** | Free push to Android with no account (your choice) |
-| **Claude Code** hooks, statusline `rate_limits`, Remote Control, headless `-p` | **Adopt** | Lease participation, usage sensing, phone chats, headless runs |
-| **agy** (Antigravity CLI), **cline** CLI | **Adopt** | Headless runners for the two free platforms |
-| Playwright, git worktrees, Backblaze, `gh` | **Adopt** | Verification, isolation, offsite backup, GitHub plumbing |
-
+Borrow the commodity and build only the glue; the [comparison](docs/design-history.md#d3-comparison) records the candidates.
 What Mahler builds: the ledger and lease protocol, the quota-aware router, runners, the
 handoff protocol, the console, the MCP server, the shipment-evidence contract, and backup orchestration.
 All of it is glue between adopted parts.
@@ -244,18 +198,10 @@ All of it is glue between adopted parts.
   "Backlog moved to GitHub Issues" note into TASKS.md and CLAUDE.md.
 
 ### D5 — Mahler's own state
+**Status:** Amended (2026-12-27, mahler#2392): Persistent state and polling details move to the architecture map.
 **Status:** Amended (2026-11-27, mahler#1781): The shipped schema and state inventory are in ARCHITECTURE.md.
 
-The shipped schema is in `mahler/ledger.py` and
-[ARCHITECTURE.md](ARCHITECTURE.md#persistent-state).
-
-- SQLite in WAL mode at `~/.mahler/mahler.db`, on the Mac mini's **internal** disk. If the
-  external SSD unmounts, Mahler notices, pauses those projects, and can still tell you why.
-- **GitHub sync is polling, not webhooks**, so nothing is exposed publicly. Mahler polls every
-  60s with conditional requests (ETags); unchanged responses don't count against the rate
-  limit. Your comments, label changes and closes are picked up within a minute.
-- The ledger holds leases, run history, discussion sessions, evidence, credit reservations
-  and scheduling records. Items, handoffs and code are in GitHub; the DB is backed up nightly (D12).
+See [persistent state](ARCHITECTURE.md#persistent-state).
 
 ### D6 — Ownership and locking (the core decision)
 **Status:** Amended (2026-12-27, mahler#2390): Capacity and parent completion are recorded in D61 and D21, and exhausted attempts are failed.
@@ -487,7 +433,7 @@ With explicit leases, "nobody's picked this up in an hour" stops being a judgeme
 | **Antigravity: retired Argon slot** | Disabled compatibility definition (`agy-argon`), no default model or variants | Retains shared Gemini pool/quota settings for explicit overrides | Removed from shipped routes/groups after the admitted December 1 rejection of Argon medium/high. Orchestrator (Argon)'s canonical ID and price are not assumed. Historical prices remain for accounting. |
 | **Cline** (hosted free models) | Retired `cline-free` compatibility definition; disabled and absent from default routes | Historically unmetered, with a daily cap and backoff on rate-limit errors | Retired 2026-12-16: [Cline's announcement](https://cline.bot/announcement) says credits and ClinePass last until 2027-01-15, when the hosted provider is expected to stop. `kind = "cline"` remains for BYO `openai-compatible` Jetstream. On the mini, npm globally installed Cline 3.0.76; npm global packages do not auto-update, so it remains at that version unless manually upgraded. Verified 2026-09-12 (S3); provider rechecked 2026-09-27. |
 | **Copilot CLI** (`@github/copilot`, GitHub Education license) | `copilot -p <prompt> -C <worktree> --allow-all-tools --output-format json` | Unlike Cline/Kilo, has a real cap: GitHub bills Copilot in **AI Credits** (mahler#38), Pro/Education include 1500/month. No cheap CLI-level probe, but `gh api /users/<login>/settings/billing/ai_credit/usage` (needs the `user` OAuth scope) reports the month's consumption, so it's routed as a normal **metered** platform with a single `monthly` window instead of 5h/weekly | D33 candidates (mahler#908), incumbent first: personal `[auto, claude-sonnet-5.5]`; opt-in work override `[auto, gpt-6.1-sol, claude-sonnet-5.5]`. Copilot CLI 1.0.84-6 probes on 2026-10-10 accepted Sonnet on personal and work and GPT-6.1 Sol on work; personal GPT was rejected. Without the explicit override, work inherits only auto and Sonnet. The owner applies the live-config overrides after merge (see `config.example.toml`); default routes remain unchanged. Builder, size `s` only — it runs real frontier models (verified: `claude-sonnet-5`). CLI flags verified end-to-end 2026-09-13 (mahler#25); the AI-credits billing probe verified 2026-09-12 (mahler#38). Escalation sibling **`copilot-high`** (mahler#192): same CLI, same account and monthly AI-credits cap (`quota_group: copilot`, one run slot), model `gpt-5.3-codex` (live-verified 2026-09-14 with the `--model` fast-fail check), gated `min_size: "l"`, so it only enters via D8 rule-4 escalation on size:l items. |
-| **Codex CLI** (ChatGPT account) | `codex exec --ephemeral --dangerously-bypass-approvals-and-sandbox --color never --json -C <worktree> <prompt>` | Metered through the zero-token app-server `account/rateLimits/read` API (mahler#276), once per account/quota group every 15 minutes. Default soft/hard lines are 70/90%. Exact 300/10080-minute windows map to 5h/weekly; as an exception (mahler#801), exactly one reported window longer than weekly (for example, 43200m / 30 days) is recognized as the account's quota window and routed using fallback 70% soft and 90% hard thresholds. Other unfamiliar, incomplete, or multi-window shapes remain visible with their actual duration, cannot establish headroom, and fail closed as stale; a stable unsupported shape continuously fresh for 4 hours sends a deduplicated high-priority ntfy alert, cleared on recovery. An explicit account block is hard even with low percentages. D35 permits bounded consumption of provably banked, expiring free resets; purchased or undated resets are never spent. Quota refresh sends a deduplicated high-priority ntfy alert if Codex hits 100% quota or is blocked, cleared on recovery (mahler#349). | Opt-in for plan, sort, or build roles; absent from default routes so Mahler never spends the ChatGPT account implicitly. The personal built-ins are `codex-low` (Luna), `codex` (Terra), and `codex-high` (Sol); all share one quota group and run slot. The unattended flag removes Codex's sandbox, so Mahler relies on the same isolated worktree, lease environment, and fenced git hooks used for every runner. Verified end-to-end 2026-09-13 (mahler#157); GPT-6 Luna/Sol candidates are unverified on the personal login as of 2026-09-25 because this run used the separate work Codex login. Account-specific names are general-to-specific: the GPT1 work login has `work-codex-gpt1-low`, `work-codex-gpt1-medium`, `work-codex-gpt1-high` (Sol), and verified `work-codex-gpt1-astra` (GPT-6 Astra); the Makastel login has the corresponding low/medium/high slots. Each account's slots share only that login's quota group, and all remain opt-in per project. |
+| **Codex CLI** (ChatGPT account) | `codex exec --ephemeral --dangerously-bypass-approvals-and-sandbox --color never --json -C <worktree> <prompt>` | Metered through the zero-token app-server `account/rateLimits/read` API (mahler#276), once per account/quota group every 15 minutes. Default soft/hard lines are 70/90%. Exact 300/10080-minute windows map to 5h/weekly; as an exception (mahler#801), exactly one reported window longer than weekly (for example, 43200m / 30 days) is recognized as the account's quota window and routed using fallback 70% soft and 90% hard thresholds. Other unfamiliar, incomplete, or multi-window shapes remain visible with their actual duration, cannot establish headroom, and fail closed as stale; a stable unsupported shape continuously fresh for 4 hours sends a deduplicated high-priority ntfy alert, cleared on recovery. An explicit account block is hard even with low percentages. D23 permits bounded consumption of provably banked, expiring free resets; purchased or undated resets are never spent. Quota refresh sends a deduplicated high-priority ntfy alert if Codex hits 100% quota or is blocked, cleared on recovery (mahler#349). | Opt-in for plan, sort, or build roles; absent from default routes so Mahler never spends the ChatGPT account implicitly. The personal built-ins are `codex-low` (Luna), `codex` (Terra), and `codex-high` (Sol); all share one quota group and run slot. The unattended flag removes Codex's sandbox, so Mahler relies on the same isolated worktree, lease environment, and fenced git hooks used for every runner. Verified end-to-end 2026-09-13 (mahler#157); GPT-6 Luna/Sol candidates are unverified on the personal login as of 2026-09-25 because this run used the separate work Codex login. Account-specific names are general-to-specific: the GPT1 work login has `work-codex-gpt1-low`, `work-codex-gpt1-medium`, `work-codex-gpt1-high` (Sol), and verified `work-codex-gpt1-astra` (GPT-6 Astra); the Makastel login has the corresponding low/medium/high slots. Each account's slots share only that login's quota group, and all remain opt-in per project. |
 | **Kilo** (`@kilocode/cli`, kilo.ai account, model `kilo/kilo-auto/free`) | `kilo run <prompt> --dir <worktree> --auto --format json -m kilo/kilo-auto/free` | None: usage is per-account credits with no cheap probe, so it's **unmetered** like Cline | Builder, size `s` only — `kilo-auto` draws from a grab-bag of smaller/niche `:free` models of unverified quality. Needs `kilo auth login` (a one-time browser flow only the account owner can do), **and** `"small_model": "kilo/kilo-auto/free"` set in `~/.config/kilo/kilo.jsonc` — Kilo's background tasks (session titling, context-window summarization) read `small_model`, not the `-m` flag, so without it they fall through to a paid default model and fail on a $0 balance. The default (non-`:free`) model 402s immediately ("Add credits to continue") — no "quota" in the text, so `QUOTA_WORDS` covers "credit" and `usage_limit_exceeded` too. Verified end-to-end 2026-09-13 (mahler#29) |
 | **Kiro** (`kiro-cli`, Kiro CLI, model `auto`) | `kiro-cli chat <prompt> --output-format stream-json --no-interactive --trust-tools read,write,glob,grep` (cwd = worktree) | Metered through a zero-cost `/usage` probe: `kiro-cli chat /usage --output-format stream-json` parses Kiro's credit-line text ("Credits (X of Y covered in plan), Z.Z%", "resets on YYYY-MM-DD"). KIRO FREE = 50 credits/month, single `monthly` window. No deny-list flag — the `--trust-tools` allow-list omits `shell`, so DENY_STEMS are unreachable (mahler#77). Auth-failure prints a plaintext `error:` line to stderr; model-rejection surfaces as a `runError` event whose message contains "is not available". Verified 2026-10-01 (mahler#622) | **Opt-in only** — disabled by default (`enabled: false`), absent from default routes. Size `s` only, monthly window with 80/95% soft/hard lines. A project must explicitly enable it to spend Kiro credits. |
 | **Mistral Vibe** (`vibe`, `mistral-vibe` 2.25.8, model `codestral-latest`) | `vibe --prompt <p> --workdir <wt> --output streaming --trust --auto-approve --max-price 0 --max-turns N`; resume with `--resume <sessionId>`. Model has no flag: a per-run `VIBE_HOME/config.toml` pins it, and `MISTRAL_API_KEY` comes from the env or `~/.vibe/.env` | Unmetered: chat responses carry only per-minute `x-ratelimit-*` headers, so 429 triggers a 60-minute backoff (as Kilo/Cline). On the free plan only `codestral-latest` (125 req/min) and open models work; the default `mistral-medium-3.5` 429s with a 0 req/min limit. Streaming NDJSON carries `sessionId`. No bash deny-list under `--auto-approve`: accepted guardrail gap (mahler#77). Verified 2026-10-01 (mahler#623) | **Opt-in only** — disabled by default, absent from default routes. Builder, size `s` only. Never enable pay-as-you-go on the Mistral workspace. |
@@ -496,7 +442,7 @@ With explicit leases, "nobody's picked this up in an hour" stops being a judgeme
 
 **Order and tiers live in settings, not here.** The shipped values are `DEFAULTS["routing"]` and
 each platform's `tier` in [`mahler/config.py`](mahler/config.py). `~/.mahler/config.toml` overrides
-both, and an account or project can set its own `routing` (D25, D26).
+both, and an account or project can set its own `routing` (D25).
 
 **Antigravity runs.** Without `--add-dir <path>`, agy ignores the directory it's started in, so
 every Mahler invocation passes `--add-dir` and names the worktree in the prompt. The free account's
@@ -2284,7 +2230,7 @@ See [D23](#d23--use-it-or-lose-it-burst-before-a-claude-window-resets) for banke
 
 ### D36 — Learn each login's best warm-up time, data only (mahler#536)
 
-Decided 2026-09-28 (mahler#536). The warm-up nudges (D34) fire at a fixed
+Decided 2026-09-28 (mahler#536). The warm-up nudges (D23) fire at a fixed
 clock offset, but Mike's real first use of each login varies. Mahler should
 learn each warm-up target's best warm-up time from data and report it — never
 change any schedule on its own. Mike decides later, after a month of data,
@@ -2384,7 +2330,7 @@ locked-screen assumption in risk 8: agents may drive the GUI, but only through t
   of project, account and worktree), make one fresh check, run `cmd` (no shell) in the foreground.
   The wrapper holds the lock fd itself and does NOT pass it to the child process.
   close_fds=True ensures no inherited fds leak, so the lock is released when the wrapper exits.
-  The wrapper has no wait loop; a deferred deliverable waits in the ledger instead (D50).
+  The wrapper has no wait loop; a deferred deliverable waits in the ledger instead.
   Exit 75 with a `GATE-DENIED <reason>` line = deferred, nothing launched; 2 = invalid;
   otherwise the child's status.
   When the lock is busy and no live `mahler desktop run` wrapper holds it, the gate reports
@@ -2403,11 +2349,11 @@ locked-screen assumption in risk 8: agents may drive the GUI, but only through t
   enforcement boundary for commands that participate, not OS-wide interception; recipes must
   defer computer-use that has no supervised command to wrap. The gate never enters a
   password or grants macOS permissions. It may wake a display whose lock shield needs no
-  password (D50).
+  password.
 - **Denial.** Skip the local GUI step, say so with the outstanding coverage, and name a CI UI
   job only with evidence it covers the skipped work. A skip is never a pass. A locked screen
   or a missing GUI session also denies, and a run whose deliverable *is* the GUI step parks
-  until the gate opens instead of using up attempts (D50).
+  until the gate opens instead of using up attempts.
 - **The gate checks the session too.** Besides HIDIdleTime, `mahler desktop` now requires
   that this user owns the one console session, that login has finished, and that the screen
   is open (`ioreg -n Root -d1 -a`: `IOConsoleUsers`, `CGSSessionScreenIsLocked`,
@@ -2562,7 +2508,7 @@ end of each grant and don't roll over.
     before this trial; Cline's own model registry reported `input:2, output:10, cacheRead:0.1,
     cacheWrite:2.5` (USD/MTok), now the confirmed values. `claude-opus-5` and `claude-haiku-4-5`
     remain unverified estimates.
-- **Work account only (D25/D26).** `claude-api` is a disabled base in DEFAULTS and in no
+- **Work account only (D25).** `claude-api` is a disabled base in DEFAULTS and in no
   default route. Live config defines `work-claude-api` (`from = "claude-api"`,
   `account = "work"`). Validation refuses to enable a credits platform on any account other
   than `[api_credits] account`, and that account can't be personal. Routing, pins and the
@@ -2644,7 +2590,7 @@ builds, leases or merges. A restricted tool server enforces the allow-list in co
 with native engine bypass tools disabled; a recipe alone is not the boundary.
 Existing console origin/header/network checks continue to apply to discussion POSTs.
 
-Funding follows the immutable project/account binding (D25/D26): personal projects
+Funding follows the immutable project/account binding (D25): personal projects
 use only the personal Claude subscription, counted as operator usage against the
 Claude reserve; work projects use only the Agent SDK via the D41 gateway. Its atomic
 reservations, grant checks and allowance caps apply unchanged. No paid fallback, no

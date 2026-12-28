@@ -18,7 +18,7 @@ REFERENCE_DOCS = ('docs/platforms/investigations.md', 'docs/post-merge-validatio
                   'docs/audits/maintenance-pass-decisions.md',
                   'docs/audits/desktop-gate-options-1172.md',
                   'docs/practices-audit.md', 'docs/release-feed.md',
-                  'docs/console/design.md')
+                  'docs/console/design.md', 'docs/design-history.md')
 
 
 def decision_claim_matches(architecture, design):
