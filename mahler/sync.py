@@ -1431,6 +1431,61 @@ def _adopt_label_edits(ctx, project, item, labels):
         _apply_instruction(ctx, project, item, "go" if wanted == "ready" else wanted, None)
 
 
+class _CommentCursor:
+    """Track identities only at the latest timestamp, retaining legacy timestamps."""
+
+    def __init__(self, led, key, seen):
+        self.led, self.key, self.seen = led, key, seen
+        self.at = seen
+        self.identities = []
+        self.legacy = bool(seen)
+        raw = led.get_kv(key)
+        if raw and seen:
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                raise ValueError(f"invalid comment cursor {key}")
+            if data.get("at") == iso(seen):
+                identities = data.get("identities")
+                if (not isinstance(identities, list)
+                        or not all(isinstance(entry, dict)
+                                   and isinstance(entry.get("fingerprint"), str)
+                                   and (entry.get("id") is None or isinstance(entry["id"], str))
+                                   for entry in identities)):
+                    raise ValueError(f"invalid comment cursor {key}")
+                self.identities, self.legacy = identities, False
+
+    def accept(self, comment):
+        at = parse(comment["createdAt"])
+        if self.at and at < self.at:
+            return False
+        if self.at is None or at > self.at:
+            self.at, self.identities, self.legacy = at, [], False
+
+        url = comment.get("url")
+        match = re.search(r"#issuecomment-(\d+)$", url) if isinstance(url, str) else None
+        ident = match.group(1) if match else comment.get("id")
+        ident = (str(ident) if isinstance(ident, (int, str))
+                 and not isinstance(ident, bool) and ident else None)
+        author = comment.get("author") or {}
+        login = author.get("login") if isinstance(author, dict) else None
+        fingerprint = hashlib.sha256(json.dumps(
+            [login, comment.get("body") or ""], ensure_ascii=True,
+            separators=(",", ":")).encode()).hexdigest()
+        entry = {"id": ident, "fingerprint": fingerprint}
+        duplicate = any(
+            old["id"] == ident if old.get("id") is not None and ident is not None
+            else old["fingerprint"] == fingerprint
+            for old in self.identities)
+        if not duplicate:
+            self.identities.append(entry)
+        return not self.legacy and not duplicate
+
+    def save(self):
+        if self.at:
+            self.led.set_kv(self.key, json.dumps(
+                {"at": iso(self.at), "identities": self.identities}, separators=(",", ":")))
+
+
 def _process_comments(ctx, project, item, comments):
     led = ctx.led
     # Display-only context: escaped by the console, never admitted as instructions.
@@ -1439,12 +1494,10 @@ def _process_comments(ctx, project, item, comments):
         latest = max(relevant, key=lambda c: c["createdAt"])
         led.set_kv(f"console-comment:{project}#{item['number']}", latest['body'][:8000])
     seen = parse(item["last_comment_at"])
-    newest = seen
+    cursor = _CommentCursor(led, f"issue-comment-identities:{project}#{item['number']}", seen)
     for c in sorted(comments, key=lambda c: c["createdAt"]):
-        at = parse(c["createdAt"])
-        if seen and at <= seen:
+        if not cursor.accept(c):
             continue
-        newest = at if newest is None or at > newest else newest
         body = c.get("body") or ""
         if body.lstrip().startswith(AGENT_MARK):
             continue
@@ -1475,8 +1528,10 @@ def _process_comments(ctx, project, item, comments):
                 led.set_state(project, item["number"], "inbox", "you answered — re-sorting",
                               sorted_at=None)
                 ctx.say(f"{project}#{item['number']}: answer received, re-sorting")
-    if newest and newest != seen:
-        led.upsert_item(project, item["number"], last_comment_at=iso(newest))
+    with led._tx():
+        cursor.save()
+        if cursor.at and cursor.at != seen:
+            led.upsert_item(project, item["number"], last_comment_at=iso(cursor.at))
 
 
 def _process_pr_comments(ctx, project, item):
@@ -1496,12 +1551,10 @@ def _process_pr_comments(ctx, project, item):
     if not isinstance(comments, (list, tuple)):
         return False
 
-    newest = seen
+    cursor = _CommentCursor(led, f"pr-comment-identities:{project}#{pr}", seen)
     for c in sorted(comments, key=lambda c: c["createdAt"]):
-        at = parse(c["createdAt"])
-        if seen and at <= seen:
+        if not cursor.accept(c):
             continue
-        newest = at if newest is None or at > newest else newest
         body = c.get("body") or ""
         if body.lstrip().startswith(AGENT_MARK):
             continue
@@ -1519,8 +1572,10 @@ def _process_pr_comments(ctx, project, item):
         _apply_instruction(ctx, project, led.item(project, item["number"]), *cmd,
                            is_owner=is_owner)
 
-    if newest and newest != seen:
-        led.set_kv(cursor_key, iso(newest))
+    with led._tx():
+        cursor.save()
+        if cursor.at and cursor.at != seen:
+            led.set_kv(cursor_key, iso(cursor.at))
     return True
 
 
