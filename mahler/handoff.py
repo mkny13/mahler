@@ -760,7 +760,7 @@ def reconcile_root(ctx, client, root, items, snapshot=None, links=None):
     if last is not None and current != last:
         if current == rec.get("expect"):
             rec["list"] = last = current          # our own move whose bookkeeping was lost
-            if current in PING_LISTS:
+            if current in PING_LISTS and root["parent"] is None:
                 _save(led, project, n, rec)
                 _ping(ctx, root, current, need)
         else:                                     # owner moved it
@@ -770,6 +770,21 @@ def reconcile_root(ctx, client, root, items, snapshot=None, links=None):
             rec.pop("expect", None)
             _save(led, project, n, rec)
             return
+    if root["parent"] is not None:
+        want = current if rec.get("pin") else "Done"
+        if current == "Your move" and want == "Done":
+            _sync_checklist(client, card_id, [], card.get("checklists"))
+        if want != current:
+            rec.update(list=last or current, expect=want)
+            _save(led, project, n, rec)
+            client.move_card(card_id, want)
+            rec.update(list=want)
+            rec.pop("expect", None)
+            _save(led, project, n, rec)
+        else:
+            rec.update(list=current)
+            _save(led, project, n, rec)
+        return
     checklists = card.get("checklists")           # listed with Your move cards
     if current == "Your move" and checklists is None:
         checklists = client.get_checklists(card_id)
@@ -877,7 +892,8 @@ def reconcile(ctx, projects):
         name = project["name"]
         items = ctx.led.items(name)
         for root in items:
-            if root["parent"] is not None:
+            if (root["parent"] is not None
+                    and ctx.led.trello_card(name, root["number"]) is None):
                 continue
             if not listed and ctx.led.trello_card(name, root["number"]) is not None:
                 snapshot, listed = _snapshot(client), True

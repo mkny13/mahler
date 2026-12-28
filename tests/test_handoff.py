@@ -206,6 +206,89 @@ class Roots(Base):
         self.assertEqual(self.listname(21), "Your move")
 
 
+class ParentedCards(Base):
+    def parent(self):
+        self.item(1, "parent", labels='["type:goal"]')
+
+    def test_existing_card_moves_done_when_parent_is_linked_and_parent_tracks_child(self):
+        self.item(2, "ready", manual_steps="None")
+        self.tick()
+        self.assertEqual(self.listname(2), "In flight")
+        self.pings.clear()
+
+        self.parent()
+        self.item(2, "ready", parent=1, manual_steps="None")
+        self.tick()
+
+        self.assertEqual(self.listname(2), "Done")
+        self.assertIn("Progress: 0/1", self.card(1)["desc"])
+        self.assertEqual(self.pings, [])
+
+    def test_existing_card_stays_done_when_parented_item_finishes(self):
+        self.item(2, "ready", manual_steps="None")
+        self.tick()
+        self.parent()
+        self.item(2, "ready", parent=1, manual_steps="None")
+        self.tick()
+        self.pings.clear()
+
+        self.item(2, "shipped", parent=1, manual_steps="None")
+        self.tick()
+
+        self.assertEqual(self.listname(2), "Done")
+        self.assertIn("Progress: 1/1", self.card(1)["desc"])
+        self.assertEqual(self.pings, [])
+
+    def test_parented_child_without_card_does_not_get_one(self):
+        self.parent()
+        self.item(2, "ready", parent=1)
+
+        self.tick()
+
+        self.assertIsNone(self.led.trello_card("x", 2))
+        self.assertEqual(len(self.fake.cards), 1)
+
+    def test_parented_card_clears_checklist_when_moved_from_your_move(self):
+        self.item(2, "shipped", manual_steps="1. Deploy it")
+        self.tick()
+        self.assertEqual(self.listname(2), "Your move")
+        self.assertEqual(len(self.fake.checklists), 1)
+        self.pings.clear()
+
+        self.parent()
+        self.item(2, "shipped", parent=1, manual_steps="1. Deploy it")
+        self.tick()
+
+        self.assertEqual(self.listname(2), "Done")
+        self.assertEqual(self.fake.checklists, {})
+        self.assertEqual(self.pings, [])
+
+    def test_new_owner_move_keeps_parented_card_in_its_list(self):
+        self.item(2, "ready", manual_steps="None")
+        self.tick()
+        self.card(2)["idList"] = LISTS["Stuck"]
+        self.parent()
+        self.item(2, "ready", parent=1, manual_steps="None")
+
+        self.tick()
+        self.tick()
+
+        self.assertEqual(self.listname(2), "Stuck")
+        self.assertEqual(handoff._load(self.led, "x", 2).get("pin"), "Stuck")
+
+    def test_previously_pinned_card_stays_where_owner_put_it(self):
+        self.item(2, "ready", manual_steps="None")
+        self.tick()
+        self.card(2)["idList"] = LISTS["Stuck"]
+        handoff._save(self.led, "x", 2, {"list": "Stuck", "pin": "Stuck"})
+        self.parent()
+        self.item(2, "ready", parent=1, manual_steps="None")
+
+        self.tick()
+
+        self.assertEqual(self.listname(2), "Stuck")
+
+
 class Content(Base):
     def test_stuck_need_line_and_url(self):
         self.item(1, "needs_you", question="Pick a\n option?\n\nlong")
