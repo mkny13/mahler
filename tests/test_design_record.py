@@ -212,7 +212,7 @@ class DesignRecordTests(unittest.TestCase):
                 self.assertRegex(section, r"(?m)^\*\*Status:\*\* ")
                 anchors = {anchor for _, _, anchor in design_links(section, "DESIGN.md")}
                 for target in targets:
-                    self.assertTrue(heading_anchors(sections[target]) & anchors,
+                    self.assertTrue(heading_anchors(sections[target].splitlines()[0]) & anchors,
                                     f"{decision} must link to {target}")
 
     def test_missing_decision_heading_is_reported(self):
