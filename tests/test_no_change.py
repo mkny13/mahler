@@ -781,6 +781,14 @@ class ClaimTests(unittest.TestCase):
                          ("waiting", "base", 72))
         sync.post_parent_evidence(self.ctx, [{"name": "x"}])
         self.assertNotIn("[x]", bodies[653])
+        with mock.patch.object(ship, "_review_route", return_value=(None, "m", set())), \
+                mock.patch.object(no_change.router, "capacity_recovery", return_value=(True, None, None)), \
+                mock.patch.object(no_change.router, "pick_for_project", return_value=("reviewer", [])), \
+                mock.patch.object(ship, "start", return_value=True) as start:
+            self.advance()
+        self.assertEqual(start.call_args.args[3], "review")
+        self.assertEqual(start.call_args.args[2]["claim_base_sha"], "base")
+        claim = self.read()
         claim.update(phase="reviewing", run_id=73, epoch=1)
         self.save_claim(claim)
         payload = json.dumps({"mode": "claim", "evidence": [
@@ -829,6 +837,51 @@ class ClaimTests(unittest.TestCase):
         self.assertEqual(self.read()["phase"], "done")
         self.assertEqual(self.gh.create_issue.call_count, 2)
         self.assertNotIn("/pull/", self.gh.create_issue.call_args.args[1])
+
+    def test_followup_already_represented_by_unmet_criterion_is_not_filed_twice(self):
+        final = ("PARENT-EVIDENCE:\n- unmet | Smoke passes | fails at step 3\n"
+                 "END-PARENT-EVIDENCE\nSTATUS: DONE report")
+        self.parent_verify_done(final, 80)
+        claim = self.read()
+        claim.update(phase="reviewing", run_id=81, epoch=1)
+        self.save_claim(claim)
+        finding = {"severity": "follow-up", "category": "testing", "location": "smoke.py:4",
+                   "scenario": "Smoke fails", "consequence": "Criterion is unmet",
+                   "criterion": "Smoke passes"}
+        payload = json.dumps({"mode": "claim", "evidence": ["Smoke fails at step 3"],
+                              "human_checks": [], "findings": [finding]})
+        no_change.finish(self.ending_for_claim(payload, "REVIEW-PASS", 81))
+        self.advance()
+        self.assertEqual(self.read()["phase"], "done")
+        self.gh.create_issue.assert_not_called()
+        archived = json.loads(self.led.get_kv("reviewresults:x#5"))
+        self.assertEqual(archived["81"]["findings"], [])
+
+    def test_claim_findings_reject_blockers_and_invalid_fields_as_inconclusive(self):
+        base = {"mode": "claim", "evidence": ["report verified"], "human_checks": []}
+        finding = {"severity": "follow-up", "category": "testing", "location": "test.py:1",
+                   "scenario": "A test misses a case", "consequence": "Coverage is incomplete"}
+        for findings in ("invalid", [{**finding, "severity": "blocking"}],
+                         [{**finding, "criterion": 5}], [{**finding, "category": "unknown"}]):
+            with self.subTest(findings=findings):
+                with self.assertRaises(ValueError):
+                    no_change.parse_payload(json.dumps({**base, "findings": findings}))
+
+    def test_new_same_base_rejection_consumes_another_attempt(self):
+        report = ("PARENT-EVIDENCE:\n- met | Docs updated | README.md:12\n"
+                  "END-PARENT-EVIDENCE\nSTATUS: DONE report")
+        for build_id, review_id in ((90, 91), (92, 93)):
+            self.parent_verify_done(report, build_id)
+            claim = self.read()
+            self.assertEqual(claim["claim_run"], build_id)
+            claim.update(phase="reviewing", run_id=review_id, epoch=1)
+            self.save_claim(claim)
+            payload = json.dumps({"mode": "claim", "evidence": [
+                "Docs updated: README.md does not contain the claimed update"], "human_checks": []})
+            no_change.finish(self.ending_for_claim(payload, "REVIEW-FAIL", review_id))
+            self.advance()
+        self.assertEqual(self.read()["phase"], "rejected")
+        self.assertEqual(self.led.item("x", 5)["attempts"], 2)
 
     def test_go_clears_only_a_rejected_no_change_claim(self):
         from mahler import sync

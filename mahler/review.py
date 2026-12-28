@@ -339,7 +339,7 @@ def pr_metadata_only(finding):
                for field in ("location", "scenario"))
 
 
-def file_followups(ctx, project, item):
+def file_followups(ctx, project, item, *, claim_run_id=None):
     """Retry intake before merge; remote exact markers recover lost local writes."""
     if ctx.dry_run:
         return False
@@ -351,6 +351,8 @@ def file_followups(ctx, project, item):
     current = json.loads(ctx.led.get_kv(f"review:{project}#{item['number']}") or "{}")
     for record in records.values():
         if record["pr"] != item["pr"]:
+            continue
+        if claim_run_id is not None and record["run_id"] != claim_run_id:
             continue
         for f in record["findings"]:
             if (f.get("effective_severity", f["severity"]) == "follow-up"
@@ -369,7 +371,7 @@ def file_followups(ctx, project, item):
             reason = f.get("disposition_reason", record.get("reason", "Classified as nonblocking by the independent reviewer."))
             if (dict(item).get("title") or "").startswith("Review follow-up:"):
                 try:
-                    gh.comment(record["pr"], f"Review follow-up: {render([effective_finding])}\n\n"
+                    gh.comment(record["pr"] or item["number"], f"Review follow-up: {render([effective_finding])}\n\n"
                                + reason + "\n\nNo issue filed: review follow-up depth cap.")
                     f["linked"] = True
                     ctx.led.set_kv(key, json.dumps(records))
@@ -383,9 +385,10 @@ def file_followups(ctx, project, item):
                     if not url:
                         repo = pol["repo"]
                         body = (f"{f['marker']}\n\n## Problem / goal\n\n{render([effective_finding])}\n\n"
-                                f"Source issue: https://github.com/{repo}/issues/{item['number']}\n"
-                                f"Source PR: https://github.com/{repo}/pull/{record['pr']}\n"
-                                f"Review run: {record['run_id']}; reviewed head: {record['sha']}\n\n{reason}\n")
+                                f"Source issue: https://github.com/{repo}/issues/{item['number']}\n")
+                        if record["pr"]:
+                            body += f"Source PR: https://github.com/{repo}/pull/{record['pr']}\n"
+                        body += f"Review run: {record['run_id']}; reviewed head: {record['sha']}\n\n{reason}\n"
                         from .sync import plan_blockers
                         prerequisites = plan_blockers(
                             "## Done when\n" + "\n".join(
@@ -401,7 +404,7 @@ def file_followups(ctx, project, item):
                             raise GHError("follow-up creation returned no URL")
                     f["url"] = url
                     ctx.led.set_kv(key, json.dumps(records))
-                gh.comment(record["pr"], f"Review follow-up: {f['url']}\n\n{render([effective_finding])}\n\n"
+                gh.comment(record["pr"] or item["number"], f"Review follow-up: {f['url']}\n\n{render([effective_finding])}\n\n"
                            + reason)
                 f["linked"] = True
                 ctx.led.set_kv(key, json.dumps(records))
