@@ -64,7 +64,17 @@ discussion workers; the tick never calls an LLM (DESIGN Principle 7, D43).
 
 GitHub is authoritative for issues, comments, handoffs, labels and PRs. The ledger
 keeps synchronized item fields and execution state, plus local discussion sessions
-and evidence (DESIGN D4, D5, D43).
+and evidence (DESIGN D4, D43).
+
+The shipped schema is in `mahler/ledger.py`. SQLite uses WAL at `~/.mahler/mahler.db`
+on the Mac mini's internal disk. If the external SSD unmounts, Mahler notices, pauses
+those projects, and can still tell you why. The ledger holds leases, run history,
+discussion sessions, evidence, credit reservations and scheduling records; items,
+handoffs and code are in GitHub. The DB is backed up nightly (DESIGN D12).
+
+GitHub sync uses polling, not webhooks, so nothing is exposed publicly. Mahler polls
+every 60s with conditional requests (ETags); unchanged responses don't count against
+the rate limit. Comments, label changes and closes are picked up within a minute.
 
 - **`~/.mahler/mahler.db`** (SQLite). Tables: `items` (state machine: `inbox`, `ready`,
   `plan-check`, `working`, `verifying`, `needs_you`, `waiting`, `parked`, `failed`, `parent`, `shipped`, `done`), `leases`
