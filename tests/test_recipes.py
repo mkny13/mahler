@@ -1072,8 +1072,6 @@ class CodingScopeRecipeTests(unittest.TestCase):
                     with self.subTest(fragment=fragment):
                         self.assertIn(fragment, verify)
                 for fragment in (
-                    "Once the issue's work is complete and its checks pass, checkpoint with a local commit, "
-                    "and report",
                     "without adding unrequested features, tests, files, documentation, "
                     "or refactors",
                     "Tests required by the issue's \"Done when\" checks or the repo's "
@@ -1086,6 +1084,11 @@ class CodingScopeRecipeTests(unittest.TestCase):
                 ):
                     with self.subTest(fragment=fragment):
                         self.assertIn(fragment, scope)
+                completion = ("Once the issue's work is complete and its checks pass, checkpoint with a local commit, "
+                              "and report" if role == "build" else
+                              "When the failure is fixed and `python3 -m unittest` passes, commit locally, "
+                              "and end with `STATUS: DONE")
+                self.assertIn(completion, text)
                 owner_rule = text.split(f"{blocker}. If you genuinely cannot proceed", 1)[1]
                 self.assertTrue(owner_rule.startswith(
                     " because owner-provided access is missing"))
@@ -1470,8 +1473,9 @@ class WordingGateRecipeTests(unittest.TestCase):
                 "the test runners or CI scripts beyond `tests/test_suite_runners.py`",
                 "a standard-library parser",
                 "`category: testing`",
-                "the issue explicitly requests",
-                "safety/boundary statements AGENTS.md lists",
+                "requested tests" if claim_mode else "the issue explicitly requests",
+                ("AGENTS.md safety boundaries" if claim_mode else "safety boundaries in AGENTS.md")
+                + " (admitted context, conductor-owned shipping, desktop gate, test isolation, owner-only categories)",
                 "Suggest a behaviour-level test instead",
                 "Pre-existing tests are not flagged" if not claim_mode
                 else "Untouched pre-existing tests are not flagged",
@@ -1481,7 +1485,7 @@ class WordingGateRecipeTests(unittest.TestCase):
 
 
 class RecipeByteBudgetTests(unittest.TestCase):
-    BUDGET_BYTES = {"build": 11_600, "fix": 11_600, "review": 11_000}
+    BUDGET_BYTES = {"build": 11_300, "fix": 11_300, "review": 11_000}
     FIXED_SUBSTITUTIONS = {
         "number": 1,
         "repo": "example/project",

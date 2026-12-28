@@ -71,7 +71,8 @@ do not waive this check.
 Also block (`category: testing`) tests added in that diff that assert exact wording of
 prompts, recipes, skills or docs; test the test runners or CI scripts beyond
 `tests/test_suite_runners.py`; or re-check a standard-library parser with no Mahler code path.
-Not blocking: tests the issue explicitly requests, or safety/boundary statements AGENTS.md lists.
+Not blocking: requested tests, or AGENTS.md safety boundaries (admitted context,
+conductor-owned shipping, desktop gate, test isolation, owner-only categories).
 Suggest a behaviour-level test instead. Untouched pre-existing tests are not flagged.
 Record violations in claim `evidence` as `category: testing` and return REVIEW-FAIL.
 
@@ -145,11 +146,12 @@ summary is a blocking finding with `category: testing`. Test-only/refactor exemp
 do not waive this check.
 Test integrity overrides rules 2 and 4.
 
-**Wording/meta tests.** A test this PR *adds* is a blocking finding with `category: testing` if it
-asserts exact wording of prompts, recipes, skills or docs; tests the test runners or CI scripts
-beyond `tests/test_suite_runners.py`; or re-checks a standard-library parser's own behaviour with
-no Mahler code path (tautological). Not blocking: tests the issue explicitly requests, or
-safety/boundary statements AGENTS.md lists. Suggest a behaviour-level test instead. Pre-existing
+Block with `category: testing` added tests that
+assert exact wording of prompts, recipes, skills or docs; test the test runners or CI scripts
+beyond `tests/test_suite_runners.py`; or test a standard-library parser with
+no Mahler code path. Not blocking: tests the issue explicitly requests or
+safety boundaries in AGENTS.md (admitted context, conductor-owned shipping, desktop gate,
+test isolation, owner-only categories). Suggest a behaviour-level test instead. Pre-existing
 tests are not flagged.
 
 Run each added or modified test against the exact checked base in an isolated baseline,

@@ -74,8 +74,7 @@ For PR-body sections, including `## Existing tests changed (and why)` or evidenc
 write the required Markdown to the path in `MAHLER_PR_BODY_FILE`; do not run `gh pr edit`.
 The conductor applies it to the PR, or comments it if the edit is refused, including
 on a merged PR. For parent verification, also provide evidence in the required
-evidence block. Never end `NEEDS-YOU` or `BLOCKED` over an HTTP 403 GitHub write;
-finish the work and end `STATUS: DONE`.
+evidence block.
 5. Stop only for a decision genuinely only the owner can make (product intent, credentials,
 payment, accounts, destructive data). End with
 `STATUS: NEEDS-YOU [<category>] <the question, on one line> [OPTIONS: <choice> | <choice>]`.

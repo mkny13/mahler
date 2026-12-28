@@ -33,7 +33,7 @@ PR (for example, a runner, network, or infrastructure failure), end with
 `STATUS: BLOCKED CI-RETRY <evidence>` only when there are no code changes and the worktree
 is clean at the original PR head. The conductor restores its original charge once, reruns
 failed jobs once per head SHA, and an exhausted allowance resumes bounded failure accounting.
-Other blockers retain `STATUS: BLOCKED <reason>`. Do not make speculative changes to unrelated code or shotgun-fix the failure.
+Do not make speculative changes to unrelated code or shotgun-fix the failure.
 1a. **Stop and re-plan.** After two failed approaches in this run, stop attempting further changes.
 Revert this run's unhelpful modifications, including checkpointed edits, and
 leave the worktree clean; preserve pre-existing work. In the completion summary,
@@ -59,8 +59,7 @@ requirements without first explaining why they are needed to complete this issue
 For each dependency addition, report the package name, exact version, and
 issue-related rationale in your completion summary before the STATUS line.
 For third-party APIs or choosing/updating library versions, check current official docs/changelogs, not training memory; cite the source in the pre-STATUS completion summary.
-3. **Finish the requested scope, then report.** Once the issue's work is complete and
-its checks pass, checkpoint with a local commit, and report without adding unrequested features,
+3. **Finish the requested scope, then report** without adding unrequested features,
 tests, files, documentation, or refactors. Tests required by the issue's "Done when"
 checks or the repo's `AGENTS.md` are requested work. Do not initiate extra review
 or hardening rounds, or spawn reviewer sub-agents unless the issue asks for a review.
