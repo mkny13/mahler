@@ -649,6 +649,32 @@ class WarmupAdapterTests(unittest.TestCase):
         self.assertLessEqual(len(event['error']), 300)
         self.assertEqual(run.call_count, 1)
 
+    @patch('mahler.platforms.agy_exe', return_value='/bin/agy')
+    @patch('mahler.platform_audit.agy_catalog',
+           return_value={'status': 'ok', 'models': {'gemini-4-hydrogen-medium'}})
+    @patch('mahler.warmup.subprocess.run')
+    def test_agy_json_error_is_recorded_without_unlabelled_secrets(self, run, catalog, exe):
+        run.return_value = Mock(returncode=0, stderr='', stdout=json.dumps({
+            'status': 'ERROR', 'error': 'model unavailable opaquecredentialvalue'}))
+        target = dict(name='agy', kind='agy', account='personal', platform='agy-gemini',
+                      start='00:00', end='24:00', days='daily')
+        self.cfg['warmup']['targets'] = [target]
+        with patch('mahler.warmup.read_usage', return_value=[('5h', 0, None)]):
+            self.assertEqual(warmup.warmup_pass(self.ctx), 1)
+        event = json.loads(self.led.q("SELECT detail FROM events WHERE kind='warmup'")[0]['detail'])
+        self.assertIn('exit 0', event['error'])
+        self.assertIn('model unavailable', event['error'])
+        self.assertNotIn('opaquecredentialvalue', event['error'])
+
+    @patch('mahler.platform_audit.agy_catalog',
+           return_value={'status': 'unknown', 'models': set()})
+    @patch('mahler.warmup.subprocess.run')
+    def test_agy_unknown_catalog_never_spends(self, run, catalog):
+        target = dict(name='agy', kind='agy', account='personal', platform='agy-gemini')
+        with self.assertRaises(RuntimeError):
+            warmup.nudge(self.ctx, target)
+        run.assert_not_called()
+
     @patch('mahler.platforms.probe_codex')
     def test_free_codex_reader_uses_work_login(self, probe):
         warmup.read_usage(self.ctx, self.target)

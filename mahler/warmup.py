@@ -13,9 +13,10 @@ import re
 import statistics
 import subprocess
 import tempfile
+import time
 from datetime import datetime, timedelta, timezone
 
-from . import config, platforms, presence, usage
+from . import config, platform_audit, platforms, presence, usage
 from .ledger import iso, parse
 
 
@@ -58,6 +59,63 @@ def record(ctx, target, samples):
                 **samples.metadata, 'sampled_at': iso(ctx.led.now())}))
 
 
+class AntigravityNudgeError(RuntimeError):
+    """A nudge failure whose message is safe for the event ledger."""
+
+
+_SAFE_ERROR_WORDS = frozenset('''
+    a access account again ago an and are as at authentication authorization
+    available bad be billing busy by can cannot capacity check cli code connection
+    denied disabled does error exceeded expired failure failed for found from has
+    in internal invalid is limit login model models network no not of on or
+    permission please quota rate rejected request required resource response retry
+    server service status temporarily the this timed timeout to too unavailable
+    unknown unsupported use valid was with
+'''.split())
+
+
+def _agy_error_text(text):
+    # CLI output is untrusted: ordinary redaction cannot guarantee that an
+    # unfamiliar credential echoed without a label is safe to persist.
+    words = []
+    for token in (text or '')[:4096].split():
+        word = token.strip('.,:;!?')
+        safe = word.isascii() and word.lower() in _SAFE_ERROR_WORDS
+        if safe:
+            words.append(token)
+        elif not words or words[-1] != '<redacted>':
+            words.append('<redacted>')
+    return ' '.join(words)[:240] or 'no CLI error text'
+
+
+def _agy_candidates(ctx, target, env):
+    def run_catalog(cmd, timeout, **kwargs):
+        return platform_audit.bounded_run(
+            cmd, timeout, platform_audit.AGY_PROBE_MAX_BYTES, env=env, **kwargs)
+
+    catalog = platform_audit.agy_catalog({'model_list_cli': True}, run=run_catalog)
+    if catalog['status'] != 'ok':
+        raise AntigravityNudgeError('model catalog unavailable')
+    listed = catalog['models']
+    pc = ctx.cfg['platforms'][target['platform']]
+    configured = [pc.get('model')] + pc.get('variants', [])
+    # Flash/Hydrogen are the low-cost Gemini family; keep lower-effort
+    # variants ahead of costlier fallbacks, and prefer configured IDs.
+    def cost(model):
+        family = 0 if any(part in model.lower() for part in ('flash', 'hydrogen')) else 1
+        effort = 1 if 'high' in model.lower() else 0
+        return family, effort
+
+    candidates = [m for m in configured if isinstance(m, str) and m in listed]
+    candidates += sorted((m for m in listed if m.startswith('gemini-') and m not in candidates),
+                         key=lambda m: (cost(m), m))
+    candidates = list(dict.fromkeys(candidates))
+    candidates.sort(key=cost)
+    if not candidates:
+        raise AntigravityNudgeError('no listed warmup model available')
+    return candidates[:3]
+
+
 def nudge(ctx, target):
     env = environment(ctx.cfg, target)
     if target['kind'] == 'claude':
@@ -67,12 +125,30 @@ def nudge(ctx, target):
         record(ctx, target, samples)
         return
     if target['kind'] == 'agy':
-        cmd = [platforms.agy_exe(), '-p', 'Reply ok.', '--model', 'gemini-3.8-flash',
-               '--effort', 'low', '--output-format', 'json', '--print-timeout', '1m']
-        result = subprocess.run(cmd, cwd=config.HOME, env=env, capture_output=True,
-                                text=True, timeout=90)
-        if result.returncode or json.loads(result.stdout).get('status') != 'SUCCESS':
-            raise RuntimeError('Antigravity nudge failed')
+        candidates = _agy_candidates(ctx, target, env)
+        deadline = time.monotonic() + 90
+        for index, model in enumerate(candidates):
+            timeout = 90 if index == 0 else deadline - time.monotonic()
+            if timeout <= 0:
+                break
+            cmd = [platforms.agy_exe(), '-p', 'Reply ok.', '--model', model,
+                   '--effort', 'low', '--output-format', 'json', '--print-timeout', '1m']
+            result = subprocess.run(cmd, cwd=config.HOME, env=env, capture_output=True,
+                                    text=True, timeout=timeout)
+            try:
+                payload = json.loads(result.stdout)
+            except (TypeError, ValueError):
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            if not result.returncode and payload.get('status') == 'SUCCESS':
+                return
+            error = (result.stderr or payload.get('error') or payload.get('message')
+                     or (result.stdout if not payload else ''))
+            if not isinstance(error, str):
+                error = ''
+            reason = f"exit {result.returncode}: {_agy_error_text(error)}"
+        raise AntigravityNudgeError(reason)
     else:
         model = ctx.cfg['platforms'][target['platform']].get('model')
         if not model:
@@ -208,7 +284,8 @@ def warmup_pass(ctx, target=None, manual=False):
             if not ctx.dry_run:
                 ctx.led.set_kv(f"warmup:{item['name']}:failed", iso(ctx.led.now()))
                 ctx.led.event('warmup', detail={'target': item['name'], 'status': 'failed',
-                                              'error': type(exc).__name__})
+                                              'error': (str(exc) if isinstance(exc, AntigravityNudgeError)
+                                                        else type(exc).__name__)})
             ctx.say(f"{item['name']}: failed ({type(exc).__name__}); retry in 30 minutes")
     return failures
 
