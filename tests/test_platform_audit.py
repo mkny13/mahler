@@ -934,6 +934,14 @@ class AgyCatalogAudit(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
         self.assertEqual(r.stdout.strip(), "a\tb")
 
+    def test_bounded_run_retains_failure_stderr(self):
+        import sys
+        r = platform_audit.bounded_run(
+            [sys.executable, "-c", "import sys; sys.stderr.write('authentication failed'); sys.exit(9)"],
+            10, 1024)
+        self.assertEqual(r.returncode, 9)
+        self.assertEqual(r.stderr, 'authentication failed')
+
     def test_probe_not_run_when_disabled(self):
         calls = []
         cat = platform_audit.agy_catalog({}, run=lambda *a, **k: calls.append(a), exe="/bin/agy")

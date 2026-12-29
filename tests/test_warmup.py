@@ -2,6 +2,7 @@ from contextlib import closing
 import copy
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from datetime import date, datetime, timedelta, timezone
@@ -674,6 +675,65 @@ class WarmupAdapterTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             warmup.nudge(self.ctx, target)
         run.assert_not_called()
+
+    @patch('mahler.platforms.agy_exe', return_value='/bin/agy')
+    @patch('mahler.platform_audit.bounded_run')
+    @patch('mahler.warmup.subprocess.run')
+    def test_agy_catalog_failure_records_safe_cli_detail(self, run, catalog_run, exe):
+        catalog_run.return_value = subprocess.CompletedProcess(
+            ['/bin/agy', 'models'], 9, '', 'authentication failed TOKEN=secretvalue')
+        target = dict(name='agy', kind='agy', account='personal', platform='agy-gemini',
+                      start='00:00', end='24:00', days='daily')
+        self.cfg['warmup']['targets'] = [target]
+        with patch('mahler.warmup.read_usage', return_value=[('5h', 0, None)]):
+            self.assertEqual(warmup.warmup_pass(self.ctx), 1)
+            self.assertEqual(warmup.warmup_pass(self.ctx), 0)
+        event = json.loads(self.led.q("SELECT detail FROM events WHERE kind='warmup'")[0]['detail'])
+        self.assertIn('9', event['error'])
+        self.assertIn('authentication failed', event['error'])
+        self.assertNotIn('secretvalue', event['error'])
+        self.assertLessEqual(len(event['error']), 300)
+        run.assert_not_called()
+        catalog_run.assert_called_once()
+
+    @patch('mahler.platforms.agy_exe', return_value='/bin/agy')
+    @patch('mahler.platform_audit.bounded_run')
+    @patch('mahler.warmup.subprocess.run')
+    def test_agy_catalog_timeout_records_safe_partial_detail(self, run, catalog_run, exe):
+        catalog_run.side_effect = subprocess.TimeoutExpired(
+            ['/bin/agy', 'models'], 10, stderr=b'network timeout TOKEN=secretvalue')
+        target = dict(name='agy', kind='agy', account='personal', platform='agy-gemini',
+                      start='00:00', end='24:00', days='daily')
+        self.cfg['warmup']['targets'] = [target]
+        with patch('mahler.warmup.read_usage', return_value=[('5h', 0, None)]):
+            self.assertEqual(warmup.warmup_pass(self.ctx), 1)
+        event = json.loads(self.led.q("SELECT detail FROM events WHERE kind='warmup'")[0]['detail'])
+        self.assertIn('timeout', event['error'].lower())
+        self.assertIn('exit', event['error'])
+        self.assertIn('network timeout', event['error'])
+        self.assertNotIn('secretvalue', event['error'])
+        run.assert_not_called()
+
+    @patch('mahler.platforms.agy_exe', return_value='/bin/agy')
+    @patch('mahler.platform_audit.agy_catalog',
+           return_value={'status': 'ok', 'models': {'gemini-4-hydrogen-medium'}})
+    @patch('mahler.warmup.subprocess.run')
+    def test_agy_timeout_records_safe_partial_cli_detail(self, run, catalog, exe):
+        run.side_effect = subprocess.TimeoutExpired(
+            ['/bin/agy'], 90, output=b'', stderr=b'network timeout TOKEN=secretvalue')
+        target = dict(name='agy', kind='agy', account='personal', platform='agy-gemini',
+                      start='00:00', end='24:00', days='daily')
+        self.cfg['warmup']['targets'] = [target]
+        with patch('mahler.warmup.read_usage', return_value=[('5h', 0, None)]):
+            self.assertEqual(warmup.warmup_pass(self.ctx), 1)
+            self.assertEqual(warmup.warmup_pass(self.ctx), 0)
+        event = json.loads(self.led.q("SELECT detail FROM events WHERE kind='warmup'")[0]['detail'])
+        self.assertIn('timeout', event['error'].lower())
+        self.assertIn('exit', event['error'])
+        self.assertIn('network timeout', event['error'])
+        self.assertNotIn('secretvalue', event['error'])
+        self.assertLessEqual(len(event['error']), 300)
+        run.assert_called_once()
 
     @patch('mahler.platforms.probe_codex')
     def test_free_codex_reader_uses_work_login(self, probe):
