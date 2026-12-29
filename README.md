@@ -47,6 +47,7 @@ treating a design statement as shipped behavior.
 ## Requirements
 
 - macOS with `launchd`
+- Xcode Command Line Tools (`clang` and `codesign` build and sign the launchers)
 - Python 3.14 or newer
 - `git` and [GitHub CLI](https://cli.github.com/) with a configured project identity
   (account-scoped CLI credentials, GitHub App or fine-grained PAT; DESIGN D25/D47)
@@ -72,10 +73,24 @@ cd Mahler
 launcher/install.sh
 ```
 
-The installer creates `~/.mahler/app`, copies the stable launcher, creates
-`~/.mahler/config.toml` from `config.example.toml` if needed, and links
-`mahler` into `~/.local/bin`. It does not start the daemon. Ensure
-`~/.local/bin` is on your `PATH`, edit the config, then use the printed command:
+The installer creates or updates the app clone at `~/.mahler/app`, copies and
+builds the launchers in `~/.mahler/bin`, creates `~/.mahler/config.toml` from
+`config.example.toml` if needed, and links `mahler` into `~/.local/bin`. It
+writes three files in `~/Library/LaunchAgents`: `local.mahler.plist` (tick),
+`local.mahler.trello-poll.plist` (Trello poll), and `local.mahler.serve.plist`
+(console). The installer starts none of them.
+
+The installer asks for macOS permissions for the named launchers; see the
+[permissions table](docs/by-hand.md#macos-permissions-on-the-mini). Grant
+permissions only to those launchers, never Python, Node or a shell. The config
+may contain a Trello token, so restrict its permissions:
+
+```bash
+chmod 600 ~/.mahler/config.toml
+```
+
+Ensure `~/.local/bin` is on your `PATH`, edit the config, then start the tick
+with the printed command:
 
 ```bash
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.mahler.plist
@@ -87,11 +102,31 @@ commit, and rolls back after two crashed ticks or when a launch-failure breaker
 opens (DESIGN D17). Files under `launcher/` are
 hand-installed; after changing them, rerun `launcher/install.sh`.
 
-To stop the daemon:
+All three plists load and start at the next login unless their services have
+been disabled. To prevent an unwanted service from loading, disable its label
+(`local.mahler`, `local.mahler.trello-poll`, or `local.mahler.serve`), for example:
+
+```bash
+launchctl disable gui/$(id -u)/local.mahler.serve
+```
+
+This persists across logins and reboots. If the service is already running,
+also stop it with `launchctl bootout gui/$(id -u)/local.mahler.serve`. To undo
+the disable and start it now:
+
+```bash
+launchctl enable gui/$(id -u)/local.mahler.serve
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.mahler.serve.plist
+```
+
+Alternatively, remove an unwanted plist; rerunning the installer recreates it.
+To stop the tick for the current login session:
 
 ```bash
 launchctl bootout gui/$(id -u)/local.mahler
 ```
+
+`bootout` alone does not prevent the service from loading at the next login.
 
 ## Configure a project
 
@@ -178,7 +213,7 @@ so builds end empty; use `muse-glimmer` unless that is fixed.
 
 The direct tokenless Jetstream URLs work only from Jetstream or IU networks, or
 through a tunnel. The authenticated API proxy above is the right choice for a
-Mac mini elsewhere. Like `cline-free`, it takes size `s` items only.
+Mac mini elsewhere. It takes size `s` items only.
 
 ### Optional: Kiro CLI
 
@@ -237,8 +272,8 @@ mahler warmup --dry-run                   # inspect idle-window nudges without s
 mahler add myapp "Describe the work"
 mahler pause
 mahler resume
-mahler unhold cline-free --dry-run          # inspect an explicit platform hold
-mahler unhold cline-free                    # clear it after fixing the cause
+mahler unhold kilo --dry-run              # inspect an explicit platform hold
+mahler unhold kilo                        # clear it after fixing the cause
 mahler version
 mahler prioritize myapp 1h                # temporary scheduling priority
 mahler history myapp "quota" --limit 5    # project-scoped retained run evidence
@@ -284,7 +319,7 @@ mahler desktop run [--project NAME] [--scheduled] -- <cmd> [args...]
 single fresh check, then runs the command in the foreground and returns its exit status. It
 launches only when `ioreg -c IOHIDSystem` reports `HIDIdleTime` of at least `gui_idle_minutes`
 (default 15); a missing, malformed or failed reading denies. `--scheduled` additionally
-requires the local time to be inside `gui_window` (default `00:00-06:00`; `""` disables).
+requires the local time to be inside `gui_window` (default `00:00-06:00, Mon-Fri 11:30-13:30`; `""` disables).
 Both settings live under `[defaults]` with `[projects.<name>]` overrides; the project comes
 from `--project`, then `MAHLER_PROJECT`, then the global defaults (an unknown project fails).
 The gate also requires a usable console session. It may wake a sleeping display only
@@ -335,13 +370,10 @@ Then open the HTTPS URL reported by Tailscale. To stop sharing:
 tailscale serve --https=443 off
 ```
 
-A template plist is included at `launcher/local.mahler.serve.plist`
-(KeepAlive, logs to `~/.mahler/logs/serve.*.log`). It is **not installed
-automatically**. To install it by hand:
+The installer writes the console plist (KeepAlive, logs to
+`~/.mahler/logs/serve.*.log`). To start it now, use the printed command:
 
 ```bash
-sed "s|__HOME__|$HOME|g" launcher/local.mahler.serve.plist \
-  > ~/Library/LaunchAgents/local.mahler.serve.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.mahler.serve.plist
 ```
 
@@ -376,13 +408,19 @@ Discussions use a separate allowlisted MCP entry point with no fallback to these
 
 ```bash
 python3 -m mahler.repo_guard
+python3 -m mahler.consolidation_gate --base <base> --head <head>
 python3 -m unittest discover -s tests
+python3 -m unittest discover -s "$PWD/tests"
 python3 tests/run_random.py
 python3 -X dev tests/run_strict.py
+/bin/sh scripts/verify_sdk_runner.sh
 ```
 
-CI runs all four commands: tracked-state guard, unit tests, order isolation and
-strict resource-leak checks. Python 3.14+ and the standard library are the supported
+CI runs all seven checks: tracked-state and consolidation guards, both unit-test
+discovery modes, order isolation, strict resource-leak checks, and SDK packaging.
+The consolidation gate compares committed trees; replace `<base>` and `<head>`
+with the relevant refs. The SDK packaging check may download build requirements.
+Python 3.14+ and the standard library are the supported
 control-plane runtime. Tests must not
 touch live `~/.mahler` state. Contributor and agent rules live in
 [AGENTS.md](AGENTS.md); the system map in [ARCHITECTURE.md](ARCHITECTURE.md); design

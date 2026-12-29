@@ -42,6 +42,35 @@ def parser_commands():
 
 
 class OnboardingDocsTests(unittest.TestCase):
+    def test_readme_verify_commands_match_contributor_instructions(self):
+        readme = (ROOT / 'README.md').read_text()
+        instructions = (ROOT / 'CLAUDE.md').read_text()
+
+        def commands(text, heading):
+            section = text.split(heading + '\n', 1)[1].split('\n## ', 1)[0]
+            return re.search(r'```bash\n(.*?)```', section, re.DOTALL).group(1).splitlines()
+
+        self.assertEqual(commands(readme, '## Develop and verify'),
+                         commands(instructions, '## Verify'))
+
+    def test_readme_gui_window_default_matches_config(self):
+        readme = (ROOT / 'README.md').read_text()
+        match = re.search(r'`gui_window` \(default `([^`]+)`', readme)
+        self.assertIsNotNone(match)
+        self.assertEqual(match.group(1), config.DEFAULTS['defaults']['gui_window'])
+
+    def test_readme_bootstrap_plists_are_installed(self):
+        readme = (ROOT / 'README.md').read_text()
+        installer = (ROOT / 'launcher/install.sh').read_text()
+        installed = set(re.findall(
+            r'> "\$HOME/Library/LaunchAgents/([^"/]+\.plist)"', installer))
+        bootstrapped = set(re.findall(
+            r'launchctl bootstrap gui/\$\(id -u\) ~/Library/LaunchAgents/([^\s`]+\.plist)',
+            readme))
+        self.assertTrue(installed)
+        self.assertTrue(bootstrapped)
+        self.assertFalse(bootstrapped - installed, bootstrapped - installed)
+
     def test_project_chat_workflow(self):
         text = (ROOT / 'docs/by-hand.md').read_text()
         heading = '## Working with Mahler from a project chat'
