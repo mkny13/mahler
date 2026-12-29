@@ -278,7 +278,7 @@ DEFAULTS = {
     "digest": {"hour": 8},
     # project inventory (mahler#1532): direct children of scan_roots, plus
     # Claude Code session history and managed projects; cached by the tick
-    "atlas": {"scan_roots": ["~/scripts", "/Volumes/ExtSSD160/scripts"],
+    "atlas": {"scan_roots": ["~/scripts"],
               "ignore": [], "phase": {}, "intake_project": ""},
     # daily janitor (mahler#7, DESIGN D12): prune worktrees of ended runs and
     # old mahler/snapshot|abandoned branches; once-only via the ledger kv table
