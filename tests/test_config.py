@@ -1244,8 +1244,17 @@ class AtlasConfigTests(unittest.TestCase):
             config.DEFAULTS["atlas"], scan_roots=tests.PRODUCTION_ATLAS_SCAN_ROOTS))
         cfg = config.load(Path(tempfile.gettempdir()) / "mahler-no-such.toml")
         self.assertEqual(config.atlas_policy(cfg), {
-            "scan_roots": ["~/scripts", "/Volumes/ExtSSD160/scripts"], "ignore": [], "phase": {},
+            "scan_roots": ["~/scripts"], "ignore": [], "phase": {},
         "intake_project": ""})
+
+    def test_scan_roots_override(self):
+        self.enterContext(patch.dict(
+            config.DEFAULTS["atlas"], scan_roots=tests.PRODUCTION_ATLAS_SCAN_ROOTS))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text('[atlas]\nscan_roots = ["/other/projects"]\n')
+            self.assertEqual(config.atlas_policy(config.load(path))["scan_roots"],
+                             ["/other/projects"])
 
     def test_validation(self):
         for bad in ({"scan_roots": "x"}, {"ignore": [1]}, {"phase": {"a": "weird"}},
