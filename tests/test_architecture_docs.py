@@ -19,6 +19,10 @@ REFERENCE_DOCS = ('docs/platforms/investigations.md', 'docs/post-merge-validatio
                   'docs/audits/desktop-gate-options-1172.md',
                   'docs/practices-audit.md', 'docs/release-feed.md',
                   'docs/console/design.md', 'docs/design-history.md')
+# Operator guides and their accuracy audit; a guide need not link anywhere.
+GUIDE_DOCS = ('docs/commands.md', 'docs/burst-safely.md', 'docs/post-merge-validation.md',
+              'docs/build-caches.md', 'docs/trello-handoff.md', 'docs/team-api-credits.md',
+              'docs/audits/2544-docs-accuracy.md')
 
 
 def decision_claim_matches(architecture, design):
@@ -86,6 +90,11 @@ class ArchitectureDocsTests(unittest.TestCase):
                 self.assertTrue(list(local_links(document.read_text())),
                                 f'{name}: expected repository-relative links')
                 self.assertEqual(broken_reference_links(document), [])
+
+    def test_operator_guide_links_resolve(self):
+        for name in GUIDE_DOCS:
+            with self.subTest(document=name):
+                self.assertEqual(broken_reference_links(ROOT / name), [])
 
     def test_reference_link_guard_resolves_from_the_document(self):
         from tempfile import TemporaryDirectory

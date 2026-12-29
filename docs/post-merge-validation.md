@@ -106,7 +106,8 @@ The governing rule is [D11](../DESIGN.md#d11--the-agents-feedback-loop).
     A deployment failure does not reopen or complete the source issue here.
 - **Command runner enforcement (mahler#745).** The post-merge foundation above
   is now executed by `post_merge.advance`, after shipping on unpaused ticks.
-  Enabled contracts register only confirmed merge SHAs; durable shipment rows in the historical `uat` table
+  Enabled contracts register only confirmed merge SHAs (the fix for a `Post-merge ... fail:`
+  bug is not checked again, to avoid loops); durable shipment rows in the historical `uat` table
   recover a registration interrupted after shipping. Each check takes at most
   one phase launch or poll per tick. Private, exclusive phase directories fence
   launches; workers atomically publish identity/token-bound results. A crash in
@@ -155,13 +156,13 @@ The governing rule is [D11](../DESIGN.md#d11--the-agents-feedback-loop).
   schema compatibility but is not a self-host failure trigger; the one-time
   deferral and the 2×CANARY_INTERVAL smoke ceiling are gone, existing pending
   rows and old deferral markers follow the new rule unedited, and
-  `post-merge resume` does not settle such rows for elapsed time. Late reopen
+  `mahler resume <project>` does not settle such rows for elapsed time. Late reopen
   of historical `timeout`/`awaiting_self_update` failures after real proof
   remains as migration compatibility; blocker failures are never reopened. `scripts/post_merge_smoke.py`
   fetches `MAHLER_ARTIFACT_REF` over HTTPS without credentials or insecure redirects,
   with a short timeout, emitting the #617 tag/PASS report only for HTTP 2xx.
-  Configure `smoke = "python3 /Users/mike/Mahler/scripts/post_merge_smoke.py"`
-  for Groundwork: workers run in the target project's directory, so the script
+  Configure `smoke = "python3 <mahler-checkout>/scripts/post_merge_smoke.py"`
+  for Groundwork, replacing `<mahler-checkout>` with that machine's absolute path: workers run in the target project's directory, so the script
   path must point to Mahler's primary checkout. This URL smoke does not accept
   the Mahler detector's `mahler:<sha>` artifact; its runtime smoke needs a separate
   command. Activation and live proof remain tracked in #1038.
@@ -331,6 +332,8 @@ Preview remains disabled and is not counted.
 Both live proofs pass with real merge SHAs (groundwork also passed #437, #432, #428, #426 once #1272 landed), so D11 and the ROADMAP item are marked enforced.
 
 ## Seven managed projects
+
+This table records the projects managed on 2026-10-28; the operator config is current.
 
 | Project | Strategy | Disposition |
 |---------|----------|-------------|

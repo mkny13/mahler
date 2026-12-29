@@ -5,13 +5,14 @@ Mahler keeps one card per root ask on a private Trello board. It is optional: wi
 
 ## 1. Create the board
 
-Create a **private** board named `Builds` (https://trello.com/b/8duQzPiI/builds) with exactly these lists, in this order:
+Create a **private** board named `Builds` (this installation's own is
+https://trello.com/b/8duQzPiI/builds) with exactly these lists, in this order:
 `In flight`, `Stuck`, `Your move`, `Done`. List names must match exactly; Mahler
 refuses to run against a board whose configured lists differ.
 
 ## 2. Get the IDs, key and token
 
-- Board URL (preferred): use the board's URL, e.g. `https://trello.com/b/8duQzPiI/builds`.
+- Board URL (preferred): use the board's URL, `https://trello.com/b/<id>/<slug>`.
   Mahler looks up the board ID and the four lists by exact name, and refuses to run if a
   list is missing, closed or duplicated. Nothing else to copy.
 - Explicit IDs (alternative): open the board, append `.json` to its URL, and read `id` plus
@@ -71,8 +72,9 @@ on the next tick. Dry runs change nothing.
 
 Mahler recognises its own cards by the `Mahler issue: <url>` line in the description and
 never edits other cards. Interactive sessions manage their own card with `mahler board`,
-run on the Mac mini (over `ssh` to the mini when the session is not on it), never through a
-Trello connector.
+run on the daemon host (over `ssh` when the session is elsewhere), never through a
+Trello connector. The "mini", the work laptop, the board URL and the source labels below are
+this installation's own setup.
 
 Lists and labels are looked up by name on the board (`--source` picks the label, e.g.
 `Session · mini`). Session cards carry a `Mahler session card` line; the reconciler never
@@ -96,7 +98,12 @@ A required step that asks for an answer on an issue ("Decide on #104 whether …
 #16") clears by itself once that issue closes. The card then lists it under "Cleared (no
 longer needed)" and goes to Done, without a ping, if nothing else is left.
 
-Add this to the applicable CLAUDE.md files:
+A builder's post-merge agent steps are never owner steps. After a confirmed merge the
+conductor files one follow-up issue for them, and the source card links it as
+`Agent follow-up: <url>` (DESIGN D57).
+
+Add the block below to the applicable CLAUDE.md files. It is written for this installation, so
+substitute your own board URL.
 
 ```
 ## Builds board

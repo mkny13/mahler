@@ -17,8 +17,9 @@ unsafe values, so saving cannot accidentally raise the effective limit.
 
 Mahler normally works on only **one change to itself at a time**. This keeps
 conductor changes from colliding and protects the daemon that ships them.
-More than one requires both `projects.mahler.allow_self_parallel = true` and
-a future ISO datetime in `projects.mahler.allow_self_parallel_until`.
+More than one requires either an active burst override (below), or both
+`projects.mahler.allow_self_parallel = true` and a future ISO datetime in
+`projects.mahler.allow_self_parallel_until`.
 Use an explicit timezone (for example `2026-12-16T18:00:00Z`); an omitted
 timezone means UTC. When permission expires, Mahler returns to one at load.
 Even temporary permission cannot exceed the host cap.
@@ -30,7 +31,7 @@ week. For example, choose a future expiry and add:
 
 ```toml
 [burst_override]
-until = "2026-12-20T09:00:00-05:00"
+until = "YYYY-MM-DDTHH:MM:SS-05:00"  # replace with a future time
 
 [burst_override.burst]
 groups = ["claude"]
