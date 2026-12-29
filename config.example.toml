@@ -39,13 +39,50 @@ max_minutes = 10
 # installation_id = 67890
 # private_key_path = "/absolute/path/to/work-private-key.pem"
 # Optional repository restriction (repo basename or owner/repo):
-# repositories = ["google-chat-nav", "google-workspace-connector", "sit-stand-walk"]
+# repositories = ["app", "acme-corp/service"]
 
 [plan_check]
 # Check items at or above this size (s, m, or l); goal children always qualify.
 min_size = "m"
 
 [defaults]
+# enabled = false                 # opt each project in explicitly
+# base = "main"                   # default base branch for project work
+# max_parallel = 1                # simultaneous runs per project
+# dependency_prs = true           # adopt eligible dependency PRs
+# dependency_prs_daily_cap = 3    # maximum successful adoptions per local day
+# settle_minutes = 10             # delay between sorting and eligibility to build
+# max_attempts = 3                # failed attempts before escalation
+# max_worker_retries = 3          # discussion worker start failures before giving up
+# capacity_wait_max_hours = 24    # unknown review/fix capacity recovery backstop
+# wait_escalate_hours = 72        # conductor wait escalation backstop
+# verify_timeout_minutes = 60     # CI pending timeout, in minutes
+# verify_timeout = 300            # fallback verification command timeout, in seconds
+# run_timeout_minutes = 60        # maximum agent run duration
+# progress_timeout_minutes = 20   # maximum idle time after output starts
+# startup_timeout_minutes = 10    # maximum time before an agent produces output
+# auto_lease_minutes = 10         # automatic lease duration, renewed while running
+# interactive_lease_minutes = 30  # interactive lease duration, renewed by heartbeat
+# hot_hold = true                 # defer project work after detected human activity
+# hot_hold_minutes = 20           # recent human activity window
+# yield_grace_seconds = 120       # grace period to hand off after a yield request
+# verify = ""                     # fallback verification command
+# screenshot = ""                 # trusted screenshot executable; empty disables capture
+# screenshot_path = []            # extra trusted executable directories
+# screenshot_environment = ""     # explicit preview environment name
+# screenshot_preview_non_personal = false # permit publication of non-personal captures
+# screenshot_timeout_seconds = 45 # screenshot capture deadline
+# screenshot_bypass_secret_file = "" # optional file containing preview bypass secret
+# smoke = ""                      # post-merge smoke command; empty disables it
+# scope = "all"                   # manage all issues, or "label" for scope_label only
+# scope_label = "mahler"          # issue label used by scope = "label"
+# worktree_root = ""              # empty uses ~/.mahler/worktrees
+# link = []                       # untracked checkout paths to symlink into worktrees
+# setup = ""                      # worktree setup and fallback verification setup command
+# rules = ""                      # extra rules appended to build/sort prompts
+# size_target = ""                # default unset: "s" for work accounts, otherwise ""
+# require_scoped_identity = false # require a scoped GitHub identity when enabled
+# background = false              # use only spare slots and quota when true
 # Distinct green heads with usable reviews; inclusive, positive integer.
 review_green_rounds = 2
 # Operating context for independent reviews; inherited by every project.
@@ -65,19 +102,93 @@ gui_window = "00:00-06:00, Mon-Fri 11:30-13:30"
 # Monitors median CI run duration and alerts when 7-day median exceeds 30-day median
 # by more than threshold_pct%.  Set enabled = false to disable.
 [defaults.ci_duration]
-enabled = true          # opt-in per project via [projects.X.ci_duration]
+enabled = true          # enabled by default; override per project to disable
 workflow = "ci"         # CI workflow name (any case); "ci" also finds "verify" or "test"
 threshold_pct = 25      # 7-day median > 30-day median * (1 + threshold_pct/100)
 min_runs = 10           # minimum runs required in each window
 window_short_days = 7   # short window (7 days)
 window_long_days = 30   # long window (30 days)
 
+# [defaults.post_merge]              # disabled until a deployment contract is configured
+# enabled = false
+# deploy_strategy = "watch"
+# deploy_command = ""
+# live_strategy = "command"
+# live_command = ""
+# environment = "staging"
+# timeout_seconds = 1800
+# auto_revert = false
+
+# [defaults.maintenance]            # periodic per-project maintenance defaults
+# enabled = true
+# cadence_days = 30
+# merged_threshold = 20
+# cooldown_days = 14
+# max_in_flight = 1
+# passes = ["security", "health", "drift", "tests", "token-economy", "guidance", "backlog", "bugs", "docs", "gate-coverage", "escapes", "lessons"]
+
+# Host pressure and run ceiling; max_load defaults to unset (twice CPU count).
+# [host]
+# max_concurrent_runs = 4           # host-wide run cap, at most 6
+# max_load = 8.0                    # example override; omit for automatic threshold
+# volume_slow_seconds = 2.0        # slow project-volume probe threshold
+
+# [concurrency]
+# total = 2                         # global run ceiling, also bounded by host cap
+
+# [scheduling]
+# priority_projects = ["mahler"]     # projects preferred when ordering work
+# background_reserve_slots = 2      # slots reserved for foreground work
+# background_quota_margin = 20     # extra quota headroom required for background work
+
+# [serve]                           # operator console listener and request logging
+# host = "127.0.0.1"
+# port = 8787
+# public_url = ""
+# slow_request_ms = 3000
+# log_max_bytes = 5242880
+# log_keep = 5
+
+# [digest]
+# hour = 8                         # send daily digest on first tick at/after local hour
+
+# [janitor]
+# retention_days = 14              # retention for ended run artifacts and old branches
+# worktree_grace_hours = 24        # grace before pruning ended worktrees
+
+# [backup]
+# hour = 3                         # first tick at/after this local hour backs up the ledger
+# copy_to = ""                     # optional off-machine mirror directory
+# dir = ""                         # empty uses ~/.mahler/backups/mahler
+# keep_daily = 5
+# keep_weekly = 4
+# keep_monthly = 0
+
+# [storage]
+# runs_dir = ""                    # empty uses ~/.mahler/runs
+
+# [capacity]
+# gap_seconds = 900                # observation gap closing a capacity interval
+
+# [estimates]
+# calibration_interval = 10        # completed runs between estimate calibrations
+# calibration_window = 20          # recent runs used in calibration
+
+# [warmup]                         # login warmups; omitted targets are generated at load
+# enabled = true
+# targets = []                     # code default; explicitly empty disables all targets
+
+# [burst_override]                 # absent by default; expires at `until`
+# until = "2027-01-01T00:00:00Z"  # example only; see docs/burst-safely.md
+
 
 # Project inventory (`mahler atlas scan|show`, cached hourly by the tick).
 # Only direct child folders of scan_roots are read; session history and managed
 # projects add to them. Folders outside the roots are never touched.
 # [atlas]
-# scan_roots = ["~/scripts", "/path/to/other/projects"]
+# scan_roots = ["~/scripts", "/path/to/other/projects"]  # example override
+# Default roots are ~/scripts and an operator-specific external-volume scripts directory;
+# set this to paths on your machine, or [] to disable filesystem scanning.
 # ignore = ["node_modules", "~/scripts/old"]   # folder names, or paths (with "/") and their subtrees
 # intake_project = "ideas"   # optional: an enabled Mahler project (e.g. a managed ideas repository)
 #                            # that receives the Incubator's "File as issue" and "Onboard to Mahler" issues
@@ -150,10 +261,10 @@ dependency_prs_daily_cap = 3 # successful adoptions per local calendar day
 verify = "python3 -m unittest discover -s tests"
 # Optional smoke command against the latest preview/beta artifact after release.
 # Empty disables it, including a command inherited from [defaults].
-# Schema only: Mahler does not execute commands or post smoke reports yet.
+# When post_merge.enabled is true, Mahler runs this after deployment and live checks.
 # See DESIGN D11 for release context, report grammar and evidence requirements.
 smoke = ""
-# smoke = "./scripts/smoke/run-smoke.sh"  # illustrative; runner interface is deferred
+# smoke = "./scripts/smoke/run-smoke.sh"  # illustrative command
 # Optional advisory screenshot capture after CI and before review.
 # These settings inherit [defaults]; an empty command explicitly disables capture.
 screenshot = ""
@@ -190,7 +301,7 @@ screenshot_path = []              # inherited operator absolute executable direc
 # A project may span more than one account (DESIGN D26): by default it tries
 # each of its accounts in declared order and spends the first with headroom.
 # Set one of account/accounts, never both:
-# accounts = ["personal", "work", "work-makastel"]
+# accounts = ["personal", "work", "work-second"]
 # For a project that's genuinely dual-use (both accounts equally preferred,
 # not one a fallback for the other), opt into round-robin merging instead:
 # account_mode = "equal"
@@ -202,12 +313,11 @@ screenshot_path = []              # inherited operator absolute executable direc
 # routing = { sort = ["claude"], plan = ["claude-opus"], build = ["@shared-build"] }
 
 # A local macOS app with no shared test backend can use the same command for
-# fast and full verification.  This is the checked, non-secret shape used by
-# MoveBreak; replace the path with the primary checkout on this machine.
-# [projects.movebreak]
+# fast and full verification. Replace the path with the primary checkout.
+# [projects.desktop-app]
 # enabled = true
-# repo = "mkny13/movebreak"
-# path = "/absolute/path/to/movebreak"
+# repo = "acme-corp/desktop-app"
+# path = "/absolute/path/to/desktop-app"
 # worktree_root = "/absolute/path/to/.mahler-worktrees"
 # max_parallel = 1
 # verify = "./scripts/build_app.sh"
@@ -276,8 +386,8 @@ screenshot_path = []              # inherited operator absolute executable direc
 # personal-build = ["@free", "copilot-high", "agy-gemini-pro", "claude-opus", "claude"]
 # work-plan = ["work-claude-high", "work-codex-gpt1-high", "work-codex-gpt1-astra"]
 # work-build = ["work-copilot", "work-codex-gpt1-low", "work-codex-gpt1-medium", "work-codex-gpt1-high", "work-codex-gpt1-astra", "work-claude-high", "work-claude-medium", "work-claude-low"]
-# makastel = ["work-codex-makastel-low", "work-codex-makastel-medium", "work-codex-makastel-high"]
-# shared-build = ["@free", "@work-build", "@makastel", "claude"]
+# second-build = ["work-codex-second-low", "work-codex-second-medium", "work-codex-second-high"]
+# shared-build = ["@free", "@work-build", "@second-build", "claude"]
 
 # [routing]
 # plan = ["claude-opus"]         # goals, audits, size:l (D21's Opus-only rule is superseded by D33:
@@ -456,24 +566,24 @@ screenshot_path = []              # inherited operator absolute executable direc
 # A second ChatGPT-only login is another account with its own CODEX_HOME and
 # inherited Codex platforms. Authenticate it once with CODEX_HOME set; never
 # copy auth.json between accounts.
-# [accounts.work-makastel]
-# env = { CODEX_HOME = "~/.codex-ncsu" }
-# routing = { build = ["@makastel"] }
-# [platforms.work-codex-makastel-low]
+# [accounts.work-second]
+# env = { CODEX_HOME = "~/.codex-work-second" }
+# routing = { build = ["@second-build"] }
+# [platforms.work-codex-second-low]
 # from = "codex-low"
-# account = "work-makastel"
-# [platforms.work-codex-makastel-medium]
+# account = "work-second"
+# [platforms.work-codex-second-medium]
 # from = "codex"
-# account = "work-makastel"
-# [platforms.work-codex-makastel-high]
+# account = "work-second"
+# [platforms.work-codex-second-high]
 # from = "codex-high"
-# account = "work-makastel"
+# account = "work-second"
 # Model and capability are always ordered from general to specific:
 # work-codex-gpt1-high, never codex-high-work-gpt1. The account is part of
 # every slot, so quota probes remain distinct. GPT1 additionally exposes
 # Astra; do not add it to another login until it is verified.
 # A priority route can place work-codex-gpt1-medium before
-# work-codex-makastel-medium and both before Claude, with separate probes.
+# work-codex-second-medium and both before Claude, with separate probes.
 # Repository changes never rewrite the daemon's operator-owned
 # ~/.mahler/config.toml. Activate a new login by adding its account, platforms,
 # and project route there, then run `mahler usage --probe`. Capacity shows one
@@ -488,23 +598,19 @@ screenshot_path = []              # inherited operator absolute executable direc
 # size_target = "s"                 # "" or "s" (decompose to small PRs). Default: "s" for work projects, "" for others.
 #
 # Work projects and scoped identities (#1145):
-# The finite work inventory (makastel_ncstate organization) is google-chat-nav
-# (makastel_ncstate/google-chat-nav), google-workspace-connector
-# (makastel_ncstate/google-workspace-connector) and sit-stand-walk
-# (makastel_ncstate/sit-stand-walk). The owner chose organization-scoped
-# fine-grained PATs, one per repository, for these (D47, #1265). The personal GitHub
-# App is never a work credential. Owner setup, per repo: create a fine-grained PAT in
-# makastel_ncstate limited to that ONE repository with exactly metadata:read,
+# Use organization-scoped fine-grained PATs, one per repository (D47, #1265).
+# The personal GitHub App is never a work credential. Owner setup, per repo:
+# create a fine-grained PAT in acme-corp limited to that ONE repository with metadata:read,
 # contents:read, issues:write, pull_requests:read, checks:read, actions:read (Mahler
 # cannot narrow a PAT, so this is on you); have an org owner approve it if needed;
 # save it as a file with mode 0600 owned by you; then add:
 #
-# [github_pats.sit-stand-walk]
-# token_file = "/absolute/path/to/sit-stand-walk.pat"   # path only, never the token
-# repository = "makastel_ncstate/sit-stand-walk"        # must equal the project's repo
+# [github_pats.app]
+# token_file = "/absolute/path/to/app.pat"   # path only, never the token
+# repository = "acme-corp/app"              # must equal the project's repo
 #
-# [projects.sit-stand-walk]
-# github_pat = "sit-stand-walk"   # one repo per provider; not combinable with github_provider
+# [projects.acme]
+# github_pat = "app"              # one repo per provider; not combinable with github_provider
 # require_scoped_identity = true  # any PAT failure ends the launch; no fallback
 #
 # Named App providers ([github_apps.NAME] with github_provider = "NAME") are
@@ -514,11 +620,7 @@ screenshot_path = []              # inherited operator absolute executable direc
 # guard. Until a supported provider exists for it, launch is refused rather than
 # falling back to ambient personal/work credentials or the personal App:
 #
-# [projects.google-chat-nav]
-# require_scoped_identity = true
-# [projects.google-workspace-connector]
-# require_scoped_identity = true
-# [projects.sit-stand-walk]
+# [projects.acme]
 # require_scoped_identity = true
 
 # [claude_peak]
@@ -607,7 +709,7 @@ cached_in = 0.20
 out = 10.00
 
 # Claude CLI slot pins since mahler#2303 (platform docs, 2026-12-21). The 5.5
-# rows above still price earlier runs and the API-credits lane.
+# rows above still price earlier runs; the API-credits lane uses 5.6 (#2339).
 [prices."claude-opus-5-6"]
 in = 4.00
 cached_in = 0.20
