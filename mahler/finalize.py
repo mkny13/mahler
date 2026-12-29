@@ -724,6 +724,58 @@ def _access_blocked(e):
 
 # ---------- BLOCKED on an external precondition ----------
 
+_OUTAGE_HOST = re.compile(
+    r"(?<![\w@.-])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+"
+    r"[a-z](?:[a-z0-9-]*[a-z0-9])?(?![\w-]|\.[a-z0-9])", re.I)
+_OUTAGE_SIGNAL = re.compile(
+    r"\b(?:http(?:/\d(?:\.\d)?)?\s*[:=]?\s*(?:429|502|503|504)"
+    r"|rate[- ]limit(?:ed|ing)?|too many requests|service unavailable|outage"
+    r"|service (?:is )?down)\b", re.I)
+_RETRY_AFTER = re.compile(r"\bretry[- ]after\s*[:=]?\s*(\d{1,12})\s*([smh])?\b", re.I)
+_MAX_OUTAGE_RETRY_SECONDS = 6 * 60 * 60
+
+
+def _external_service_outage(reason):
+    if not reason or not _OUTAGE_SIGNAL.search(reason):
+        return None
+    host = next((match.group().lower() for match in _OUTAGE_HOST.finditer(reason)
+                 if not match.group().lower().endswith((".localhost", ".local"))), None)
+    if not host:
+        return None
+    retry = _RETRY_AFTER.search(reason)
+    delay = None
+    if retry:
+        multiplier = {"s": 1, "m": 60, "h": 3600, "": 1}[retry.group(2).lower() if retry.group(2) else ""]
+        delay = min(max(int(retry.group(1)) * multiplier, 1), _MAX_OUTAGE_RETRY_SECONDS)
+    return host, delay
+
+
+def _outage_key(project, number):
+    return f"external-outage:{project}#{number}"
+
+
+def _is_external_service_outage(e):
+    return (e.run["role"] in ("build", "fix") and e.verb == "BLOCKED"
+            and _external_service_outage(e.rest) is not None)
+
+
+def _ended_external_service_outage(e):
+    host, delay = _external_service_outage(e.rest)
+    key = _outage_key(e.project, e.number)
+    previous = json.loads(e.led.get_kv(key) or "{}")
+    same = previous.get("host") == host
+    since = previous["since"] if same else iso(e.led.now())
+    checks = previous["checks"] + 1 if same else 0
+    e.led.set_kv(key, json.dumps({"host": host, "since": since, "checks": checks}))
+    refund = _fix_charge_refund(e)
+    if refund:
+        e.led.upsert_item(e.project, e.number, **refund)
+    waits.hold(e.led, e.project, e.number, "external_service", e.rest,
+               resume="verifying" if e.run["role"] == "fix" and e.item["pr"] else "ready",
+               wake={"host": host, "retry_after": delay}, since=since, checks=checks)
+    return True
+
+
 def _norm(text):
     return " ".join((text or "").lower().split())
 
@@ -1693,6 +1745,7 @@ ENDINGS = (
      and _GUI_DEFERRED.search(e.rest or ""), _ended_gui_deferred),
     (lambda e: e.verb == "BLOCKED" and e.run["role"] in ("build", "fix")
      and _ACCESS_BLOCKER.search(e.rest or ""), _access_blocked),
+    (_is_external_service_outage, _ended_external_service_outage),
     (lambda e: e.verb == "BLOCKED" and e.run["role"] in ("build", "fix")
      and _blocked_dependencies(e), _ended_blocked_dependency),
     (_is_verify_conductor_check_blocker, _ended_verify_blocked_check),
@@ -1715,7 +1768,11 @@ def _dispatch(e):
     """-> False when the run is alive again and must not be closed out."""
     for matches, handle in ENDINGS:
         if matches(e):
+            if e.run["role"] in ("build", "fix") and handle is not _ended_external_service_outage:
+                e.led.set_kv(_outage_key(e.project, e.number), None)
             return handle(e)
+    if e.run["role"] in ("build", "fix"):
+        e.led.set_kv(_outage_key(e.project, e.number), None)
     return _retry(e)
 
 
@@ -2354,7 +2411,8 @@ def finalize(ctx, run):
             if (verb == "BLOCKED" and run["role"] in ("build", "fix") and rest
                     and not _blocked_on_unfiled_issues(ending)
                     and not _ACCESS_BLOCKER.search(rest) and not _GUI_DEFERRED.search(rest)):
-                ending.blocked_external = _blocked_is_external(ending)
+                ending.blocked_external = (not _is_external_service_outage(ending)
+                                           and _blocked_is_external(ending))
                 if ending.blocked_external and not _blocked_dependencies(ending):
                     ending.blocked_check = _check_blocked_condition(ctx, project, n, rest)
             handler = next((handle for matches, handle in ENDINGS if matches(ending)), _retry)
@@ -2397,6 +2455,8 @@ def finalize(ctx, run):
                     # tick.quota_resume_source resumes only while the branch is still this head.
                     led.set_kv(f"quota-head:{run['id']}", ending.saved["head_sha"])
             if ending.closed:
+                if run["role"] in ("build", "fix"):
+                    led.set_kv(_outage_key(project, n), None)
                 from . import sync
                 unbuilt = ending.close[0]
                 left_open = sync.record_close(led, project, n, ending.close)
@@ -2425,6 +2485,8 @@ def finalize(ctx, run):
             elif run["role"] == "design":
                 _design_result(ending, prepared_design if verb == "DESIGNED" else None)
             elif prepared_ci_retry:
+                if run["role"] in ("build", "fix"):
+                    led.set_kv(_outage_key(project, n), None)
                 _apply_ci_retry(ending, prepared_ci_retry)
             elif not _dispatch(ending):
                 return              # resumed; finalizes again when it ends
