@@ -528,7 +528,7 @@ The code is `mahler/console/` (state, page, actions, CSS, JS), served by
 
 `mahler/atlas.py` keeps an inventory of every project, managed or not, for the
 Projects view. Sources are enabled configured projects, the direct child folders
-of `[atlas] scan_roots` (default `~/scripts`, `/Volumes/ExtSSD160/scripts`), and
+of `[atlas] scan_roots` (default `~/scripts`), and
 Claude Code session files (`~/.claude/projects/*/*.jsonl`, first 50 lines, for
 `cwd`). `[atlas] ignore` (names, or paths with `/`) filters discoveries, never
 managed projects; `[atlas.phase]` overrides a phase, a path beating a name.

@@ -187,8 +187,8 @@ window_long_days = 30   # long window (30 days)
 # projects add to them. Folders outside the roots are never touched.
 # [atlas]
 # scan_roots = ["~/scripts", "/path/to/other/projects"]  # example override
-# Default roots are ~/scripts and an operator-specific external-volume scripts directory;
-# set this to paths on your machine, or [] to disable filesystem scanning.
+# Default roots are ["~/scripts"]; set this to paths on your machine to add roots,
+# or [] to disable filesystem scanning.
 # ignore = ["node_modules", "~/scripts/old"]   # folder names, or paths (with "/") and their subtrees
 # intake_project = "ideas"   # optional: an enabled Mahler project (e.g. a managed ideas repository)
 #                            # that receives the Incubator's "File as issue" and "Onboard to Mahler" issues
