@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import (capacity, ci_blockers, cline_free, config, host_pressure, model_availability,
                launch_health, platforms, presence, prompt, review_stall, router, runner,
-               ship_reserve, sync, waits)
+               ship_reserve, waits)
 from .gh import GHError, close_words, dependency_target
 from .ledger import CONDUCTOR, iso, parse, resume_state, row_get
 from .usage import compute_burst
@@ -460,6 +460,7 @@ def _candidates(ctx, projects):
     led = ctx.led
     work = []
     enabled = config.enabled_projects(ctx.cfg)
+    from . import sync
     graph = sync._dependency_graph(led, enabled)
     cycles = sync._dependency_cycle_components(graph)
     cycle_members = {}
