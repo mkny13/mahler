@@ -2,6 +2,7 @@ from contextlib import closing
 import copy
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from datetime import date, datetime, timedelta, timezone
@@ -593,13 +594,146 @@ class WarmupAdapterTests(unittest.TestCase):
         self.assertFalse(os.path.exists(kwargs['cwd']))
 
     @patch('mahler.platforms.agy_exe', return_value='/bin/agy')
+    @patch('mahler.platform_audit.agy_catalog',
+           return_value={'status': 'ok', 'models': {'gemini-4-hydrogen-medium'}})
     @patch('mahler.warmup.subprocess.run')
-    def test_agy_failed_status_is_not_success(self, run, exe):
-        run.return_value = Mock(returncode=0, stdout='{"status":"ERROR"}')
+    def test_agy_failed_status_is_not_success(self, run, catalog, exe):
+        run.return_value = Mock(returncode=0, stdout='{"status":"ERROR"}', stderr='')
         target = dict(name='agy', kind='agy', account='personal', platform='agy-gemini')
         with self.assertRaises(RuntimeError):
             warmup.nudge(self.ctx, target)
         self.assertEqual(run.call_args.kwargs['timeout'], 90)
+
+    @patch('mahler.platforms.agy_exe', return_value='/bin/agy')
+    @patch('mahler.platform_audit.agy_catalog')
+    @patch('mahler.warmup.subprocess.run')
+    def test_agy_retired_configured_model_and_rejected_candidate_fall_back(self, run, catalog, exe):
+        pc = self.cfg['platforms']['agy-gemini']
+        pc['model'] = 'gemini-3.8-flash'
+        pc['variants'] = ['gemini-3.8-flash', 'gemini-4-hydrogen-medium',
+                          'gemini-helium-low']
+        catalog.return_value = {'status': 'ok', 'models': {
+            'gemini-4-hydrogen-medium', 'gemini-helium-low'}}
+        run.side_effect = [
+            Mock(returncode=1, stdout='', stderr='model unavailable'),
+            Mock(returncode=0, stdout='{"status":"SUCCESS"}', stderr=''),
+        ]
+        target = dict(name='agy', kind='agy', account='personal', platform='agy-gemini',
+                      start='00:00', end='24:00', days='daily')
+        self.cfg['warmup']['targets'] = [target]
+        with patch('mahler.warmup.read_usage', return_value=[('5h', 0, None)]):
+            self.assertEqual(warmup.warmup_pass(self.ctx), 0)
+        models = [call.args[0][call.args[0].index('--model') + 1]
+                  for call in run.call_args_list]
+        self.assertEqual(models, ['gemini-4-hydrogen-medium', 'gemini-helium-low'])
+        event = json.loads(self.led.q("SELECT detail FROM events WHERE kind='warmup'")[-1]['detail'])
+        self.assertEqual(event['status'], 'fired')
+
+    @patch('mahler.platforms.agy_exe', return_value='/bin/agy')
+    @patch('mahler.platform_audit.agy_catalog',
+           return_value={'status': 'ok', 'models': {'gemini-4-hydrogen-medium'}})
+    @patch('mahler.warmup.subprocess.run')
+    def test_agy_failed_event_has_bounded_redacted_cli_reason_and_backoff(self, run, catalog, exe):
+        run.return_value = Mock(returncode=7, stdout='',
+                                stderr='model unavailable TOKEN=secretvalue ' + 'x' * 1000)
+        target = dict(name='agy', kind='agy', account='personal', platform='agy-gemini',
+                      start='00:00', end='24:00', days='daily')
+        self.cfg['warmup']['targets'] = [target]
+        with patch('mahler.warmup.read_usage', return_value=[('5h', 0, None)]):
+            self.assertEqual(warmup.warmup_pass(self.ctx), 1)
+            self.assertEqual(warmup.warmup_pass(self.ctx), 0)
+        event = json.loads(self.led.q("SELECT detail FROM events WHERE kind='warmup'")[0]['detail'])
+        self.assertEqual(event['status'], 'failed')
+        self.assertIn('7', event['error'])
+        self.assertIn('model unavailable', event['error'])
+        self.assertNotIn('secretvalue', event['error'])
+        self.assertLessEqual(len(event['error']), 300)
+        self.assertEqual(run.call_count, 1)
+
+    @patch('mahler.platforms.agy_exe', return_value='/bin/agy')
+    @patch('mahler.platform_audit.agy_catalog',
+           return_value={'status': 'ok', 'models': {'gemini-4-hydrogen-medium'}})
+    @patch('mahler.warmup.subprocess.run')
+    def test_agy_json_error_is_recorded_without_unlabelled_secrets(self, run, catalog, exe):
+        run.return_value = Mock(returncode=0, stderr='', stdout=json.dumps({
+            'status': 'ERROR', 'error': 'model unavailable opaquecredentialvalue'}))
+        target = dict(name='agy', kind='agy', account='personal', platform='agy-gemini',
+                      start='00:00', end='24:00', days='daily')
+        self.cfg['warmup']['targets'] = [target]
+        with patch('mahler.warmup.read_usage', return_value=[('5h', 0, None)]):
+            self.assertEqual(warmup.warmup_pass(self.ctx), 1)
+        event = json.loads(self.led.q("SELECT detail FROM events WHERE kind='warmup'")[0]['detail'])
+        self.assertIn('exit 0', event['error'])
+        self.assertIn('model unavailable', event['error'])
+        self.assertNotIn('opaquecredentialvalue', event['error'])
+
+    @patch('mahler.platform_audit.agy_catalog',
+           return_value={'status': 'unknown', 'models': set()})
+    @patch('mahler.warmup.subprocess.run')
+    def test_agy_unknown_catalog_never_spends(self, run, catalog):
+        target = dict(name='agy', kind='agy', account='personal', platform='agy-gemini')
+        with self.assertRaises(RuntimeError):
+            warmup.nudge(self.ctx, target)
+        run.assert_not_called()
+
+    @patch('mahler.platforms.agy_exe', return_value='/bin/agy')
+    @patch('mahler.platform_audit.bounded_run')
+    @patch('mahler.warmup.subprocess.run')
+    def test_agy_catalog_failure_records_safe_cli_detail(self, run, catalog_run, exe):
+        catalog_run.return_value = subprocess.CompletedProcess(
+            ['/bin/agy', 'models'], 9, '', 'authentication failed TOKEN=secretvalue')
+        target = dict(name='agy', kind='agy', account='personal', platform='agy-gemini',
+                      start='00:00', end='24:00', days='daily')
+        self.cfg['warmup']['targets'] = [target]
+        with patch('mahler.warmup.read_usage', return_value=[('5h', 0, None)]):
+            self.assertEqual(warmup.warmup_pass(self.ctx), 1)
+            self.assertEqual(warmup.warmup_pass(self.ctx), 0)
+        event = json.loads(self.led.q("SELECT detail FROM events WHERE kind='warmup'")[0]['detail'])
+        self.assertIn('9', event['error'])
+        self.assertIn('authentication failed', event['error'])
+        self.assertNotIn('secretvalue', event['error'])
+        self.assertLessEqual(len(event['error']), 300)
+        run.assert_not_called()
+        catalog_run.assert_called_once()
+
+    @patch('mahler.platforms.agy_exe', return_value='/bin/agy')
+    @patch('mahler.platform_audit.bounded_run')
+    @patch('mahler.warmup.subprocess.run')
+    def test_agy_catalog_timeout_records_safe_partial_detail(self, run, catalog_run, exe):
+        catalog_run.side_effect = subprocess.TimeoutExpired(
+            ['/bin/agy', 'models'], 10, stderr=b'network timeout TOKEN=secretvalue')
+        target = dict(name='agy', kind='agy', account='personal', platform='agy-gemini',
+                      start='00:00', end='24:00', days='daily')
+        self.cfg['warmup']['targets'] = [target]
+        with patch('mahler.warmup.read_usage', return_value=[('5h', 0, None)]):
+            self.assertEqual(warmup.warmup_pass(self.ctx), 1)
+        event = json.loads(self.led.q("SELECT detail FROM events WHERE kind='warmup'")[0]['detail'])
+        self.assertIn('timeout', event['error'].lower())
+        self.assertIn('exit', event['error'])
+        self.assertIn('network timeout', event['error'])
+        self.assertNotIn('secretvalue', event['error'])
+        run.assert_not_called()
+
+    @patch('mahler.platforms.agy_exe', return_value='/bin/agy')
+    @patch('mahler.platform_audit.agy_catalog',
+           return_value={'status': 'ok', 'models': {'gemini-4-hydrogen-medium'}})
+    @patch('mahler.warmup.subprocess.run')
+    def test_agy_timeout_records_safe_partial_cli_detail(self, run, catalog, exe):
+        run.side_effect = subprocess.TimeoutExpired(
+            ['/bin/agy'], 90, output=b'', stderr=b'network timeout TOKEN=secretvalue')
+        target = dict(name='agy', kind='agy', account='personal', platform='agy-gemini',
+                      start='00:00', end='24:00', days='daily')
+        self.cfg['warmup']['targets'] = [target]
+        with patch('mahler.warmup.read_usage', return_value=[('5h', 0, None)]):
+            self.assertEqual(warmup.warmup_pass(self.ctx), 1)
+            self.assertEqual(warmup.warmup_pass(self.ctx), 0)
+        event = json.loads(self.led.q("SELECT detail FROM events WHERE kind='warmup'")[0]['detail'])
+        self.assertIn('timeout', event['error'].lower())
+        self.assertIn('exit', event['error'])
+        self.assertIn('network timeout', event['error'])
+        self.assertNotIn('secretvalue', event['error'])
+        self.assertLessEqual(len(event['error']), 300)
+        run.assert_called_once()
 
     @patch('mahler.platforms.probe_codex')
     def test_free_codex_reader_uses_work_login(self, probe):
