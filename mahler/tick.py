@@ -10,7 +10,9 @@ import re
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
-from . import capacity, ci_blockers, cline_free, config, host_pressure, model_availability, launch_health, platforms, presence, prompt, review_stall, router, runner, ship_reserve, waits
+from . import (capacity, ci_blockers, cline_free, config, host_pressure, model_availability,
+               launch_health, platforms, presence, prompt, review_stall, router, runner,
+               ship_reserve, waits)
 from .gh import GHError, close_words, dependency_target
 from .ledger import CONDUCTOR, iso, parse, resume_state, row_get
 from .usage import compute_burst
@@ -436,50 +438,6 @@ def notify_closed_blockers(ctx):
                      project, number, card=False)
 
 
-def _detect_cycle(led, project, enabled):
-    """Detect dependency cycles among ready items in `project`.
-
-    Returns a dict mapping each cycle member's issue number to the sorted
-    list of issue numbers in its cycle, or None if no cycles exist.
-    """
-    dep_graph = {}
-    for item in led.items(project, ["ready"]):
-        n = item["number"]
-        try:
-            deps = json.loads(row_get(item, "depends", "[]") or "[]")
-        except (json.JSONDecodeError, TypeError):
-            deps = []
-        dep_numbers = []
-        for dep in deps:
-            target = dependency_target(dep, project, enabled)
-            if target and target[0] == project:
-                dep_numbers.append(target[1])
-        dep_graph[n] = dep_numbers
-
-    cycle_map = {}
-    state = {n: 0 for n in dep_graph}
-
-    def dfs(node, path):
-        state[node] = 1
-        path.append(node)
-        for dep in dep_graph.get(node, []):
-            if dep in dep_graph:
-                if state[dep] == 1 and dep in path:
-                    cycle_nodes = path[path.index(dep):]
-                    for cn in cycle_nodes:
-                        cycle_map.setdefault(cn, set()).update(cycle_nodes)
-                elif state[dep] == 0:
-                    dfs(dep, path)
-        path.pop()
-        state[node] = 2
-
-    for n in dep_graph:
-        if state[n] == 0:
-            dfs(n, [])
-    if not cycle_map:
-        return None
-    return {n: sorted(members) for n, members in cycle_map.items()}
-
 def retry_unpushed_work(ctx, projects):
     """Retry the push of finished work kept in a worktree (mahler#2323);
     exception-safe per item."""
@@ -502,6 +460,15 @@ def _candidates(ctx, projects):
     led = ctx.led
     work = []
     enabled = config.enabled_projects(ctx.cfg)
+    from . import sync
+    graph = sync._dependency_graph(led, enabled)
+    cycles = sync._dependency_cycle_components(graph)
+    cycle_members = {}
+    for component in cycles:
+        members = sorted(f"{project}#{number}" for project, number in component)
+        for node in component:
+            cycle_members[node] = members
+            ctx.hold("cycle_detected", project=node[0], number=node[1], on=members)
     # Merged is enough to build on: UAT catches up after the fact (mahler#683).
     # Closed as not planned or duplicate is not: nothing was built (mahler#2363).
     done = {(p["name"], i["number"]) for p in enabled
@@ -519,6 +486,8 @@ def _candidates(ctx, projects):
             ctx.hold("project_paused", project=name)
             continue  # Active runs continue; this project supplies no new work.
         for it in led.items(name, ["inbox"]):
+            if (name, it["number"]) in cycle_members:
+                continue
             pending = pending_parks.get((name, it["number"]))
             if pending and pending.get("expect") == it["state"] and pending.get("since") == it["state_changed_at"]:
                 ctx.hold("park_pending", project=name, number=it["number"])
@@ -530,6 +499,8 @@ def _candidates(ctx, projects):
                 continue  # The parent planner is still writing this child.
             work.append((p, "sort", it))
         for it in led.items(name, ["plan-check"]):
+            if (name, it["number"]) in cycle_members:
+                continue
             pending = pending_parks.get((name, it["number"]))
             if pending and pending.get("expect") == it["state"] and pending.get("since") == it["state_changed_at"]:
                 ctx.hold("park_pending", project=name, number=it["number"])
@@ -545,6 +516,8 @@ def _candidates(ctx, projects):
         parked = blocker and (blocker.get("parked_number") or blocker.get("number"))
         stalled = ci_blockers.stalled(led, name, parked) if parked else ""
         for it in led.items(name, ["ready"]):
+            if (name, it["number"]) in cycle_members:
+                continue
             pending = pending_parks.get((name, it["number"]))
             if pending and pending.get("expect") == it["state"] and pending.get("since") == it["state_changed_at"]:
                 ctx.hold("park_pending", project=name, number=it["number"])
@@ -586,45 +559,6 @@ def _candidates(ctx, projects):
             deps = [d for d in json.loads(it["depends"] or "[]")
                     if dependency_target(d, name, enabled) not in done]
             if deps:
-                cur = led.item(name, it["number"])
-                if cur is not None and cur["state"] != "ready":
-                    continue
-                cycle_items = _detect_cycle(led, name, enabled)
-                if cycle_items and it["number"] in cycle_items:
-                    members = cycle_items[it["number"]]
-                    newest_in_cycle = max(
-                        members,
-                        key=lambda n: (
-                            parse(row_get(led.item(name, n), "state_changed_at"))
-                            or datetime.min.replace(tzinfo=timezone.utc),
-                            n,
-                        ),
-                    )
-                    other_members = [f"#{n}" for n in members if n != newest_in_cycle]
-                    question = (
-                        f"Dependency cycle detected involving #{newest_in_cycle}"
-                        + (f" and {', '.join(other_members)}" if other_members else "")
-                        + ". Please resolve by removing the reverse dependency."
-                    )
-                    ctx.hold("cycle_detected", project=name, number=newest_in_cycle,
-                             on=other_members)
-                    if not ctx.dry_run:
-                        led.set_state(
-                            name, newest_in_cycle, "needs_you",
-                            f"dependency cycle with {', '.join(other_members)}",
-                            question=question, sorted_at=None,
-                        )
-                        _parked_ping(
-                            ctx,
-                            f"cycle_detected:{name}:{'-'.join(str(n) for n in members)}",
-                            f"{name}: dependency cycle detected (#{newest_in_cycle})",
-                            question,
-                            name, newest_in_cycle,
-                        )
-                    ctx.say(f"{name}#{newest_in_cycle}: held due to dependency cycle")
-                    if newest_in_cycle == it["number"]:
-                        continue
-
                 ctx.hold("deps", project=name, number=it["number"], on=deps)
                 for dep in deps:
                     target = dependency_target(dep, name, enabled)

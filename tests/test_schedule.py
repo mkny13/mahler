@@ -20,7 +20,7 @@ from unittest import mock
 
 import tests
 from mahler import (config, no_change, platforms, presence, router, scheduler, ship,
-                    ship_reserve, tick, usage, waits)
+                    ship_reserve, sync, tick, usage, waits)
 from mahler.ledger import Ledger, RoutedLedger, iso, remote_lease_operation
 from mahler.gh import GH, depends_of
 from tests.test_ship import FakeGH
@@ -470,32 +470,88 @@ class DependencyTests(unittest.TestCase):
         item(led, "ground", 125, state="done")
         self.assertEqual(plan(ctx, led), ["a#292: would build on agy-claude"])
 
-    def test_ready_dependency_cycle_surfaces_newest_item_and_pings(self):
-        cfg = mk_cfg({"a": proj(repo="mkny13/mahler")})
+    def test_cycle_members_are_held_without_mutation_and_excluded_from_candidates(self):
+        cfg = mk_cfg({
+            "aa": proj(repo="owner/aa"),
+            "bb": proj(repo="owner/bb"),
+        })
         led = Ledger(":memory:", clock=lambda: NOW)
         self.addCleanup(led.close)
         ctx = scheduler.Ctx(cfg, led, dry_run=False)
-        item(led, "a", 962, state="ready", age_minutes=30)
-        item(led, "a", 964, state="ready", age_minutes=10)  # newer
-        led.upsert_item("a", 962, depends=json.dumps([964]))
-        led.upsert_item("a", 964, depends=json.dumps([962]))
-        seed(led, **{"agy-claude": (10, 10)})
+        cycles = {
+            ("aa", 1): [2], ("aa", 2): [1],
+            ("aa", 3): [4], ("aa", 4): [3],
+            ("aa", 5): [{"repo": "owner/bb", "number": 6}],
+            ("bb", 6): [{"repo": "owner/aa", "number": 5}],
+            ("aa", 7): [], ("aa", 8): [7],
+            ("aa", 9): [9],
+            ("aa", 10): [11], ("aa", 11): [10, 12], ("aa", 12): [11],
+        }
+        for (project, number), deps in cycles.items():
+            state = "inbox" if number in (4, 8) or (project, number) == ("bb", 6) else "ready"
+            item(led, project, number, state=state)
+            led.upsert_item(project, number, depends=json.dumps(deps))
+        led.upsert_item("aa", 8, parent=7)
+        item(led, "aa", 13)
+        led.upsert_item("aa", 13, depends="[1]")
+        item(led, "aa", 14)
 
-        with mock.patch.object(platforms, "available", return_value=True), \
-                mock.patch.object(ctx, "ping") as ping:
-            tick.schedule(ctx, list(config.enabled_projects(ctx.cfg)))
-            tick.schedule(ctx, list(config.enabled_projects(ctx.cfg)))
+        before = {
+            (project, number): (
+                led.item(project, number)["state"],
+                led.item(project, number)["question"],
+                led.item(project, number)["depends"],
+                led.lease(project, number),
+            )
+            for project, number in [*cycles, ("aa", 13), ("aa", 14)]
+        }
+        detected = sync._dependency_cycle_components(
+            sync._dependency_graph(led, config.enabled_projects(cfg)))
+        expected = {
+            frozenset({("aa", 1), ("aa", 2)}),
+            frozenset({("aa", 3), ("aa", 4)}),
+            frozenset({("aa", 5), ("bb", 6)}),
+            frozenset({("aa", 7), ("aa", 8)}),
+            frozenset({("aa", 9)}),
+            frozenset({("aa", 10), ("aa", 11), ("aa", 12)}),
+        }
+        self.assertEqual({frozenset(component) for component in detected}, expected)
 
-        row_964 = led.item("a", 964)
-        row_962 = led.item("a", 962)
-        self.assertEqual(row_964["state"], "needs_you")
-        self.assertIn("#964", row_964["question"])
-        self.assertIn("#962", row_964["question"])
-        self.assertNotIn("{newest_in_cycle}", row_964["question"])
-        self.assertEqual(row_962["state"], "ready")
-        self.assertTrue(any(h["kind"] == "cycle_detected" and h["number"] == 964 for h in ctx.holds))
-        cycle_pings = [c for c in ping.call_args_list if "dependency cycle detected" in c.args[0]]
-        self.assertEqual(len(cycle_pings), 1)
+        with mock.patch.object(ctx, "ping") as ping:
+            work = tick._candidates(ctx, config.enabled_projects(cfg))
+            ping.assert_not_called()
+        held = {(hold["project"], hold["number"]) for hold in ctx.holds
+                if hold["kind"] == "cycle_detected"}
+        expected_members = set().union(*expected)
+        self.assertEqual(held, expected_members)
+        for hold in (hold for hold in ctx.holds if hold["kind"] == "cycle_detected"):
+            node = (hold["project"], hold["number"])
+            component = next(component for component in expected if node in component)
+            self.assertEqual(set(hold["on"]), {
+                f"{project}#{number}" for project, number in component
+            })
+        candidates = {(project["name"], candidate["number"])
+                      for project, _role, candidate in work}
+        self.assertTrue(expected_members.isdisjoint(candidates))
+        self.assertIn(("aa", 14), candidates)
+        self.assertNotIn(("aa", 13), held)
+        self.assertNotIn(("aa", 13), candidates)
+        self.assertEqual(before, {
+            (project, number): (
+                led.item(project, number)["state"],
+                led.item(project, number)["question"],
+                led.item(project, number)["depends"],
+                led.lease(project, number),
+            )
+            for project, number in [*cycles, ("aa", 13), ("aa", 14)]
+        })
+
+        led.upsert_item("aa", 2, depends="[]")
+        ctx.holds.clear()
+        tick._candidates(ctx, config.enabled_projects(cfg))
+        remaining_holds = {(hold["project"], hold["number"])
+                           for hold in ctx.holds if hold["kind"] == "cycle_detected"}
+        self.assertTrue({("aa", 1), ("aa", 2)}.isdisjoint(remaining_holds))
 
 
 class RemoteLeaseFailureTests(unittest.TestCase):

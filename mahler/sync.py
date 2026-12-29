@@ -238,66 +238,35 @@ def _links_issue_per_finding(text):
     return False
 
 
-def _reaches_in_depends_graph(led, projects, start, goal):
-    """Follow explicit dependencies and implicit parent waits on children."""
-    children = {}
-    for item in led.items():
-        parent = body_parent(row_get(item, "issue_body", "")) or row_get(item, "parent", None)
-        if parent is not None:
-            children.setdefault((item["project"], parent), []).append(
-                (item["project"], item["number"]))
-    visited = set()
-    stack = [start]
-    while stack:
-        cur_project, cur_number = stack.pop()
-        if (cur_project, cur_number) == goal:
-            return True
-        if (cur_project, cur_number) in visited:
-            continue
-        visited.add((cur_project, cur_number))
-        stack.extend(children.get((cur_project, cur_number), ()))
-        item = led.item(cur_project, cur_number)
-        if item is None:
-            continue
-        raw_depends = row_get(item, "depends", "[]")
-        if not isinstance(raw_depends, str):
-            continue
-        try:
-            deps = json.loads(raw_depends or "[]")
-        except (json.JSONDecodeError, TypeError):
-            continue
-        for dep in deps:
-            target = dependency_target(dep, cur_project, projects)
-            if target is not None and target not in visited:
-                stack.append(target)
-    return False
+def _unresolved_dependency_items(led, projects):
+    enabled = {project["name"] for project in projects if project.get("enabled")}
+    return {(item["project"], item["number"]): item for item in led.items()
+            if item["project"] in enabled and item["state"] not in ("shipped", "done")}
 
 
-def inspect_dependency_cycles(ctx, projects):
-    """Report unresolved ledger cycles without changing dependencies or leases."""
-    enabled = {p["name"] for p in projects}
-    items = {(item["project"], item["number"]): item for item in ctx.led.items()
-             if item["project"] in enabled and item["state"] not in ("shipped", "done")}
+def _dependency_graph(led, projects):
+    """Build the enabled, unresolved dependency graph, including parent wait edges."""
+    items = _unresolved_dependency_items(led, projects)
     graph = {node: set() for node in items}
-    reverse = {node: set() for node in items}
-    superseded = []
     for node, item in items.items():
-        project, number = node
-        parent = body_parent(item["issue_body"]) or item["parent"]
+        project, _number = node
+        parent = body_parent(row_get(item, "issue_body", "")) or row_get(item, "parent", None)
         if parent is not None and (project, parent) in items:
             graph[(project, parent)].add(node)
         try:
-            deps = json.loads(item["depends"] or "[]")
+            deps = json.loads(row_get(item, "depends", "[]") or "[]")
         except (ValueError, TypeError):
             continue
-        marker = _DEPENDENCY_PR.search(item["issue_body"] or "")
         for dep in deps:
             target = dependency_target(dep, project, projects)
             if target in items:
                 graph[node].add(target)
-            if (marker and item["state"] == "ready" and target == (project, int(marker[1]))
-                    and (target in items or ctx.led.item(*target) is None)):
-                superseded.append((node, target))
+    return graph
+
+
+def _dependency_cycle_components(graph):
+    """Return strongly connected cycle members using iterative Kosaraju traversal."""
+    reverse = {node: set() for node in graph}
     for node, edges in graph.items():
         for target in edges:
             reverse[target].add(node)
@@ -333,6 +302,42 @@ def inspect_dependency_cycles(ctx, projects):
                     stack.append(target)
         if len(component) > 1 or root in graph[root]:
             components.append(component)
+    return components
+
+
+def _reaches_in_depends_graph(led, projects, start, goal):
+    """Follow the shared dependency graph for a proposed-edge reachability check."""
+    graph = _dependency_graph(led, projects)
+    visited, stack = set(), [start]
+    while stack:
+        node = stack.pop()
+        if node == goal:
+            return True
+        if node in visited or node not in graph:
+            continue
+        visited.add(node)
+        stack.extend(graph[node] - visited)
+    return False
+
+
+def inspect_dependency_cycles(ctx, projects):
+    """Report unresolved ledger cycles without changing dependencies or leases."""
+    items = _unresolved_dependency_items(ctx.led, projects)
+    graph = _dependency_graph(ctx.led, projects)
+    components = _dependency_cycle_components(graph)
+    superseded = []
+    for node, item in items.items():
+        project, _number = node
+        try:
+            deps = json.loads(item["depends"] or "[]")
+        except (ValueError, TypeError):
+            continue
+        marker = _DEPENDENCY_PR.search(item["issue_body"] or "")
+        for dep in deps:
+            target = dependency_target(dep, project, projects)
+            if (marker and item["state"] == "ready" and target == (project, int(marker[1]))
+                    and (target in items or ctx.led.item(*target) is None)):
+                superseded.append((node, target))
 
     key = "dependency-cycle-alerts"
     previous = set(json.loads(ctx.led.get_kv(key) or "[]"))

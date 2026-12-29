@@ -2923,6 +2923,7 @@ replaced. The console must name that project and require confirmation before rep
   project or global concurrency, change eligibility, or stop/preempt running work.
 
 ### D52 — Waiting on the world is not waiting on you (mahler#1259)
+**Status:** Amended (2026-12-29, mahler#2380): Dependency cycles ping through sync and hold all members out of scheduling without changing item state.
 **Status:** Amended (2026-12-27, mahler#2389): The routes to an owner stop are listed here.
 **Status:** Amended (2026-12-27, mahler#2486): External BLOCKED reasons with a stated zoned time wait until that time, subject to a 30-day limit and a stale-block loop guard.
 
@@ -2945,11 +2946,13 @@ and gave up onto the owner. Those now use a separate `waiting` state (label
    [D11](#review-ending-rule).
 7. A wait reaches its backstop (`waits.py`), except `ci_billing`; a stated time more than
    30 days away also parks and pings.
-8. A dependency cycle is detected (`tick.py`).
-9. A Handoff card is moved backward (`handoff.py`).
+8. A Handoff card is moved backward (`handoff.py`).
 
 Exhausted ordinary attempts become `failed`, not `needs_you`. Other conductor-side waits
 use `waiting` and retry; the wait backstop is the exception above.
+Dependency cycles are reported by sync's diagnostic ping and hold every cycle member out
+of scheduling. They do not change item state or ask the owner; removing a cycle edge clears
+the scheduling hold on the next pass.
 
 - `waits.hold(led, project, n, cause, reason, resume=…)` sets `waiting` and writes a
   `wait:<project>#<n>` KV record: machine-readable `cause` (one of `waits.CAUSES`), the
