@@ -77,6 +77,8 @@ _SAFE_ERROR_WORDS = frozenset('''
 def _agy_error_text(text):
     # CLI output is untrusted: ordinary redaction cannot guarantee that an
     # unfamiliar credential echoed without a label is safe to persist.
+    if isinstance(text, bytes):
+        text = text[:4096].decode('utf-8', 'replace')
     words = []
     for token in (text or '')[:4096].split():
         word = token.strip('.,:;!?')
@@ -90,12 +92,23 @@ def _agy_error_text(text):
 
 def _agy_candidates(ctx, target, env):
     def run_catalog(cmd, timeout, **kwargs):
-        return platform_audit.bounded_run(
-            cmd, timeout, platform_audit.AGY_PROBE_MAX_BYTES, env=env, **kwargs)
+        try:
+            result = platform_audit.bounded_run(
+                cmd, timeout, platform_audit.AGY_PROBE_MAX_BYTES, env=env, **kwargs)
+        except subprocess.TimeoutExpired as exc:
+            text = exc.stderr or exc.stdout
+            raise AntigravityNudgeError(
+                f"model catalog exit unavailable (timeout): {_agy_error_text(text)}") from None
+        if result.returncode:
+            text = result.stderr or result.stdout
+            raise AntigravityNudgeError(
+                f"model catalog exit {result.returncode}: {_agy_error_text(text)}")
+        return result
 
     catalog = platform_audit.agy_catalog({'model_list_cli': True}, run=run_catalog)
     if catalog['status'] != 'ok':
-        raise AntigravityNudgeError('model catalog unavailable')
+        raise AntigravityNudgeError(
+            f"model catalog exit unavailable: {_agy_error_text(catalog.get('detail'))}")
     listed = catalog['models']
     pc = ctx.cfg['platforms'][target['platform']]
     configured = [pc.get('model')] + pc.get('variants', [])
@@ -133,8 +146,13 @@ def nudge(ctx, target):
                 break
             cmd = [platforms.agy_exe(), '-p', 'Reply ok.', '--model', model,
                    '--effort', 'low', '--output-format', 'json', '--print-timeout', '1m']
-            result = subprocess.run(cmd, cwd=config.HOME, env=env, capture_output=True,
-                                    text=True, timeout=timeout)
+            try:
+                result = subprocess.run(cmd, cwd=config.HOME, env=env, capture_output=True,
+                                        text=True, timeout=timeout)
+            except subprocess.TimeoutExpired as exc:
+                text = exc.stderr or exc.stdout
+                raise AntigravityNudgeError(
+                    f"exit unavailable (timeout): {_agy_error_text(text)}") from None
             try:
                 payload = json.loads(result.stdout)
             except (TypeError, ValueError):

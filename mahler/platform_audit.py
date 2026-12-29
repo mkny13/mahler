@@ -483,7 +483,7 @@ def bounded_run(cmd, timeout, max_bytes, **kw):
     Output goes to temp files (never into memory) that are polled while the
     process runs; the process is killed on overflow (ProbeOutputTooLarge) or
     timeout (subprocess.TimeoutExpired). Returns a CompletedProcess with at
-    most max_bytes of stdout text.
+    most max_bytes of text per stream.
     """
     with tempfile.TemporaryFile() as fo, tempfile.TemporaryFile() as fe:
         proc = subprocess.Popen(cmd, stdout=fo, stderr=fe, **kw)
@@ -507,7 +507,9 @@ def bounded_run(cmd, timeout, max_bytes, **kw):
             proc.wait()
         fo.seek(0)
         out = fo.read(max_bytes).decode("utf-8", "replace")
-    return subprocess.CompletedProcess(cmd, proc.returncode, out, "")
+        fe.seek(0)
+        err = fe.read(max_bytes).decode("utf-8", "replace")
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
 def agy_catalog(pol, run=None, exe=None):
