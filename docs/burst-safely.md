@@ -20,8 +20,9 @@ conductor changes from colliding and protects the daemon that ships them.
 More than one requires either an active burst override (below), or both
 `projects.mahler.allow_self_parallel = true` and a future ISO datetime in
 `projects.mahler.allow_self_parallel_until`.
-Use an explicit timezone (for example `2026-12-16T18:00:00Z`); an omitted
-timezone means UTC. When permission expires, Mahler returns to one at load.
+Use an explicit timezone (for example `2026-12-16T18:00:00Z`). In
+`allow_self_parallel_until`, an omitted timezone means UTC; in
+`burst_override.until` (below) it means the host's local time. When permission expires, Mahler returns to one at load.
 Even temporary permission cannot exceed the host cap.
 
 ## Temporary burn-week overrides
@@ -58,8 +59,8 @@ lead times, lines, and human quiet period, so their normal bursts still work.
 
 Only `max_runs` is supported under platforms, and only `max_parallel` under
 projects. Other unknown keys are ignored with a warning. The host cap still
-applies, including to Mahler's own parallelism. An expiry without an offset is
-local time. At `until` the override switches itself off, normal settings resume,
+applies, including to Mahler's own parallelism. A `burst_override.until` without an
+offset is the host's local time. At `until` the override switches itself off, normal settings resume,
 and Mahler logs the change and pings once; the table can then be deleted.
 Missing or invalid expiry disables the override. Set quiet minutes to zero or
 disable Claude peak only inside an active override, not in the base config.

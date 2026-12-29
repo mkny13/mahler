@@ -35,7 +35,7 @@ This is a repository-only check: it attests to no live machine configuration.
 | Guide | Claim checked | Source | Result |
 |-------|---------------|--------|--------|
 | [commands.md](../commands.md) | Comment commands, `config check`, `board`, `review-adjudicate`, `scorecard` | `mahler/gh.py` (`COMMAND_RE`), `mahler/sync.py`, `mahler/cli.py`, `--help` | Corrected: declared-dependency wording; the rest accurate |
-| [burst-safely.md](../burst-safely.md) | Host cap, self-parallel permission, override keys and expiry | `mahler/config.py` (`apply_burst_override`, `apply_host_envelope`) | Corrected: an active override also permits self-parallel; past-dated example replaced |
+| [burst-safely.md](../burst-safely.md) | Host cap, self-parallel permission, override keys and expiry | `mahler/config.py` (`apply_burst_override`, `apply_host_envelope`) | Corrected: an active override also permits self-parallel; past-dated example replaced; the two expiry fields' different timezone defaults named |
 | [post-merge-validation.md](../post-merge-validation.md) | Contract fields and defaults, detectors, commands | `mahler/config.py`, `mahler/post_merge.py`, `mahler/cli.py` | Corrected: machine path replaced, nonexistent `post-merge resume` command, loop guard; dated table labelled, evidence unchanged |
 | [build-caches.md](../build-caches.md) | Worktree cleanup and per-run CLI state | `mahler/runner.py` | Corrected: external-drive paths labelled as this installation's setup |
 | [trello-handoff.md](../trello-handoff.md) | Board setup, polling, card rules, `board` commands | `mahler/board.py`, `mahler/handoff.py`, `mahler/trello_poll.py`, `mahler/config.py` (`trello_policy`) | Corrected: board URL and hosts labelled as installation-specific; follow-up link added |
