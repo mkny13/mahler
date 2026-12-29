@@ -60,6 +60,18 @@ class DependencyCycleTests(unittest.TestCase):
         self.inspect()
         self.assertEqual(self.ctx.ping.call_count, 4)
 
+    def test_shared_graph_detector_includes_inbox_and_excludes_missing_targets(self):
+        self.item("x", 1, [2], state="ready")
+        self.item("x", 2, [1], state="inbox")
+        self.item("x", 3, [999], state="inbox")
+        self.item("x", 4, [5], state="ready")
+        self.item("x", 5, [4], state="done")
+        graph = sync._dependency_graph(self.led, self.projects)
+        components = sync._dependency_cycle_components(graph)
+        self.assertEqual(components, [{("x", 1), ("x", 2)}])
+        self.assertNotIn(("x", 999), graph)
+        self.assertNotIn(("x", 5), graph)
+
     def test_dry_run_and_failed_notification_retry(self):
         self.item("x", 1, [2])
         self.item("x", 2, [1])
@@ -405,7 +417,7 @@ class PlanBlockerTests(unittest.TestCase):
         led = Ledger(":memory:")
         self.addCleanup(led.close)
         cfg = copy.deepcopy(config.DEFAULTS)
-        cfg["projects"]["x"] = {"repo": "x/y", "path": ".", "scope": "all"}
+        cfg["projects"]["x"] = {"repo": "x/y", "path": ".", "scope": "all", "enabled": True}
         ctx = scheduler.Ctx(cfg, led, dry_run=False)
         gh = mock.Mock()
         ctx._gh["x/y"] = gh
@@ -414,6 +426,7 @@ class PlanBlockerTests(unittest.TestCase):
         led.upsert_item("x", 964, state="ready", depends=json.dumps([962]))
         led.upsert_item("x", 963, state="ready", depends=json.dumps([962]))
         led.upsert_item("x", 965, state="ready", depends=json.dumps([963]))
+        led.upsert_item("x", 966, state="inbox", depends=json.dumps([965]))
 
         # Direct 2-cycle: 964 already depends on 962.
         body, deps, note = sync.prepare_plan(
@@ -431,11 +444,20 @@ class PlanBlockerTests(unittest.TestCase):
         self.assertIn("#965", note3)
         gh.edit_issue_body.assert_not_called()
 
+        # The repair caller follows the same graph through another inbox item.
+        _, deps4, note4 = sync.prepare_plan(
+            ctx, "x", 962, "## Plan\n- Wait until #966 is closed.\n",
+            open_nums={962, 963, 965, 966}
+        )
+        self.assertEqual(deps4, [])
+        self.assertIn("#966", note4)
+        gh.edit_issue_body.assert_not_called()
+
     def _verify_ctx(self):
         led = Ledger(":memory:")
         self.addCleanup(led.close)
         cfg = copy.deepcopy(config.DEFAULTS)
-        cfg["projects"]["x"] = {"repo": "x/y", "path": ".", "scope": "all"}
+        cfg["projects"]["x"] = {"repo": "x/y", "path": ".", "scope": "all", "enabled": True}
         ctx = scheduler.Ctx(cfg, led, dry_run=False)
         gh = mock.Mock()
         ctx._gh["x/y"] = gh
