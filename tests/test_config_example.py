@@ -21,9 +21,9 @@ def missing_settings(text, defaults):
     section = ()
     for line in text.splitlines():
         line = re.sub(r'^\s*#\s?', '', line).strip()
-        table = re.fullmatch(r'\[([a-zA-Z0-9_.-]+)\](?:\s*#.*)?', line)
+        table = re.fullmatch(r'\[([a-zA-Z0-9_-]+)(?:\.[^]]+)?\](?:\s*#.*)?', line)
         if table:
-            section = tuple(table.group(1).split('.'))
+            section = tuple(line.split(']', 1)[0].lstrip('[').split('.'))
             tables.add(section[0])
             if len(section) > 1 and section[0] == 'defaults':
                 project_keys.add(section[1])

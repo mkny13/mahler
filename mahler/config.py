@@ -236,7 +236,7 @@ DEFAULTS = {
         "screenshot_timeout_seconds": 45,
         "screenshot_bypass_secret_file": "",
         "post_merge": DEFAULT_POST_MERGE,
-        "smoke": "",                  # optional post-release command; schema only (D11)
+        "smoke": "",                  # optional post-release command, run when post_merge is enabled (D11)
         "gui_idle_minutes": 15,        # D40: GUI-driving work needs this much keyboard/mouse idle
         "gui_window": "00:00-06:00, Mon-Fri 11:30-13:30",   # D40: preferred window for --scheduled GUI jobs; "" disables
         # which open issues Mahler manages: "all", or "label" = only those
