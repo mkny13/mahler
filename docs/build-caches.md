@@ -9,8 +9,9 @@ and the Mac mini's internal disk reached 99% full.
 ## Policy and fresh-machine setup
 
 Use Xcode's relative DerivedData location so each project builds into its own
-`<project>/DerivedData` inside the worktree. For phish-in, worktrees live under
-`/Volumes/ExtSSD160/.mahler-worktrees`, placing these artifacts on external storage.
+`<project>/DerivedData` inside the worktree. A project's `worktree_root` decides which
+disk that is. This installation's own setup puts phish-in worktrees under
+`/Volumes/ExtSSD160/.mahler-worktrees`, on external storage.
 A single shared `-derivedDataPath` was rejected: concurrent agents would contend for
 one index/build database. Separate worktrees need separate build output directories.
 
@@ -70,8 +71,8 @@ cleanup boundary and remain until separately cleaned up.
 
 ## Weekly cleanup
 
-The host maintenance script
-`/Volumes/ExtSSD160/scripts/cache-cleanup/weekly-cache-cleanup.sh` handles:
+A host maintenance script, run weekly, is recommended. In this installation's own setup it is
+`/Volumes/ExtSSD160/scripts/cache-cleanup/weekly-cache-cleanup.sh`, which handles:
 
 - Legacy global `~/Library/Developer/Xcode/DerivedData` caches left from before the
   relative-path policy, reclaiming accumulated space on the internal disk.
@@ -92,8 +93,9 @@ maintenance script and its weekly schedule separately from the preferences above
 
 Mahler gives each Copilot (including aliases) and Kilo run private storage at
 `<configured worktree_root>/.mahler-cli-state/<run-id>/`, outside the Git worktree
-and conductor snapshots. The couch-tour external worktree root maps this storage
-onto ExtSSD160; use the configured root, not a hardcoded volume path. A missing
+and conductor snapshots. An external worktree root moves this storage with it
+(in this installation, couch-tour's is on an external SSD); use the configured root,
+not a hardcoded volume path. A missing
 root fails the launch rather than falling back to the internal account store.
 Only the child environment changes: `COPILOT_HOME` points to `copilot/` and
 `XDG_DATA_HOME` to `data/` inside that run directory.

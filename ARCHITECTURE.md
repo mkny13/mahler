@@ -9,8 +9,9 @@ records that explain why. It does not repeat them:
 - [README.md](README.md) covers setup and operation.
 - [CLAUDE.md](CLAUDE.md) and [AGENTS.md](AGENTS.md) are the rules agents follow.
 
-Reconciled with repository code, CLI help and hermetic tests on 2026-12-22, using the
-2289 audits: [lifecycle and scheduling](docs/audits/2289-lifecycle-scheduling.md),
+Reconciled with repository code, CLI help and hermetic tests on 2026-12-29; the
+[2544 accuracy audit](docs/audits/2544-docs-accuracy.md) lists what was checked and corrected.
+The previous pass (2026-12-22) used the 2289 audits: [lifecycle and scheduling](docs/audits/2289-lifecycle-scheduling.md),
 [execution and shipping](docs/audits/2289-execution-shipping.md),
 [routing and accounts](docs/audits/2289-routing-quota-accounts.md), and
 [operator and intake](docs/audits/2289-operator-intake.md).
@@ -33,7 +34,7 @@ the standard library only. It shells out to `git`, `gh` and the agent CLIs.
 
 | Component | Where | Role |
 |---|---|---|
-| Launcher | `launcher/` | Hand-installed. Runs one tick every 60 s under `launchd`, updates `~/.mahler/app` to a CI-green `origin/main`, and rolls back (D17). |
+| Launcher | `launcher/` | Hand-installed. Runs one tick every 60 s under `launchd`, updates `~/.mahler/app` to a CI-green `origin/main`, and rolls back (D17). The installer also builds a named, signed launcher for agent runs, the console, the Trello poll and the API-credits gateway (`mahler-run`, `-serve`, `-poll`, `-gateway`), so macOS permissions are granted per service ([by-hand guide](docs/by-hand.md#macos-permissions-on-the-mini)). |
 | Trello intake | `mahler/trello_poll.py`, `mahler/board_events.py`, `mahler/trello.py` | Outbound one-shot poll every 15 s, ten-minute tick fallback, durable deduplication and token-free routing (D58). |
 | Scheduler | `mahler/scheduler.py` | The tick's entry: lock, `Ctx`, and the order of passes. |
 | Passes | `mahler/watchdog.py`, `mahler/sync.py`, `mahler/finalize.py`, `mahler/ship.py` (dependency and bot PRs in `mahler/dependency_prs.py`, CI-blocker detection in `mahler/ci_blocker_detect.py`, the dependency-vetting gate in `mahler/vet_gate.py` and `mahler/dependency_vetting.py`, red CI and reruns in `mahler/ci_failures.py` and `mahler/ci_infra.py`, the review gate, routing and stall waits in `mahler/review_gate.py`, review findings and review-triggered fixes in `mahler/review_fix.py`; split plan in `docs/plans/ship-split.md`), `mahler/tick.py`, `mahler/usage.py`, `mahler/warmup.py`, `mahler/resets.py`, `mahler/platform_audit.py` | Tick passes and supporting shipping logic; modules may serve multiple passes. |
@@ -148,11 +149,15 @@ names a different, launch-proven commit (D17).
 
 ## Run flow
 
+Admission notes plan or Done-when lines that would require a run to file issues, and the
+sort and plan-check recipes reject them: runs write issue drafts and the conductor files them.
+
 1. `tick.start` takes a lease on the item and picks a platform and account (D8, D25, D26).
 2. `runner.prepare` creates the worktree on `mahler/<issue>-<slug>`, starting from the
    handoff branch or base. It installs a pre-push epoch fence through `GIT_CONFIG_*` that
    chains to the repo's own hooks. `runner.launch` spawns the agent CLI detached, with a
-   `MAHLER_*` environment and the run's own account credentials.
+   `MAHLER_*` environment and the run's own account credentials. On macOS the process starts
+   under the `mahler-run` launcher once it is installed.
 3. The recipe determines what the agent may change and what its `STATUS:` line means:
    - **Sort** is repository-read-only. It edits the issue and labels through GitHub, then
      reports `READY`, `SPLIT`, or `NEEDS-YOU`; it does not edit files, verify, commit, or push.
@@ -177,7 +182,8 @@ names a different, launch-proven commit (D17).
    or was stopped by a capacity limit.
 6. Build, fix, and review take run capacity; sort does not (D19). Work is bounded by project
    and platform caps, attempts, and escalation tiers. Launch failures feed a persistent
-   circuit breaker (D17). Runs may also report `waiting` for an external wait (D52).
+   circuit breaker (D17). Runs may also report `waiting` for an external wait (D52); a
+   `BLOCKED` reason that states a zoned time up to 30 days ahead waits until then.
    `NEEDS-YOU` is reserved for the five owner-only categories; invalid questions are
    retried under D52. A clean no-change claim gets independent verification.
 
@@ -206,7 +212,8 @@ overlapping area/file claims so the dependency can build.
    failure report creates linked p1 fix work. Historical UAT rows remain readable;
    there is no owner pass step or in-app verdict queue.
 
-Interactive sessions hand over with `mahler ship <project>#N` (D18). An open PR that no
+Interactive sessions hand over with `mahler ship <project>#N` (D18); a parent-verification
+item also needs `--evidence-file`, so its evidence reaches the parent. An open PR that no
 item tracks draws a "PR nobody is shipping" ping.
 
 ## Operator surfaces
@@ -217,8 +224,9 @@ item tracks draws a "PR nobody is shipping" ping.
   Reads come from `console/state.py`. Writes are `POST /api/<action>`. Those that touch
   only local state apply at once. Most writes that reach GitHub or a running agent are
   queued through the ledger for the next tick; Trello polling can independently drain
-  queued answers, and D43 workers make restricted issue writes directly. GitHub traffic
-  keeps each project's own login.
+  queued answers, and D43 workers make restricted issue writes directly. A drain claims a row
+  as `sending` and calls GitHub with no ledger transaction open; an interrupted send is marked
+  failed, not repeated. GitHub traffic keeps each project's own login.
 - **CLI** (`mahler --help`) and Claude Code hooks (`mahler hooks`) for interactive
   sessions, which follow the lease protocol (`claim`, `heartbeat`, `ship`, `release`).
 - **Discussions** are operator-started, project-bound issue workers (D43), separate
@@ -231,7 +239,7 @@ item tracks draws a "PR nobody is shipping" ping.
 
 ### CLI command inventory
 
-Top-level names accepted by `mahler --help` and its parser (2026-12-22):
+Top-level names accepted by `mahler --help` and its parser (2026-12-29):
 
 - `desktop`, `tick`, `trello-poll`, `status`, `events`, `scorecard`, `review-adjudicate`.
 - `capacity`, `config`, `gateway`, `serve`, `hooks`, `warmup`, `usage`.

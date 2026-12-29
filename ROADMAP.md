@@ -39,10 +39,11 @@ Playwright and preview deploys already in place, and it has real personal data.
 - #925 delivered the approved console panel. One live work conversation and its confirmed
   issue links remain post-merge evidence; the operator-started discussion feature is shipped.
 
-## Current state (repository evidence, 2026-12-22)
+## Current state (repository evidence, 2026-12-29)
 
 This reconciliation uses the current modules, CLI parser, MCP tools/list response and
-hermetic tests. The 2289 audits provide supporting evidence, not live machine
+hermetic tests; the [2544 accuracy audit](docs/audits/2544-docs-accuracy.md) records what
+changed since 2026-12-22. The 2289 audits provide supporting evidence, not live machine
 or project inventory: [lifecycle](docs/audits/2289-lifecycle-scheduling.md),
 [execution/shipping](docs/audits/2289-execution-shipping.md),
 [routing/accounts](docs/audits/2289-routing-quota-accounts.md), and
@@ -54,22 +55,27 @@ operator configuration remains the authority for enablement, credentials and exp
 - **Lifecycle and self-hosting:** twelve item states, epoch-fenced leases, canonical
   remote lease operations, trust-gated intake, timed priority, plan checks and external waits
   are implemented. Host pressure limits launches and the whole-tick budget skips optional
-  passes in degraded mode. The launcher gates updates on CI and local tests, with launch breakers,
+  passes in degraded mode; sustained slowdowns under the budget alert too. An issue closed as
+  not planned or duplicate releases no dependents, and a `BLOCKED` reason with a stated time
+  wakes then. The launcher gates updates on CI and local tests, with launch breakers,
   canaries and rollback to launch-proven commits. Launcher installation is separate.
 - **Execution and shipping:** agents verify and commit locally; the conductor snapshots,
   pushes, opens PRs, watches CI, coordinates independent head-bound review and confirms
   merges. Cancelled checks and recognized transient registry failures are rerun before a
   fix is charged. Post-merge checks and 14 quiet days support automatic completion. Optional
-  failure reports create linked p1 fixes; manual-verdict panels are superseded (D10).
+  failure reports create linked p1 fixes; manual-verdict panels are superseded (D10). The
+  conductor also files a run's issue drafts and one follow-up for post-merge agent steps.
 - **Routing and accounts:** deterministic account-aware routing, fail-closed metered
   quota freshness, Claude burst, bounded spending of provably banked expiring free reset
   credits, warm-ups, model availability, run usage,
   scorecard and historical capacity reporting are built. Opt-in runners and the D41
-  confirmed-credit gateway/Agent SDK integration exist; tests do not prove live enablement.
+  API-credits gateway/Agent SDK integration (hand-entered or synthesized grants under a firm
+  allowance cap, with no expiry burst) exist; tests do not prove live enablement.
   Work GitHub and Claude identities require scoped configuration with no personal fallback.
 - **Operator surfaces:** phone/desktop console, settings, capture, answers with Undo,
   What changed/failure reports, logs, release feed, CLI, seven-tool local MCP, and restricted
-  operator-started discussions are shipped. Trello polls independently drain queued answers;
+  operator-started discussions are shipped, as is the optional Trello Builds board (D57).
+  Trello polls independently drain queued answers;
   discussion workers use restricted direct issue writes. Atlas inventory and project-scoped lessons/history
   are built. The remaining MCP tools (`ask_user`, `report_progress`, `get_context`) are planned.
 - **Maintenance:** scheduled project reviews, platform and practices audits, ledger and
@@ -77,8 +83,10 @@ operator configuration remains the authority for enablement, credentials and exp
   Practices audits file evidence/proposals and reconcile resolved proposals; they never
   remediate repositories or change policy. Automated restore drills, other hosted-store
   backups and staging seeding remain planned. Backup validation is not a restore drill.
-- **Verification:** CI runs the repository guard, unit discovery, randomized-order runner
-  and strict resource checks. The audits used hermetic fixtures; they do not attest to live
+- **Verification:** CI runs the repository guard, the lesson consolidation gate, the SDK
+  packaging check (`scripts/verify_sdk_runner.sh`), unit discovery, the launcher self-update
+  test gate (discovery by absolute path), the randomized-order runner and strict resource
+  checks; a final `test` job requires all of them. The audits used hermetic fixtures; they do not attest to live
   provider behavior, console exposure, GitHub merges, desktop smoke or production restores.
 
 
@@ -425,19 +433,20 @@ still open is tuning: keep it only where it pays for itself.
 
 ---
 
-## Still open (repository reconciliation, 2026-11-27)
+## Still open (repository reconciliation, 2026-12-29)
 
 This finite list consolidates the remaining phase targets; it is not a claim that
 all are scheduled or required for the shipped service.
 
-- **MCP and interactive integration:** `ask_user`, `report_progress`, `get_context`,
+- **MCP and interactive integration (planned):** `ask_user`, `report_progress`, `get_context`,
   and the proposed Mahler-aware handoff/pickup skills; the shipped local server has
   seven tools (`mahler/mcp.py`).
-- **Recovery:** comment-command undo and platform rollback/redeploy; configured
+- **Recovery (planned):** comment-command undo and platform rollback/redeploy; configured
   PostgreSQL and ledger backups exist, while other store adapters, automated restore
   drills, staging seeding, and mandatory risky-deploy backup receipts remain targets.
-- **Intake and feedback:** native anomaly sensing, runtime-error intake, goal breakdown,
-  and Android/Maestro capture flows. Existing screenshots and console walkthroughs
+- **Intake and feedback (planned):** native anomaly sensing, runtime-error intake
+  and Android/Maestro capture flows. Splitting `type:goal` work into sub-issues already
+  ships through sorting. Existing screenshots and console walkthroughs
   do not establish these integrations.
 - **Operator and rollout qualification:** notification-copy review, phone reachability,
   pre-emption journeys, project onboarding/data inventories, external-dispatcher cleanup,

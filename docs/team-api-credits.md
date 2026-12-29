@@ -8,7 +8,7 @@ current status.
 
 - **Account question answered:** the linked Console org holds no purchased credits,
   auto-reload or invoiced overage ("Yes, credits only", 2026-10-09). Not re-asked.
-- **Built and unit-tested:** the confirmed-grant model, the `api_credits.Gateway` request
+- **Built and unit-tested:** the grant model (hand-entered or synthesized), the `api_credits.Gateway` request
   proxy (reserve-before-forward, model/token bounds, streaming usage, ambiguous-outcome and
   crash accounting), ledger reservations (transactional, idempotent, grant-scoped), key
   expiry notifications.
@@ -32,15 +32,17 @@ current status.
     and per-request reservation ceiling, the credit balance, and the absence of any payment
     method or purchased balance.
 3. Create a workspace API key (`mahler-anthropic-api`) and, to read org and workspace spend
-    through the Admin Cost API, an admin key (`mahler-anthropic-admin`). Both go in the mini's
+    through the Admin Cost API, an admin key (`mahler-anthropic-admin`). Both go in the daemon host's
     **login** keychain, account `work`:
    ```sh
    security add-generic-password -s mahler-anthropic-api   -a work -w
    security add-generic-password -s mahler-anthropic-admin -a work -w
    ```
-4. Record each confirmed grant's dates in the live config as a `[[api_credits.grants]]`
-   entry (see `config.example.toml`) as Console shows them. Don't invent a recurring
-   schedule — an expired or not-yet-confirmed window simply refuses spending.
+4. Optionally record each confirmed grant's dates in the live config as a
+   `[[api_credits.grants]]` entry (see `config.example.toml`) as Console shows them. A
+   hand-entered grant covering now wins; otherwise Mahler synthesizes a monthly grant from
+   `presumed_monthly_usd` and `cycle_anchor_day`/`cycle_anchor_time` (D41). Spending stays
+   under the allowance either way.
 5. Set both keys' expiry dates in `[api_credits]` (`api_key_expires`, `admin_key_expires`)
    so Mahler can warn before they lapse.
 
@@ -105,7 +107,8 @@ Reinstall the hand-managed runner from the merged checkout with
 native tools, hooks, plugins and project settings, attaches only the seven restricted
 issue tools, and resumes the prior SDK session. An older runner fails before dispatch.
 Restart an existing gateway after deploying this code (D41); it retains its old code
-until stopped. Start the configured gateway with `mahler gateway <platform>` before
+until stopped. On macOS, a gateway the daemon starts itself runs under the `mahler-gateway`
+launcher once `launcher/install.sh` has built it. Start the configured gateway with `mahler gateway <platform>` before
 using work discussions. The discussion worker only attaches to an existing gateway;
 it never reads either upstream key or starts a credential consumer using a different
 configuration. Refresh missing/stale org usage through normal `mahler usage --probe`.
@@ -117,7 +120,7 @@ D41 pool and allowance. Reservation attempt keys retain the discussion/session I
 `run_id` stays null. Duplicate completion cannot charge again. An uncertain transport
 outcome retains its worst-case reservation, even if the worker dies or retries.
 No build run or lease is created. Work discussions require a fresh org sample as well
-as a usable key, confirmed grant and available balance, including on each request.
+as a usable key, an active grant and available balance, including on each request.
 
 Responses remain buffered at the gateway. Gateway loss or replacement stops the turn
 with a retryable error within the existing 120-second deadline; retry is explicit.
