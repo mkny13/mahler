@@ -17,7 +17,7 @@ from .ledger import iso, parse
 CAUSES = ("ci_repo_wide", "ci_stalled", "ci_missing", "ci_cancelled", "ci_rerun_refused",
           "ci_billing", "merge_queue", "capacity", "github", "setup",
           "worktree_conflict", "review_inconclusive", "review_nonconvergent", "launch",
-          "dependency_vetting", "stated_time", "conductor_gap", "conductor_check", "issue_drafts", "other")
+          "dependency_vetting", "stated_time", "external_service", "conductor_gap", "conductor_check", "issue_drafts", "other")
 RESUMES = ("verifying", "ready", "inbox", "plan-check")
 BACKOFF_MINUTES = (15, 30, 60, 120, 240, 360)   # capped at the last value
 # A cause whose first retry must not come sooner than this (mahler#1261).
@@ -79,6 +79,8 @@ def hold(led, project, n, cause, reason, *, resume, wake=None, since=None, check
         until = parse(wake["until"])
         if until and led.now() < until:
             next_at_dt = until
+    elif cause == "external_service" and isinstance(wake, dict) and wake.get("retry_after") is not None:
+        next_at_dt = led.now() + timedelta(seconds=wake["retry_after"])
     record = {
         "cause": cause, "reason": reason, "resume": resume, "since": since,
         "bound_at": led.item(project, n)["state_changed_at"], "wake": wake,

@@ -95,6 +95,22 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(rec["bound_at"], item["state_changed_at"])
         self.assertEqual(self.pings, [])
 
+    def test_external_service_retry_delay_and_backstop(self):
+        self.hold("external_service", resume="ready", wake={"retry_after": 1000})
+        self.assertEqual(self.record()["next_at"], iso(T0 + timedelta(seconds=1000)))
+        self.advance(seconds=999)
+        waits.recheck(self.ctx, "p")
+        self.assertEqual(self.led.item("p", 1)["state"], "waiting")
+        self.advance(seconds=1)
+        waits.recheck(self.ctx, "p")
+        self.assertEqual(self.led.item("p", 1)["state"], "ready")
+        self.hold("external_service", since=iso(T0), checks=1)
+        self.assertEqual(self.record()["next_at"], iso(self.now + timedelta(minutes=30)))
+        self.now = T0 + timedelta(hours=72)
+        waits.recheck(self.ctx, "p")
+        self.assertEqual(self.led.item("p", 1)["state"], "needs_you")
+        self.assertEqual(len(self.pings), 1)
+
     def test_stated_time_wakes_at_due_time_without_ping_or_charge(self):
         for resume in ("ready", "verifying"):
             with self.subTest(resume=resume):

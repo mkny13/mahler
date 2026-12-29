@@ -2923,6 +2923,7 @@ replaced. The console must name that project and require confirmation before rep
   project or global concurrency, change eligibility, or stop/preempt running work.
 
 ### D52 — Waiting on the world is not waiting on you (mahler#1259)
+**Status:** Amended (2026-12-29, mahler#2561): Build/fix external-service outages wait without attempt charges, retry by stated delay or host-keyed backoff, and retain the wait backstop across runs.
 **Status:** Amended (2026-12-29, mahler#2380): Dependency cycles ping through sync and hold all members out of scheduling without changing item state.
 **Status:** Amended (2026-12-27, mahler#2389): The routes to an owner stop are listed here.
 **Status:** Amended (2026-12-27, mahler#2486): External BLOCKED reasons with a stated zoned time wait until that time, subject to a 30-day limit and a stale-block loop guard.

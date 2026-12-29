@@ -1617,6 +1617,85 @@ class RunTests(unittest.TestCase):
             finalize.finalize(self.ctx, self.run)
         return ping
 
+    def test_external_service_outage_carries_across_different_reports(self):
+        now = [NOW]
+        self.led.clock = lambda: now[0]
+        first = ("query.wikidata.org/sparql returned HTTP 429 (retry-after: 1000, "
+                 "active wdqs outage 797a132) while recording ...")
+        second = ("Wikidata Query Service (query.wikidata.org/sparql) is returning "
+                  "429 during an active outage (797a132) ...")
+        self.blocked_done(first)
+        item = self.led.item("x", 5)
+        record = waits.load(self.led, "x", 5)
+        self.assertEqual((item["state"], item["attempts"], item["esc_tier"]),
+                         ("waiting", 0, 0))
+        self.assertEqual((record["cause"], record["next_at"]),
+                         ("external_service", iso(NOW + timedelta(seconds=1000))))
+        now[0] += timedelta(seconds=999)
+        waits.recheck(self.ctx, "x")
+        self.assertEqual(self.led.item("x", 5)["state"], "waiting")
+        now[0] += timedelta(seconds=1)
+        waits.recheck(self.ctx, "x")
+        self.assertEqual(self.led.item("x", 5)["state"], "ready")
+        self.next_no_work_run()
+        self.blocked_done(second)
+        record = waits.load(self.led, "x", 5)
+        self.assertEqual((record["since"], record["checks"], record["next_at"]),
+                         (iso(NOW), 1, iso(now[0] + timedelta(minutes=30))))
+        self.assertEqual((self.led.item("x", 5)["attempts"],
+                          self.led.item("x", 5)["esc_tier"]), (0, 0))
+        now[0] = NOW + timedelta(hours=self.ctx.policy("x")["wait_escalate_hours"])
+        with mock.patch.object(self.ctx, "ping") as ping:
+            waits.recheck(self.ctx, "x")
+        self.assertEqual(self.led.item("x", 5)["state"], "needs_you")
+        ping.assert_called_once()
+
+    def test_external_service_fix_refunds_launch_charge(self):
+        self.run["role"] = "fix"
+        self.led.update_run(self.run_id, role="fix")
+        self.led.upsert_item("x", 5, pr=88, attempts=2, esc_tier=1, esc_fails=1)
+        self.led.set_kv("red:charged", "1")
+        self.led.set_kv(f"fix-charge:{self.run_id}", json.dumps({
+            "cycle": "red", "before": {"attempts": 1, "esc_tier": 1, "esc_fails": 0},
+            "after": {"attempts": 2, "esc_tier": 1, "esc_fails": 1}}))
+        self.blocked_done("api.example.com returned HTTP 503; retry-after: 2m")
+        item = self.led.item("x", 5)
+        record = waits.load(self.led, "x", 5)
+        self.assertEqual((item["state"], item["attempts"], item["esc_tier"], item["esc_fails"]),
+                         ("waiting", 1, 1, 0))
+        self.assertEqual((record["resume"], record["next_at"]),
+                         ("verifying", iso(NOW + timedelta(minutes=2))))
+        self.assertIsNone(self.led.get_kv("red:charged"))
+
+    def test_code_blocked_still_costs_attempt(self):
+        self.blocked_done("the database is missing a column in our code")
+        self.assertEqual((self.led.item("x", 5)["state"], self.led.item("x", 5)["attempts"]),
+                         ("ready", 1))
+
+    def test_outage_host_and_retry_after_parsing(self):
+        for reason, expected in (
+                ("HTTP 503 from API.Example.COM.", ("api.example.com", None)),
+                ("api.example.com rate limited; retry-after: 3h", ("api.example.com", 10800)),
+                ("api.example.com is down in an outage; retry-after: 999999h",
+                 ("api.example.com", 21600)),
+                ("api.example.com outage; retry-after: 0s", ("api.example.com", 1)),
+                ("localhost returned HTTP 503", None),
+                ("127.0.0.1 returned HTTP 503", None),
+                ("dev.localhost returned HTTP 503", None),
+                ("api.example.com test assertion failed", None)):
+            with self.subTest(reason=reason):
+                self.assertEqual(finalize._external_service_outage(reason), expected)
+
+    def test_outage_carry_resets_for_new_host_and_other_outcome(self):
+        self.blocked_done("api.example.com returned HTTP 503")
+        self.next_no_work_run()
+        self.blocked_done("other.example.com returned HTTP 503")
+        self.assertEqual(waits.load(self.led, "x", 5)["checks"], 0)
+        self.next_no_work_run()
+        self.blocked_done("our code has a missing column")
+        self.assertIsNone(self.led.get_kv("external-outage:x#5"))
+        self.assertEqual(self.led.item("x", 5)["attempts"], 1)
+
     def test_named_ci_blocker_refunds_fix_and_records_dependency(self):
         self.run["role"] = "fix"
         self.led.update_run(self.run_id, role="fix")
