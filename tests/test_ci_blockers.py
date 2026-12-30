@@ -35,7 +35,9 @@ class ParkedBlockerTests(unittest.TestCase):
         self.led.upsert_item('x', 1224, state='ready')
         self.led.upsert_item('x', 1225, state='done')
         self.led.upsert_item('x', 1226, state='shipped')
-        for phrase in ('tracked in open', 'open', 'open issue', 'tracked in'):
+        for phrase in ('tracked in open', 'open', 'open issue', 'tracked in',
+                       'blocked due to', 'blocked due to open',
+                       'blocked due to issue', 'blocked due to open issue'):
             for ref in ('#1224', 'x#1224', 'x/y#1224'):
                 with self.subTest(phrase=phrase, ref=ref):
                     self.assertEqual(ci_blockers.references(
@@ -45,6 +47,8 @@ class ParkedBlockerTests(unittest.TestCase):
                      'open #1225', 'tracked in #1226', 'blocked on #1225',
                      'open PR #1224', 'tracked in PR #1224',
                      'tracked in open pull request #1224', 'blocked on PR #1224',
+                     'blocked due to PR #1224', 'blocked due to open PR #1224',
+                     'blocked due to #1225', 'blocked due to open #1226',
                      'PR open #1224', 'pull request open #1224'):
             with self.subTest(text=text):
                 self.assertEqual(ci_blockers.references(self.led, 'x', 1216, text, 'x/y'), [])
