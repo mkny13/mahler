@@ -7,8 +7,10 @@ from .gh import close_words, dependency_target, depends_of
 from .ledger import FINISHED_STATES, iso
 
 _REFERENCE = re.compile(
-    r"\b(?:waiting for|blocked by|blocked on|depends on)\s+"
+    r"\b(?:waiting for|blocked by|blocked on|depends on|tracked in(?:\s+open)?|open)"
+    r"(?:\s+issue)?\s+"
     r"(?:(?P<project>[\w./-]+)#|#)(?P<number>\d+)\b", re.IGNORECASE)
+_PR_PREFIX = re.compile(r"\b(?:pr|pull\s+request)\s+$", re.IGNORECASE)
 PARKED_STATES = ("needs_you", "failed", "parked")
 
 REPO_WIDE = re.compile(r"\b(?:all prs|every pr|repo-wide|broken on main)\b", re.IGNORECASE)
@@ -18,11 +20,14 @@ def references(led, project, number, reason, repo):
     """Only explicit dependencies on known local items; never guess PR numbers."""
     result = []
     for match in _REFERENCE.finditer(reason or ""):
+        if _PR_PREFIX.search(reason[:match.start()]):
+            continue
         qualifier = match['project']
         n = int(match['number'])
         if qualifier and qualifier.casefold() not in {project.casefold(), repo.casefold()}:
             continue
-        if n != number and n not in result and led.item(project, n) is not None:
+        item = led.item(project, n)
+        if n != number and n not in result and item is not None and item['state'] not in FINISHED_STATES:
             result.append(n)
     return result
 

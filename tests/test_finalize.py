@@ -1732,6 +1732,46 @@ class RunTests(unittest.TestCase):
         self.assertEqual(self.led.item("x", 5)["state"], "ready")
         self.assertIsNone(self.led.get_kv("ci_blocker:x"))
 
+    def test_tracked_open_issue_build_waits_without_spending_attempt(self):
+        self.led.upsert_item("x", 1224, state="ready")
+        self.led.upsert_item("x", 5, attempts=2, depends="[42]")
+        self.blocked_done("CouchTourBeta-v0.109.zip is missing (tracked in open #1224)")
+        item = self.led.item("x", 5)
+        self.assertEqual(json.loads(item["depends"]), [42, 1224])
+        self.assertEqual(json.loads(self.led.get_kv("blocked-deps:x#5")), [1224])
+        self.assertEqual((item["state"], item["attempts"]), ("ready", 2))
+
+    def test_tracked_open_issue_fix_refunds_charge_and_waits(self):
+        self.run["role"] = "fix"
+        self.led.update_run(self.run_id, role="fix")
+        self.led.upsert_item("x", 1224, state="ready")
+        self.led.upsert_item("x", 5, pr=88, attempts=2, esc_tier=1, esc_fails=1)
+        self.led.set_kv("red:charged", "1")
+        self.led.set_kv(f"fix-charge:{self.run_id}", json.dumps({
+            "cycle": "red", "before": {"attempts": 1, "esc_tier": 1, "esc_fails": 0},
+            "after": {"attempts": 2, "esc_tier": 1, "esc_fails": 1}}))
+        self.blocked_done("CouchTourBeta-v0.109.zip is missing (tracked in open #1224)")
+        item = self.led.item("x", 5)
+        self.assertEqual(json.loads(item["depends"]), [1224])
+        self.assertEqual(json.loads(self.led.get_kv("blocked-deps:x#5")), [1224])
+        self.assertEqual((item["state"], item["attempts"], item["esc_tier"], item["esc_fails"]),
+                         ("verifying", 1, 1, 0))
+        self.assertIsNone(self.led.get_kv("red:charged"))
+
+    def test_closed_issue_and_pr_do_not_become_dependencies(self):
+        for reason in ("tracked in open #1224", "tracked in open PR #1224"):
+            with self.subTest(reason=reason):
+                case = RunTests(methodName="runTest")
+                case.setUp()
+                try:
+                    case.led.upsert_item("x", 1224, state="done" if "PR" not in reason else "ready")
+                    case.blocked_done(reason)
+                    item = case.led.item("x", 5)
+                    self.assertEqual(json.loads(item["depends"] or "[]"), [])
+                    self.assertEqual((item["state"], item["attempts"]), ("ready", 1))
+                finally:
+                    case.doCleanups()
+
     def test_blocked_stop_gate_text_parks_without_attempt_or_escalation(self):
         reason = "a beta must be cut after #609 merges"
         self.led.upsert_item("x", 5, issue_body=f"stop with `STATUS: BLOCKED {reason}`")
