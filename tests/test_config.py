@@ -123,6 +123,15 @@ class SmokePolicyTests(unittest.TestCase):
             path.write_text(config.dumps_toml(user))
             return config.load(path)
 
+    def test_allowed_workflows_default_override_and_validation(self):
+        self.assertEqual(config.project_policy(self.load({}), "app")["allowed_workflows"], [])
+        cfg = self.load({"projects": {"app": {"allowed_workflows": ["macos-release.yml"]}}})
+        self.assertEqual(config.project_policy(cfg, "app")["allowed_workflows"],
+                         ["macos-release.yml"])
+        for value in ("macos-release.yml", [""], ["../other.yml"], [1], ["a/b.yml"]):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.load({"projects": {"app": {"allowed_workflows": value}}})
+
     def test_dependency_pr_policy(self):
         pol = config.project_policy(self.load({}), "app")
         self.assertTrue(pol["dependency_prs"])

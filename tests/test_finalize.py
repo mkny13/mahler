@@ -3248,6 +3248,37 @@ class RunTests(unittest.TestCase):
             self.finalize()
         return issue_drafts.unfiled(self.led, "x", 5)
 
+    def test_workflow_request_dispatches_only_allowed_existing_workflow(self):
+        request = [{"action": "dispatch", "workflow": "macos-release.yml", "ref": "v0.109",
+                    "inputs": {"release_tag": "v0.109", "is_beta": "true"}}]
+        self.cfg["projects"]["x"]["allowed_workflows"] = ["macos-release.yml"]
+        self.gh.workflow_exists = mock.Mock(return_value=True)
+        self.gh.dispatch_workflow = mock.Mock()
+        Path(self.tmp, "workflow-requests.json").write_text(json.dumps(request))
+        Path(self.log).write_text("STATUS: DONE requested dispatch\n")
+        self.finalize()
+        self.gh.dispatch_workflow.assert_called_once_with(
+            "macos-release.yml", "v0.109", {"release_tag": "v0.109", "is_beta": "true"})
+
+    def test_workflow_request_rejects_disallowed_and_missing(self):
+        for allow, exists in (([], True), (["macos-release.yml"], False)):
+            with self.subTest(allow=allow, exists=exists):
+                case = RunTests()
+                case.setUp()
+                try:
+                    case.cfg["projects"]["x"]["allowed_workflows"] = allow
+                    case.gh.workflow_exists = mock.Mock(return_value=exists)
+                    case.gh.dispatch_workflow = mock.Mock()
+                    Path(case.tmp, "workflow-requests.json").write_text(json.dumps([
+                        {"action": "dispatch", "workflow": "macos-release.yml", "ref": "v0.109",
+                         "inputs": {}}]))
+                    Path(case.log).write_text("STATUS: DONE requested dispatch\n")
+                    case.finalize()
+                    case.gh.dispatch_workflow.assert_not_called()
+                    self.assertNotEqual(case.led.item("x", 5)["state"], "done")
+                finally:
+                    case.doCleanups()
+
     def test_verify_green_run_without_a_status_line_keeps_its_issue_drafts(self):
         """D18 accepts the run as DONE, so its drafts count too (mahler#2441)."""
         log = "## Manual steps for the owner\nNone\nEverything is committed.\n"

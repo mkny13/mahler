@@ -1496,6 +1496,19 @@ class CancelledChecksTests(unittest.TestCase):
             client.rerun_run(42)
         api.assert_called_once_with("POST", "actions/runs/42/rerun")
 
+    def test_workflow_lookup_and_dispatch(self):
+        from mahler.gh import GH
+        client = GH("o/r")
+        with patch.object(client, "_api_json", return_value={"id": 123}) as api:
+            self.assertTrue(client.workflow_exists("macos-release.yml"))
+            api.assert_called_once_with("GET", "actions/workflows/macos-release.yml")
+        with patch.object(client, "_api_json") as api:
+            client.dispatch_workflow("macos-release.yml", "v0.109",
+                                     {"release_tag": "v0.109", "is_beta": "true"})
+            api.assert_called_once_with(
+                "POST", "actions/workflows/macos-release.yml/dispatches",
+                {"ref": "v0.109", "inputs": {"release_tag": "v0.109", "is_beta": "true"}})
+
 
 
 if __name__ == '__main__':
