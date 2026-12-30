@@ -68,6 +68,15 @@ def save(led, project, number, run_id, requests):
     led.set_kv(key(project, number), json.dumps({"run": run_id, "requests": requests}))
 
 
+def _report_credentials_error(ctx, led, project):
+    hold = f"workflow-credentials:{project}"
+    if not led.get_kv(hold):
+        led.set_kv(hold, "1")
+        ctx.ping(f"GitHub Actions credentials needed — {project}",
+                 "Credentials: grant the conductor Actions: read and write on this repository.",
+                 project=project, tags="warning")
+
+
 def process(ctx, project, number):
     """Execute pending requests at most once, retaining ambiguous outcomes for review."""
     led = ctx.led
@@ -98,6 +107,9 @@ def process(ctx, project, number):
                         ".github/workflows/" + req["workflow"]):
                     entry.update(status="rejected", error="run belongs to a different workflow")
         except (GHError, ValueError) as exc:
+            if isinstance(exc, GHError) and re.search(r"\b403\b", str(exc)):
+                _report_credentials_error(ctx, led, project)
+                return False, "conductor Actions permission refused"
             ctx.say(f"{project}#{number}: workflow lookup failed: {exc}")
             return False, "workflow lookup failed"
         if entry["status"] == "rejected":
@@ -128,12 +140,7 @@ def process(ctx, project, number):
             if re.search(r"\b403\b", str(exc)):
                 entry["status"] = "pending"
                 save(led, project, number, record["run"], requests)
-                hold = f"workflow-credentials:{project}"
-                if not led.get_kv(hold):
-                    led.set_kv(hold, "1")
-                    ctx.ping(f"GitHub Actions credentials needed — {project}",
-                             "Credentials: grant the conductor Actions: read and write on this repository.",
-                             project=project, tags="warning")
+                _report_credentials_error(ctx, led, project)
                 return False, "conductor Actions write permission refused"
             ctx.say(f"{project}#{number}: workflow request outcome unknown: {exc}")
             return False, "workflow request outcome is unknown; inspect GitHub before retrying"
