@@ -31,6 +31,24 @@ class ParkedBlockerTests(unittest.TestCase):
     def rollup(result):
         return [{'name': 'checks', 'status': 'COMPLETED', 'conclusion': result}]
 
+    def test_reported_references_only_include_open_local_issues(self):
+        self.led.upsert_item('x', 1224, state='ready')
+        self.led.upsert_item('x', 1225, state='done')
+        self.led.upsert_item('x', 1226, state='shipped')
+        for phrase in ('tracked in open', 'open', 'open issue', 'tracked in'):
+            for ref in ('#1224', 'x#1224', 'x/y#1224'):
+                with self.subTest(phrase=phrase, ref=ref):
+                    self.assertEqual(ci_blockers.references(
+                        self.led, 'x', 1216, f'missing ({phrase} {ref})', 'x/y'), [1224])
+        for text in ('tracked in open #1216', 'tracked in #9999',
+                     'tracked in open other#1224', 'open other/repo#1224',
+                     'open #1225', 'tracked in #1226', 'blocked on #1225',
+                     'open PR #1224', 'tracked in PR #1224',
+                     'tracked in open pull request #1224', 'blocked on PR #1224',
+                     'PR open #1224', 'pull request open #1224'):
+            with self.subTest(text=text):
+                self.assertEqual(ci_blockers.references(self.led, 'x', 1216, text, 'x/y'), [])
+
     def blocker(self, parked='needs_you', **fields):
         self.led.upsert_item('x', 379, state=parked, title='Fix checks')
         record = {'number': 379, 'reason': 'required check checks fails repo-wide', **fields}
