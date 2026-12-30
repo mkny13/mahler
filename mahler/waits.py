@@ -17,14 +17,14 @@ from .ledger import iso, parse
 CAUSES = ("ci_repo_wide", "ci_stalled", "ci_missing", "ci_cancelled", "ci_rerun_refused",
           "ci_billing", "merge_queue", "capacity", "github", "setup",
           "worktree_conflict", "review_inconclusive", "review_nonconvergent", "launch",
-          "dependency_vetting", "stated_time", "external_service", "conductor_gap", "conductor_check", "issue_drafts", "other")
+          "dependency_vetting", "stated_time", "external_service", "conductor_gap", "conductor_check", "issue_drafts", "workflow_request", "other")
 RESUMES = ("verifying", "ready", "inbox", "plan-check")
 BACKOFF_MINUTES = (15, 30, 60, 120, 240, 360)   # capped at the last value
 # A cause whose first retry must not come sooner than this (mahler#1261).
 MIN_DELAY = {"review_inconclusive": timedelta(hours=6), "ci_billing": timedelta(hours=6)}
 # Causes that never turn into an owner question per item. ci_billing can last a month,
 # and its project-level ping already told the owner (mahler#2411).
-NO_BACKSTOP = ("conductor_gap", "ci_billing")
+NO_BACKSTOP = ("conductor_gap", "ci_billing", "workflow_request")
 # Rerun requests per PR head and reason when GitHub's answer is lost (mahler#2411).
 BILLING_RERUN_TRIES = 3
 AGE_MARGIN = timedelta(minutes=10)
@@ -662,6 +662,14 @@ WAKES["stated_time"] = _wake_stated_time
 WAKES["conductor_gap"] = _wake_conductor_gap
 WAKES["conductor_check"] = _wake_conductor_check
 WAKES["issue_drafts"] = _wake_issue_drafts
+
+
+def _wake_workflow_request(ctx, project, item, record):
+    from . import workflow_requests
+    return workflow_requests.process(ctx, project, item["number"])
+
+
+WAKES["workflow_request"] = _wake_workflow_request
 
 
 def _fresh_record(led, item):

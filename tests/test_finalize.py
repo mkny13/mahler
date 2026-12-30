@@ -3289,6 +3289,29 @@ class RunTests(unittest.TestCase):
         Path(self.log).write_text("STATUS: DONE requested rerun\n")
         self.finalize()
         self.gh.rerun_run.assert_not_called()
+        self.gh.actions_run.assert_called_once_with(42)
+
+    def test_allowed_workflow_rerun_for_each_role(self):
+        for role, status in (("sort", "READY"), ("build", "DONE"), ("fix", "DONE")):
+            with self.subTest(role=role):
+                case = RunTests()
+                case.setUp()
+                try:
+                    case.run["role"] = role
+                    case.cfg["projects"]["x"]["allowed_workflows"] = ["macos-release.yml"]
+                    case.gh.workflow_exists = mock.Mock(return_value=True)
+                    case.gh.actions_run = mock.Mock(
+                        return_value={"path": ".github/workflows/macos-release.yml"})
+                    case.gh.rerun_run = mock.Mock()
+                    Path(case.tmp, "workflow-requests.json").write_text(json.dumps([
+                        {"action": "rerun", "workflow": "macos-release.yml", "run_id": 42}]))
+                    Path(case.log).write_text(f"STATUS: {status} requested rerun\n")
+                    case.finalize()
+                    case.gh.rerun_run.assert_called_once_with(42)
+                    case.finalize()
+                    case.gh.rerun_run.assert_called_once_with(42)
+                finally:
+                    case.doCleanups()
 
     def test_workflow_permission_error_is_reported_once_per_project(self):
         self.cfg["projects"]["x"]["allowed_workflows"] = ["macos-release.yml"]

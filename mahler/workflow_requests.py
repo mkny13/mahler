@@ -1,0 +1,131 @@
+"""Conductor-owned GitHub Actions requests left by a run."""
+
+import json
+import os
+import re
+import stat
+
+from . import config
+from .gh import GHError
+from .ledger import row_get
+
+FILENAME = "workflow-requests.json"
+MAX_BYTES = 100_000
+MAX_REQUESTS = 10
+
+
+def key(project, number):
+    return f"workflow-requests:{project}#{number}"
+
+
+def read(ctx, run):
+    if run["role"] not in ("sort", "build", "fix") or not row_get(run, "log_path"):
+        return None
+    path = os.path.join(os.path.dirname(run["log_path"]), FILENAME)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        ctx.say(f"{run['project']}#{run['number']}: cannot read workflow requests: {type(exc).__name__}")
+        return [{"status": "rejected", "error": "cannot read workflow request file"}]
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                raise ValueError("not a regular file")
+            raw = fh.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            raise ValueError("file is too large")
+        requests = json.loads(raw)
+        if not isinstance(requests, list) or not 1 <= len(requests) <= MAX_REQUESTS:
+            raise ValueError("expected a nonempty list of at most 10 requests")
+        for req in requests:
+            if not isinstance(req, dict):
+                raise ValueError("request must be an object")
+            config.validate_workflow_names([req.get("workflow")])
+            if req.get("action") == "dispatch":
+                if (set(req) != {"action", "workflow", "ref", "inputs"}
+                        or not isinstance(req["ref"], str) or not req["ref"].strip()
+                        or len(req["ref"]) > 255 or not isinstance(req["inputs"], dict)
+                        or len(req["inputs"]) > 25
+                        or any(not isinstance(k, str) or not k or len(k) > 100
+                               or not isinstance(v, str) or len(v) > 1000
+                               for k, v in req["inputs"].items())):
+                    raise ValueError("invalid dispatch request")
+            elif req.get("action") in ("rerun", "rerun_failed_jobs"):
+                if (set(req) != {"action", "workflow", "run_id"}
+                        or type(req["run_id"]) is not int or req["run_id"] <= 0):
+                    raise ValueError("invalid rerun request")
+            else:
+                raise ValueError("invalid workflow action")
+        return [{"request": req, "status": "pending"} for req in requests]
+    except (ValueError, UnicodeError, OSError, RecursionError) as exc:
+        ctx.say(f"{run['project']}#{run['number']}: invalid workflow request file: {type(exc).__name__}")
+        return [{"status": "rejected", "error": "invalid workflow request file"}]
+
+
+def save(led, project, number, run_id, requests):
+    led.set_kv(key(project, number), json.dumps({"run": run_id, "requests": requests}))
+
+
+def process(ctx, project, number):
+    """Execute pending requests at most once, retaining ambiguous outcomes for review."""
+    led = ctx.led
+    record = json.loads(led.get_kv(key(project, number)) or "{}")
+    requests = record.get("requests", [])
+    for entry in requests:
+        if entry["status"] in ("done", "rejected"):
+            continue
+        if entry["status"] == "sending":
+            return False, "workflow request outcome is unknown; inspect GitHub before retrying"
+        req = entry["request"]
+        gh = ctx.gh(project)
+        try:
+            pol = ctx.policy(project)
+            configured = ctx.cfg.get("projects", {}).get(project, {})
+            if "allowed_workflows" in configured or pol.get("allowed_workflows"):
+                allowed = pol.get("allowed_workflows", [])
+            else:
+                allowed = gh.project_workflow_policy(pol.get("base", "main"))
+            if req["workflow"] not in config.validate_workflow_names(allowed):
+                entry.update(status="rejected", error="workflow is not allowed")
+            else:
+                exists = gh.workflow_exists(req["workflow"])
+                if not exists:
+                    entry.update(status="rejected", error="workflow does not exist")
+                elif req["action"] != "dispatch" and gh.actions_run(req["run_id"]).get("path") != (
+                        ".github/workflows/" + req["workflow"]):
+                    entry.update(status="rejected", error="run belongs to a different workflow")
+        except (GHError, ValueError) as exc:
+            ctx.say(f"{project}#{number}: workflow lookup failed: {exc}")
+            return False, "workflow lookup failed"
+        if entry["status"] == "rejected":
+            save(led, project, number, record["run"], requests)
+            continue
+        entry["status"] = "sending"
+        save(led, project, number, record["run"], requests)
+        try:
+            if req["action"] == "dispatch":
+                gh.dispatch_workflow(req["workflow"], req["ref"], req["inputs"])
+            elif req["action"] == "rerun":
+                gh.rerun_run(req["run_id"])
+            else:
+                gh.rerun_failed_jobs(req["run_id"])
+        except GHError as exc:
+            if re.search(r"\b403\b", str(exc)):
+                entry["status"] = "pending"
+                save(led, project, number, record["run"], requests)
+                hold = f"workflow-credentials:{project}"
+                if not led.get_kv(hold):
+                    led.set_kv(hold, "1")
+                    ctx.ping(f"GitHub Actions credentials needed — {project}",
+                             "Credentials: grant the conductor Actions: read and write on this repository.",
+                             project=project, tags="warning")
+                return False, "conductor Actions write permission refused"
+            ctx.say(f"{project}#{number}: workflow request outcome unknown: {exc}")
+            return False, "workflow request outcome is unknown; inspect GitHub before retrying"
+        entry["status"] = "done"
+        save(led, project, number, record["run"], requests)
+        led.set_kv(f"workflow-credentials:{project}", None)
+    errors = [entry["error"] for entry in requests if entry["status"] == "rejected"]
+    return True, "; ".join(errors) if errors else "workflow requests accepted by GitHub"

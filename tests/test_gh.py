@@ -1509,6 +1509,14 @@ class CancelledChecksTests(unittest.TestCase):
                 "POST", "actions/workflows/macos-release.yml/dispatches",
                 {"ref": "v0.109", "inputs": {"release_tag": "v0.109", "is_beta": "true"}})
 
+    def test_project_workflow_policy_reads_trusted_base(self):
+        import base64
+        client = GH("o/r")
+        data = base64.b64encode(b'allowed_workflows = ["macos-release.yml"]\n').decode()
+        with patch.object(client, "_api_json", return_value={"encoding": "base64", "content": data}) as api:
+            self.assertEqual(client.project_workflow_policy("main"), ["macos-release.yml"])
+        api.assert_called_once_with("GET", "contents/.mahler/project.toml?ref=main")
+
 
 
 if __name__ == '__main__':
