@@ -7,7 +7,8 @@ from .gh import close_words, dependency_target, depends_of
 from .ledger import FINISHED_STATES, iso
 
 _REFERENCE = re.compile(
-    r"\b(?:waiting for|blocked by|blocked on|depends on|tracked in(?:\s+open)?|open)"
+    r"\b(?:waiting for|blocked by|blocked on|depends on|tracked in(?:\s+open)?|"
+    r"blocked due to(?:\s+open)?|open)"
     r"(?:\s+issue)?\s+"
     r"(?:(?P<project>[\w./-]+)#|#)(?P<number>\d+)\b", re.IGNORECASE)
 _PR_PREFIX = re.compile(r"\b(?:pr|pull\s+request)\s+$", re.IGNORECASE)
