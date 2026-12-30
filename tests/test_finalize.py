@@ -3279,6 +3279,32 @@ class RunTests(unittest.TestCase):
                 finally:
                     case.doCleanups()
 
+    def test_workflow_rerun_checks_run_belongs_to_allowed_workflow(self):
+        self.cfg["projects"]["x"]["allowed_workflows"] = ["macos-release.yml"]
+        self.gh.workflow_exists = mock.Mock(return_value=True)
+        self.gh.actions_run = mock.Mock(return_value={"path": ".github/workflows/other.yml"})
+        self.gh.rerun_run = mock.Mock()
+        Path(self.tmp, "workflow-requests.json").write_text(json.dumps([
+            {"action": "rerun", "workflow": "macos-release.yml", "run_id": 42}]))
+        Path(self.log).write_text("STATUS: DONE requested rerun\n")
+        self.finalize()
+        self.gh.rerun_run.assert_not_called()
+
+    def test_workflow_permission_error_is_reported_once_per_project(self):
+        self.cfg["projects"]["x"]["allowed_workflows"] = ["macos-release.yml"]
+        self.gh.workflow_exists = mock.Mock(return_value=True)
+        self.gh.dispatch_workflow = mock.Mock(side_effect=gh_module.GHError("HTTP 403"))
+        Path(self.tmp, "workflow-requests.json").write_text(json.dumps([
+            {"action": "dispatch", "workflow": "macos-release.yml", "ref": "v0.109",
+             "inputs": {}}]))
+        Path(self.log).write_text("STATUS: DONE requested dispatch\n")
+        with mock.patch.object(self.ctx, "ping") as ping:
+            self.finalize()
+            waits._recheck_item(self.ctx, "x", self.led.item("x", 5))
+        self.assertEqual(self.led.item("x", 5)["state"], "waiting")
+        self.assertEqual(ping.call_count, 1)
+        self.assertIn("credentials", str(ping.call_args).lower())
+
     def test_verify_green_run_without_a_status_line_keeps_its_issue_drafts(self):
         """D18 accepts the run as DONE, so its drafts count too (mahler#2441)."""
         log = "## Manual steps for the owner\nNone\nEverything is committed.\n"
