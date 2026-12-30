@@ -174,11 +174,35 @@ def _required_checks_or_defer(ctx, project, item, pr, view):
 def ship(ctx, projects):
     """One pass over every project's finished-but-unmerged changes."""
     ctx._open_prs_cache = {}
+    prepared = []
     for p in projects:
         try:
-            _ship_project(ctx, p["name"])
+            _prepare_ship_project(ctx, p["name"])
+            prepared.append(p)
         except Exception as e:                  # noqa: BLE001 — a tick must not break
-            ctx.say(f"{p['name']}: ship pass failed — {e}")
+            ctx.say(f"{p['name']}: ship preparation failed — {e}")
+
+    from . import ship_reserve
+    merged = set()
+    for project, item, _role in ship_reserve.attempt_candidates(ctx, prepared):
+        name = project["name"]
+        if name in merged or item["state"] != "verifying":
+            continue
+        ctx.merge_requested = False
+        try:
+            _ship_item(ctx, name, item)
+        except Exception as e:                  # noqa: BLE001 — one item can't stop the rest
+            ctx.say(f"{name}#{item['number']}: shipping failed — {e}")
+        if ctx.merge_requested:
+            merged.add(name)
+
+    for p in projects:
+        try:
+            review_stall.refresh(ctx, p["name"])
+        except Exception as e:                  # noqa: BLE001 — diagnostics never stop shipping
+            ctx.say(f"{p['name']}: review-stall tracking failed — {e}")
+
+    for p in projects:
         try:
             _dependency_prs(ctx, p["name"])
         except Exception as e:                  # one project must not stop the tick
@@ -393,7 +417,7 @@ def _unowned_prs(ctx, project):
         ctx.say(f"{project}: PR #{n} is open with no item tracking it — pinged")
 
 
-def _ship_project(ctx, project):
+def _prepare_ship_project(ctx, project):
     if not ctx.dry_run:
         refresh_ci_blocker(ctx, project)
         detect_ci_blocker(ctx, project)
@@ -417,6 +441,10 @@ def _ship_project(ctx, project):
         waits.recheck(ctx, project)
     except Exception as e:                      # noqa: BLE001 — never break the pass
         ctx.say(f"{project}: wait recheck failed — {e}")
+
+
+def _ship_project(ctx, project):
+    _prepare_ship_project(ctx, project)
     ctx.merge_requested = False
     for item in ctx.led.items(project, ["verifying"]):
         try:

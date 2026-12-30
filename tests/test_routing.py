@@ -107,6 +107,21 @@ class CapacityRecoveryTests(unittest.TestCase):
         self.assertEqual(self.recovery(exclude={"agy-claude", "agy-gemini"}), ([], None, None))
         self.assertEqual(self.recovery(busy={"agy-claude", "agy-gemini"})[1:], (None, None))
 
+    def test_busy_only_route_is_not_confused_with_a_busy_quota_blocker(self):
+        self.cfg["routing"]["build"] = ["agy-claude", "agy-gemini"]
+        self.led.record_usage("agy-claude", "5h", 10, iso(NOW + timedelta(hours=4)))
+        self.led.record_usage("agy-claude", "weekly", 10, iso(NOW + timedelta(hours=4)))
+        self.led.record_usage("agy-gemini", "5h", 100, iso(NOW + timedelta(hours=48)))
+        self.led.record_usage("agy-gemini", "weekly", 100, iso(NOW + timedelta(hours=48)))
+        route = router.busy_only_candidate(
+            self.cfg, self.led, self.pol, "fix", busy={"agy-claude"}, size="m")
+        self.assertEqual(route, "agy-claude")
+
+        self.led.record_usage("agy-claude", "weekly", 100, iso(NOW + timedelta(hours=48)))
+        route = router.busy_only_candidate(
+            self.cfg, self.led, self.pol, "fix", busy={"agy-claude"}, size="m")
+        self.assertIsNone(route)
+
 
 class RouterTests(unittest.TestCase):
     cfg = config.DEFAULTS

@@ -2930,6 +2930,7 @@ replaced. The console must name that project and require confirmation before rep
   project or global concurrency, change eligibility, or stop/preempt running work.
 
 ### D52 — Waiting on the world is not waiting on you (mahler#1259)
+**Status:** Amended (2026-12-30, mahler#2564): Review/fix waits blocked only by active occupancy are checked each tick without backoff or owner escalation; durable wait age orders equal-priority shipping work.
 **Status:** Amended (2026-12-29, mahler#2561): Build/fix external-service outages wait without attempt charges, retry by stated delay or host-keyed backoff, and retain the wait backstop across runs.
 **Status:** Amended (2026-12-29, mahler#2380): Dependency cycles ping through sync and hold all members out of scheduling without changing item state.
 **Status:** Amended (2026-12-27, mahler#2389): The routes to an owner stop are listed here.
@@ -2968,6 +2969,12 @@ the scheduling hold on the next pass.
 - Each tick `waits.recheck` evaluates the cause's wake in `waits.WAKES`. When met, the item
   resumes by itself; otherwise `next_at` backs off 15m, 30m, 1h, 2h, 4h, capped at 6h.
   Causes without a specific wake simply retry when `next_at` arrives.
+- Review/fix capacity waits whose normal route is blocked only by active-run occupancy get
+  a local, ledger-only capacity check each tick. They neither inherit the generic capacity
+  backoff nor reach its owner backstop while that occupancy remains; when a route is free,
+  the ordinary wake path revalidates it before shipping. Quota, authorization, account,
+  pin, tier, availability, permission and independent-review blockers remain real blockers.
+  Known reset-only waits and unrelated causes keep their ordinary retry/backstop behavior.
 - A `stated_time` wait wakes at the latest zoned ISO time in an external BLOCKED reason;
   its backstop starts at that time.
 - A record that is missing or whose `bound_at` no longer matches `state_changed_at`
@@ -3272,6 +3279,7 @@ conductor records further follow-up findings on the PR instead of filing more
 issues. Concrete blocking findings follow [D11](#review-ending-rule).
 
 ### D63 — Fixes and reviews that can launch come before new sorts (mahler#2328)
+**Status:** Amended (2026-12-30, mahler#2564): All enabled projects prepare before shipping attempts; review/fix candidates share global priority and durable capacity-wait-age ordering with reservations.
 
 `schedule` hands out run slots before `ship` runs, and `ship` only got what was
 left under the host cap (D61). A queue of sorts and plan-checks could therefore
@@ -3298,6 +3306,15 @@ reservation is zero and sorts fill every slot.
 **A reservation, not a pass reorder.** Running `ship` first would break the
 candidate ordering and platform accounting that `schedule` shares across sorts,
 plan-checks and builds.
+
+Shipping prepares wait recovery for every enabled project before it attempts any
+project's verifying items. Review/fix candidates are then attempted globally in
+the same deterministic order used for reservations: timed project boost, existing
+queue and issue priority, fix before review, configured project preference, then
+oldest durable capacity-wait time, with project and issue as stable tie-breakers.
+An ineligible candidate is skipped rather than holding up the next one. A successful
+launch updates occupancy before the next attempt; per-project merge limits and the
+existing scheduling-before-shipping boundary remain in force.
 
 ### Decision 2350 — The conductor files the issue drafts a run leaves (mahler#2350)
 

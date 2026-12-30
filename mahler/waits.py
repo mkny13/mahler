@@ -321,8 +321,31 @@ def _wake_capacity(ctx, project, item, record):
         scorecard_rows=getattr(ctx, "scorecard_rows", None), item=item, **route)
     if not platform:
         return False, f"no platform for {role} yet"
+    status_key = f"{'review-wait' if role == 'review' else 'reviewfix-status'}:{project}#{n}"
+    if role in ("fix", "review"):
+        try:
+            status = json.loads(led.get_kv(status_key) or "{}")
+        except ValueError:
+            status = {}
+        if (status.get("role") != role
+                or status.get("state") not in ("capacity_wait", "capacity_wait_expired")
+                or not parse(status.get("at"))):
+            status.update(state="capacity_wait", role=role, at=record.get("since"),
+                          sha=(status.get("sha") or (record.get("wake") or {}).get("sha")))
+            led.set_kv(status_key, json.dumps(status))
     for prefix in ("review-wait", "review-pinged", "reviewfix-status", "design-wait"):
-        led.set_kv(f"{prefix}:{project}#{n}", "")
+        prefix_key = f"{prefix}:{project}#{n}"
+        status = None
+        if prefix in ("review-wait", "reviewfix-status"):
+            try:
+                status = json.loads(led.get_kv(prefix_key) or "{}")
+            except ValueError:
+                status = {}
+        if (status is None or role not in ("fix", "review") or prefix_key != status_key
+                or status.get("role") != role
+                or status.get("state") not in ("capacity_wait", "capacity_wait_expired")
+                or status.get("busy_only") is False):
+            led.set_kv(prefix_key, "")
     if item["pr"]:
         for prefix in ("ci", "mergeability"):
             led.set_kv(f"{prefix}:{project}#{n}:{item['pr']}", "")
@@ -689,6 +712,23 @@ def _backstop(ctx, project, item, record, hours):
     ctx.say(f"{project}#{n}: waited {hours}h on {record['cause']} — asking")
 
 
+def capacity_wait_due(ctx, project, item):
+    """Whether a review/fix capacity wait merits a local check this tick."""
+    record = load(ctx.led, project, item["number"])
+    if (not record or record.get("cause") != "capacity"
+            or record.get("resume") != "verifying"
+            or record.get("bound_at") != item["state_changed_at"]):
+        return False
+    role = (record.get("wake") or {}).get("role") or "fix"
+    if role not in ("fix", "review"):
+        return False
+    from .ship_reserve import capacity_wait_state
+    if capacity_wait_state(ctx, project, item, role) != "blocked":
+        return True
+    next_at = parse(record.get("next_at"))
+    return not next_at or ctx.led.now() >= next_at
+
+
 def _recheck_item(ctx, project, item):
     led, n = ctx.led, item["number"]
     now = led.now()
@@ -710,6 +750,16 @@ def _recheck_item(ctx, project, item):
                     if cause in ("dependency_vetting", "stated_time") and isinstance(wake, dict) else None)
     eligible_dt = parse(eligible_str) if eligible_str else None
     transient = cause == "dependency_vetting" and bool(record.get("transient"))
+    capacity_state = None
+    if cause == "capacity" and record.get("resume") == "verifying":
+        role = (wake.get("role") or "fix") if isinstance(wake, dict) else "fix"
+        if role in ("fix", "review"):
+            try:
+                from .ship_reserve import capacity_wait_state
+                capacity_state = capacity_wait_state(ctx, project, item, role)
+            except Exception as exc:  # noqa: BLE001 — keep ordinary wait handling available
+                ctx.say(f"{project}#{n}: capacity check skipped — {exc}")
+    capacity_retry = capacity_state in ("ready", "occupied")
 
     evidence_wait = cause == "dependency_vetting" and wake.get("kind") == "evidence"
     # A ledger-only check that already passes: neither the backoff nor the backstop applies.
@@ -721,7 +771,8 @@ def _recheck_item(ctx, project, item):
                 and now - eligible_dt >= timedelta(hours=limit)):
             _backstop(ctx, project, item, record, int((now - eligible_dt).total_seconds() // 3600))
             return
-    elif cause not in NO_BACKSTOP and not evidence_wait and not transient:
+    elif (cause not in NO_BACKSTOP and not evidence_wait and not transient
+          and not capacity_retry):
         if since and now - since >= timedelta(hours=limit):
             _backstop(ctx, project, item, record, int((now - since).total_seconds() // 3600))
             return
@@ -733,7 +784,10 @@ def _recheck_item(ctx, project, item):
                                                 or wake.get("fixable_checked_sha") != wake.get("sha")
                                                 or wake.get("fixable_check_version")
                                                 != FIXABLE_CHECK_VERSION))
-    if next_at and now < next_at and not overdue_evidence and not unchecked_age and not drafts_filed:
+    if (capacity_state == "occupied"):
+        return
+    if (capacity_state != "ready" and next_at and now < next_at and not overdue_evidence
+            and not unchecked_age and not drafts_filed):
         return
     met, detail = WAKES.get(cause, _wake_time)(ctx, project, item, record)
     if led.item(project, n)["state"] != "waiting":

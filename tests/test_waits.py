@@ -95,6 +95,33 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(rec["bound_at"], item["state_changed_at"])
         self.assertEqual(self.pings, [])
 
+    def test_capacity_wait_checks_occupancy_before_future_backoff_and_backstop(self):
+        since = iso(T0 - timedelta(hours=80))
+        self.hold(since=since, checks=7, wake={"role": "review"})
+        record = self.record()
+        record["next_at"] = iso(T0 + timedelta(hours=6))
+        self.led.set_kv(waits.key("p", 1), json.dumps(record))
+        wake = mock.Mock()
+        with mock.patch("mahler.ship_reserve.capacity_wait_state",
+                        return_value="occupied") as check, \
+                mock.patch.dict(waits.WAKES, {"capacity": wake}):
+            waits.recheck(self.ctx, "p")
+        check.assert_called_once_with(self.ctx, "p", self.led.item("p", 1), "review")
+        wake.assert_not_called()
+        self.assertEqual(self.led.item("p", 1)["state"], "waiting")
+        self.assertEqual(self.record()["since"], since)
+        self.assertEqual(self.record()["checks"], 7)
+        self.assertEqual(self.pings, [])
+
+        wake = mock.Mock(return_value=(True, "ready"))
+        with mock.patch("mahler.ship_reserve.capacity_wait_state",
+                        return_value="ready"), \
+                mock.patch.dict(waits.WAKES, {"capacity": wake}):
+            waits.recheck(self.ctx, "p")
+        wake.assert_called_once()
+        self.assertEqual(self.led.item("p", 1)["state"], "verifying")
+        self.assertEqual(self.pings, [])
+
     def test_external_service_retry_delay_and_backstop(self):
         self.hold("external_service", resume="ready", wake={"retry_after": 1000})
         self.assertEqual(self.record()["next_at"], iso(T0 + timedelta(seconds=1000)))

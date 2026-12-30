@@ -380,6 +380,60 @@ class CapacityObservationTests(unittest.TestCase):
         self.assertEqual(json.loads(self.rows()[("a", 3, "build")]["blockers"]),
                          ["launch_breaker"])
 
+    def test_future_capacity_wait_reserves_immediately_when_busy_slot_frees(self):
+        from mahler import ship_reserve, waits
+
+        ctx = self.ctx(total=1)
+        ctx.cfg["routing"]["review"] = ["agy-claude"]
+        seed(self.led, **{"agy-claude": (10, 10)})
+        self.led.upsert_item("a", 8, state="waiting", pr=88, labels='["size:m"]',
+                             state_changed_at=iso(NOW))
+        self.led.set_kv("ci:a#8:88", json.dumps({"state": "green", "sha": "head"}))
+        since = iso(NOW - timedelta(hours=80))
+        waits.hold(self.led, "a", 8, "capacity", "older review wait",
+                   resume="verifying", wake={"role": "review"}, since=since, checks=7)
+        record = waits.load(self.led, "a", 8)
+        record["next_at"] = iso(NOW + timedelta(hours=6))
+        self.led.set_kv(waits.key("a", 8), json.dumps(record))
+        busy_run = self.led.create_run(project="elsewhere", number=1, role="review",
+                                       platform="agy-claude", epoch=1, status="running")
+        projects = [{"name": "a"}]
+        st = tick._init_schedule_state(ctx, projects)
+        self.assertEqual(ship_reserve._due_capacity_waits(ctx, "a")[0]["number"], 8)
+        self.assertEqual(ship_reserve.reservations(ctx, projects, st), [])
+
+        self.led.update_run(busy_run, status="ended", outcome="DONE", ended_at=iso(NOW))
+        st = tick._init_schedule_state(ctx, projects)
+        held = ship_reserve.reservations(ctx, projects, st)
+        self.assertEqual([(entry["project"], entry["number"], entry["role"])
+                          for entry in held], [("a", 8, "review")])
+        self.assertEqual(held[0]["platform"], "agy-claude")
+
+    def test_ineligible_oldest_wait_does_not_block_next_project_reservation(self):
+        from mahler import ship_reserve, waits
+
+        ctx = self.ctx(
+            {"a": proj(max_parallel=2), "b": proj(max_parallel=2)}, total=3)
+        seed(self.led, **{"agy-claude": (10, 10)})
+        for project, number, pr, state in (
+                ("a", 1, 81, "waiting"), ("b", 2, 82, "verifying")):
+            self.led.upsert_item(project, number, state=state, pr=pr,
+                                 labels='["size:m"]', priority=2)
+            self.led.set_kv(f"ci:{project}#{number}:{pr}",
+                            json.dumps({"state": "green", "sha": "head"}))
+        waits.hold(self.led, "a", 1, "capacity", "older wait", resume="verifying",
+                   wake={"role": "review"}, since=iso(NOW - timedelta(hours=5)))
+        record = waits.load(self.led, "a", 1)
+        record["next_at"] = iso(NOW - timedelta(minutes=1))
+        self.led.claim("a", 1, "interactive:mike", "interactive", 30, capacity=False)
+        self.led.set_state("a", 1, "waiting")
+        record["bound_at"] = self.led.item("a", 1)["state_changed_at"]
+        self.led.set_kv(waits.key("a", 1), json.dumps(record))
+        projects = [{"name": "a"}, {"name": "b"}]
+        st = tick._init_schedule_state(ctx, projects)
+        held = ship_reserve.reservations(ctx, projects, st)
+        self.assertEqual([(entry["project"], entry["number"]) for entry in held], [("b", 2)])
+
     def test_dry_run_writes_nothing(self):
         ctx = self.ctx(dry_run=True)
         item(self.led, "a", 3)

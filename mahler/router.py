@@ -1371,6 +1371,22 @@ def capacity_recovery(cfg, led, pol, role, pin=None, busy=(), size=None,
     return eligible, recovery, retry
 
 
+def busy_only_candidate(cfg, led, pol, role, pin=None, busy=(), size=None,
+                        min_tier=0, exclude=(), burst_lines=None, *, item=None):
+    """Return a normally-routable platform whose sole current blocker is occupancy.
+
+    Re-running ordinary routing without occupancy preserves quota, account,
+    hold, permission, pin, size/tier, availability and item-specific gates.
+    """
+    occupied = set(busy)
+    if not occupied:
+        return None
+    platform, _ = pick_for_project(
+        cfg, led, pol, role, pin=pin, busy=(), size=size,
+        burst_lines=burst_lines, min_tier=min_tier, exclude=exclude, item=item)
+    return platform if platform in occupied else None
+
+
 def stale_candidates(cfg, led, pol, role, pin=None, busy=(), size=None,
                      min_tier=0, exclude=(), burst_lines=None, *, item=None):
     """Non-excluded candidates whose only blocker is an unknown (stale or

@@ -3485,6 +3485,224 @@ class ShipTests(unittest.TestCase):
                     self.assertIn("no known recovery", self.wait_record()["reason"])
                     self.assertEqual(self.item()["state"], "waiting")
 
+    def test_busy_only_review_and_fix_routes_do_not_expire_on_another_reset(self):
+        self.cfg["routing"]["build"] = ["claude", "agy-gemini"]
+        self.cfg["routing"]["review"] = ["claude", "agy-gemini"]
+        self.led.record_usage("agy-gemini", "5h", 100, iso(NOW + timedelta(hours=48)))
+        self.led.record_usage("agy-gemini", "weekly", 100, iso(NOW + timedelta(hours=48)))
+        self.led.create_run(project="other", number=1, role="build", platform="claude",
+                            epoch=1, status="running")
+        busy = ship.busy_platforms(self.cfg, self.led.active_runs())
+        for role in ("fix", "review"):
+            with self.subTest(role=role):
+                item = self.item()
+                if role == "review":
+                    route = ship._review_route(self.ctx, "x", item, "abc123")
+                    pin, size, exclude = route
+                else:
+                    pin, size, exclude = item["pin"], "m", set()
+                capacity = router.capacity_recovery(
+                    self.cfg, self.led, config.project_policy(self.cfg, "x"), role,
+                    pin=pin, busy=busy, size=size, exclude=exclude, item=item)
+                status = f"{role}-wait:x#5" if role == "review" else "reviewfix-status:x#5"
+                ship._capacity_wait(self.ctx, "x", item, status, "abc123",
+                                    "busy plus a distant reset", role, capacity)
+                saved = json.loads(self.led.get_kv(status))
+                self.assertEqual(saved["state"], "capacity_wait")
+                self.assertTrue(saved["busy_only"])
+                self.assertEqual(self.item()["state"], "verifying")
+                self.led.set_kv(status, None)
+
+    def test_busy_route_with_quota_blocker_keeps_genuine_long_reset_wait(self):
+        self.cfg["routing"]["build"] = ["claude", "agy-gemini"]
+        self.cfg["routing"]["review"] = ["claude", "agy-gemini"]
+        for name in ("claude", "agy-gemini"):
+            self.led.record_usage(name, "5h", 100, iso(NOW + timedelta(hours=48)))
+            self.led.record_usage(name, "weekly", 100, iso(NOW + timedelta(hours=48)))
+        self.led.create_run(project="other", number=1, role="build", platform="claude",
+                            epoch=1, status="running")
+        busy = ship.busy_platforms(self.cfg, self.led.active_runs())
+        for role in ("fix", "review"):
+            with self.subTest(role=role):
+                item = self.item()
+                if role == "review":
+                    pin, size, exclude = ship._review_route(self.ctx, "x", item, "abc123")
+                else:
+                    pin, size, exclude = item["pin"], "m", set()
+                capacity = router.capacity_recovery(
+                    self.cfg, self.led, config.project_policy(self.cfg, "x"), role,
+                    pin=pin, busy=busy, size=size, exclude=exclude, item=item)
+                status = f"{role}-wait:x#5" if role == "review" else "reviewfix-status:x#5"
+                ship._capacity_wait(self.ctx, "x", item, status, "abc123",
+                                    "quota-blocked route", role, capacity)
+                saved = json.loads(self.led.get_kv(status))
+                self.assertEqual(saved["state"], "capacity_wait_expired")
+                self.assertFalse(saved["busy_only"])
+                self.assertEqual(self.item()["state"], "waiting")
+                self.led.set_kv(status, None)
+                self.led.set_state("x", 5, "verifying")
+
+    def test_review_launch_order_is_global_and_oldest_wait_competes_first(self):
+        self.cfg["projects"]["y"] = {"path": self.tmp, "repo": "y/z", "max_parallel": 3}
+        self.cfg["projects"]["x"]["max_parallel"] = 3
+        self.cfg["concurrency"]["total"] = 3
+        projects = [{"name": "y"}, {"name": "x"}]
+        candidates = (("x", 5), ("y", 1), ("x", 6))
+        for project, number in candidates:
+            self.led.upsert_item(project, number, state="verifying", pr=80 + number,
+                                 priority=2, labels='["size:m"]',
+                                 state_changed_at=iso(NOW))
+            self.led.set_kv(f"ci:{project}#{number}:{80 + number}",
+                            json.dumps({"state": "green", "sha": "head"}))
+        self.led.set_kv("review-wait:x#5", json.dumps({
+            "state": "capacity_wait", "role": "review", "sha": "head",
+            "at": iso(NOW - timedelta(hours=3))}))
+        self.led.set_kv("review-wait:y#1", json.dumps({
+            "state": "capacity_wait", "role": "review", "sha": "head",
+            "at": iso(NOW - timedelta(hours=2))}))
+        ordered = []
+
+        def start(_ctx, project, item, role, platform, **_kwargs):
+            ordered.append((project, item["number"], role, platform))
+            self.led.create_run(project=project, number=item["number"], role=role,
+                                platform=platform, epoch=1, status="running")
+            self.led.release(project, item["number"], holder="conductor")
+            return True
+
+        from mahler import ship_reserve
+        state = tick._init_schedule_state(self.ctx, projects)
+        reserved = ship_reserve.reservations(self.ctx, projects, state)
+        self.assertEqual((reserved[0]["project"], reserved[0]["number"]), ("x", 5))
+        groups = [router.platform_slot(self.cfg, entry["platform"]) for entry in reserved]
+        self.assertEqual(len(groups), len(set(groups)))
+        with mock.patch.object(ship, "_prepare_ship_project"), \
+                mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                mock.patch.object(ship, "start", side_effect=start), \
+                mock.patch.object(ship.review_stall, "refresh"), \
+                mock.patch.object(ship, "_dependency_prs"), \
+                mock.patch.object(ship, "_close_superseded_bot_prs"), \
+                mock.patch.object(ship, "_unowned_prs"):
+            ship.ship(self.ctx, projects)
+        self.assertEqual([(project, number) for project, number, _, _ in ordered],
+                         [("x", 5), ("y", 1), ("x", 6)])
+        self.assertEqual(len({router.platform_slot(self.cfg, platform)
+                              for _, _, _, platform in ordered}), len(ordered))
+
+    def test_global_ship_order_keeps_boost_priority_role_and_project_precedence(self):
+        from mahler import ship_reserve
+
+        self.cfg["scheduling"]["priority_projects"] = ["preferred"]
+        projects = {name: {"name": name} for name in ("old", "preferred", "boosted")}
+
+        def candidate(project, number, priority, role, age):
+            return (projects[project], {
+                "number": number, "priority": priority, "queue_rank": None,
+                "state_changed_at": iso(age),
+            }, role)
+
+        old = NOW - timedelta(hours=5)
+        new = NOW
+        boost_case = [
+            candidate("old", 1, 1, "fix", old),
+            candidate("boosted", 2, 3, "review", new),
+        ]
+        self.led.start_priority_boost("boosted", "1h")
+        self.assertEqual(ship_reserve.order_candidates(self.ctx, boost_case)[0][1]["number"], 2)
+        self.led.set_kv("priority_boost", "")
+
+        priority_case = [
+            candidate("old", 3, 2, "fix", old),
+            candidate("old", 4, 1, "review", new),
+        ]
+        self.assertEqual(ship_reserve.order_candidates(self.ctx, priority_case)[0][1]["number"], 4)
+
+        role_case = [
+            candidate("old", 5, 2, "review", old),
+            candidate("old", 6, 2, "fix", old),
+        ]
+        self.assertEqual(ship_reserve.order_candidates(self.ctx, role_case)[0][1]["number"], 6)
+
+        project_case = [
+            candidate("old", 7, 2, "review", old),
+            candidate("preferred", 8, 2, "review", new),
+        ]
+        self.assertEqual(ship_reserve.order_candidates(self.ctx, project_case)[0][1]["number"], 8)
+
+    def test_legacy_busy_capacity_wait_wakes_and_launches_when_slot_frees(self):
+        self.cfg["routing"]["review"] = ["claude", "agy-gemini"]
+        self.led.record_usage("agy-gemini", "5h", 100, iso(NOW + timedelta(hours=48)))
+        self.led.record_usage("agy-gemini", "weekly", 100, iso(NOW + timedelta(hours=48)))
+        self.led.upsert_item("x", 5, state="waiting", pr=88, labels='["size:m"]')
+        self.led.set_kv("ci:x#5:88", json.dumps({"state": "green", "sha": "head"}))
+        since = iso(NOW - timedelta(hours=80))
+        waits.hold(self.led, "x", 5, "capacity", "legacy long recovery",
+                   resume="verifying", wake={"role": "review"}, since=since, checks=7)
+        record = self.wait_record()
+        record["next_at"] = iso(NOW + timedelta(hours=6))
+        self.led.set_kv("wait:x#5", json.dumps(record))
+        busy_run = self.led.create_run(project="other", number=1, role="review",
+                                       platform="claude", epoch=1, status="running")
+        starts = []
+
+        def start(_ctx, project, candidate, role, platform, **_kwargs):
+            starts.append((project, candidate["number"], role, platform,
+                           self.led.get_kv("review-wait:x#5")))
+            self.led.create_run(project=project, number=candidate["number"], role=role,
+                                platform=platform, epoch=2, status="running")
+            self.led.release(project, candidate["number"], holder="conductor")
+            return True
+
+        projects = [{"name": "x"}]
+        with mock.patch.object(ship, "_prepare_ship_project",
+                               side_effect=lambda _ctx, project: waits.recheck(self.ctx, project)), \
+                mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                mock.patch.object(self.gh, "pr_view", wraps=self.gh.pr_view) as pr_view, \
+                mock.patch.object(ship, "start", side_effect=start), \
+                mock.patch.object(ship.review_stall, "refresh"), \
+                mock.patch.object(ship, "_dependency_prs"), \
+                mock.patch.object(ship, "_close_superseded_bot_prs"), \
+                mock.patch.object(ship, "_unowned_prs"):
+            ship.ship(self.ctx, projects)
+            self.assertEqual(self.item()["state"], "waiting")
+            self.assertEqual(starts, [])
+            pr_view.assert_not_called()
+            self.led.update_run(busy_run, status="ended", outcome="DONE",
+                                ended_at=iso(NOW))
+            ship.ship(self.ctx, projects)
+        self.assertTrue(starts, "expected the capacity waiter to launch")
+        self.assertEqual(starts[0][:3], ("x", 5, "review"))
+        self.assertEqual(json.loads(starts[0][4])["at"], since)
+        self.assertEqual(self.item()["state"], "verifying")
+        self.assertFalse(self.led.get_kv("wait:x#5"))
+
+    def test_red_ci_fix_launches_after_busy_platform_frees_despite_distant_reset(self):
+        self.cfg["routing"]["build"] = ["claude", "agy-gemini"]
+        self.gh.rollup = [{"state": "FAILURE"}]
+        self.led.upsert_item("x", 5, state="verifying", pr=88, labels='["size:m"]')
+        self.led.record_usage("agy-gemini", "5h", 100, iso(NOW + timedelta(hours=48)))
+        self.led.record_usage("agy-gemini", "weekly", 100, iso(NOW + timedelta(hours=48)))
+        busy_run = self.led.create_run(project="other", number=1, role="build",
+                                       platform="claude", epoch=1, status="running")
+        start = mock.Mock(return_value=True)
+        projects = [{"name": "x"}]
+        with mock.patch.object(ship, "_prepare_ship_project"), \
+                mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                mock.patch.object(ship, "start", start), \
+                mock.patch.object(ship.review_stall, "refresh"), \
+                mock.patch.object(ship, "_dependency_prs"), \
+                mock.patch.object(ship, "_close_superseded_bot_prs"), \
+                mock.patch.object(ship, "_unowned_prs"):
+            ship.ship(self.ctx, projects)
+            start.assert_not_called()
+            self.assertEqual(self.item()["state"], "verifying")
+            self.assertEqual(json.loads(self.led.get_kv("reviewfix-status:x#5"))["state"],
+                             "capacity_wait")
+            self.led.update_run(busy_run, status="ended", outcome="DONE", ended_at=iso(NOW))
+            ship.ship(self.ctx, projects)
+        start.assert_called_once()
+        self.assertEqual(start.call_args.args[3:5], ("fix", "claude"))
+        self.assertFalse(self.led.get_kv("wait:x#5"))
+
     def test_fix_start_clears_wait_only_on_success(self):
         for review in (False, True):
             with self.subTest(review=review):
@@ -6839,7 +7057,8 @@ class ShipTests(unittest.TestCase):
                 mock.patch.object(self.gh, "issue_by_marker", create=True,
                                   side_effect=gh_module.GHError("down")), \
                 mock.patch.object(other, "remove_label", create=True), \
-                mock.patch.object(ship, "_ship_project"), \
+                mock.patch.object(ship, "_prepare_ship_project"), \
+                mock.patch.object(ship, "_ship_item"), \
                 mock.patch.object(ship, "_dependency_prs"), \
                 mock.patch.object(ship, "_close_superseded_bot_prs"):
             ship.ship(self.ctx, [{"name": "x"}, {"name": "y"}])

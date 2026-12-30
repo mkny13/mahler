@@ -10,30 +10,143 @@ calls, no leases, no holds. It may overestimate (the PR moved since the last
 ship pass); `backfill` covers that within the same tick.
 """
 
+import json
+from datetime import datetime, timezone
+
 from . import ci_blockers, host_pressure, launch_health, router, waits
-from .ledger import CONDUCTOR, parse
+from .ledger import CONDUCTOR, parse, row_get
 
 # The roles that yield to a reservation. Builds keep their own gates.
 YIELDING_ROLES = ("sort", "plan-check")
 
 
-def _due_capacity_waits(led, project):
+def _due_capacity_waits(ctx, project):
     """Waiting items whose capacity wait `ship` re-checks this tick: a fix or
     review that resumes and launches as soon as there is room for it."""
+    led = ctx.led
     out = []
     for item in led.items(project, ["waiting"]):
-        record = waits.load(led, project, item["number"])
-        if (not record or record.get("cause") != "capacity"
-                or record.get("resume") != "verifying"
-                or record.get("bound_at") != item["state_changed_at"]):
-            continue
-        if (record.get("wake") or {}).get("role") not in (None, "fix", "review"):
-            continue
-        next_at = parse(record.get("next_at"))
-        if next_at and led.now() < next_at:
-            continue
-        out.append(item)
+        if waits.capacity_wait_due(ctx, project, item):
+            out.append(item)
     return out
+
+
+def candidate_age(ctx, project, item, role):
+    """First timestamp of this item's current fix/review capacity wait."""
+    led, number = ctx.led, item["number"]
+    record = waits.load(led, project, number)
+    if (record and record.get("cause") == "capacity"
+            and record.get("resume") == "verifying"
+            and record.get("bound_at") == item["state_changed_at"]
+            and (record.get("wake") or {}).get("role") in (None, role)):
+        since = parse(record.get("since"))
+        if since:
+            return since
+    key = f"{'review-wait' if role == 'review' else 'reviewfix-status'}:{project}#{number}"
+    try:
+        status = json.loads(led.get_kv(key) or "{}")
+    except ValueError:
+        status = {}
+    if (status.get("role") == role
+            and status.get("state") in ("capacity_wait", "capacity_wait_expired")):
+        at = parse(status.get("at"))
+        if at:
+            return at
+    return parse(item["state_changed_at"]) or datetime.min.replace(tzinfo=timezone.utc)
+
+
+def order_candidates(ctx, candidates):
+    """Apply shipping priority rules, then durable wait age, deterministically."""
+    cfg, led = ctx.cfg, ctx.led
+    preference = cfg.get("scheduling", {}).get("priority_projects", ["mahler"])
+    boost = led.priority_boost()
+    boosted = boost["project"] if boost else None
+
+    def key(candidate):
+        project, item, role = candidate[:3]
+        name = project["name"]
+        project_index = preference.index(name) if name in preference else len(preference)
+        rank = row_get(item, "queue_rank")
+        return (
+            name != boosted,
+            1 if project.get("background") else 0,
+            rank is None, rank if rank is not None else 0,
+            row_get(item, "priority", 2),
+            {"fix": 0, "review": 1}.get(role, 2),
+            project_index,
+            candidate_age(ctx, name, item, role),
+            name, item["number"],
+        )
+
+    return sorted(candidates, key=key)
+
+
+def attempt_candidates(ctx, projects):
+    """All verifying items in the same global order used for reservations."""
+    from . import ci_failures, review_fix, review_gate
+
+    candidates = []
+    for project in projects:
+        name = project["name"]
+        try:
+            items = ctx.led.items(name, ["verifying"])
+            roles = {}
+            helpers = ((ci_failures, "fix"), (review_fix, "fix"),
+                       (review_gate, "review"))
+            for helper, role in helpers:
+                for item, _route in helper.launchable(ctx, name, items):
+                    roles.setdefault(item["number"], role)
+            candidates.extend((project, item, roles.get(item["number"], "other"))
+                              for item in items)
+        except Exception as exc:  # noqa: BLE001 — one project must not stop shipping
+            ctx.say(f"{name}: shipping queue preparation failed — {exc}")
+    return order_candidates(ctx, candidates)
+
+
+def router_busy(ctx):
+    from .tick import busy_platforms
+    return busy_platforms(ctx.cfg, ctx.led.active_runs())
+
+
+def capacity_wait_state(ctx, project, item, role):
+    """Local, network-free state for a capacity wait: ready, occupied or blocked."""
+    from . import ci_failures, review_fix, review_gate
+
+    led, cfg = ctx.led, ctx.cfg
+    if role == "review":
+        launchable = review_gate.launchable(ctx, project, [item])
+    else:
+        launchable = (ci_failures.launchable(ctx, project, [item])
+                      + review_fix.launchable(ctx, project, [item]))
+    launchable = [(candidate, route) for candidate, route in launchable
+                  if candidate["number"] == item["number"]]
+    if not launchable:
+        return "blocked"
+    active = led.active_runs()
+    if any(r["project"] == project and r["number"] == item["number"] for r in active):
+        return "blocked"
+    lease = led.lease(project, item["number"])
+    if lease and not (lease["holder"] == CONDUCTOR or lease["holder"].endswith("/conductor")):
+        return "blocked"
+    if launch_health.blocked(led, project) or ci_blockers.pending(led, project, item["number"]):
+        return "blocked"
+    if len(active) >= host_pressure.effective_cap(cfg, led, ctx):
+        return "occupied"
+    if _build_slot_taken(led, project, item["number"], ctx.policy(project)["max_parallel"]):
+        return "occupied"
+    busy = router_busy(ctx)
+    occupied_route = False
+    for _, route in launchable:
+        if callable(route):
+            route = route(busy)
+        platform = _platform(ctx, project, item, role, route, busy)
+        if platform:
+            return "ready"
+        if _platform(ctx, project, item, role, route, set()) in busy:
+            occupied_route = True
+    if occupied_route:
+        return "occupied"
+    return "blocked"
 
 
 def _build_slot_taken(led, project, number, limit):
@@ -99,43 +212,47 @@ def reservations(ctx, projects, st):
     free = host_pressure.effective_cap(cfg, led, ctx) - st["total"]
     held = []
     active = {(r["project"], r["number"]) for r in led.active_runs()}
+    candidates = []
+    seen = set()
     for p in projects:
         name = p["name"]
-        if len(held) >= free:
-            break
         try:
             if launch_health.blocked(led, name):
                 continue
-            items = led.items(name, ["verifying"]) + _due_capacity_waits(led, name)
+            items = led.items(name, ["verifying"]) + _due_capacity_waits(ctx, name)
             waiting = [("fix", item, route) for helper in (ci_failures, review_fix)
                        for item, route in helper.launchable(ctx, name, items)]
             waiting += [("review", item, route)
                         for item, route in review_gate.launchable(ctx, name, items)]
-            limit = ctx.policy(name)["max_parallel"]
-            mine = 0
             for role, item, route in waiting:
-                n = item["number"]
-                if len(held) >= free:
-                    break
-                if (name, n) in active or ci_blockers.pending(led, name, n):
-                    continue
-                lease = led.lease(name, n)
-                if lease and not (lease["holder"] == CONDUCTOR
-                                  or lease["holder"].endswith("/conductor")):
-                    continue
-                if _build_slot_taken(led, name, n, limit - mine):
-                    continue
-                busy = with_held(cfg, st, held)["busy"]
-                if callable(route):
-                    route = route(busy)
-                platform = _platform(ctx, name, item, role, route, busy)
-                if not platform:
-                    continue
-                held.append({"project": name, "number": n, "role": role,
-                             "platform": platform})
-                mine += 1
+                key = (name, item["number"], role)
+                if key not in seen:
+                    seen.add(key)
+                    candidates.append((p, item, role, route))
         except Exception as e:                  # noqa: BLE001 — one project must not stop the tick
             ctx.say(f"{name}: slot reservation failed — {e}")
+    mine = {}
+    for p, item, role, route in order_candidates(
+            ctx, [(p, item, role, route) for p, item, role, route in candidates]):
+        name, n = p["name"], item["number"]
+        if len(held) >= free:
+            break
+        if (name, n) in active or ci_blockers.pending(led, name, n):
+            continue
+        lease = led.lease(name, n)
+        if lease and not (lease["holder"] == CONDUCTOR
+                          or lease["holder"].endswith("/conductor")):
+            continue
+        if _build_slot_taken(led, name, n, ctx.policy(name)["max_parallel"] - mine.get(name, 0)):
+            continue
+        busy = with_held(cfg, st, held)["busy"]
+        if callable(route):
+            route = route(busy)
+        platform = _platform(ctx, name, item, role, route, busy)
+        if not platform:
+            continue
+        held.append({"project": name, "number": n, "role": role, "platform": platform})
+        mine[name] = mine.get(name, 0) + 1
     return held
 
 
