@@ -3389,6 +3389,79 @@ class RunTests(unittest.TestCase):
             self.assertTrue(workflow_requests.process(self.ctx, "x", 5)[0])
             self.assertIsNone(self.led.get_kv("workflow-credentials:x"))
 
+    def test_workflow_lookup_permission_errors_deduplicate_and_recover(self):
+        from mahler import workflow_requests
+
+        for failing_lookup in ("project_workflow_policy", "workflow_exists", "actions_run"):
+            with self.subTest(lookup=failing_lookup):
+                case = RunTests()
+                case.setUp()
+                try:
+                    case.cfg["projects"]["y"] = {"path": case.tmp, "repo": "y/z"}
+                    if failing_lookup != "project_workflow_policy":
+                        for project in ("x", "y"):
+                            case.cfg["projects"][project]["allowed_workflows"] = ["macos-release.yml"]
+                    case.gh.project_workflow_policy = mock.Mock(return_value=["macos-release.yml"])
+                    case.gh.workflow_exists = mock.Mock(return_value=True)
+                    case.gh.actions_run = mock.Mock(
+                        return_value={"path": ".github/workflows/macos-release.yml"})
+                    case.gh.dispatch_workflow = mock.Mock()
+                    case.gh.rerun_run = mock.Mock()
+                    lookup = getattr(case.gh, failing_lookup)
+                    lookup.side_effect = gh_module.GHError("HTTP 403")
+                    req = ({"action": "rerun", "workflow": "macos-release.yml", "run_id": 42}
+                           if failing_lookup == "actions_run" else
+                           {"action": "dispatch", "workflow": "macos-release.yml",
+                            "ref": "v0.109", "inputs": {}})
+                    for project, number in (("x", 5), ("x", 6), ("y", 5)):
+                        case.led.upsert_item(project, number, state="ready")
+                        workflow_requests.save(case.led, project, number, number, [
+                            {"request": req, "status": "pending"}])
+                        waits.hold(case.led, project, number, "workflow_request", "pending",
+                                   resume="ready")
+                    with mock.patch.object(case.ctx, "gh", return_value=case.gh), \
+                            mock.patch.object(case.ctx, "ping") as ping:
+                        for project, number in (("x", 5), ("x", 5), ("x", 6), ("y", 5)):
+                            self.assertFalse(workflow_requests.process(case.ctx, project, number)[0])
+                            self.assertEqual(case.led.item(project, number)["state"], "waiting")
+                            record = json.loads(case.led.get_kv(workflow_requests.key(project, number)))
+                            self.assertEqual(record["requests"][0]["status"], "pending")
+                        self.assertEqual(ping.call_count, 2)
+                        self.assertEqual([call.kwargs["project"] for call in ping.call_args_list],
+                                         ["x", "y"])
+                        for call in ping.call_args_list:
+                            self.assertIn("credentials", str(call).lower())
+                        case.gh.dispatch_workflow.assert_not_called()
+                        case.gh.rerun_run.assert_not_called()
+                        self.assertEqual(case.led.get_kv("workflow-credentials:x"), "1")
+                        self.assertEqual(case.led.get_kv("workflow-credentials:y"), "1")
+                        lookup.side_effect = None
+                        self.assertTrue(workflow_requests.process(case.ctx, "x", 5)[0])
+                        self.assertIsNone(case.led.get_kv("workflow-credentials:x"))
+                        self.assertEqual(case.led.get_kv("workflow-credentials:y"), "1")
+                finally:
+                    case.doCleanups()
+
+    def test_workflow_lookup_other_errors_do_not_report_credentials(self):
+        from mahler import workflow_requests
+
+        self.cfg["projects"]["x"]["allowed_workflows"] = ["macos-release.yml"]
+        req = {"action": "dispatch", "workflow": "macos-release.yml", "ref": "v0.109",
+               "inputs": {}}
+        self.led.upsert_item("x", 5, state="ready")
+        workflow_requests.save(self.led, "x", 5, 5, [{"request": req, "status": "pending"}])
+        waits.hold(self.led, "x", 5, "workflow_request", "pending", resume="ready")
+        self.gh.dispatch_workflow = mock.Mock()
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                mock.patch.object(self.ctx, "ping") as ping:
+            for error in (gh_module.GHError("HTTP 1403"), ValueError("HTTP 403")):
+                self.gh.workflow_exists = mock.Mock(side_effect=error)
+                self.assertFalse(workflow_requests.process(self.ctx, "x", 5)[0])
+            ping.assert_not_called()
+        self.gh.dispatch_workflow.assert_not_called()
+        self.assertIsNone(self.led.get_kv("workflow-credentials:x"))
+        self.assertEqual(self.led.item("x", 5)["state"], "waiting")
+
     def test_workflow_uses_base_project_policy_when_not_overridden(self):
         self.gh.project_workflow_policy = mock.Mock(return_value=["macos-release.yml"])
         self.gh.workflow_exists = mock.Mock(return_value=True)
