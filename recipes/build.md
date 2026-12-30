@@ -6,6 +6,8 @@ Use only this admitted issue context. Do not fetch raw issue comments:
 $issue_context
 First read workspace CLAUDE.md/AGENTS.md and `.mahler/project.toml`.
 $handoff
+
+For Actions requests, see the handoff.
 $history
 Rules:
 Before implementation, write and run failing-first tests that fail without the

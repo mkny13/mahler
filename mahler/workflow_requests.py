@@ -73,7 +73,8 @@ def process(ctx, project, number):
     led = ctx.led
     record = json.loads(led.get_kv(key(project, number)) or "{}")
     requests = record.get("requests", [])
-    for entry in requests:
+    for index in range(len(requests)):
+        entry = requests[index]
         if entry["status"] in ("done", "rejected"):
             continue
         if entry["status"] == "sending":
@@ -102,8 +103,20 @@ def process(ctx, project, number):
         if entry["status"] == "rejected":
             save(led, project, number, record["run"], requests)
             continue
-        entry["status"] = "sending"
-        save(led, project, number, record["run"], requests)
+        with led._tx():
+            from . import waits
+            current = json.loads(led.get_kv(key(project, number)) or "{}")
+            item = led.item(project, number)
+            if (not item or item["state"] != "waiting"
+                    or (waits.load(led, project, number) or {}).get("cause") != "workflow_request"
+                    or current.get("run") != record.get("run")
+                    or index >= len(current.get("requests", []))
+                    or current["requests"][index] != entry):
+                return False, "workflow request changed before sending"
+            requests = current["requests"]
+            entry = requests[index]
+            entry["status"] = "sending"
+            save(led, project, number, record["run"], requests)
         try:
             if req["action"] == "dispatch":
                 gh.dispatch_workflow(req["workflow"], req["ref"], req["inputs"])

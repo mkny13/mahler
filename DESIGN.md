@@ -1200,6 +1200,7 @@ A newer `origin/main` remains eligible for the normal update checks. The launche
 is still hand-installed: re-run `launcher/install.sh` to activate these changes.
 
 ### D18 — Agents build; the conductor ships
+**Status:** Amended (2026-12-30, mahler#2567): The conductor accepts run-local requests to dispatch or rerun explicitly allowed project workflows without granting agent tokens Actions write.
 **Status:** Amended (2026-12-28, mahler#2525): Parent-verification reports are reviewed for truth, including supported unmet criteria, and corrected reports can be independently reviewed again on the same base.
 **Status:** Amended (2026-12-27, mahler#2389): Handoff execution lives here and review endings and owner stops are stated in D11 and D52.
 **Status:** Amended (2026-12-27, mahler#2461): A reviewed PR keeps its pass after a clean base update only when its normalized patch is identical.
@@ -1259,6 +1260,12 @@ on mahler#8 (run 23) pushed working commits, then ended on "Now opening the PR:"
   the PR with `Fixes #N`, the agent's summary and the issue's "Needs a human to check" list.
   It watches CI across ticks, checks the lease, squash-merges, deletes the branch and comments
   on the issue. These steps need no model, cost no tokens and can't be forgotten.
+- **Workflow requests** are run-local JSON handed to the conductor by sort, build or fix.
+  `allowed_workflows` names workflow filenames in trusted project config or the base
+  branch's `.mahler/project.toml`; an explicit project setting overrides the file.
+  The conductor checks the workflow exists and checks a rerun's actual workflow.
+  A 403 creates one project-level credentials notification while affected items wait.
+  A request with an uncertain send outcome is not automatically repeated.
 - **Fix-push comment on the PR.** When the conductor pushes a fix run's commits to an existing PR, it leaves a comment explaining the fix run, its platform, what triggered it (the failing check name, review findings, or merge conflicts), the run's one-line STATUS summary, the commit range pushed and files touched, and the exact `git revert --no-edit <old head>..<new head>` command to undo it if needed, noting that `/mahler park` or `/mahler stop` halts further runs.
 - **Not more agents.** A separate "PR agent" would be the same failure mode aimed at work
   that needs no judgment.
