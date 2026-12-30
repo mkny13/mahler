@@ -363,6 +363,35 @@ def build(ctx, project, item, role, platform, prep, context=None, quota_resume=N
 
     if role in ("build", "fix"):
         handoff += (
+            "\nTo dispatch or rerun an existing project-allowed Actions workflow, write a JSON "
+            "list to `MAHLER_WORKFLOW_REQUESTS_FILE` outside the repository, instead of calling "
+            "`gh workflow run` or `gh run rerun`. Dispatch example: "
+            '`[{"action":"dispatch","workflow":"macos-release.yml","ref":"v0.109",'
+            '"inputs":{"release_tag":"v0.109","is_beta":"true"}}]`. Rerun example: '
+            '`[{"action":"rerun","workflow":"macos-release.yml","run_id":123}]`. '
+            'Use `"rerun_failed_jobs"` for failed jobs only. At most ten requests; input values '
+            "must be strings and must not contain secrets. Commit other work and end "
+            "`STATUS: DONE`; the conductor processes the requests while the item waits.\n")
+
+    if role in ("sort", "build", "fix") and led is not None:
+        from . import workflow_requests
+        record = json.loads(led.get_kv(workflow_requests.key(project, item["number"])) or "{}")
+        previous = [
+            {"action": entry.get("request", {}).get("action"),
+             "workflow": entry.get("request", {}).get("workflow"),
+             "status": entry.get("status"), "error": entry.get("error")}
+            for entry in record.get("requests", [])
+        ]
+        if previous:
+            result = ("\nPrevious conductor workflow requests (do not repeat accepted requests): "
+                      + json.dumps(previous, ensure_ascii=True) + "\n")
+            if role == "sort":
+                rendered_issue_context += result
+            else:
+                handoff += result
+
+    if role in ("build", "fix"):
+        handoff += (
             "\nRuns hold no GitHub push or write token: a refused `git push` or `gh` write "
             "(HTTP 403) is expected. The conductor pushes the saved branch/snapshot. "
             "Never end `NEEDS-YOU` or `BLOCKED` over push or issue-write access.\n")

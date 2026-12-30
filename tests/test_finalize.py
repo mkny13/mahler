@@ -3248,6 +3248,135 @@ class RunTests(unittest.TestCase):
             self.finalize()
         return issue_drafts.unfiled(self.led, "x", 5)
 
+    def test_workflow_request_dispatches_only_allowed_existing_workflow(self):
+        request = [{"action": "dispatch", "workflow": "macos-release.yml", "ref": "v0.109",
+                    "inputs": {"release_tag": "v0.109", "is_beta": "true"}}]
+        self.cfg["projects"]["x"]["allowed_workflows"] = ["macos-release.yml"]
+        self.gh.workflow_exists = mock.Mock(return_value=True)
+        self.gh.dispatch_workflow = mock.Mock()
+        Path(self.tmp, "workflow-requests.json").write_text(json.dumps(request))
+        Path(self.log).write_text("STATUS: DONE requested dispatch\n")
+        self.finalize()
+        self.gh.dispatch_workflow.assert_called_once_with(
+            "macos-release.yml", "v0.109", {"release_tag": "v0.109", "is_beta": "true"})
+
+    def test_workflow_request_rejects_disallowed_and_missing(self):
+        for allow, exists in (([], True), (["macos-release.yml"], False)):
+            with self.subTest(allow=allow, exists=exists):
+                case = RunTests()
+                case.setUp()
+                try:
+                    case.cfg["projects"]["x"]["allowed_workflows"] = allow
+                    case.gh.workflow_exists = mock.Mock(return_value=exists)
+                    case.gh.dispatch_workflow = mock.Mock()
+                    Path(case.tmp, "workflow-requests.json").write_text(json.dumps([
+                        {"action": "dispatch", "workflow": "macos-release.yml", "ref": "v0.109",
+                         "inputs": {}}]))
+                    Path(case.log).write_text("STATUS: DONE requested dispatch\n")
+                    case.finalize()
+                    case.gh.dispatch_workflow.assert_not_called()
+                    self.assertNotEqual(case.led.item("x", 5)["state"], "done")
+                finally:
+                    case.doCleanups()
+
+    def test_workflow_rerun_checks_run_belongs_to_allowed_workflow(self):
+        self.cfg["projects"]["x"]["allowed_workflows"] = ["macos-release.yml"]
+        self.gh.workflow_exists = mock.Mock(return_value=True)
+        self.gh.actions_run = mock.Mock(return_value={"path": ".github/workflows/other.yml"})
+        self.gh.rerun_run = mock.Mock()
+        Path(self.tmp, "workflow-requests.json").write_text(json.dumps([
+            {"action": "rerun", "workflow": "macos-release.yml", "run_id": 42}]))
+        Path(self.log).write_text("STATUS: DONE requested rerun\n")
+        self.finalize()
+        self.gh.rerun_run.assert_not_called()
+        self.gh.actions_run.assert_called_once_with(42)
+
+    def test_allowed_workflow_rerun_for_each_role(self):
+        for role, status in (("sort", "READY"), ("build", "DONE"), ("fix", "DONE")):
+            with self.subTest(role=role):
+                case = RunTests()
+                case.setUp()
+                try:
+                    case.run["role"] = role
+                    case.cfg["projects"]["x"]["allowed_workflows"] = ["macos-release.yml"]
+                    case.gh.workflow_exists = mock.Mock(return_value=True)
+                    case.gh.actions_run = mock.Mock(
+                        return_value={"path": ".github/workflows/macos-release.yml"})
+                    case.gh.rerun_run = mock.Mock()
+                    Path(case.tmp, "workflow-requests.json").write_text(json.dumps([
+                        {"action": "rerun", "workflow": "macos-release.yml", "run_id": 42}]))
+                    Path(case.log).write_text(f"STATUS: {status} requested rerun\n")
+                    case.finalize()
+                    case.gh.rerun_run.assert_called_once_with(42)
+                    case.finalize()
+                    case.gh.rerun_run.assert_called_once_with(42)
+                finally:
+                    case.doCleanups()
+
+    def test_workflow_permission_error_is_reported_once_per_project(self):
+        self.cfg["projects"]["x"]["allowed_workflows"] = ["macos-release.yml"]
+        self.gh.workflow_exists = mock.Mock(return_value=True)
+        self.gh.dispatch_workflow = mock.Mock(side_effect=gh_module.GHError("HTTP 403"))
+        Path(self.tmp, "workflow-requests.json").write_text(json.dumps([
+            {"action": "dispatch", "workflow": "macos-release.yml", "ref": "v0.109",
+             "inputs": {}}]))
+        Path(self.log).write_text("STATUS: DONE requested dispatch\n")
+        with mock.patch.object(self.ctx, "ping") as ping:
+            self.finalize()
+            waits._recheck_item(self.ctx, "x", self.led.item("x", 5))
+        self.assertEqual(self.led.item("x", 5)["state"], "waiting")
+        self.assertEqual(ping.call_count, 1)
+        self.assertIn("credentials", str(ping.call_args).lower())
+
+    def test_workflow_permission_hold_deduplicates_across_items_and_recovers(self):
+        from mahler import workflow_requests
+        self.cfg["projects"]["x"]["allowed_workflows"] = ["macos-release.yml"]
+        self.gh.workflow_exists = mock.Mock(return_value=True)
+        self.gh.dispatch_workflow = mock.Mock(side_effect=gh_module.GHError("HTTP 403"))
+        req = {"action": "dispatch", "workflow": "macos-release.yml", "ref": "v0.109",
+               "inputs": {}}
+        for number in (5, 6):
+            self.led.upsert_item("x", number, state="ready")
+            workflow_requests.save(self.led, "x", number, number, [
+                {"request": req, "status": "pending"}])
+            waits.hold(self.led, "x", number, "workflow_request", "pending", resume="ready")
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh), \
+                mock.patch.object(self.ctx, "ping") as ping:
+            for number in (5, 6):
+                self.assertFalse(workflow_requests.process(self.ctx, "x", number)[0])
+            self.assertEqual(ping.call_count, 1)
+            self.gh.dispatch_workflow.side_effect = None
+            self.assertTrue(workflow_requests.process(self.ctx, "x", 5)[0])
+            self.assertIsNone(self.led.get_kv("workflow-credentials:x"))
+
+    def test_workflow_uses_base_project_policy_when_not_overridden(self):
+        self.gh.project_workflow_policy = mock.Mock(return_value=["macos-release.yml"])
+        self.gh.workflow_exists = mock.Mock(return_value=True)
+        self.gh.dispatch_workflow = mock.Mock()
+        Path(self.tmp, "workflow-requests.json").write_text(json.dumps([
+            {"action": "dispatch", "workflow": "macos-release.yml", "ref": "v0.109",
+             "inputs": {}}]))
+        Path(self.log).write_text("STATUS: DONE requested dispatch\n")
+        self.finalize()
+        self.gh.project_workflow_policy.assert_called_once_with("main")
+        self.gh.dispatch_workflow.assert_called_once()
+
+    def test_multiple_workflow_requests_do_not_repeat_uncertain_send(self):
+        from mahler import workflow_requests
+        self.cfg["projects"]["x"]["allowed_workflows"] = ["macos-release.yml"]
+        self.gh.workflow_exists = mock.Mock(return_value=True)
+        self.gh.dispatch_workflow = mock.Mock(side_effect=[None, gh_module.GHError("timeout")])
+        request = {"action": "dispatch", "workflow": "macos-release.yml", "ref": "v0.109",
+                   "inputs": {}}
+        Path(self.tmp, "workflow-requests.json").write_text(json.dumps([request, request]))
+        Path(self.log).write_text("STATUS: DONE requested dispatch\n")
+        with mock.patch.object(self.ctx, "gh", return_value=self.gh):
+            self.finalize()
+            self.assertFalse(workflow_requests.process(self.ctx, "x", 5)[0])
+        self.assertEqual(self.gh.dispatch_workflow.call_count, 2)
+        record = json.loads(self.led.get_kv(workflow_requests.key("x", 5)))
+        self.assertEqual([entry["status"] for entry in record["requests"]], ["done", "sending"])
+
     def test_verify_green_run_without_a_status_line_keeps_its_issue_drafts(self):
         """D18 accepts the run as DONE, so its drafts count too (mahler#2441)."""
         log = "## Manual steps for the owner\nNone\nEverything is committed.\n"

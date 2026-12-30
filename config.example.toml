@@ -46,6 +46,7 @@ max_minutes = 10
 min_size = "m"
 
 [defaults]
+# allowed_workflows = []         # deny by default; filenames only (e.g. "release.yml")
 # enabled = false                 # opt each project in explicitly
 # base = "main"                   # default base branch for project work
 # max_parallel = 1                # simultaneous runs per project

@@ -1101,11 +1101,13 @@ def run_env(ctx, project, number, platform, run_id, epoch, *, reuse_cli_state=Fa
     if pconf["kind"] == "copilot" and role != "plan-check":
         keep_copilot_login(env, base_env, run_dir)
 
+    from . import workflow_requests
     env.update(MAHLER_RUN_ID=str(run_id), MAHLER_PROJECT=project,
                MAHLER_ISSUE=str(number), MAHLER_EPOCH=str(epoch),
                MAHLER_HOME=config.STATE, MAHLER_RUNS_DIR=config.RUNS_DIR,
                MAHLER_PR_BODY_FILE=os.path.join(run_dir, "pr-body.md"),
                MAHLER_ISSUE_DRAFTS_FILE=os.path.join(run_dir, issue_drafts.FILENAME),
+               MAHLER_WORKFLOW_REQUESTS_FILE=os.path.join(run_dir, workflow_requests.FILENAME),
                **git_config)
     if pconf["kind"] == "vibe":
         env.update(platforms.vibe_env(pconf, run_dir, env))

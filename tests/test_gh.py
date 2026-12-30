@@ -1496,6 +1496,27 @@ class CancelledChecksTests(unittest.TestCase):
             client.rerun_run(42)
         api.assert_called_once_with("POST", "actions/runs/42/rerun")
 
+    def test_workflow_lookup_and_dispatch(self):
+        from mahler.gh import GH
+        client = GH("o/r")
+        with patch.object(client, "_api_json", return_value={"id": 123}) as api:
+            self.assertTrue(client.workflow_exists("macos-release.yml"))
+            api.assert_called_once_with("GET", "actions/workflows/macos-release.yml")
+        with patch.object(client, "_api_json") as api:
+            client.dispatch_workflow("macos-release.yml", "v0.109",
+                                     {"release_tag": "v0.109", "is_beta": "true"})
+            api.assert_called_once_with(
+                "POST", "actions/workflows/macos-release.yml/dispatches",
+                {"ref": "v0.109", "inputs": {"release_tag": "v0.109", "is_beta": "true"}})
+
+    def test_project_workflow_policy_reads_trusted_base(self):
+        import base64
+        client = GH("o/r")
+        data = base64.b64encode(b'allowed_workflows = ["macos-release.yml"]\n').decode()
+        with patch.object(client, "_api_json", return_value={"encoding": "base64", "content": data}) as api:
+            self.assertEqual(client.project_workflow_policy("main"), ["macos-release.yml"])
+        api.assert_called_once_with("GET", "contents/.mahler/project.toml?ref=main")
+
 
 
 if __name__ == '__main__':

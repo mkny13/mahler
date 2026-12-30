@@ -19,6 +19,15 @@ to run, verify or UAT something: list it under "Needs a human to check".
    Do not fetch raw issue comments:
 $issue_context
 
+For an existing project-allowed GitHub Actions workflow, ask the conductor instead of
+running `gh workflow run` or `gh run rerun`. Write a JSON list to
+`MAHLER_WORKFLOW_REQUESTS_FILE` (outside the repository). A dispatch is
+`{"action":"dispatch","workflow":"macos-release.yml","ref":"v0.109","inputs":{"release_tag":"v0.109","is_beta":"true"}}`;
+a rerun is `{"action":"rerun","workflow":"macos-release.yml","run_id":123}`.
+Use `"rerun_failed_jobs"` instead of `"rerun"` for failed jobs only. At most ten
+requests; input values must be strings. End `STATUS: READY`; the item waits while
+the conductor checks and executes them. Do not put secrets in workflow inputs.
+
 # Test-only self-filed follow-up rejection
 
 Before planning, identify a self-filed follow-up from Mahler using the admitted issue context:

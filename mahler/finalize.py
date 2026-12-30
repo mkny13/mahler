@@ -2284,6 +2284,10 @@ def finalize(ctx, run):
     project, n = run["project"], run["number"]
     recorded = led.run(run["id"])
     if recorded is not None and recorded["status"] == "ended":
+        from . import workflow_requests
+        workflow_record = json.loads(led.get_kv(workflow_requests.key(project, n)) or "{}")
+        if workflow_record.get("run") == run["id"]:
+            return
         if recorded["stop_reason"] == "resume_rejected":
             return
         no_work = json.loads(led.get_kv(f"no_work_done:{project}#{n}") or "{}")
@@ -2428,6 +2432,12 @@ def finalize(ctx, run):
                     cancel_fallback_verify(ctx, run)
 
     drafts = issue_drafts.read(ctx, run) if _hands_over_drafts(ending) else None
+    from . import workflow_requests
+    workflow_request = (workflow_requests.read(ctx, run)
+                        if reason is None and not ending.closed
+                        and ((run["role"] == "sort" and verb == "READY")
+                             or (run["role"] in ("build", "fix") and verb in ("DONE", "BLOCKED")))
+                        else None)
 
     # Claim uses BEGIN IMMEDIATE too: checking the epoch and applying the
     # outcome in one transaction prevents a claim between the check and any
@@ -2454,7 +2464,15 @@ def finalize(ctx, run):
                         and ending.saved.get("head_sha")):
                     # tick.quota_resume_source resumes only while the branch is still this head.
                     led.set_kv(f"quota-head:{run['id']}", ending.saved["head_sha"])
-            if ending.closed:
+            if workflow_request:
+                previous = json.loads(led.get_kv(workflow_requests.key(project, n)) or "{}")
+                if previous.get("run") != run["id"]:
+                    workflow_requests.save(led, project, n, run["id"], workflow_request)
+                resume = ("inbox" if run["role"] == "sort" else
+                          "verifying" if run["role"] == "fix" and item["pr"] else "ready")
+                waits.hold(led, project, n, "workflow_request",
+                           "conductor processing workflow requests", resume=resume)
+            elif ending.closed:
                 if run["role"] in ("build", "fix"):
                     led.set_kv(_outage_key(project, n), None)
                 from . import sync
@@ -2492,6 +2510,8 @@ def finalize(ctx, run):
                 return              # resumed; finalizes again when it ends
     ending.notify()
     _close_the_books(ending, code)
+    if workflow_request and not ending.stale:
+        workflow_requests.process(ctx, project, n)
 
 
 def _check_estimate_calibration(ctx):

@@ -1,11 +1,13 @@
 Mahler fix agent: $repo#$number — $title ($platform).
 $file_search_rule
-Workspace: $worktree — branch `$branch` (PR head: `$push_branch`).
-Stay in this worktree; do not touch others or run `git worktree add/remove`.
-Use only admitted issue context; Do not fetch raw issue comments:
+Workspace: $worktree — `$branch` (PR head: `$push_branch`).
+Stay here; never touch other checkouts or `git worktree add/remove`.
+Use only admitted context. Do not fetch raw issue comments:
 $issue_context
-First read workspace CLAUDE.md/AGENTS.md and `.mahler/project.toml`.
+First read CLAUDE.md/AGENTS.md and `.mahler/project.toml`.
 $handoff
+
+Actions: see handoff
 $history
 Rules:
 Before implementation, write and run failing-first tests that fail without the fix

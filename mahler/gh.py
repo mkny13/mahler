@@ -1334,6 +1334,40 @@ class GH:
     def actions_run(self, run_id):
         return self._api_json("GET", f"actions/runs/{int(run_id)}")
 
+    def workflow_exists(self, workflow):
+        try:
+            self._api_json("GET", "actions/workflows/" + quote(workflow, safe=""))
+            return True
+        except GHError as exc:
+            if re.search(r"\b404\b", str(exc)):
+                return False
+            raise
+
+    def project_workflow_policy(self, base):
+        import base64
+        import tomllib
+        from . import config
+        try:
+            data = self._api_json("GET", "contents/.mahler/project.toml?ref=" + quote(base, safe=""))
+        except GHError as exc:
+            if re.search(r"\b404\b", str(exc)):
+                return []
+            raise
+        if data.get("encoding") != "base64" or not isinstance(data.get("content"), str):
+            raise GHError("invalid project policy response")
+        try:
+            raw = base64.b64decode("".join(data["content"].split()), validate=True)
+            if len(raw) > 100_000:
+                raise ValueError("project policy too large")
+            return config.validate_workflow_names(tomllib.loads(raw.decode("utf-8")).get(
+                "allowed_workflows", []))
+        except (ValueError, UnicodeError) as exc:
+            raise GHError(f"invalid project workflow policy: {type(exc).__name__}") from None
+
+    def dispatch_workflow(self, workflow, ref, inputs):
+        self._api_json("POST", "actions/workflows/" + quote(workflow, safe="") + "/dispatches",
+                       {"ref": ref, "inputs": inputs})
+
     def rerun_failed_jobs(self, run_id):
         self._api_json("POST", f"actions/runs/{int(run_id)}/rerun-failed-jobs")
 

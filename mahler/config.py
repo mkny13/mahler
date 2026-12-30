@@ -206,6 +206,7 @@ DEFAULTS = {
     "defaults": {
         "enabled": False,
         "base": "main",
+        "allowed_workflows": [],
         "max_parallel": 1,
         "dependency_prs": True,
         "dependency_prs_daily_cap": 3,
@@ -1173,6 +1174,7 @@ def load(path=None, now=None):
     validate_post_merge(cfg)
     validate_github_app(cfg)
     validate_gui_gate(cfg)
+    validate_allowed_workflows(cfg)
     atlas_policy(cfg)
     api_credits.validate(cfg)
     api_credits.attach(cfg)
@@ -1205,6 +1207,21 @@ def validate_plan_check(cfg):
         raise ValueError("plan_check must be a table")
     if policy.get("min_size") not in ("s", "m", "l"):
         raise ValueError("plan_check.min_size must be s, m, or l")
+
+
+def validate_workflow_names(value):
+    if (not isinstance(value, list)
+            or any(not isinstance(name, str)
+                   or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.ya?ml", name)
+                   for name in value)):
+        raise ValueError("allowed_workflows must be a list of workflow filenames")
+    return value
+
+
+def validate_allowed_workflows(cfg):
+    for section in [cfg["defaults"], *cfg["projects"].values()]:
+        if "allowed_workflows" in section:
+            validate_workflow_names(section["allowed_workflows"])
 
 
 def validate_review_stall_hours(cfg):
