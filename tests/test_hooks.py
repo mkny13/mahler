@@ -159,7 +159,7 @@ class TestHooks(unittest.TestCase):
 
             res = subprocess.run(["python3", pre_tool_script], input="",
                                  capture_output=True, text=True)
-            self.assertEqual(res.returncode, 1)
+            self.assertEqual(res.returncode, 2)
             self.assertIn("yield delivered", res.stdout)
             self.assertIn("commit your work locally", res.stdout)
             self.assertIn("the conductor snapshots and pushes", res.stdout.lower())
@@ -191,7 +191,7 @@ class TestHooks(unittest.TestCase):
         self.led.con.execute("UPDATE leases SET epoch = 2 WHERE project='testproj' AND number=1")
         self.led.con.commit()
 
-        def run_hook(command, epoch):
+        def run_hook(payload, epoch):
             env = os.environ.copy()
             env.update({
                 "MAHLER_RUN_ID": "124",
@@ -205,23 +205,32 @@ class TestHooks(unittest.TestCase):
             })
             env["PATH"] = bin_dir + os.pathsep + env.get("PATH", "")
             return subprocess.run(["python3", pre_tool_script],
-                                  input=json.dumps({"command": command}),
+                                  input=json.dumps(payload),
                                   capture_output=True, text=True, env=env)
 
         # D6 fences both outward-facing steps: `gh pr create|merge`.
         for fenced in ("gh pr merge -s", "gh pr create --title x"):
-            res = run_hook(fenced, "1")
-            self.assertEqual(res.returncode, 1, fenced)
+            res = run_hook({"tool_input": {"command": fenced}}, "1")
+            self.assertEqual(res.returncode, 2, fenced)
             self.assertIn("STALE", res.stdout)
 
         # The live epoch is not fenced off.
-        res = run_hook("gh pr merge -s", "2")
+        res = run_hook({"tool_input": {"command": "gh pr merge -s"}}, "2")
         self.assertEqual(res.returncode, 0)
         self.assertEqual(res.stdout, "")
 
         # Anything else a run does is not fenced on the epoch at all.
-        res = run_hook("gh pr checks 5", "1")
+        res = run_hook({"tool_input": {"command": "gh pr checks 5"}}, "1")
         self.assertEqual(res.returncode, 0)
+
+        # Claude Code payloads may be malformed or contain non-string command
+        # values; the hook should allow the tool call rather than crash.
+        for payload in ([], {"tool_input": []},
+                        {"tool_input": {"command": 123}},
+                        {"tool_input": {"command": None}}):
+            res = run_hook(payload, "1")
+            self.assertEqual(res.returncode, 0, payload)
+            self.assertEqual(res.stdout, "", payload)
 
 
 class TestHooksLocalSettings(unittest.TestCase):

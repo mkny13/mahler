@@ -651,7 +651,7 @@ def main():
         if os.path.exists(yield_file):
             print("yield delivered: commit your work locally and end with STATUS: YIELDED; "
                   "the conductor snapshots and pushes the branch")
-            sys.exit(1)
+            sys.exit(2)
             
     tool_args = {{}}
     if not sys.stdin.isatty():
@@ -659,15 +659,22 @@ def main():
             tool_args = json.load(sys.stdin)
         except Exception:
             pass
+    if not isinstance(tool_args, dict):
+        tool_args = {{}}
             
     if run_id:
-        command = tool_args.get("command", "")
+        tool_input = tool_args.get("tool_input")
+        if not isinstance(tool_input, dict):
+            tool_input = {{}}
+        command = tool_input.get("command")
+        if not isinstance(command, str):
+            command = ""
         # D6: fence outward-facing steps — `gh pr create|merge` — on the epoch.
         if command and ("gh pr merge" in command or "gh pr create" in command):
             res = subprocess.run(["mahler", "lease-check"], capture_output=True, text=True)
             if res.returncode != 0:
                 print(res.stdout.strip())
-                sys.exit(1)
+                sys.exit(2)
                 
     if not run_id:
         # Nudge once per session if unclaimed
