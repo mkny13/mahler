@@ -831,23 +831,36 @@ def _capacity_wait(ctx, project, item, status_key, cycle, reason, role,
     if role == "fix":
         led.release(project, n, holder=CONDUCTOR)
     previous = _kv_json(led, status_key)
-    at = previous.get("at") if previous.get("sha") == cycle else None
+    at = (previous.get("at") if previous.get("sha") == cycle
+          and previous.get("role") in (None, role) else None)
     at = at if router._ts(at) else iso(led.now())
     eligible, recovery, retry = capacity
     state = "capacity_wait" if eligible else "missing_tier"
     hours = ctx.policy(project).get("capacity_wait_max_hours", 24)
+    busy = busy_platforms(ctx.cfg, led.active_runs())
+    route = {}
+    if role == "fix":
+        from .ci_failures import fix_route
+        route = fix_route(ctx, project, item)
+    elif role == "review":
+        route, _, _, _ = _review_preference(ctx, project, item, cycle, busy)
+    busy_only = bool(eligible and role in ("fix", "review")
+                     and router.busy_only_candidate(
+                         ctx.cfg, led, ctx.policy(project), role, busy=busy,
+                         burst_lines=ctx.burst_lines, item=item, **route))
     pr = row_get(item, "pr")
     target = f"PR #{pr}" if pr else "no-change claim"
     ci = _kv_json(led, f"ci:{project}#{n}:{pr}") if pr else {}
     if eligible and (
             (recovery is None and led.now() - parse(at) >= timedelta(hours=hours))
-            or (recovery is not None and recovery - led.now() > timedelta(hours=hours))):
+            or (recovery is not None and recovery - led.now() > timedelta(hours=hours))
+    ) and not busy_only:
         state = "capacity_wait_expired"
     led.set_kv(status_key, json.dumps({
         "state": state, "sha": cycle, "at": at, "reason": reason,
         "role": role, "pr": pr, "head": ci.get("sha"),
         "tier": required_tier, "retry_at": iso(retry) if retry else None,
-        "recovery_at": iso(recovery) if recovery else None,
+        "recovery_at": iso(recovery) if recovery else None, "busy_only": busy_only,
     }))
     _ship()._observe_wait(ctx, project, item, role, required_tier)
     ctx.say(f"{project}#{n}: {target} — {role} waiting: {reason}")
@@ -860,7 +873,8 @@ def _capacity_wait(ctx, project, item, status_key, cycle, reason, role,
            f"for {target}: {reason}" if recovery is not None else
            f"{role.capitalize()} capacity wait exceeded {hours} hours with no known recovery "
            f"for {target}: {reason}")
-    waits.hold(led, project, n, "capacity", why, resume="verifying", wake={"role": role})
+    waits.hold(led, project, n, "capacity", why, resume="verifying",
+               wake={"role": role}, since=at)
 
 
 def _stall_due(ctx, project, item, role):
