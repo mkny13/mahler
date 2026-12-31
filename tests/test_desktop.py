@@ -14,7 +14,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, time as dtime
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import tests
 from mahler import cli, config, desktop
@@ -38,7 +38,7 @@ _PATCHES = []
 def setUpModule():
     # An unlocked console session unless a test says otherwise.
     for name, value in (("probe_session", lambda: False), ("wake_display", lambda: None),
-                        ("probe_password_free", lambda: False)):
+                        ("probe_password_free", lambda: False), ("keep_awake", lambda: None)):
         p = patch.object(desktop, name, value)
         p.start()
         _PATCHES.append(p)
@@ -154,10 +154,13 @@ class SessionTests(StateCase):
         flag = os.path.join(self.state, "ran")
         cmd = [sys.executable, "-c", f"open({flag!r}, 'w')"]
         seen, order = iter(readings), []
-        with patch.object(desktop, "probe_session", lambda: next(seen)), \
+        clock = Mock(wraps=time)
+        clock.sleep.side_effect = lambda s: order.append(f"sleep {s}")
+        with patch.object(desktop, "probe_session", lambda: next(seen, readings[-1])), \
+                patch.object(desktop, "MONITOR_INTERVAL", 30), \
                 patch.object(desktop, "probe_password_free", lambda: password_free), \
                 patch.object(desktop, "wake_display", lambda: order.append("wake")), \
-                patch.object(desktop.time, "sleep", lambda s: order.append(f"sleep {s}")):
+                patch.object(desktop, "time", clock):
             code, _, err = self.run_main(["run", "--"] + cmd, cfg=cfg_with(),
                                          probe=probe(20 * MIN))
         return code, err, os.path.exists(flag), order
@@ -168,7 +171,7 @@ class SessionTests(StateCase):
         self.assertIn("mahler desktop: GATE-DENIED locked", err)
 
     def test_sleeping_display_is_woken_then_run(self):
-        code, _, ran, order = self.run_flagged([True, False])
+        code, _, ran, order = self.run_flagged([True, False, False])
         self.assertEqual((code, ran), (0, True))
         self.assertEqual(order, ["wake", f"sleep {desktop.WAKE_SETTLE}"])
 
@@ -177,9 +180,166 @@ class SessionTests(StateCase):
         self.assertEqual((code, ran), (desktop.EX_DEFERRED, False))
         self.assertIn("stayed locked", err)
 
-    def test_open_screen_wakes_without_waiting(self):
+    def test_open_screen_still_proves_readiness_after_wake(self):
         code, _, ran, order = self.run_flagged([False])
-        self.assertEqual((code, ran, order), (0, True, ["wake"]))
+        self.assertEqual((code, ran, order),
+                         (0, True, ["wake", f"sleep {desktop.WAKE_SETTLE}"]))
+
+    def test_child_wait_sleep_is_not_recorded_as_wake_settle(self):
+        wait = subprocess.Popen.wait
+
+        def polling_wait(child, timeout=None):
+            time.sleep(0.001)
+            return wait(child, timeout=timeout)
+
+        with patch.object(subprocess.Popen, "wait", polling_wait):
+            code, _, ran, order = self.run_flagged([False])
+        self.assertEqual((code, ran, order),
+                         (0, True, ["wake", f"sleep {desktop.WAKE_SETTLE}"]))
+
+
+class Helper:
+    """Stands in for the `caffeinate -d` process."""
+
+    def __init__(self):
+        self.ended = None
+
+    def poll(self):
+        return self.ended
+
+    def terminate(self):
+        self.ended = -15
+
+    def wait(self, timeout=None):
+        return self.ended
+
+
+class MonitorTests(StateCase):
+    """mahler#2579: the display stays held and watched for the whole command."""
+
+    def setUp(self):
+        super().setUp()
+        self.helper = Helper()
+        self.pids = os.path.join(self.state, "pids")
+
+    def run_watched(self, readings, script="pass", cmd=None):
+        """Run a real child while the session probe returns `readings` in turn,
+        repeating the last. An exception reading is raised; a callable is called."""
+        seen = iter(readings)
+
+        def session():
+            value = next(seen, readings[-1])
+            while callable(value):
+                value = value()
+            if isinstance(value, Exception):
+                raise value
+            return value
+
+        with patch.object(desktop, "probe_session", session), \
+                patch.object(desktop, "probe_password_free", lambda: True), \
+                patch.object(desktop, "keep_awake", lambda: self.helper), \
+                patch.object(desktop, "WAKE_SETTLE", 0), \
+                patch.object(desktop, "MONITOR_INTERVAL", 0.05):
+            return self.run_main(
+                ["run", "--"] + (cmd or [sys.executable, "-c", script]),
+                cfg=cfg_with(), probe=probe(20 * MIN))
+
+    def sleeper(self):
+        """A child with a child of its own, both recording their PIDs."""
+        return ("import os, subprocess, sys, time\n"
+                "g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                f"open({self.pids!r}, 'w').write(f'{{os.getpid()}} {{g.pid}}')\n"
+                "time.sleep(60)\n")
+
+    def once_started(self, value):
+        return lambda: value if os.path.exists(self.pids) and Path(self.pids).read_text() else False
+
+    def assert_released(self):
+        self.assertIsNotNone(self.helper.ended)
+        fd = desktop._open_lock()
+        self.assertIsNotNone(fd)
+        os.close(fd)
+
+    def assert_workload_gone(self):
+        for pid in map(int, Path(self.pids).read_text().split()):
+            for _ in range(100):
+                state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)],
+                                       capture_output=True, text=True).stdout.strip()
+                if not state or state.startswith("Z"):
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail(f"PID {pid} still running")
+
+    def assert_runtime_deferral(self, reading, reason):
+        code, _, err = self.run_watched([False, self.once_started(reading)], self.sleeper())
+        self.assertEqual(code, desktop.EX_DEFERRED)
+        self.assertIn(f"GATE-DENIED phase=running {reason}", err)
+        self.assert_workload_gone()
+        self.assert_released()
+
+    def test_shield_returning_mid_command_stops_the_workload(self):
+        # Initially shielded, lifts on wake, then returns.
+        code, _, err = self.run_watched([True, False, self.once_started(True)], self.sleeper())
+        self.assertEqual(code, desktop.EX_DEFERRED)
+        self.assertIn("GATE-DENIED phase=running locked", err)
+        self.assert_workload_gone()
+        self.assert_released()
+
+    def test_initially_open_then_locks(self):
+        self.assert_runtime_deferral(True, "locked")
+
+    def test_lost_or_unknown_session_stops_the_workload(self):
+        self.assert_runtime_deferral(desktop.Deferred("session unknown: ioreg exited 1"),
+                                     "session unknown")
+
+    def test_lost_assertion_stops_the_workload(self):
+        def lose():
+            self.helper.ended = 1
+            return False
+        self.assert_runtime_deferral(lose, "display")
+
+    def test_workload_ignoring_sigterm_is_killed(self):
+        script = ("import os, signal, time\n"
+                  "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                  f"open({self.pids!r}, 'w').write(str(os.getpid()))\n"
+                  "time.sleep(60)\n")
+        with patch.object(desktop, "STOP_GRACE", 0.2):
+            code, _, _ = self.run_watched([False, self.once_started(True)], script)
+        self.assertEqual(code, desktop.EX_DEFERRED)
+        self.assert_workload_gone()
+
+    def test_shield_that_stays_up_releases_the_assertion(self):
+        code, _, err = self.run_watched([True])
+        self.assertEqual(code, desktop.EX_DEFERRED)
+        self.assertIn("stayed locked", err)
+        self.assertNotIn("phase=running", err)
+        self.assert_released()
+
+    def test_lock_between_last_poll_and_exit_is_caught(self):
+        with patch.object(desktop.subprocess.Popen, "wait", autospec=True,
+                          side_effect=lambda child, timeout=None: os.waitpid(child.pid, 0)
+                          and setattr(child, "returncode", 0) or 0):
+            code, _, err = self.run_watched([False, False, True])
+        self.assertEqual(code, desktop.EX_DEFERRED)
+        self.assertIn("phase=running", err)
+
+    def test_normal_endings_keep_their_status_and_release(self):
+        for label, kw, want in (("success", {}, 0),
+                                ("own 75", {"script": "raise SystemExit(75)"}, 75),
+                                ("launch error", {"cmd": ["/nonexistent/x"]}, 127)):
+            with self.subTest(label):
+                self.helper = Helper()
+                code, _, err = self.run_watched([False], **kw)
+                self.assertEqual(code, want)
+                self.assertNotIn(desktop.DENIED_MARKER, err)
+                self.assert_released()
+
+    def test_signal_before_launch_releases_the_assertion(self):
+        with self.assertRaises(SystemExit) as raised:
+            self.run_watched([False, lambda: signal.raise_signal(signal.SIGTERM)])
+        self.assertEqual(raised.exception.code, 128 + signal.SIGTERM)
+        self.assert_released()
 
 
 class ParseTests(unittest.TestCase):
@@ -459,6 +619,8 @@ from mahler import desktop
 desktop.probe_idle_ns = lambda: 10**18
 desktop.probe_session = lambda: False
 desktop.wake_display = lambda: None
+desktop.keep_awake = lambda: None
+desktop.WAKE_SETTLE = 0
 desktop.probe_password_free = lambda: False
 sys.exit(desktop.main(sys.argv[1:]))
 """

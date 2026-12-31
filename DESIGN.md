@@ -2320,6 +2320,7 @@ permit this read-only, redacted candidate check, not automatic remediation or
 claims about Git history. No model calls enter the control plane.
 
 ### D40 — The desktop gate: GUI-driving work only when the mini is idle
+**Status:** Amended (2026-12-31, mahler#2579): The display is held awake and the session monitored for the whole command, so the gate can defer mid-run.
 **Status:** Amended (2026-12-27, mahler#2391): The unattended smoke gate rules are consolidated here.
 
 Decided 2026-10-06 (owner; mahler#779). Couch-tour fix run 10977 ran XCUITest on the live
@@ -2341,7 +2342,8 @@ locked-screen assumption in risk 8: agents may drive the GUI, but only through t
   The wrapper holds the lock fd itself and does NOT pass it to the child process.
   close_fds=True ensures no inherited fds leak, so the lock is released when the wrapper exits.
   The wrapper has no wait loop; a deferred deliverable waits in the ledger instead.
-  Exit 75 with a `GATE-DENIED <reason>` line = deferred, nothing launched; 2 = invalid;
+  Exit 75 with a `GATE-DENIED <reason>` line = gate-owned deferral (nothing launched, unless the
+  reason starts `phase=running`); 2 = invalid;
   otherwise the child's status.
   When the lock is busy and no live `mahler desktop run` wrapper holds it, the gate reports
   the holding process's PID and command (via `lsof` inspection), and a single ntfy alert is
@@ -2354,7 +2356,14 @@ locked-screen assumption in risk 8: agents may drive the GUI, but only through t
   Needs-you banner and a `mahler status` warning with the exact one-line fix (mahler#2057).
 - **Fail closed.** A missing, malformed, negative, ambiguous, failed or timed-out (5 s) probe,
   an unsupported host, bad config or an unknown project denies.
-- **Launch-only.** The idle reading is taken once at launch: synthetic test input may reset
+- **Held and monitored.** From the launch check until the command ends, the wrapper keeps a
+  `caffeinate -d` display assertion (tied to its own PID) and reads the session every second.
+  A returning shield, lost session, unreadable probe or lost assertion stops the command and its
+  descendants (SIGTERM, then SIGKILL) and reports `GATE-DENIED phase=running <reason>`; the
+  session is read once more after exit. A password-free wake alone did not hold the display:
+  it slept again 11 s after the two-second wake assertion expired
+  ([evidence](docs/audits/desktop-gate-2579.md)).
+- **Idle is launch-only.** The idle reading is taken once at launch: synthetic test input may reset
   HIDIdleTime, and returning human activity does not abort a running test. It is an
   enforcement boundary for commands that participate, not OS-wide interception; recipes must
   defer computer-use that has no supervised command to wrap. The gate never enters a
@@ -2370,13 +2379,14 @@ locked-screen assumption in risk 8: agents may drive the GUI, but only through t
   `IOConsoleLocked`). Unreadable readings fail closed. A shielded screen counts as open
   only when waking needs no password (`sysadminctl -screenLock status` says off). Then
   `run` declares user activity (`caffeinate -u -t 2`), waits 3 s and reads the session
-  again, deferring if the shield is still up. A lock that needs a password always defers.
+  again (also when it was open at first), deferring if the shield is still up. A lock that needs a password always defers.
 - **A deferred GUI deliverable parks; it doesn't fail.** When the GUI run *is* the task, as
   with a smoke run, the recipe ends `STATUS: BLOCKED desktop gate: GATE-DENIED <reason>`.
   Finalize accepts only that marker, which the gate prints with every denial and a child that
   itself exits 75 never prints. Prose about a locked screen keeps the ordinary BLOCKED path.
   It applies to build and fix runs after the usual stale-epoch checks. The item parks without
-  charging an attempt and pings once. A PR fix run that ship.py charged at launch gets that
+  charging an attempt and pings once. After a `phase=running` deferral it also waits at least
+  15 minutes before the gate is consulted again. A PR fix run that ship.py charged at launch gets that
   charge back: `fix-charge:<run>` holds the counters from before and after, and the cycle's
   `:charged` mark is cleared so the relaunch is charged exactly once.
 - **Unparking.** Each tick, `recheck_blocked` asks `desktop.run_check` as a `--scheduled`

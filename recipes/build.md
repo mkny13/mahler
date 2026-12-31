@@ -111,11 +111,10 @@ data, or print secrets.
 the mini's mouse and keyboard, so run each only as the full foreground command
 `mahler desktop run -- <cmd> [args]`. A prior `mahler desktop` check authorizes nothing later.
 Computer-use with no supervised command to wrap must be deferred, never run as unguarded tool
-calls. The gate refuses with exit 75 and a `mahler desktop: GATE-DENIED <reason>` line; then
-nothing ran. On a denial, skip that local GUI step, record the reason and coverage still
-outstanding in your summary, and name the CI UI-test job only if you saw evidence it covers
-the skipped work. Never call a skip a pass or invent CI coverage. When the GUI run is itself
-the deliverable, commit what you have and end with
+calls. Exit 75 with `mahler desktop: GATE-DENIED <reason>` defers: nothing ran, unless
+`phase=running` (stopped mid-run; keep it). Skip the step; record the reason and outstanding coverage.
+Name a CI UI-test job only if you saw evidence it covers that. Never call a skip a pass or a
+partial run one. When the GUI run is the deliverable, commit and end
 `STATUS: BLOCKED desktop gate: GATE-DENIED <reason>`. Headless tests need no gate.
 9. **Use `mahler next-id <project> <prefix>`** for shared sequential IDs.
 10. **Stay in your worktree.** Never run `git reset` or `git checkout` outside it.

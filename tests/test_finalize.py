@@ -2066,6 +2066,44 @@ class RunTests(unittest.TestCase):
         self.assertEqual((item["state"], item["attempts"]), ("ready", 0))
         self.assertIsNone(self.led.get_kv("blocked:x#5"))
 
+    def test_runtime_gate_deferral_waits_15_minutes_then_for_the_gate(self):
+        # mahler#2579: a mid-command lock must not burn attempts or relaunch at once.
+        reason = "desktop gate: GATE-DENIED phase=running locked: the screen was shielded"
+        cycle = "red:x#5:88:abc"
+        for role, pr, attempts, resume in (("build", None, 0, "ready"),
+                                           ("fix", 88, 1, "verifying")):
+            with self.subTest(role):
+                self.led.set_state("x", 5, "working", "test run")
+                self.run["role"] = role
+                self.led.update_run(self.run["id"], role=role)
+                if role == "fix":
+                    self.led.upsert_item("x", 5, pr=pr, attempts=2)
+                    self.led.set_kv(f"{cycle}:charged", "1")
+                    self.led.set_kv(f"fix-charge:{self.run['id']}", json.dumps({
+                        "cycle": cycle,
+                        "before": {"attempts": 1, "esc_tier": 0, "esc_fails": 0},
+                        "after": {"attempts": 2, "esc_tier": 0, "esc_fails": 0}}))
+                self.blocked_done(reason)
+                self.assertEqual(self.led.item("x", 5)["attempts"], attempts)
+                later = self.led.now() + timedelta(minutes=14)
+                with mock.patch.object(desktop, "run_check", return_value="free") as gate:
+                    finalize.recheck_blocked(self.ctx, [{"name": "x"}])
+                    with mock.patch.object(self.led, "now", return_value=later):
+                        finalize.recheck_blocked(self.ctx, [{"name": "x"}])
+                    gate.assert_not_called()
+                self.assertEqual(self.led.item("x", 5)["state"], "parked")
+                later += timedelta(minutes=2)
+                with mock.patch.object(self.led, "now", return_value=later):
+                    with mock.patch.object(desktop, "run_check", side_effect=desktop.Deferred(
+                            "outside preferred windows")):
+                        finalize.recheck_blocked(self.ctx, [{"name": "x"}])
+                    self.assertEqual(self.led.item("x", 5)["state"], "parked")
+                    with mock.patch.object(desktop, "run_check", return_value="free"):
+                        finalize.recheck_blocked(self.ctx, [{"name": "x"}])
+                self.assertEqual(self.led.item("x", 5)["state"], resume)
+                self.next_no_work_run()
+        self.assertIsNone(self.led.get_kv(f"{cycle}:charged"))
+
     def test_gate_denied_busy_item_re_readied_once_stray_adb_is_reclaimed(self):
         # mahler#2057: an orphaned adb holding desktop.lock parked GUI work for days.
         reason = ("desktop gate: GATE-DENIED busy: PID 36634 (adb) holds the desktop lock "

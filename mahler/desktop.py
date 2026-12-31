@@ -6,7 +6,9 @@ single fresh idle, console-session (unlocked) and, with --scheduled,
 preferred-window check, then runs the command in the foreground. The wrapper
 holds the lock itself and never passes the descriptor to the child (close_fds),
 so a daemon the command leaves behind (adb) cannot keep the lock after the
-wrapper exits. A busy lock with no live wrapper holder is reported by PID and
+wrapper exits. It holds a display-awake assertion for the command's whole life
+and polls the session; a shield or an unusable session stops the command and
+reports `GATE-DENIED phase=running`. A busy lock with no live wrapper holder is reported by PID and
 command and pinged once. An orphaned (ppid 1) allow-listed GUI-test daemon that
 holds it is released (`adb kill-server`, or SIGTERM) and the lock re-taken; any
 other holder that persists past STRAY_LOCK_ESCALATE_HOURS becomes a needs-you
@@ -33,10 +35,14 @@ from . import config, notify
 
 EX_OK = 0
 EX_INVALID = 2
-EX_DEFERRED = 75   # EX_TEMPFAIL: gate closed or lock held; nothing was launched
+EX_DEFERRED = 75   # EX_TEMPFAIL: the gate deferred the command (before or during it)
 # Printed with every denial. A child that itself exits 75 never prints it, so a
-# run's BLOCKED reason can prove that nothing was launched (mahler#1172).
+# run's BLOCKED reason can prove that the gate deferred it (mahler#1172).
 DENIED_MARKER = "GATE-DENIED"
+# Follows the marker when the command had started and was stopped (mahler#2579).
+RUNNING_PHASE = "phase=running"
+MONITOR_INTERVAL = 1.0
+STOP_GRACE = 10.0
 IOREG_TIMEOUT = 5
 LOCK_NAME = "desktop.lock"
 STRAY_LOCK_ESCALATE_HOURS = 2
@@ -154,6 +160,93 @@ def wake_display():
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         pass
+
+
+def keep_awake():
+    """Hold a display-idle assertion until release_awake(). `-w` ends the helper
+    with this wrapper even if the wrapper is killed; its own session keeps a
+    terminal's group signals from dropping the assertion early."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        return subprocess.Popen(["caffeinate", "-d", "-w", str(os.getpid())],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, close_fds=True,
+                                start_new_session=True)
+    except OSError as e:
+        raise Deferred(f"display: cannot hold it awake ({e.strerror or e})") from None
+
+
+def release_awake(helper):
+    if helper is None:
+        return
+    if helper.poll() is None:
+        helper.terminate()
+        try:
+            helper.wait(timeout=IOREG_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            helper.kill()
+            helper.wait()
+
+
+def _session_lost(helper):
+    """-> why the running command can no longer rely on the console, or None.
+    No idle test: the command's own input resets HIDIdleTime."""
+    if helper is not None and helper.poll() is not None:
+        return "display: the display-awake assertion ended early"
+    try:
+        if probe_session():
+            return "locked: the screen was shielded"
+    except Deferred as e:
+        return str(e)
+    return None
+
+
+def _descendants(pid):
+    """PIDs below `pid`. A daemon that re-parented to launchd (adb) is not one."""
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True,
+                             timeout=IOREG_TIMEOUT).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    kids = {}
+    for line in out.splitlines():
+        fields = line.split()
+        if len(fields) == 2 and all(f.isdigit() for f in fields):
+            kids.setdefault(int(fields[1]), []).append(int(fields[0]))
+    found, todo = [], [pid]
+    while todo:
+        new = kids.get(todo.pop(), [])
+        found += new
+        todo += new
+    return found
+
+
+def _signal_pids(pids, sig):
+    for pid in pids:
+        try:
+            os.kill(pid, sig)
+        except OSError:
+            pass
+
+
+def _stop_tree(child):
+    """SIGTERM the command and its descendants, SIGKILL survivors, reap it."""
+    if child.poll() is not None:
+        return
+    pids = _descendants(child.pid)      # before the parent exits and they re-parent
+    child.terminate()
+    _signal_pids(pids, signal.SIGTERM)
+    deadline = time.monotonic() + STOP_GRACE
+    while time.monotonic() < deadline:
+        if child.poll() is not None and not any(_pid_alive(p) for p in pids):
+            break
+        time.sleep(0.1)
+    if child.poll() is None:
+        pids += _descendants(child.pid)
+        child.kill()
+    _signal_pids([p for p in pids if _pid_alive(p)], signal.SIGKILL)
+    child.wait()
 
 
 def _match_single_window(win, dt):
@@ -598,16 +691,28 @@ def run_check(minutes, window, scheduled=False, probe=None, now=None, cfg=None, 
 
 def run_command(argv, minutes, window, scheduled=False, probe=None, now=None, cfg=None,
                 led=None):
-    """Lock, check once, run `argv` in the foreground, return its exit status."""
+    """Lock, check, run `argv` in the foreground with the display held awake and
+    the session monitored, return its exit status."""
     fd = _acquire(cfg, led)
+    child = helper = None
+    old = {}
+
+    def on_signal(n, _frame):
+        if child is None:
+            raise SystemExit(128 + n)
+        if child.poll() is None:
+            child.send_signal(n)
+
     try:
         _clear_lock_alert_markers()
-        _, shielded = _check(minutes, window, scheduled, probe, now, None, None)
+        _check(minutes, window, scheduled, probe, now, None, None)
+        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            old[s] = signal.signal(s, on_signal)
+        helper = keep_awake()
         wake_display()
-        if shielded:
-            time.sleep(WAKE_SETTLE)
-            if probe_session():
-                raise Deferred("locked: the screen stayed locked after waking the display")
+        time.sleep(WAKE_SETTLE)
+        if probe_session():
+            raise Deferred("locked: the screen stayed locked after waking the display")
         # The wrapper alone holds the lock; the child gets no copy of the fd, so
         # a daemon it starts (adb) cannot keep the lock after we exit.
         try:
@@ -617,25 +722,33 @@ def run_command(argv, minutes, window, scheduled=False, probe=None, now=None, cf
             print(f"mahler desktop: failed to launch {argv[0]!r}: {e.strerror or e}",
                   file=sys.stderr)
             return code
-        sigs = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
-        old = {s: signal.signal(s, lambda n, _f: child.poll() is None and child.send_signal(n))
-               for s in sigs}
-        try:
-            while True:
-                try:
-                    status = child.wait()
-                    break
-                except InterruptedError:
-                    continue
-        finally:
-            for s, h in old.items():
-                signal.signal(s, h)
+        status = None
+        while status is None:
+            try:
+                status = child.wait(timeout=MONITOR_INTERVAL)
+            except subprocess.TimeoutExpired:
+                pass
+            except InterruptedError:
+                continue
+            # Also after exit: the shield may have returned since the last poll.
+            lost = _session_lost(helper)
+            if lost:
+                _stop_tree(child)
+                raise Deferred(f"{RUNNING_PHASE} {lost} during the command; "
+                               "it did not complete under the gate")
         code = 128 - status if status < 0 else status
         if code:
             print(f"mahler desktop: command ran and exited {code}", file=sys.stderr)
         return code
     finally:
-        os.close(fd)
+        try:
+            if child is not None:
+                _stop_tree(child)
+            release_awake(helper)
+        finally:
+            for s, h in old.items():
+                signal.signal(s, h)
+            os.close(fd)
 
 
 def main(argv, cfg=None, probe=None, now=None):
