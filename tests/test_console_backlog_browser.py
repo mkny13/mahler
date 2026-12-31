@@ -7,7 +7,10 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
+from urllib.parse import parse_qs, urlsplit
+from urllib.request import Request, urlopen
 
 from tests.test_console import make_cfg, make_led
 from mahler.console import page, state
@@ -78,18 +81,15 @@ JOURNEY = r"""
   await wait(() => window.capturePayload);
   check(window.capturePayload.attachment === "attachment-3", "capture lost attachment");
   const base = "http://127.0.0.1:" + window.__PORT__;
+  const signal = (path) => { const xhr = new XMLHttpRequest(); xhr.open("GET", path, true); xhr.send(); };
   document.body.dataset.journey = "PASS";
-  const meta = document.createElement("meta");
-  meta.httpEquiv = "refresh";
-  meta.content = "0; url=/done";
-  document.head.appendChild(meta);
+  signal(base + "/done");
 })().catch(err => {
   document.body.dataset.journey = "FAIL: " + err.message;
   const base = "http://127.0.0.1:" + window.__PORT__;
-  const meta = document.createElement("meta");
-  meta.httpEquiv = "refresh";
-  meta.content = "0; url=/fail?msg=" + encodeURIComponent(err.message);
-  document.head.appendChild(meta);
+  const xhr = new XMLHttpRequest();
+  xhr.open("GET", base + "/fail?msg=" + encodeURIComponent(err.message), true);
+  xhr.send();
 });
 """
 
@@ -103,11 +103,18 @@ class _JourneyResult:
 
 class _JourneyHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path == "/done":
+        self._handle_signal()
+
+    def do_POST(self):
+        self._handle_signal()
+
+    def _handle_signal(self):
+        path = urlsplit(self.path).path
+        if path == "/done":
             self.server.result.done = True
-        elif self.path.startswith("/fail"):
-            self.server.result.fail_msg = self.path
-        if self.path == "/done" or self.path.startswith("/fail"):
+        elif path == "/fail":
+            self.server.result.fail_msg = parse_qs(urlsplit(self.path).query).get("msg", [self.path])[0]
+        if path == "/done" or path == "/fail":
             self.server.result.event.set()
             self.send_response(204)
             self.end_headers()
@@ -148,6 +155,16 @@ class _CaptureServer(http.server.ThreadingHTTPServer):
 
 
 class ConsoleBacklogBrowserJourneyTest(unittest.TestCase):
+    def test_journey_uses_direct_http_completion_signals(self):
+        self.assertNotIn('http-equiv = "refresh"', JOURNEY)
+        self.assertIn("new XMLHttpRequest()", JOURNEY)
+
+    def test_journey_handler_accepts_post_completion_signals(self):
+        with _CaptureServer({}) as cap:
+            with urlopen(Request(f"http://127.0.0.1:{cap.port}/done", method="POST"), timeout=5) as response:
+                self.assertEqual(response.status, 204)
+            self.assertTrue(cap.result.done)
+
     @unittest.skipUnless(
         shutil.which("chromium") or shutil.which("chromium-browser") or shutil.which("google-chrome")
         or os.path.isfile("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
@@ -182,10 +199,29 @@ class ConsoleBacklogBrowserJourneyTest(unittest.TestCase):
                              "--no-first-run", "--disable-background-networking",
                              "--user-data-dir=" + str(Path(tmp, "profile-" + layout)),
                              url],
-                            stderr=subprocess.DEVNULL)
+                            stderr=(chrome_stderr := open(Path(tmp, "chrome-" + layout + ".stderr"), "w+b")))
+
+                        def chrome_diagnostics():
+                            chrome_stderr.flush()
+                            chrome_stderr.seek(0)
+                            output = chrome_stderr.read().decode("utf-8", "replace")
+                            chrome_stderr.seek(0, 2)
+                            return output[-12000:] or "(empty)"
+
                         try:
-                            if not cap.result.event.wait(timeout=30):
-                                raise AssertionError(f"{layout} journey failed: no completion signal from Chrome")
+                            end = time.monotonic() + 45
+                            while not cap.result.event.wait(timeout=0.1):
+                                returncode = proc.poll()
+                                if returncode is not None:
+                                    raise AssertionError(
+                                        f"{layout} journey failed: Chrome exited with status {returncode}; "
+                                        f"stderr:\n{chrome_diagnostics()}"
+                                    )
+                                if time.monotonic() >= end:
+                                    raise AssertionError(
+                                        f"{layout} journey failed: no completion signal from Chrome; "
+                                        f"stderr:\n{chrome_diagnostics()}"
+                                    )
                             if cap.result.fail_msg is not None:
                                 raise AssertionError(f"{layout} journey failed: {cap.result.fail_msg}")
                             if not cap.result.done:
@@ -197,6 +233,7 @@ class ConsoleBacklogBrowserJourneyTest(unittest.TestCase):
                                 proc.wait(timeout=10)
                             except subprocess.TimeoutExpired:
                                 proc.kill()
+                            chrome_stderr.close()
                 finally:
                     cap.close()
         finally:
