@@ -2320,8 +2320,8 @@ permit this read-only, redacted candidate check, not automatic remediation or
 claims about Git history. No model calls enter the control plane.
 
 ### D40 — The desktop gate: GUI-driving work only when the mini is idle
-**Status:** Amended (2026-12-27, mahler#2391): The unattended smoke gate rules are consolidated here.
 **Status:** Amended (2026-12-31, mahler#2579): The display is held awake and the session monitored for the whole command, so the gate can defer mid-run.
+**Status:** Amended (2026-12-27, mahler#2391): The unattended smoke gate rules are consolidated here.
 
 Decided 2026-10-06 (owner; mahler#779). Couch-tour fix run 10977 ran XCUITest on the live
 desktop while the owner was using the mini, and presence (D6/D23) only reads Claude
