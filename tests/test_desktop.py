@@ -14,7 +14,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, time as dtime
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import tests
 from mahler import cli, config, desktop
@@ -154,11 +154,13 @@ class SessionTests(StateCase):
         flag = os.path.join(self.state, "ran")
         cmd = [sys.executable, "-c", f"open({flag!r}, 'w')"]
         seen, order = iter(readings), []
+        clock = Mock(wraps=time)
+        clock.sleep.side_effect = lambda s: order.append(f"sleep {s}")
         with patch.object(desktop, "probe_session", lambda: next(seen, readings[-1])), \
                 patch.object(desktop, "MONITOR_INTERVAL", 30), \
                 patch.object(desktop, "probe_password_free", lambda: password_free), \
                 patch.object(desktop, "wake_display", lambda: order.append("wake")), \
-                patch.object(desktop.time, "sleep", lambda s: order.append(f"sleep {s}")):
+                patch.object(desktop, "time", clock):
             code, _, err = self.run_main(["run", "--"] + cmd, cfg=cfg_with(),
                                          probe=probe(20 * MIN))
         return code, err, os.path.exists(flag), order
@@ -180,6 +182,18 @@ class SessionTests(StateCase):
 
     def test_open_screen_still_proves_readiness_after_wake(self):
         code, _, ran, order = self.run_flagged([False])
+        self.assertEqual((code, ran, order),
+                         (0, True, ["wake", f"sleep {desktop.WAKE_SETTLE}"]))
+
+    def test_child_wait_sleep_is_not_recorded_as_wake_settle(self):
+        wait = subprocess.Popen.wait
+
+        def polling_wait(child, timeout=None):
+            time.sleep(0.001)
+            return wait(child, timeout=timeout)
+
+        with patch.object(subprocess.Popen, "wait", polling_wait):
+            code, _, ran, order = self.run_flagged([False])
         self.assertEqual((code, ran, order),
                          (0, True, ["wake", f"sleep {desktop.WAKE_SETTLE}"]))
 
