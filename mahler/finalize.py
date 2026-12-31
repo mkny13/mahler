@@ -2443,7 +2443,8 @@ def finalize(ctx, run):
     workflow_request = (workflow_requests.read(ctx, run)
                         if reason is None and not ending.closed
                         and ((run["role"] == "sort" and verb == "READY")
-                             or (run["role"] in ("build", "fix") and verb in ("DONE", "BLOCKED")))
+                             or (run["role"] in ("build", "fix")
+                                 and verb in ("DONE", "BLOCKED", "YIELDED", "WAITING")))
                         else None)
 
     # Claim uses BEGIN IMMEDIATE too: checking the epoch and applying the

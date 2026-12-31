@@ -3345,6 +3345,8 @@ class RunTests(unittest.TestCase):
                 case.setUp()
                 try:
                     case.cfg["projects"]["x"]["allowed_workflows"] = allow
+                    case.gh.project_workflow_policy = mock.Mock(
+                        return_value=["macos-release.yml"])
                     case.gh.workflow_exists = mock.Mock(return_value=exists)
                     case.gh.dispatch_workflow = mock.Mock()
                     Path(case.tmp, "workflow-requests.json").write_text(json.dumps([
@@ -3353,7 +3355,14 @@ class RunTests(unittest.TestCase):
                     Path(case.log).write_text("STATUS: DONE requested dispatch\n")
                     case.finalize()
                     case.gh.dispatch_workflow.assert_not_called()
-                    self.assertNotEqual(case.led.item("x", 5)["state"], "done")
+                    from mahler import workflow_requests
+                    stored = json.loads(case.led.get_kv(workflow_requests.key("x", 5)))
+                    if not allow:
+                        self.assertEqual(case.led.item("x", 5)["state"], "waiting")
+                        self.assertEqual(stored["requests"][0]["status"], "pending")
+                        case.gh.project_workflow_policy.assert_not_called()
+                    else:
+                        self.assertEqual(stored["requests"][0]["status"], "rejected")
                 finally:
                     case.doCleanups()
 
@@ -3368,6 +3377,11 @@ class RunTests(unittest.TestCase):
         self.finalize()
         self.gh.rerun_run.assert_not_called()
         self.gh.actions_run.assert_called_once_with(42)
+        from mahler import workflow_requests
+        stored = json.loads(self.led.get_kv(workflow_requests.key("x", 5)))
+        self.assertEqual(stored["requests"][0]["status"], "rejected")
+        self.assertEqual(stored["requests"][0]["error"],
+                         "run belongs to a different workflow")
 
     def test_allowed_workflow_rerun_for_each_role(self):
         for role, status in (("sort", "READY"), ("build", "DONE"), ("fix", "DONE")):
@@ -3388,6 +3402,164 @@ class RunTests(unittest.TestCase):
                     case.gh.rerun_run.assert_called_once_with(42)
                     case.finalize()
                     case.gh.rerun_run.assert_called_once_with(42)
+                finally:
+                    case.doCleanups()
+
+    def test_yielded_and_waiting_build_fix_runs_honour_workflow_requests_uncharged(self):
+        for role in ("build", "fix"):
+            for status in ("YIELDED", "WAITING"):
+                with self.subTest(role=role, status=status):
+                    case = RunTests()
+                    case.setUp()
+                    try:
+                        case.run["role"] = role
+                        case.led.update_run(case.run_id, role=role)
+                        case.led.upsert_item("x", 5, pr=88 if role == "fix" else None,
+                                             attempts=2, esc_fails=1, esc_tier=2)
+                        before = case.led.item("x", 5)
+                        case.cfg["projects"]["x"]["allowed_workflows"] = ["macos-release.yml"]
+                        case.gh.workflow_exists = mock.Mock(return_value=True)
+                        case.gh.actions_run = mock.Mock(
+                            return_value={"path": ".github/workflows/macos-release.yml"})
+                        case.gh.rerun_run = mock.Mock()
+                        Path(case.tmp, "workflow-requests.json").write_text(json.dumps([
+                            {"action": "rerun", "workflow": "macos-release.yml", "run_id": 44}]))
+                        Path(case.log).write_text(f"STATUS: {status} requesting a rerun\n")
+
+                        case.finalize()
+
+                        item = case.led.item("x", 5)
+                        record = waits.load(case.led, "x", 5)
+                        self.assertEqual(item["state"], "waiting")
+                        self.assertEqual((item["attempts"], item["esc_fails"], item["esc_tier"]),
+                                         (before["attempts"], before["esc_fails"],
+                                          before["esc_tier"]))
+                        self.assertEqual(record["cause"], "workflow_request")
+                        self.assertEqual(record["resume"], "verifying" if role == "fix" else "ready")
+                        case.gh.rerun_run.assert_called_once_with(44)
+                    finally:
+                        case.doCleanups()
+
+    def test_disallowed_workflow_wait_rechecks_recover_without_recharging(self):
+        from mahler import workflow_requests
+
+        for policy_source in ("project", "repository"):
+            with self.subTest(policy_source=policy_source):
+                case = RunTests()
+                case.setUp()
+                now = [NOW]
+                case.led.clock = lambda: now[0]
+                case.run["role"] = "build"
+                case.led.update_run(case.run_id, role="build")
+                case.led.upsert_item("x", 5, attempts=2, esc_fails=1, esc_tier=2)
+                before = case.led.item("x", 5)
+                if policy_source == "project":
+                    case.cfg["projects"]["x"]["allowed_workflows"] = ["other.yml"]
+                else:
+                    case.gh.project_workflow_policy = mock.Mock(return_value=["other.yml"])
+                case.gh.workflow_exists = mock.Mock(return_value=True)
+                case.gh.actions_run = mock.Mock(
+                    return_value={"path": ".github/workflows/macos-release.yml"})
+                case.gh.rerun_run = mock.Mock()
+                Path(case.tmp, "workflow-requests.json").write_text(json.dumps([
+                    {"action": "rerun", "workflow": "macos-release.yml", "run_id": 44}]))
+                Path(case.log).write_text("STATUS: YIELDED rerun request queued\n")
+
+                # A second item in the same project is held for the same policy,
+                # while a separate permitted request must not clear that hold.
+                case.led.upsert_item("x", 6, state="ready", attempts=1, esc_fails=1,
+                                     esc_tier=1)
+                for number in (5, 6):
+                    workflow_requests.save(case.led, "x", number, number, [
+                        {"request": {"action": "rerun", "workflow": "macos-release.yml",
+                                     "run_id": 44}, "status": "pending"}])
+                waits.hold(case.led, "x", 6, "workflow_request", "pending", resume="ready")
+                case.led.upsert_item("x", 7, state="ready")
+                workflow_requests.save(case.led, "x", 7, 7, [
+                    {"request": {"action": "dispatch", "workflow": "other.yml",
+                                 "ref": "main", "inputs": {}}, "status": "pending"}])
+                waits.hold(case.led, "x", 7, "workflow_request", "pending", resume="ready")
+                case.gh.dispatch_workflow = mock.Mock()
+
+                try:
+                    with mock.patch.object(case.ctx, "gh", return_value=case.gh), \
+                            mock.patch.object(case.ctx, "ping") as ping:
+                        case.finalize()
+                        self.assertFalse(workflow_requests.process(case.ctx, "x", 6)[0])
+                        self.assertTrue(workflow_requests.process(case.ctx, "x", 7)[0])
+                        self.assertIsNotNone(case.led.get_kv("workflow-policy:x"))
+                        case.gh.dispatch_workflow.assert_called_once_with(
+                            "other.yml", "main", {})
+                        self.assertEqual(ping.call_count, 1)
+                        self.assertEqual(ping.call_args.kwargs["project"], "x")
+                        self.assertIn("macos-release.yml", ping.call_args.args[1])
+                        self.assertIn("allowed_workflows", ping.call_args.args[1])
+
+                        initial_since = waits.load(case.led, "x", 5)["since"]
+                        now[0] += timedelta(minutes=15)
+                        waits.recheck(case.ctx, "x")
+                        first = waits.load(case.led, "x", 5)
+                        first_item = case.led.item("x", 5)
+                        first_state_time = first_item["state_changed_at"]
+                        self.assertEqual((first["since"], first["checks"]),
+                                         (initial_since, 1))
+                        self.assertEqual(first["bound_at"], first_state_time)
+                        self.assertIn("x", first["reason"])
+                        self.assertIn("macos-release.yml", first["reason"])
+                        self.assertIn("allowed_workflows", first["reason"])
+                        state_reason = waits._last_state_reason(case.led, "x", 5)
+                        self.assertIn("macos-release.yml", state_reason)
+                        self.assertIn("allowed_workflows", state_reason)
+                        self.assertEqual(first["next_at"],
+                                         iso(now[0] + timedelta(minutes=30)))
+                        self.assertEqual(ping.call_count, 1)
+                        for number in (5, 6):
+                            self.assertEqual(case.led.item("x", number)["state"], "waiting")
+                            pending = json.loads(case.led.get_kv(
+                                workflow_requests.key("x", number)))
+                            self.assertEqual(pending["requests"][0]["status"], "pending")
+
+                        now[0] += timedelta(minutes=30)
+                        waits.recheck(case.ctx, "x")
+                        second = waits.load(case.led, "x", 5)
+                        self.assertEqual((second["since"], second["checks"]),
+                                         (initial_since, 2))
+                        self.assertEqual(second["bound_at"],
+                                         case.led.item("x", 5)["state_changed_at"])
+                        self.assertEqual(second["bound_at"], first_state_time)
+                        self.assertEqual(second["next_at"],
+                                         iso(now[0] + timedelta(minutes=60)))
+                        self.assertEqual(ping.call_count, 1)
+                        self.assertEqual(case.gh.rerun_run.call_count, 0)
+                        for number in (5, 6):
+                            self.assertEqual(case.led.item("x", number)["state"], "waiting")
+                            pending = json.loads(case.led.get_kv(
+                                workflow_requests.key("x", number)))
+                            self.assertEqual(pending["requests"][0]["status"], "pending")
+
+                        if policy_source == "project":
+                            case.cfg["projects"]["x"]["allowed_workflows"] = [
+                                "macos-release.yml", "other.yml"]
+                        else:
+                            case.gh.project_workflow_policy.return_value = [
+                                "macos-release.yml", "other.yml"]
+                        now[0] += timedelta(minutes=60)
+                        waits.recheck(case.ctx, "x")
+
+                    self.assertEqual(case.gh.rerun_run.call_count, 2)
+                    self.assertEqual(case.led.get_kv("workflow-policy:x"), None)
+                    for number, expected_resume in ((5, "ready"), (6, "ready")):
+                        item = case.led.item("x", number)
+                        self.assertEqual((item["state"], item["attempts"], item["esc_fails"],
+                                          item["esc_tier"]),
+                                         (expected_resume,
+                                          before["attempts"] if number == 5 else 1,
+                                          before["esc_fails"] if number == 5 else 1,
+                                          before["esc_tier"] if number == 5 else 1))
+                        request_record = json.loads(case.led.get_kv(
+                            workflow_requests.key("x", number)))
+                        self.assertEqual(request_record["requests"][0]["status"], "done")
+                    case.gh.rerun_run.assert_has_calls([mock.call(44), mock.call(44)])
                 finally:
                     case.doCleanups()
 

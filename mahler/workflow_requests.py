@@ -77,11 +77,43 @@ def _report_credentials_error(ctx, led, project):
                  project=project, tags="warning")
 
 
+def _report_policy_error(ctx, led, project, number, index, reason):
+    hold = f"workflow-policy:{project}"
+    try:
+        record = json.loads(led.get_kv(hold) or "{}")
+    except ValueError:
+        record = {}
+    blocked = record.get("blocked", [])
+    ref = f"{number}:{index}"
+    if ref not in blocked:
+        blocked.append(ref)
+    first = not record
+    led.set_kv(hold, json.dumps({"blocked": blocked}))
+    if first:
+        ctx.ping(f"GitHub Actions workflow policy blocks {project}",
+                 reason, project=project, tags="warning")
+
+
+def _clear_policy_error(led, project, number, index):
+    hold = f"workflow-policy:{project}"
+    try:
+        record = json.loads(led.get_kv(hold) or "{}")
+    except ValueError:
+        return
+    blocked = record.get("blocked", [])
+    try:
+        blocked.remove(f"{number}:{index}")
+    except ValueError:
+        return
+    led.set_kv(hold, json.dumps({"blocked": blocked}) if blocked else None)
+
+
 def process(ctx, project, number):
     """Execute pending requests at most once, retaining ambiguous outcomes for review."""
     led = ctx.led
     record = json.loads(led.get_kv(key(project, number)) or "{}")
     requests = record.get("requests", [])
+    policy_reason = None
     for index in range(len(requests)):
         entry = requests[index]
         if entry["status"] in ("done", "rejected"):
@@ -98,14 +130,21 @@ def process(ctx, project, number):
             else:
                 allowed = gh.project_workflow_policy(pol.get("base", "main"))
             if req["workflow"] not in config.validate_workflow_names(allowed):
-                entry.update(status="rejected", error="workflow is not allowed")
-            else:
-                exists = gh.workflow_exists(req["workflow"])
-                if not exists:
-                    entry.update(status="rejected", error="workflow does not exist")
-                elif req["action"] != "dispatch" and gh.actions_run(req["run_id"]).get("path") != (
-                        ".github/workflows/" + req["workflow"]):
-                    entry.update(status="rejected", error="run belongs to a different workflow")
+                policy_reason = (f"{project}: workflow {req['workflow']} is not allowed; "
+                                 "configure allowed_workflows to permit the pending request")
+                entry["policy_blocked"] = True
+                save(led, project, number, record["run"], requests)
+                _report_policy_error(ctx, led, project, number, index, policy_reason)
+                continue
+            if entry.pop("policy_blocked", False):
+                save(led, project, number, record["run"], requests)
+                _clear_policy_error(led, project, number, index)
+            exists = gh.workflow_exists(req["workflow"])
+            if not exists:
+                entry.update(status="rejected", error="workflow does not exist")
+            elif req["action"] != "dispatch" and gh.actions_run(req["run_id"]).get("path") != (
+                    ".github/workflows/" + req["workflow"]):
+                entry.update(status="rejected", error="run belongs to a different workflow")
         except (GHError, ValueError) as exc:
             if isinstance(exc, GHError) and re.search(r"\b403\b", str(exc)):
                 _report_credentials_error(ctx, led, project)
@@ -148,4 +187,6 @@ def process(ctx, project, number):
         save(led, project, number, record["run"], requests)
         led.set_kv(f"workflow-credentials:{project}", None)
     errors = [entry["error"] for entry in requests if entry["status"] == "rejected"]
+    if policy_reason:
+        return False, policy_reason
     return True, "; ".join(errors) if errors else "workflow requests accepted by GitHub"

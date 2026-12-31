@@ -689,7 +689,14 @@ WAKES["issue_drafts"] = _wake_issue_drafts
 
 def _wake_workflow_request(ctx, project, item, record):
     from . import workflow_requests
-    return workflow_requests.process(ctx, project, item["number"])
+    met, reason = workflow_requests.process(ctx, project, item["number"])
+    if not met and reason != record.get("reason"):
+        ctx.led.set_state(project, item["number"], "waiting",
+                          f"waiting (workflow_request): {reason}",
+                          question=None, options="[]")
+        record["reason"] = reason
+        record["bound_at"] = ctx.led.item(project, item["number"])["state_changed_at"]
+    return met, reason
 
 
 WAKES["workflow_request"] = _wake_workflow_request
