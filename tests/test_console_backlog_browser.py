@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -12,7 +13,7 @@ import unittest
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 
-from tests.test_console import make_cfg, make_led
+from tests.test_console import _stop_browser_process_group, make_cfg, make_led
 from mahler.console import page, state
 
 MOCK = r"""
@@ -154,6 +155,112 @@ class _CaptureServer(http.server.ThreadingHTTPServer):
         self.close()
 
 
+def _run_chrome_journey(chrome, tmp, layout, cap, timeout=45, poll_interval=0.1):
+    failures = []
+    for attempt in (1, 2):
+        cap.result.done = False
+        cap.result.fail_msg = None
+        cap.result.event.clear()
+        url = f"http://127.0.0.1:{cap.port}/{layout}.html"
+        profile = Path(tmp, f"profile-{layout}-{attempt}")
+        with tempfile.TemporaryFile() as chrome_stderr:
+            proc = subprocess.Popen(
+                [chrome, "--headless=new", "--disable-gpu", "--no-sandbox",
+                 "--no-first-run", "--no-default-browser-check",
+                 "--disable-background-networking", f"--user-data-dir={profile}", url],
+                start_new_session=os.name == "posix",
+                stdout=subprocess.DEVNULL, stderr=chrome_stderr)
+            try:
+                deadline = time.monotonic() + timeout
+                while True:
+                    remaining = max(0, deadline - time.monotonic())
+                    if cap.result.event.wait(timeout=min(poll_interval, remaining)):
+                        if cap.result.fail_msg is not None:
+                            raise AssertionError(f"{layout} journey failed: {cap.result.fail_msg}")
+                        if not cap.result.done:
+                            raise AssertionError(f"{layout} journey failed: not done")
+                        return
+                    returncode = proc.poll()
+                    if returncode is not None or time.monotonic() >= deadline:
+                        if cap.result.event.is_set():
+                            continue
+                        reason = (f"Chrome exited with status {returncode}"
+                                  if returncode is not None
+                                  else "no completion signal from Chrome")
+                        break
+            finally:
+                _stop_browser_process_group(proc)
+            chrome_stderr.seek(0, os.SEEK_END)
+            chrome_stderr.seek(max(0, chrome_stderr.tell() - 12000))
+            stderr = chrome_stderr.read().decode("utf-8", "replace") or "(empty)"
+            failures.append(f"attempt {attempt}: {reason}; stderr:\n{stderr}")
+    raise AssertionError(f"{layout} journey failed: " + "\n".join(failures))
+
+
+class ChromeJourneyLaunchTest(unittest.TestCase):
+    def _fake_chrome(self, tmp, behavior):
+        script = Path(tmp, "fake-chrome")
+        launches = Path(tmp, "launches")
+        script.write_text(
+            f"#!{sys.executable}\n"
+            "import pathlib, sys, time\n"
+            "from urllib.request import urlopen\n"
+            f"launches = pathlib.Path({str(launches)!r})\n"
+            "count = int(launches.read_text()) + 1 if launches.exists() else 1\n"
+            "launches.write_text(str(count))\n"
+            "base = sys.argv[-1].rsplit('/', 1)[0]\n"
+            + behavior
+        )
+        script.chmod(0o755)
+        return str(script), launches
+
+    def test_stalled_first_attempt_retries_and_completes(self):
+        with tempfile.TemporaryDirectory() as tmp, _CaptureServer({}) as cap:
+            chrome, launches = self._fake_chrome(tmp, (
+                "if count == 1:\n"
+                "    time.sleep(30)\n"
+                "else:\n"
+                "    urlopen(base + '/done', timeout=2).close()\n"
+            ))
+            _run_chrome_journey(chrome, tmp, "desktop", cap, timeout=0.3, poll_interval=0.01)
+            self.assertTrue(cap.result.done)
+            self.assertEqual(launches.read_text(), "2")
+
+    def test_early_exit_reports_status_and_stderr(self):
+        with tempfile.TemporaryDirectory() as tmp, _CaptureServer({}) as cap:
+            chrome, launches = self._fake_chrome(tmp, (
+                "sys.stderr.write('fatal browser startup error\\n')\n"
+                "sys.exit(23)\n"
+            ))
+            with self.assertRaises(AssertionError) as raised:
+                _run_chrome_journey(chrome, tmp, "desktop", cap, timeout=2, poll_interval=0.01)
+            self.assertIn("23", str(raised.exception))
+            self.assertIn("fatal browser startup error", str(raised.exception))
+            self.assertEqual(launches.read_text(), "2")
+
+    def test_timeout_reports_stderr(self):
+        with tempfile.TemporaryDirectory() as tmp, _CaptureServer({}) as cap:
+            chrome, launches = self._fake_chrome(tmp, (
+                "sys.stderr.write('browser stuck during startup\\n')\n"
+                "sys.stderr.flush()\n"
+                "time.sleep(30)\n"
+            ))
+            with self.assertRaises(AssertionError) as raised:
+                _run_chrome_journey(chrome, tmp, "phone", cap, timeout=0.3, poll_interval=0.01)
+            self.assertIn("browser stuck during startup", str(raised.exception))
+            self.assertEqual(launches.read_text(), "2")
+
+    def test_page_failure_is_not_retried(self):
+        with tempfile.TemporaryDirectory() as tmp, _CaptureServer({}) as cap:
+            chrome, launches = self._fake_chrome(tmp, (
+                "urlopen(base + '/fail?msg=journey-broke', timeout=2).close()\n"
+            ))
+            with self.assertRaises(AssertionError) as raised:
+                _run_chrome_journey(chrome, tmp, "phone", cap, timeout=2, poll_interval=0.01)
+            self.assertIn("journey-broke", str(raised.exception))
+            self.assertEqual(launches.read_text(), "1")
+
+
 class ConsoleBacklogBrowserJourneyTest(unittest.TestCase):
     def test_journey_uses_direct_http_completion_signals(self):
         self.assertNotIn('http-equiv = "refresh"', JOURNEY)
@@ -184,56 +291,14 @@ class ConsoleBacklogBrowserJourneyTest(unittest.TestCase):
                 cap = _CaptureServer({})
                 try:
                     for layout in ("desktop", "phone"):
-                        cap.result.done = False
-                        cap.result.fail_msg = None
-                        cap.result.event.clear()
                         html = page.document(snapshot, layout=layout, view="backlog", tab="backlog")
                         html = html.replace("</head>", "<script>" + MOCK + "</script></head>")
                         html = html.replace(
                             "</body>",
                             "<script>window.__PORT__=" + str(cap.port) + ";</script><script>" + JOURNEY + "</script></body>")
                         cap.pages["/" + layout + ".html"] = html.encode("utf-8")
-                        url = "http://127.0.0.1:" + str(cap.port) + "/" + layout + ".html"
-                        proc = subprocess.Popen(
-                            [chrome, "--headless=new", "--disable-gpu", "--no-sandbox",
-                             "--no-first-run", "--disable-background-networking",
-                             "--user-data-dir=" + str(Path(tmp, "profile-" + layout)),
-                             url],
-                            stderr=(chrome_stderr := open(Path(tmp, "chrome-" + layout + ".stderr"), "w+b")))
-
-                        def chrome_diagnostics():
-                            chrome_stderr.flush()
-                            chrome_stderr.seek(0)
-                            output = chrome_stderr.read().decode("utf-8", "replace")
-                            chrome_stderr.seek(0, 2)
-                            return output[-12000:] or "(empty)"
-
-                        try:
-                            end = time.monotonic() + 45
-                            while not cap.result.event.wait(timeout=0.1):
-                                returncode = proc.poll()
-                                if returncode is not None:
-                                    raise AssertionError(
-                                        f"{layout} journey failed: Chrome exited with status {returncode}; "
-                                        f"stderr:\n{chrome_diagnostics()}"
-                                    )
-                                if time.monotonic() >= end:
-                                    raise AssertionError(
-                                        f"{layout} journey failed: no completion signal from Chrome; "
-                                        f"stderr:\n{chrome_diagnostics()}"
-                                    )
-                            if cap.result.fail_msg is not None:
-                                raise AssertionError(f"{layout} journey failed: {cap.result.fail_msg}")
-                            if not cap.result.done:
-                                raise AssertionError(f"{layout} journey failed: not done")
-                            print(layout + ": PASS")
-                        finally:
-                            proc.terminate()
-                            try:
-                                proc.wait(timeout=10)
-                            except subprocess.TimeoutExpired:
-                                proc.kill()
-                            chrome_stderr.close()
+                        _run_chrome_journey(chrome, tmp, layout, cap)
+                        print(layout + ": PASS")
                 finally:
                     cap.close()
         finally:
