@@ -65,4 +65,29 @@ helper remained after the command.
 
 ## Post-fix: across the idle display-sleep deadline
 
-LATE
+`python3 bin/mahler desktop run -- python3 diag.py 240`, started 13:44:36 while the display was on and the
+mini had been idle for 178 minutes (`displaysleep` is 180):
+
+```
+13:44:36.622998Z child-start owns=True login=True IOConsoleLocked=False ScreenIsLocked=None screenLockOff=True idle_s=10680 UserIsActive=1 PreventUserIdleDisplaySleep=1
+13:44:37.754710Z during owns=True login=True IOConsoleLocked=False ScreenIsLocked=None screenLockOff=True idle_s=10681 UserIsActive=1 PreventUserIdleDisplaySleep=1
+...
+13:46:29.901506Z during owns=True login=True IOConsoleLocked=False ScreenIsLocked=None screenLockOff=True idle_s=10794 UserIsActive=1 PreventUserIdleDisplaySleep=1
+13:46:35.400944Z during owns=True login=True IOConsoleLocked=False ScreenIsLocked=None screenLockOff=True idle_s=10799 UserIsActive=1 PreventUserIdleDisplaySleep=1
+13:46:40.830318Z during owns=True login=True IOConsoleLocked=False ScreenIsLocked=None screenLockOff=True idle_s=10805 UserIsActive=0 PreventUserIdleDisplaySleep=1
+13:46:46.259427Z during owns=True login=True IOConsoleLocked=False ScreenIsLocked=None screenLockOff=True idle_s=10810 UserIsActive=0 PreventUserIdleDisplaySleep=1
+...
+13:48:34.478637Z during owns=True login=True IOConsoleLocked=False ScreenIsLocked=None screenLockOff=True idle_s=10918 UserIsActive=0 PreventUserIdleDisplaySleep=1
+13:48:36.778694Z child-end owns=True login=True IOConsoleLocked=False ScreenIsLocked=None screenLockOff=True idle_s=10921 UserIsActive=0 PreventUserIdleDisplaySleep=1
+```
+
+The idle deadline passed at about 13:46:36 and `UserIsActive` dropped to 0, but the
+display stayed on: every sample was unlocked with the assertion held, and `pmset -g log`
+recorded no display-off (its last display event was still 05:46:26 EST, on).
+
+## Not observed live
+
+A post-fix wake starting from an already sleeping display was not sampled: the display
+was on during this work and putting it to sleep would have been a deliberate lock. The
+readiness re-check after wake, a returning shield and a mid-command lock are covered by
+mocked replays in `tests/test_desktop.py` (`MonitorTests`), which touch no display.
