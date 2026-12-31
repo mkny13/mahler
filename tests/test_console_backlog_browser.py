@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -152,6 +153,70 @@ class _CaptureServer(http.server.ThreadingHTTPServer):
 
     def __exit__(self, *args):
         self.close()
+
+
+class ChromeJourneyLaunchTest(unittest.TestCase):
+    def _fake_chrome(self, tmp, behavior):
+        script = Path(tmp, "fake-chrome")
+        launches = Path(tmp, "launches")
+        script.write_text(
+            f"#!{sys.executable}\n"
+            "import pathlib, sys, time\n"
+            "from urllib.request import urlopen\n"
+            f"launches = pathlib.Path({str(launches)!r})\n"
+            "count = int(launches.read_text()) + 1 if launches.exists() else 1\n"
+            "launches.write_text(str(count))\n"
+            "base = sys.argv[-1].rsplit('/', 1)[0]\n"
+            + behavior
+        )
+        script.chmod(0o755)
+        return str(script), launches
+
+    def test_stalled_first_attempt_retries_and_completes(self):
+        with tempfile.TemporaryDirectory() as tmp, _CaptureServer({}) as cap:
+            chrome, launches = self._fake_chrome(tmp, (
+                "if count == 1:\n"
+                "    time.sleep(30)\n"
+                "else:\n"
+                "    urlopen(base + '/done', timeout=2).close()\n"
+            ))
+            _run_chrome_journey(chrome, tmp, "desktop", cap, timeout=0.3, poll_interval=0.01)
+            self.assertTrue(cap.result.done)
+            self.assertEqual(launches.read_text(), "2")
+
+    def test_early_exit_reports_status_and_stderr(self):
+        with tempfile.TemporaryDirectory() as tmp, _CaptureServer({}) as cap:
+            chrome, launches = self._fake_chrome(tmp, (
+                "sys.stderr.write('fatal browser startup error\\n')\n"
+                "sys.exit(23)\n"
+            ))
+            with self.assertRaises(AssertionError) as raised:
+                _run_chrome_journey(chrome, tmp, "desktop", cap, timeout=2, poll_interval=0.01)
+            self.assertIn("23", str(raised.exception))
+            self.assertIn("fatal browser startup error", str(raised.exception))
+            self.assertEqual(launches.read_text(), "2")
+
+    def test_timeout_reports_stderr(self):
+        with tempfile.TemporaryDirectory() as tmp, _CaptureServer({}) as cap:
+            chrome, launches = self._fake_chrome(tmp, (
+                "sys.stderr.write('browser stuck during startup\\n')\n"
+                "sys.stderr.flush()\n"
+                "time.sleep(30)\n"
+            ))
+            with self.assertRaises(AssertionError) as raised:
+                _run_chrome_journey(chrome, tmp, "phone", cap, timeout=0.3, poll_interval=0.01)
+            self.assertIn("browser stuck during startup", str(raised.exception))
+            self.assertEqual(launches.read_text(), "2")
+
+    def test_page_failure_is_not_retried(self):
+        with tempfile.TemporaryDirectory() as tmp, _CaptureServer({}) as cap:
+            chrome, launches = self._fake_chrome(tmp, (
+                "urlopen(base + '/fail?msg=journey-broke', timeout=2).close()\n"
+            ))
+            with self.assertRaises(AssertionError) as raised:
+                _run_chrome_journey(chrome, tmp, "phone", cap, timeout=2, poll_interval=0.01)
+            self.assertIn("journey-broke", str(raised.exception))
+            self.assertEqual(launches.read_text(), "1")
 
 
 class ConsoleBacklogBrowserJourneyTest(unittest.TestCase):
