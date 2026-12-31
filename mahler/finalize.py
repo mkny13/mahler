@@ -947,8 +947,11 @@ def _ended_blocked_external(e):
 # Only the gate's own denial marker counts, so a GUI child that itself exited 75
 # (or prose about a locked screen) keeps the ordinary BLOCKED handling. Waiting
 # says nothing about the work, so it parks without an attempt until the gate
-# would open again.
+# would open again. A command stopped mid-run (mahler#2579) also waits a floor, so
+# a console that just shielded it is not retried on the next tick.
 _GUI_DEFERRED = re.compile(rf"\b{desktop.DENIED_MARKER}\b")
+_GUI_INTERRUPTED = re.compile(rf"\b{desktop.DENIED_MARKER} {desktop.RUNNING_PHASE}\b")
+GUI_RETRY_FLOOR = timedelta(minutes=15)
 
 
 def _fix_charge_refund(e):
@@ -972,6 +975,8 @@ def _ended_gui_deferred(e):
     resume = "verifying" if e.run["role"] == "fix" and e.item["pr"] else "ready"
     record = {"reason": e.rest, "since": previous.get("since") or iso(e.led.now()),
               "checkable": False, "gui": True, "resume": resume}
+    if _GUI_INTERRUPTED.search(e.rest):
+        record["not_before"] = iso(e.led.now() + GUI_RETRY_FLOOR)
     e.led.set_kv(key, json.dumps(record))
     e.set_state("parked", f"GUI step deferred until the desktop gate opens: {e.rest}",
                 **_fix_charge_refund(e))
@@ -1043,6 +1048,8 @@ def recheck_blocked(ctx, projects):
             try:
                 record = json.loads(led.get_kv(key) or "null")
                 if record and record.get("gui"):
+                    if record.get("not_before") and led.now() < parse(record["not_before"]):
+                        continue
                     met, detail = _gui_gate_open(ctx, project)
                 elif not record or not record.get("checkable"):
                     continue
