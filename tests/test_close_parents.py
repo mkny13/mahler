@@ -498,6 +498,135 @@ class CloseFinishedParentsTests(unittest.TestCase):
         self.assertIn("- [ ] #11 and #12 are closed", self.bodies[10])
         self.gh.close_issue.assert_not_called()
 
+    def _followup_record(self, run, entries, *, parent=10, verify=None, done=True,
+                         receipt=True):
+        verify = verify if verify is not None else (1000 + run if isinstance(run, int) else 2000)
+        key = sync.evidence_key("mahler", verify, run)
+        self.led.set_kv(key, json.dumps({"parent": parent, "verify": verify, "run": run,
+                                         "entries": entries, "done": done}))
+        if receipt:
+            self.led.set_kv(f"parent_evidence_replay:v1:{key}", "1")
+        return key
+
+    def _followup_fixture(self, source_run=100, criterion="Documentation is accurate"):
+        self.bodies[10] = ("## Done when\n- [x] Documentation is accurate\n"
+                           "- [x] Onboarding is complete\n")
+        self.gh.closing_prs.return_value = []
+        entry = {"criterion": criterion, "met": False, "evidence": "not established"}
+        self._followup_record(source_run, [entry])
+        sync._apply_parent_evidence(self.ctx, "mahler",
+                                    {"parent": 10, "verify": 20, "run": source_run,
+                                     "entries": [entry]})
+        child = self.remote[-1]
+        child.update(state="closed", state_reason="completed", body="Part of #10\nRewritten")
+        self.states[child["number"]] = "CLOSED"
+        return child
+
+    def test_followup_replay_closes_parent_without_another_verifier(self):
+        criteria = ["Documentation is accurate", "Onboarding is complete", "Examples work"]
+        self.bodies[10] = "## Done when\n" + "".join(f"- [ ] {c}\n" for c in criteria)
+        self.gh.closing_prs.return_value = []
+        self._followup_record(100, [{"criterion": c, "met": False, "evidence": "missing"}
+                                    for c in criteria], done=False, receipt=False)
+        self.run_pass()
+        children = list(self.remote)
+        self.assertEqual(len(children), 3)
+        for child in children:
+            child.update(state="closed", state_reason="completed", body="Part of #10\nRewritten")
+            self.states[child["number"]] = "CLOSED"
+        self._followup_record(101, [{"criterion": c, "met": True, "evidence": "verified on main"}
+                                    for c in criteria], done=False, receipt=False)
+        self.run_pass()
+        self.run_pass()
+        self.assertEqual(self.led.item("mahler", 10)["state"], "done")
+        self.gh.close_issue.assert_called_once_with(10)
+        self.assertEqual(self.gh.create_issue.call_count, 3)
+
+    def test_followup_requires_later_accepted_matching_met_evidence(self):
+        cases = ("accepted", "receipt", "unmet", "later-unmet", "same-run", "pending",
+                 "failed-review", "other-item", "empty", "ambiguous", "unmatched",
+                 "missing", "malformed", "prefix-child", "not-completed", "linked-pr",
+                 "session-source", "session-met-only", "duplicate-provenance",
+                 "later-other-item", "merge-criterion")
+        for case in cases:
+            with self.subTest(case=case):
+                self.setUp()
+                criterion = ("Documentation is" if case == "ambiguous" else
+                             "Not on checklist" if case == "unmatched" else
+                             "Documentation is accurate")
+                child = self._followup_fixture("session-1" if case == "session-source" else 100,
+                                               criterion)
+                if case == "ambiguous":
+                    self.bodies[10] += "- [x] Documentation is current\n"
+                if case == "merge-criterion":
+                    self.bodies[10] += f"- [ ] #{child['number']} merged\n"
+                provenance = "parent_evidence_followup:mahler:10:100:0"
+                if case == "missing":
+                    self.led.set_kv(provenance, None)
+                elif case == "malformed":
+                    self.led.set_kv(provenance, "not a URL")
+                elif case == "prefix-child":
+                    self.led.set_kv(provenance, child["html_url"] + "0")
+                elif case == "duplicate-provenance":
+                    self.led.set_kv("parent_evidence_followup:mahler:10:99:0", child["html_url"])
+                elif case == "not-completed":
+                    child["state_reason"] = None
+                elif case == "linked-pr":
+                    self.gh.closing_prs.side_effect = lambda n: (
+                        [{"number": 57, "state": "CLOSED"}] if n == child["number"] else [])
+                entry = {"criterion": "Onboarding is complete" if case == "other-item"
+                         else "Documentation is accurate",
+                         "met": case != "unmet", "evidence": " " if case == "empty" else "verified"}
+                run = 100 if case == "same-run" else "session-2" if case == "session-met-only" else 101
+                done = case not in ("pending", "failed-review", "receipt")
+                self._followup_record(run, [entry], done=done,
+                                      receipt=case not in ("pending", "failed-review"))
+                if case in ("pending", "failed-review"):
+                    from mahler import no_change
+                    no_change.save(self.led, "mahler", 1101,
+                                   {"phase": "reviewing" if case == "pending" else "rejected",
+                                    "claim_run": 101})
+                if case in ("later-unmet", "later-other-item"):
+                    self._followup_record(102, [{"criterion": "Documentation is accurate"
+                                                if case == "later-unmet" else "Onboarding is complete",
+                                                "met": False, "evidence": "missing"}])
+                self.run_pass()
+                accepted = case in ("accepted", "receipt", "later-other-item")
+                self.assertEqual(self.led.item("mahler", 10)["state"],
+                                 "done" if accepted else "parent")
+                if case == "merge-criterion":
+                    self.assertIn(f"- [ ] #{child['number']} merged", self.bodies[10])
+                if accepted:
+                    self.gh.close_issue.assert_called_once_with(10)
+                else:
+                    self.gh.close_issue.assert_not_called()
+
+    def test_followup_session_unmet_veto_is_scoped_and_order_independent(self):
+        for case in ("before", "after", "pending", "other-parent", "other-item", "met"):
+            with self.subTest(case=case):
+                self.setUp()
+                self._followup_fixture()
+                session = {"criterion": "Onboarding is complete" if case == "other-item"
+                           else "Documentation is accurate", "met": case == "met",
+                           "evidence": "checked"}
+                def add_session():
+                    self._followup_record("session-3", [session],
+                                          parent=99 if case == "other-parent" else 10,
+                                          done=case != "pending", receipt=case != "pending")
+                if case == "before":
+                    add_session()
+                self._followup_record(101, [{"criterion": "Documentation is accurate",
+                                             "met": True, "evidence": "verified"}])
+                if case != "before":
+                    add_session()
+                if case == "pending":
+                    from mahler import no_change
+                    no_change.save(self.led, "mahler", 2000,
+                                   {"phase": "reviewing", "claim_run": "session-3"})
+                self.run_pass()
+                self.assertEqual(self.led.item("mahler", 10)["state"],
+                                 "parent" if case in ("before", "after") else "done")
+
     def test_740_owner_closed_child_with_verify_evidence_completes(self):
         self.led.set_state("mahler", 10, "done", "fixture")
         self.led.upsert_item("mahler", 740, state="parent")
