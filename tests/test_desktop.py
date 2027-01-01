@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from datetime import datetime, time as dtime
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -628,6 +628,150 @@ class CliTests(StateCase):
         os.environ["MAHLER_PROJECT"] = "a"
         code, _, _ = self.run_main([], cfg=cfg, probe=probe(2 * MIN))
         self.assertEqual(code, 0)
+
+
+class AutomationTests(unittest.TestCase):
+    """Real disposable processes stand in for both named wrapper and osascript."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.log = self.root / "wrapper.log"
+        self.pids = self.root / "pids"
+        wrapper = self.bin / "mahler-run"
+        wrapper.write_text(f"#!{sys.executable}\n"
+                           "import os, sys\n"
+                           "with open(os.environ['WRAPPER_LOG'], 'a') as f:\n"
+                           "    f.write(repr(sys.argv[1:]) + '\\n')\n"
+                           "os.execv(sys.argv[2], sys.argv[2:])\n")
+        wrapper.chmod(0o755)
+        self.script = self.root / "osascript"
+        self.script.write_text(f"#!{sys.executable}\n"
+                               "import os, signal, subprocess, sys, time\n"
+                               "mode = os.environ.get('PROBE_MODE', 'ok')\n"
+                               "if mode in ('timeout', 'interrupt'):\n"
+                               "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                               "    child = subprocess.Popen([sys.executable, '-c', "
+                               "'import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)'])\n"
+                               "    with open(os.environ['PROBE_PIDS'], 'w') as f:\n"
+                               "        f.write(f'{os.getpid()} {child.pid}')\n"
+                               "    print('started', flush=True)\n"
+                               "    time.sleep(60)\n"
+                               "if mode == 'denied': sys.exit(1)\n"
+                               "if mode == 'large': print('x' * 8192)\n"
+                               "elif mode == 'bad': print('unexpected')\n"
+                               "else: print('mahler-automation-ok')\n")
+        self.script.chmod(0o755)
+        for obj, name, value in ((config, "STATE", str(self.root)),
+                                 (sys, "platform", "darwin")):
+            p = patch.object(obj, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        env = patch.dict(os.environ, {"PATH": str(self.root) + os.pathsep + os.environ["PATH"],
+                                     "WRAPPER_LOG": str(self.log), "PROBE_PIDS": str(self.pids)},
+                         clear=False)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("MAHLER_RUN_ID", None)
+
+    def test_probe_and_requested_command_use_named_wrapper(self):
+        marker = self.root / "ran"
+        cmd = [sys.executable, "-c", "import pathlib,sys; pathlib.Path(sys.argv[1]).touch()",
+               str(marker), "an argument"]
+        with patch.object(desktop, "_check"), patch.object(desktop, "probe_session", return_value=False), \
+                patch.object(desktop, "keep_awake", return_value=None), \
+                patch.object(desktop, "wake_display"), patch.object(desktop, "WAKE_SETTLE", 0), \
+                patch.object(desktop, "_session_lost", return_value=None):
+            self.assertEqual(desktop.run_command(cmd, 15, None), 0)
+        self.assertTrue(marker.exists())
+        import ast
+        invocations = [ast.literal_eval(line) for line in self.log.read_text().splitlines()]
+        self.assertEqual(len(invocations), 2)
+        self.assertEqual(invocations[0][0:2], ["--", str(self.script)])
+        self.assertEqual(invocations[1], ["--", *cmd])
+
+    def test_failures_deny(self):
+        for mode in ("denied", "bad", "large"):
+            with self.subTest(mode), patch.dict(os.environ, {"PROBE_MODE": mode}), \
+                    self.assertRaisesRegex(desktop.Deferred, "automation-system-events"):
+                desktop.probe_automation()
+        with patch.object(desktop.shutil, "which", return_value=None), \
+                self.assertRaisesRegex(desktop.Deferred, "osascript missing"):
+            desktop.probe_automation()
+        with patch.object(desktop.runner, "under_launcher", side_effect=lambda _, argv: argv), \
+                self.assertRaisesRegex(desktop.Deferred, "wrapper missing"):
+            desktop.probe_automation()
+        with patch.object(desktop.subprocess, "Popen", side_effect=OSError("cannot spawn")), \
+                self.assertRaisesRegex(desktop.Deferred, "probe failed"):
+            desktop.probe_automation()
+        with patch.object(sys, "platform", "linux"), \
+                patch.object(desktop.subprocess, "Popen") as popen, \
+                self.assertRaisesRegex(desktop.Deferred, "unsupported host"):
+            desktop.probe_automation()
+        popen.assert_not_called()
+
+    def test_failed_probe_never_starts_requested_command(self):
+        for mode in ("denied", "bad", "large", "timeout", "missing-script",
+                     "missing-wrapper", "spawn-failure"):
+            marker = self.root / ("ran-" + mode)
+            err = io.StringIO()
+            with self.subTest(mode), ExitStack() as stack:
+                stack.enter_context(patch.dict(os.environ, {"PROBE_MODE": mode}))
+                stack.enter_context(patch.object(desktop, "_check"))
+                stack.enter_context(patch.object(desktop, "probe_session", return_value=False))
+                stack.enter_context(patch.object(desktop, "keep_awake", return_value=None))
+                stack.enter_context(patch.object(desktop, "wake_display"))
+                stack.enter_context(patch.object(desktop, "WAKE_SETTLE", 0))
+                stack.enter_context(patch.object(desktop, "AUTOMATION_TIMEOUT", 0.5))
+                stack.enter_context(patch.object(desktop, "AUTOMATION_STOP_GRACE", 0.1))
+                stack.enter_context(redirect_stderr(err))
+                if mode == "missing-script":
+                    stack.enter_context(patch.object(desktop.shutil, "which", return_value=None))
+                elif mode == "missing-wrapper":
+                    stack.enter_context(patch.object(desktop.runner, "under_launcher",
+                                                     side_effect=lambda _, argv: argv))
+                elif mode == "spawn-failure":
+                    stack.enter_context(patch.object(desktop.subprocess, "Popen",
+                                                     side_effect=OSError("cannot spawn")))
+                code = desktop.main(["run", "--", sys.executable, "-c",
+                                     f"open({str(marker)!r}, 'w').close()"], cfg=cfg_with())
+                self.assertEqual(code, desktop.EX_DEFERRED)
+                self.assertIn("GATE-DENIED automation-system-events", err.getvalue())
+                self.assertFalse(marker.exists())
+
+    def assert_probe_gone(self):
+        for pid in map(int, self.pids.read_text().split()):
+            for _ in range(100):
+                result = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)],
+                                        capture_output=True, text=True)
+                if not result.stdout.strip() or result.stdout.strip().startswith("Z"):
+                    break
+                time.sleep(0.02)
+            else:
+                self.fail(f"probe process {pid} survived")
+
+    def test_timeout_and_interruption_kill_probe_group(self):
+        for mode in ("timeout", "interrupt"):
+            with self.subTest(mode), patch.dict(os.environ, {"PROBE_MODE": mode}), \
+                    patch.object(desktop, "AUTOMATION_TIMEOUT", 1), \
+                    patch.object(desktop, "AUTOMATION_STOP_GRACE", 0.1):
+                self.pids.unlink(missing_ok=True)
+                if mode == "interrupt":
+                    real_read = os.read
+                    def interrupt_read(fd, size):
+                        if self.pids.exists():
+                            raise KeyboardInterrupt
+                        return real_read(fd, size)
+                    with patch.object(desktop.os, "read", side_effect=interrupt_read), \
+                            self.assertRaises(KeyboardInterrupt):
+                        desktop.probe_automation()
+                else:
+                    with self.assertRaisesRegex(desktop.Deferred, "timed out"):
+                        desktop.probe_automation()
+                self.assert_probe_gone()
 
 
 WRAPPER = """
