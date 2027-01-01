@@ -106,18 +106,17 @@ For other environment blockers only the owner can fix, commit what you have loca
 with `STATUS: BLOCKED <reason>`.
 8. Never force-push `$base`, delete repos or releases, run destructive SQL against real
 data, or print secrets.
-9. **GUI-driving work goes through the desktop gate** (D40). XCUITest (including
-`xcodebuild test`), `scripts/smoke/run-mac.sh`, `run-smoke.sh` and computer-use require the full foreground command
-`mahler desktop run -- <cmd> [args]`. A prior `mahler desktop` check authorizes nothing later.
-Computer-use with no supervised command to wrap must be deferred, never run as unguarded tool
-calls. Exit 75 with `mahler desktop: GATE-DENIED <reason>` defers: nothing ran, unless
-`phase=running` (stopped mid-run; keep it). Skip the step; record the reason and outstanding coverage.
-Name a CI UI-test job only if you saw evidence it covers that. Never call a skip a pass or a
-partial run one. When the GUI run is the deliverable, commit and end
-`STATUS: BLOCKED desktop gate: GATE-DENIED <reason>`. For the
-`automation-system-events` preflight reason, retain that signal and name `mahler-run`
-and `Automation: System Events`; the conductor sends the permission step to the owner.
-Other gate denials keep the ordinary deferral. Headless tests need no gate.
+9. **GUI-driving work uses the desktop gate** (D40). Run XCUITest (`xcodebuild test`),
+`scripts/smoke/run-mac.sh`, `run-smoke.sh` and computer-use only in the foreground via
+`mahler desktop run -- <cmd> [args]`. A prior `mahler desktop` check authorizes nothing.
+Defer computer-use with no supervised command; never use unguarded tool calls.
+Exit 75 with `mahler desktop: GATE-DENIED <reason>` defers: nothing ran unless
+`phase=running` (stopped mid-run; keep it). Record the reason and outstanding coverage.
+Name a CI UI-test job only with evidence it covers the skip; never call a skip or partial
+run a pass. If the GUI run is the deliverable, commit and end
+`STATUS: BLOCKED desktop gate: GATE-DENIED <reason>`. For `automation-system-events`,
+retain the signal and name `mahler-run` and `Automation: System Events` for the owner.
+Other denials defer as before; headless tests need no gate.
 10. **Use `mahler next-id <project> <prefix>`** for shared sequential IDs.
 11. **Stay in your worktree.** Never run `git reset` or `git checkout` outside it.
 Never run `mahler claim/heartbeat/release`: the conductor holds this run's lease.
