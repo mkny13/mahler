@@ -1602,6 +1602,7 @@ circuit breaker, without being mistaken for capability evidence.
 The three dated platform-audit decisions are preserved in [the maintenance records](docs/audits/maintenance-pass-decisions.md).
 
 ### D21 — Opus plans; the free tiers build what it planned
+**Status:** Amended (2027-01-01, mahler#2588): Later accepted parent evidence can resolve PR-less evidence follow-ups.
 **Status:** Amended (2026-12-27, mahler#2390): Goal and parent completion rules are recorded here.
 **Status:** Amended (2026-12-23, mahler#2388): Platform tiers are recorded only in settings.
 **Status:** Amended by D33 (2026-09-23): Planning candidates are measured with Opus as incumbent.
@@ -1671,6 +1672,14 @@ closed automatically) and only its delimited `verify-blockers` section is rewrit
 item is closed and the criteria remain, exactly one linked follow-up is filed per blocker
 fingerprint; if that also closes unresolved, one diagnostic comment and ping replace
 further attempts. Lookups use the exhaustive inventory, so failures never authorize creates.
+
+A conductor-filed unmet-criterion follow-up closed as completed without a PR can also
+stop blocking its parent: ledger provenance must uniquely identify the original unmet
+criterion and match a current checklist item. The latest higher-numbered accepted
+numeric verification mentioning that item must mark it met with evidence; this removes
+the child blocker without satisfying a merge criterion. Session-origin follow-ups do not
+qualify, and any accepted session verdict marking the same item unmet vetoes this rule:
+session and numeric run IDs have no reliable shared order.
 
 **Parents blocked only on human criteria (mahler#1501).** A parent whose children are
 all closed and whose only unmet Done-when criteria are "manual check" items follows the
