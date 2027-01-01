@@ -2066,6 +2066,55 @@ class RunTests(unittest.TestCase):
         self.assertEqual((item["state"], item["attempts"]), ("ready", 0))
         self.assertIsNone(self.led.get_kv("blocked:x#5"))
 
+    def test_automation_gate_waits_for_permission_after_readiness(self):
+        self.blocked_done("desktop gate: GATE-DENIED automation-system-events: "
+                          "mahler-run denied Automation access to System Events")
+        self.assertEqual(self.led.item("x", 5)["state"], "parked")
+        self.assertEqual(self.led.item("x", 5)["attempts"], 0)
+        with mock.patch.object(desktop, "run_check", return_value="free"), \
+                mock.patch.object(desktop, "probe_automation", create=True,
+                                  side_effect=desktop.Deferred("denied")) as auth:
+            finalize.recheck_blocked(self.ctx, [{"name": "x"}])
+            auth.assert_called_once()
+        self.assertEqual(self.led.item("x", 5)["state"], "parked")
+        with mock.patch.object(desktop, "run_check", return_value="free"), \
+                mock.patch.object(desktop, "probe_automation", create=True, return_value=None):
+            finalize.recheck_blocked(self.ctx, [{"name": "x"}])
+        self.assertEqual(self.led.item("x", 5)["state"], "ready")
+
+    def test_automation_fix_refund_and_recovery_fail_closed(self):
+        self.run["role"] = "fix"
+        self.led.update_run(self.run_id, role="fix")
+        cycle = "red:x#5:88:abc"
+        self.led.upsert_item("x", 5, pr=88, attempts=2, esc_tier=1, esc_fails=1)
+        self.led.set_kv(f"{cycle}:charged", "1")
+        self.led.set_kv(f"fix-charge:{self.run_id}", json.dumps({
+            "cycle": cycle, "before": {"attempts": 1, "esc_tier": 1, "esc_fails": 0},
+            "after": {"attempts": 2, "esc_tier": 1, "esc_fails": 1}}))
+        self.blocked_done("desktop gate: GATE-DENIED automation-system-events: "
+                          "mahler-run Automation access to System Events denied")
+        item = self.led.item("x", 5)
+        self.assertEqual((item["state"], item["attempts"], item["esc_tier"], item["esc_fails"]),
+                         ("parked", 1, 1, 0))
+        self.assertIsNone(self.led.get_kv(f"{cycle}:charged"))
+        with mock.patch.object(desktop, "run_check", side_effect=desktop.Deferred("locked")), \
+                mock.patch.object(desktop, "probe_automation") as auth:
+            finalize.recheck_blocked(self.ctx, [{"name": "x"}])
+            auth.assert_not_called()
+        for error in (desktop.Deferred("denied"), desktop.Deferred("timed out"),
+                      desktop.Deferred("wrapper missing"), RuntimeError("unexpected")):
+            with self.subTest(error=str(error)), \
+                    mock.patch.object(desktop, "run_check", return_value="free"), \
+                    mock.patch.object(desktop, "probe_automation", side_effect=error):
+                finalize.recheck_blocked(self.ctx, [{"name": "x"}])
+            item = self.led.item("x", 5)
+            self.assertEqual((item["state"], item["attempts"], item["esc_tier"], item["esc_fails"]),
+                             ("parked", 1, 1, 0))
+        with mock.patch.object(desktop, "run_check", return_value="free"), \
+                mock.patch.object(desktop, "probe_automation", return_value=None):
+            finalize.recheck_blocked(self.ctx, [{"name": "x"}])
+        self.assertEqual(self.led.item("x", 5)["state"], "verifying")
+
     def test_runtime_gate_deferral_waits_15_minutes_then_for_the_gate(self):
         # mahler#2579: a mid-command lock must not burn attempts or relaunch at once.
         reason = "desktop gate: GATE-DENIED phase=running locked: the screen was shielded"

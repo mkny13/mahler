@@ -2329,6 +2329,7 @@ permit this read-only, redacted candidate check, not automatic remediation or
 claims about Git history. No model calls enter the control plane.
 
 ### D40 — The desktop gate: GUI-driving work only when the mini is idle
+**Status:** Amended (2027-01-01, mahler#2590): GUI launches and permission recovery check System Events Automation under the installed `mahler-run` identity.
 **Status:** Amended (2026-12-31, mahler#2579): The display is held awake and the session monitored for the whole command, so the gate can defer mid-run.
 **Status:** Amended (2026-12-27, mahler#2391): The unattended smoke gate rules are consolidated here.
 
@@ -2365,6 +2366,12 @@ locked-screen assumption in risk 8: agents may drive the GUI, but only through t
   Needs-you banner and a `mahler status` warning with the exact one-line fix (mahler#2057).
 - **Fail closed.** A missing, malformed, negative, ambiguous, failed or timed-out (5 s) probe,
   an unsupported host, bad config or an unknown project denies.
+- **Automation identity.** Before launching the command, the locked gate probes System Events
+  Automation via the installed `mahler-run` wrapper, with a five-second deadline and 4 KiB
+  combined output limit; it launches the command through that wrapper too, including for
+  interactive callers. Failure parks as `GATE-DENIED automation-system-events`. Recovery
+  first requires the scheduled gate checks, then repeats the same named-wrapper probe;
+  the tick's `mahler-launch` identity does not establish `mahler-run` permission.
 - **Held and monitored.** From the launch check until the command ends, the wrapper keeps a
   `caffeinate -d` display assertion (tied to its own PID) and reads the session every second.
   A returning shield, lost session, unreadable probe or lost assertion stops the command and its

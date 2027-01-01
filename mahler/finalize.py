@@ -982,8 +982,9 @@ def _ended_gui_deferred(e):
                 **_fix_charge_refund(e))
     if not previous.get("gui"):
         e.ping(f"GUI run deferred — {e.project} #{e.number}",
-               f"{e.rest} (retries when the mini is idle, unlocked and inside gui_window; "
-               "/mahler go resumes now)", priority="low", card=True)
+               f"{e.rest} (retries when the mini is idle, unlocked, inside gui_window "
+               "and any required Automation permission is available; manual resume "
+               "still requires the desktop gate)", priority="low", card=True)
     return True
 
 
@@ -1051,6 +1052,10 @@ def recheck_blocked(ctx, projects):
                     if record.get("not_before") and led.now() < parse(record["not_before"]):
                         continue
                     met, detail = _gui_gate_open(ctx, project)
+                    if met and re.search(rf"\b{desktop.DENIED_MARKER} "
+                                         rf"{desktop.AUTOMATION_REASON}\b",
+                                         record.get("reason", "")):
+                        desktop.probe_automation()
                 elif not record or not record.get("checkable"):
                     continue
                 else:
