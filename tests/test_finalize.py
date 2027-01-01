@@ -2069,14 +2069,14 @@ class RunTests(unittest.TestCase):
     def test_automation_gate_waits_for_permission_after_readiness(self):
         self.blocked_done("desktop gate: GATE-DENIED automation-system-events: "
                           "mahler-run denied Automation access to System Events")
-        self.assertEqual(self.led.item("x", 5)["state"], "parked")
+        self.assertEqual(self.led.item("x", 5)["state"], "needs_you")
         self.assertEqual(self.led.item("x", 5)["attempts"], 0)
         with mock.patch.object(desktop, "run_check", return_value="free"), \
                 mock.patch.object(desktop, "probe_automation", create=True,
                                   side_effect=desktop.Deferred("denied")) as auth:
             finalize.recheck_blocked(self.ctx, [{"name": "x"}])
             auth.assert_called_once()
-        self.assertEqual(self.led.item("x", 5)["state"], "parked")
+        self.assertEqual(self.led.item("x", 5)["state"], "needs_you")
         with mock.patch.object(desktop, "run_check", return_value="free"), \
                 mock.patch.object(desktop, "probe_automation", create=True, return_value=None):
             finalize.recheck_blocked(self.ctx, [{"name": "x"}])
@@ -2095,7 +2095,7 @@ class RunTests(unittest.TestCase):
                           "mahler-run Automation access to System Events denied")
         item = self.led.item("x", 5)
         self.assertEqual((item["state"], item["attempts"], item["esc_tier"], item["esc_fails"]),
-                         ("parked", 1, 1, 0))
+                         ("needs_you", 1, 1, 0))
         self.assertIsNone(self.led.get_kv(f"{cycle}:charged"))
         with mock.patch.object(desktop, "run_check", side_effect=desktop.Deferred("locked")), \
                 mock.patch.object(desktop, "probe_automation") as auth:
@@ -2109,7 +2109,7 @@ class RunTests(unittest.TestCase):
                 finalize.recheck_blocked(self.ctx, [{"name": "x"}])
             item = self.led.item("x", 5)
             self.assertEqual((item["state"], item["attempts"], item["esc_tier"], item["esc_fails"]),
-                             ("parked", 1, 1, 0))
+                             ("needs_you", 1, 1, 0))
         with mock.patch.object(desktop, "run_check", return_value="free"), \
                 mock.patch.object(desktop, "probe_automation", return_value=None):
             finalize.recheck_blocked(self.ctx, [{"name": "x"}])
@@ -3302,6 +3302,180 @@ class RunTests(unittest.TestCase):
                         self.assertEqual(ping.call_args.kwargs["priority"], "high")
                     finally:
                         case.doCleanups()
+
+    def test_automation_permission_endings_hold_and_recover(self):
+        endings = (
+            "macOS `System Events` process queries (`osascript` / JXA `applicationProcesses` and `processes`) time out with `AppleEvent timed out (-1712)` on the Mac mini even with `IOConsoleLocked = No` and `AXIsProcessTrusted = true`, preventing `scripts/smoke/run-smoke.sh` and `scripts/smoke/run-mac.sh` from detecting or driving `Couch Tour Beta`",
+            'macOS Automation TCC prompt pending on Mac mini: "mahler-run" wants access to control "System Events" (UserNotificationCenter alert blocking osascript/mac_app_ready)',
+            "Mac smoke journeys can't run because the System Events query times out (-1712), likely from a pending macOS permission dialog on the mini",
+            "desktop gate: GATE-DENIED automation-system-events: mahler-run Automation access to System Events denied",
+        )
+        for role in ("build", "fix"):
+            for reason in (*endings, *(f"GATE-DENIED automation-system-events: {s}"
+                                       for s in endings[:3])):
+                with self.subTest(role=role, reason=reason):
+                    case = RunTests()
+                    case.setUp()
+                    try:
+                        case.run["role"] = role
+                        case.led.update_run(case.run_id, role=role)
+                        before = {"attempts": 1, "esc_tier": 2, "esc_fails": 1}
+                        after = {"attempts": 2, "esc_tier": 3, "esc_fails": 2}
+                        cycle = "red:x#5:88:abc"
+                        case.led.upsert_item("x", 5, pr=88 if role == "fix" else None,
+                                             **(after if role == "fix" else before))
+                        if role == "fix":
+                            case.led.set_kv(f"{cycle}:charged", "1")
+                            case.led.set_kv(f"fix-charge:{case.run_id}", json.dumps({
+                                "cycle": cycle, "before": before, "after": after}))
+                        Path(case.log).write_text("STATUS: BLOCKED " + reason + "\n")
+                        with mock.patch.object(case.ctx, "ping") as ping, \
+                                mock.patch.object(finalize, "_retry") as retry, \
+                                mock.patch.object(finalize, "_check_blocked_condition") as external:
+                            snap, _ = case.finalize()
+                            case.finalize()
+                            item = case.led.item("x", 5)
+                            self.assertEqual(item["state"], "needs_you")
+                            self.assertEqual({k: item[k] for k in before}, before)
+                            self.assertIn("mahler-run", item["question"])
+                            self.assertIn("Automation: System Events", item["question"])
+                            self.assertEqual(item["branch"], "mahler/snapshot/5-run7")
+                            parsed = platforms.status_line("STATUS: BLOCKED " + reason)
+                            self.assertEqual(case.led.run(case.run_id)["outcome"],
+                                             f"{parsed[0]} {parsed[1]}")
+                            self.assertIn("Work saved", case.gh.comments[0])
+                            snap.assert_called_once()
+                            retry.assert_not_called()
+                            external.assert_not_called()
+                            ping.assert_called_once()
+                            question = item["question"]
+                            record = case.led.get_kv("blocked:x#5")
+                            if role == "fix":
+                                self.assertIsNone(case.led.get_kv(f"{cycle}:charged"))
+                                self.assertIsNone(case.led.get_kv(f"fix-charge:{case.run_id}"))
+                            with mock.patch.object(desktop, "run_check", return_value="free"), \
+                                    mock.patch.object(desktop, "probe_automation",
+                                                      side_effect=desktop.Deferred("denied")):
+                                finalize.recheck_blocked(case.ctx, [{"name": "x"}])
+                            self.assertEqual(case.led.item("x", 5)["question"], question)
+                            self.assertEqual(case.led.get_kv("blocked:x#5"), record)
+                            ping.assert_called_once()
+                            with mock.patch.object(desktop, "run_check", return_value="free"), \
+                                    mock.patch.object(desktop, "probe_automation", return_value=None):
+                                finalize.recheck_blocked(case.ctx, [{"name": "x"}])
+                            item = case.led.item("x", 5)
+                            self.assertEqual(item["state"], "verifying" if role == "fix" else "ready")
+                            self.assertFalse(item["question"])
+                            self.assertFalse(json.loads(item["options"] or "[]"))
+                            self.assertIsNone(case.led.get_kv("blocked:x#5"))
+                    finally:
+                        case.doCleanups()
+
+    def test_automation_permission_negative_endings(self):
+        for role in ("build", "fix"):
+            for reason in (
+                # Synthetic: run 21829's shield-return failure, not its exact wording.
+                "System Events timed out (-1712) because the locked screen shield returned",
+                "System Events timed out (-1712) with pending permission while screen is locked",
+                "System Events timed out (-1712)",
+                "Accessibility permission failed with error -25211",
+            ):
+                with self.subTest(role=role, reason=reason):
+                    case = RunTests()
+                    case.setUp()
+                    try:
+                        case.run["role"] = role
+                        Path(case.log).write_text("STATUS: BLOCKED " + reason + "\n")
+                        with mock.patch.object(case.ctx, "ping"):
+                            case.finalize()
+                        self.assertNotEqual(case.led.item("x", 5)["state"], "needs_you")
+                    finally:
+                        case.doCleanups()
+
+    def test_automation_handoff_redacts_and_does_not_copy_agent_text(self):
+        from mahler import redact
+        secret = "sensitive-permission-test-value"
+        redact.register(secret)
+        self.addCleanup(redact._REGISTERED.discard, secret)
+        Path(self.log).write_text(
+            "STATUS: BLOCKED GATE-DENIED automation-system-events: " + secret + "\n")
+        with mock.patch.object(self.ctx, "ping") as ping:
+            self.finalize()
+        self.assertNotIn(secret, self.led.item("x", 5)["question"])
+        self.assertNotIn(secret, str(ping.call_args))
+        self.assertNotIn(secret, self.gh.comments[0])
+        self.assertIn(redact.MARK, self.gh.comments[0])
+        self.assertIn("Work saved", self.gh.comments[0])
+
+    def test_automation_recheck_does_not_resume_a_replaced_hold(self):
+        for change in ("other-question", "later-state", "new-record"):
+            with self.subTest(change=change):
+                case = RunTests()
+                case.setUp()
+                try:
+                    case.blocked_done("GATE-DENIED automation-system-events: denied")
+                    def replace():
+                        if change == "other-question":
+                            case.led.upsert_item("x", 5, question="Different owner decision")
+                        elif change == "later-state":
+                            case.led.set_state("x", 5, "working", "another run")
+                        else:
+                            case.led.set_kv("blocked:x#5", '{"gui": true, "new": true}')
+                    with mock.patch.object(desktop, "run_check", return_value="free"), \
+                            mock.patch.object(desktop, "probe_automation", side_effect=replace):
+                        finalize.recheck_blocked(case.ctx, [{"name": "x"}])
+                    item = case.led.item("x", 5)
+                    self.assertEqual(item["state"], "working" if change == "later-state" else "needs_you")
+                    self.assertIsNotNone(case.led.get_kv("blocked:x#5"))
+                    if change == "other-question":
+                        self.assertEqual(item["question"], "Different owner decision")
+                finally:
+                    case.doCleanups()
+
+    def test_automation_recheck_ignores_unrelated_owner_question(self):
+        self.led.upsert_item("x", 5, state="needs_you", question="Choose a product option")
+        with mock.patch.object(desktop, "run_check") as gate, \
+                mock.patch.object(desktop, "probe_automation") as probe:
+            finalize.recheck_blocked(self.ctx, [{"name": "x"}])
+        self.assertEqual(self.led.item("x", 5)["question"], "Choose a product option")
+        self.assertEqual(self.led.item("x", 5)["state"], "needs_you")
+        gate.assert_not_called()
+        probe.assert_not_called()
+
+    def test_automation_fix_refund_does_not_overwrite_newer_counters(self):
+        self.run["role"] = "fix"
+        self.led.update_run(self.run_id, role="fix")
+        self.led.upsert_item("x", 5, pr=88, attempts=4, esc_tier=2, esc_fails=3)
+        cycle = "red:x#5:88:abc"
+        charge = {"cycle": cycle, "before": {"attempts": 1, "esc_tier": 1, "esc_fails": 0},
+                  "after": {"attempts": 2, "esc_tier": 1, "esc_fails": 1}}
+        self.led.set_kv(f"{cycle}:charged", "1")
+        self.led.set_kv(f"fix-charge:{self.run_id}", json.dumps(charge))
+        self.blocked_done("GATE-DENIED automation-system-events: denied")
+        item = self.led.item("x", 5)
+        self.assertEqual((item["state"], item["attempts"], item["esc_tier"], item["esc_fails"]),
+                         ("needs_you", 4, 2, 3))
+        self.assertEqual(self.led.get_kv(f"{cycle}:charged"), "1")
+        self.assertEqual(json.loads(self.led.get_kv(f"fix-charge:{self.run_id}")), charge)
+
+    def test_automation_permission_respects_lifecycle_and_stale_lease(self):
+        for reason in ("parked", "preempted", "quota", "lost-lease", "handoff", "stale"):
+            with self.subTest(reason=reason):
+                case = RunTests()
+                case.setUp()
+                try:
+                    if reason == "stale":
+                        case.led.claim("x", 5, "owner", "interactive", 60)
+                    else:
+                        case.run["stop_reason"] = reason
+                    Path(case.log).write_text(
+                        "STATUS: BLOCKED GATE-DENIED automation-system-events: denied\n")
+                    with mock.patch.object(case.ctx, "ping"):
+                        case.finalize()
+                    self.assertNotEqual(case.led.item("x", 5)["state"], "needs_you")
+                    self.assertIsNone(case.led.get_kv("blocked:x#5"))
+                finally:
+                    case.doCleanups()
 
     def test_access_question_does_not_copy_supplied_secret(self):
         Path(self.log).write_text("STATUS: BLOCKED missing token: arbitrary-sensitive-value\n")
