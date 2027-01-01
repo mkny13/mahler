@@ -203,19 +203,59 @@ def ship(ctx, projects):
             ctx.say(f"{p['name']}: review-stall tracking failed — {e}")
 
     for p in projects:
-        try:
-            _dependency_prs(ctx, p["name"])
-        except Exception as e:                  # one project must not stop the tick
-            ctx.say(f"{p['name']}: dependency-PR pass failed — {e}")
-        try:
-            _close_superseded_bot_prs(ctx, p["name"])
-        except Exception as e:                  # noqa: BLE001 — a tick must not break
-            ctx.say(f"{p['name']}: superseded bot-PR closure failed — {e}")
-        try:
-            _unowned_prs(ctx, p["name"])
-        except Exception as e:                  # noqa: BLE001 — a tick must not break
-            ctx.say(f"{p['name']}: unowned-PR check failed — {e}")
+        name = p["name"]
+        # One merge request per project per tick; never another project's (mahler#2587).
+        ctx.merge_requested = name in merged
+        _run_project_pass(ctx, name, "dependency-PR pass", _dependency_prs)
+        _run_project_pass(ctx, name, "superseded bot-PR closure", _close_superseded_bot_prs)
+        _run_project_pass(ctx, name, "unowned-PR check", _unowned_prs)
     ctx._open_prs_cache = None
+
+
+PASS_FAILED_STREAK = 3
+PASS_FAILED_REPEAT_HOURS = 6
+
+
+def _run_project_pass(ctx, project, name, run):
+    """Run one trailing pass in isolation and track consecutive failed attempts.
+    `run` returns False when it skipped (no attempt, so no evidence either way)."""
+    error = None
+    try:
+        if run(ctx, project) is False:
+            return
+    except gh_module.GHRateLimit as e:          # backoff is not an attempt
+        ctx.say(f"{project}: {name} failed — {e}")
+        return
+    except Exception as e:                      # noqa: BLE001 — a tick must not break
+        ctx.say(f"{project}: {name} failed — {e}")
+        error = e
+    if ctx.dry_run:
+        return
+    try:
+        _track_pass(ctx.led, project, name, error)
+    except Exception as e:                      # noqa: BLE001 — bookkeeping never stops a pass
+        ctx.say(f"{project}: {name} failure tracking failed — {e}")
+
+
+def _track_pass(led, project, name, error):
+    """A success ends the streak. From the third failure in a row, record a
+    `pass_failed` event (shown by `status --summary`) at most every 6 hours."""
+    key = f"pass-streak:{project}:{name}"
+    state = _kv_json(led, key)
+    if error is None:
+        if state:
+            led.set_kv(key, None)
+        return
+    streak = state.get("streak", 0) + 1
+    reported = state.get("reported")
+    with led._tx():
+        if streak >= PASS_FAILED_STREAK and (
+                not reported
+                or led.now() - parse(reported) >= timedelta(hours=PASS_FAILED_REPEAT_HOURS)):
+            reported = iso(led.now())
+            led.event("pass_failed", project, None,
+                      {"pass": name, "streak": streak, "error": redact.redact(str(error))[:500]})
+        led.set_kv(key, json.dumps({"streak": streak, "reported": reported}))
 
 
 UNOWNED_SCAN_MINUTES = 15
@@ -351,14 +391,15 @@ def _unowned_prs(ctx, project):
     open a PR and neither merge it nor `mahler ship` it leave it open, and
     nothing here would otherwise notice: the ship pass only watches items a
     build (or `mahler ship`) put in `verifying`. Checked every 15 min, and
-    only for PRs older than `unowned_pr_hours` (default 2)."""
+    only for PRs older than `unowned_pr_hours` (default 2).
+    Returns False when it skipped the scan."""
     if ctx.dry_run:
-        return
+        return False
     led = ctx.led
     key = f"unowned-scan:{project}"
     last = led.get_kv(key)
     if last and led.now() - parse(last) < timedelta(minutes=UNOWNED_SCAN_MINUTES):
-        return
+        return False
     led.set_kv(key, iso(led.now()))
     hours = ctx.policy(project).get("unowned_pr_hours", 2)
     items = led.items(project)
@@ -386,6 +427,8 @@ def _unowned_prs(ctx, project):
             if n not in tracked or led.get_kv(f"ship-label-adopted:{project}#{n}"):
                 try:
                     _adopt_labelled_pr(ctx, project, gh, pr)
+                except gh_module.GHRateLimit:
+                    raise
                 except Exception as exc:  # isolate each PR and retry on the next scan
                     ctx.say(f"{project}: adopting labelled PR #{n} failed — {exc}")
             continue
@@ -405,6 +448,8 @@ def _unowned_prs(ctx, project):
                         led.set_kv(f"unowned-closed:{project}#{n}", iso(led.now()))
                         led.event("unowned_pr_closed", project, issue, {"pr": n})
                     ctx.say(f"{project}: closed orphan PR #{n} ({project}#{issue} is {item['state']})")
+                except gh_module.GHRateLimit:
+                    raise
                 except Exception as exc:  # retry API failures on the next scan
                     ctx.say(f"{project}: closing orphan PR #{n} failed — {exc}")
             continue

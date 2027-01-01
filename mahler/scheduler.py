@@ -51,6 +51,7 @@ class Ctx:
         self.capacity = capacity.Observer(self)   # mahler#734: this tick's waiting work
         self.ship_reservation = None   # D63: what `schedule` held back for `ship`
         self.tick_health = None
+        self.merge_requested = False   # the current project already asked for a merge
 
     @property
     def scorecard_rows(self):

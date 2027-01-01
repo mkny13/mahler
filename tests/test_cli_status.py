@@ -726,6 +726,27 @@ class StatusSummaryTests(StatusCliTests):
         self.assertIn("nothing running on proj", out)
         self.assertNotIn("other#6", out)
 
+    def _error_event(self, kind, project, hours_ago, detail):
+        at = (datetime.now(timezone.utc) - timedelta(hours=hours_ago)).isoformat()
+        self.led.event(kind, project, None, detail, at=at)
+
+    def test_errors_are_not_evicted_by_newer_unrelated_events(self):
+        self._error_event("pass_failed", "proj", 2, "buried-diagnostic")
+        self._error_event("pass_failed", "proj", 25, "stale-diagnostic")
+        for _ in range(201):
+            self._error_event("synced", "proj", 1, "noise")
+        out = self.summary()
+        self.assertIn("buried-diagnostic", out)
+        self.assertNotIn("stale-diagnostic", out)
+
+    def test_project_errors_are_not_evicted_by_another_projects_errors(self):
+        self._error_event("pass_failed", "proj", 2, "my-diagnostic")
+        for _ in range(201):
+            self._error_event("pass_failed", "other", 1, "their-diagnostic")
+        out = self.summary("proj")
+        self.assertIn("my-diagnostic", out)
+        self.assertNotIn("their-diagnostic", out)
+
     def test_line_cap(self):
         for n in range(100):
             self.led.upsert_item("proj", n + 10, title="t", state="ready")

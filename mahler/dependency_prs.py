@@ -9,7 +9,7 @@ import json
 import re
 from datetime import timedelta
 
-from .gh import GHError, checks_state, failing_check_urls
+from .gh import GHError, GHRateLimit, checks_state, failing_check_urls
 from .ledger import iso, parse
 
 _BOT_BRANCHES = ("dependabot/", "renovate/")
@@ -275,6 +275,8 @@ def _dependency_rebase_waits(ctx, project, gh):
             request["escalated_at"] = iso(now)
             led.set_kv(row["key"], json.dumps(request))
             led.event("dependency_rebase_escalated", project, None, request)
+        except GHRateLimit:
+            raise
         except Exception as exc:
             ctx.say(f"{project}: dependency rebase reconciliation failed — {exc}")
 
@@ -310,6 +312,8 @@ def _request_dependency_rebase(ctx, project, gh, view):
     try:
         gh.request_dependency_rebase(n, request["bot"])
         request["outcome"] = "accepted"
+    except GHRateLimit:
+        raise
     except Exception as exc:
         request.update(outcome="failed", error=str(exc))
         ctx.say(f"{project}: dependency PR #{n} rebase request failed — {exc}")
@@ -374,10 +378,11 @@ def _list_open_prs(ctx, project, gh):
 
 
 def _dependency_prs(ctx, project):
-    """Adopt low-risk bot PRs after ordinary work, with durable queue recovery."""
+    """Adopt low-risk bot PRs after ordinary work, with durable queue recovery.
+    Returns False when the pass is skipped (dry run or disabled)."""
     pol, led = ctx.policy(project), ctx.led
     if ctx.dry_run or not pol.get("dependency_prs", True):
-        return
+        return False
     gh = ctx.gh(project)
     _dependency_rebase_waits(ctx, project, gh)
     _close_superseded_dependency_groups(ctx, project, gh)
@@ -442,6 +447,8 @@ def _dependency_prs(ctx, project):
             base = view.get("baseRefName") or pol.get("base", "main")
             try:
                 req = _ship()._required_checks(ctx, project, base)
+            except GHRateLimit:
+                raise
             except (GHError, ValueError, TypeError) as exc:
                 ctx.say(f"{project}: dependency PR #{n} — required check discovery "
                         f"failed; deferring: {exc}")
@@ -548,6 +555,8 @@ def _dependency_prs(ctx, project):
             gh.pr_merge(n, sha)
             _dependency_prs(ctx, project)  # confirm synchronous merges, or retain queue state
             return
+        except GHRateLimit:
+            raise
         except Exception as exc:  # isolate bot metadata/API failures
             ctx.say(f"{project}: dependency PR #{n} adoption failed — {exc}")
             if ctx.merge_requested:
@@ -556,9 +565,10 @@ def _dependency_prs(ctx, project):
 
 def _close_superseded_bot_prs(ctx, project):
     """Close a major-update bot PR once its tracked item shipped with a merged
-    PR (mahler#979). Idempotent: a durable marker records each closure."""
+    PR (mahler#979). Idempotent: a durable marker records each closure.
+    Returns False when the pass is skipped (dry run)."""
     if ctx.dry_run:
-        return
+        return False
     led = ctx.led
     prefix = f"dependency-issue:{project}:"
     rows = led.q("SELECT key, value FROM kv WHERE key LIKE ?", (prefix + "%",))
@@ -585,6 +595,8 @@ def _close_superseded_bot_prs(ctx, project):
             led.set_kv(done_key, iso(led.now()))
             led.event("dependency_pr_closed", project, issue, {"bot_pr": bot, "pr": item["pr"]})
             ctx.say(f"{project}: closed superseded bot PR #{bot} (shipped via #{item['pr']})")
+        except GHRateLimit:
+            raise
         except Exception as exc:  # isolate per-PR API failures; retried next tick
             ctx.say(f"{project}: closing bot PR #{bot} failed — {exc}")
 
@@ -643,5 +655,7 @@ def _close_superseded_dependency_groups(ctx, project, gh):
                     continue
                 gh.close_issue(issue, f"Superseded by #{newest}; the older Dependabot PR #{old} was closed.")
                 led.set_kv(f"dependency-issue:{project}:{old}", None)
+    except GHRateLimit:
+        raise
     except Exception as exc:  # isolate API failures; retried next tick
         ctx.say(f"{project}: superseded dependency group check failed — {exc}")

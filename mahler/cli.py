@@ -304,10 +304,12 @@ def _status_summary(a, cfg, led):
     section("Services", [f"conductor {_launchctl_state('local.mahler')}, "
                          f"console {_launchctl_state('local.mahler.serve')}; {tick}"])
     since = (now - timedelta(hours=24)).isoformat()
-    errs = [e for e in led.q("SELECT * FROM events WHERE at >= ? ORDER BY id DESC LIMIT 200",
-                             (since,))
-            if (not project or e["project"] == project)
-            and any(w in (e["kind"] or "") for w in ("error", "fail", "crash", "stall"))]
+    # Filter before LIMIT, so newer unrelated events can't evict an error (mahler#2587).
+    words = ("error", "fail", "crash", "stall")
+    match = " OR ".join("instr(kind, ?) > 0" for _ in words)
+    scope, args = (" AND project = ?", (project,)) if project else ("", ())
+    errs = led.q(f"SELECT * FROM events WHERE at >= ? AND ({match}){scope} "
+                 "ORDER BY id DESC LIMIT 200", (since, *words, *args))
     section("Errors 24h", [f"{parse(e['at']).astimezone().strftime('%H:%M')} {e['kind']} "
                            f"{e['project'] or ''}#{e['number'] or ''} "
                            f"{' '.join((e['detail'] or '').split())[:60]}" for e in errs])

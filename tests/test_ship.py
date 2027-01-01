@@ -9003,6 +9003,245 @@ class ShipCapacityTests(unittest.TestCase):
         self.assertEqual(self.rows(), {})
 
 
+class TrailingPassTests(unittest.TestCase):
+    """The per-project passes after shipping, through the real `ship()` (mahler#2587)."""
+
+    PASSES = (("_dependency_prs", "dependency-PR pass"),
+              ("_close_superseded_bot_prs", "superseded bot-PR closure"),
+              ("_unowned_prs", "unowned-PR check"))
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.enterContext(mock.patch.object(config, "RUNS_DIR", tmp.name))
+        self.enterContext(mock.patch.object(platforms, "available", return_value=True))
+        self.cfg = copy.deepcopy(config.DEFAULTS)
+        for name in ("x", "y"):
+            self.cfg["projects"][name] = {"path": tmp.name, "repo": f"o/{name}"}
+        self.now = NOW
+        self.led = Ledger(":memory:", clock=lambda: self.now)
+        self.addCleanup(self.led.close)
+        for name in ("agy-claude", "agy-gemini", "claude"):
+            self.led.record_usage(name, "5h", 10, iso(NOW + timedelta(hours=2)))
+            self.led.record_usage(name, "weekly", 10, iso(NOW + timedelta(hours=2)))
+        self.ghs = {"x": FakeGH(), "y": FakeGH()}
+        self.projects = [{"name": "x"}, {"name": "y"}]
+
+    def add_bot_pr(self, project, n=10):
+        gh = self.ghs[project]
+        view = dict(number=n, title="Update package",
+                    body="Bumps [package](https://example.com/package) from 1.2.3 to 1.2.4.",
+                    url=f"https://github.com/o/{project}/pull/{n}",
+                    author={"login": "dependabot[bot]"}, isCrossRepository=False,
+                    isDraft=False, state="OPEN", headRefName="dependabot/npm/package",
+                    headRefOid="b" * 40, baseRefName="main", mergeable="MERGEABLE",
+                    mergeStateStatus="CLEAN", statusCheckRollup=[{"state": "SUCCESS"}],
+                    files=[{"path": "package-lock.json"}], createdAt=iso(NOW))
+        gh.prs = [view]
+        gh.dependency_pr_view = lambda number: dict(view)
+        ordinary_merge = gh.pr_merge
+
+        def merge(number, head):
+            if number != n:
+                return ordinary_merge(number, head)
+            gh.merged.append(number)
+            view.update(state="MERGED", mergedAt=iso(self.now))
+        gh.pr_merge = merge
+
+    def tick(self, projects=None, dry_run=False):
+        ctx = scheduler.Ctx(self.cfg, self.led, dry_run=dry_run)
+        with mock.patch.object(ctx, "gh", side_effect=self.ghs.__getitem__), \
+                mock.patch.object(ctx, "ping"):
+            ship.ship(ctx, projects or self.projects)
+        return ctx
+
+    def failures(self, project=None, name=None):
+        found = [(r["project"], json.loads(r["detail"])) for r in self.led.q(
+            "SELECT * FROM events WHERE kind='pass_failed' ORDER BY id")]
+        return [d for p, d in found
+                if project in (None, p) and name in (None, d["pass"])]
+
+    def test_fresh_context_with_nothing_verifying_processes_a_bot_pr(self):
+        self.add_bot_pr("y")
+        ctx = self.tick()
+        self.assertEqual(self.ghs["y"].merged, [10])
+        self.assertNotIn("pass failed", " ".join(ctx.lines))
+
+    def test_ordinary_merge_gates_only_its_own_projects_adoption(self):
+        self.led.upsert_item("x", 5, state="verifying", title="Wired the exporter",
+                             branch="mahler/5-wired-the-exporter",
+                             summary="wired the exporter", sorted_at=iso(NOW), pr=88)
+        self.add_bot_pr("x")
+        self.add_bot_pr("y")
+        ctx = self.tick()
+        self.assertEqual(self.led.item("x", 5)["state"], "shipped")
+        self.assertEqual(self.ghs["x"].merged, [88])
+        self.assertEqual(self.ghs["y"].merged, [10])
+        self.assertNotIn("pass failed", " ".join(ctx.lines))
+
+    def test_dependency_merge_does_not_gate_the_next_project(self):
+        self.add_bot_pr("x")
+        self.add_bot_pr("y")
+        self.tick()
+        self.assertEqual(self.ghs["x"].merged, [10])
+        self.assertEqual(self.ghs["y"].merged, [10])
+
+    def test_repeating_failure_is_reported_with_a_cooldown_and_reset(self):
+        for function, name in self.PASSES:
+            with self.subTest(name):
+                self.led.con.execute("DELETE FROM events")
+                self.led.con.execute("DELETE FROM kv WHERE key LIKE 'pass-streak:%'")
+                self.now = NOW
+                with mock.patch.object(ship, function, side_effect=RuntimeError("boom")):
+                    for _ in range(2):
+                        self.tick([{"name": "x"}])
+                    self.assertEqual(self.failures(), [])
+                    ctx = self.tick([{"name": "x"}])
+                    self.assertIn(f"x: {name} failed", " ".join(ctx.lines))
+                    self.assertEqual(self.failures("x"),
+                                     [{"pass": name, "streak": 3, "error": "boom"}])
+                    self.now += timedelta(hours=6, seconds=-1)
+                    self.tick([{"name": "x"}])
+                    self.assertEqual(len(self.failures()), 1)
+                    self.now += timedelta(seconds=1)
+                    self.tick([{"name": "x"}])
+                    self.assertEqual([d["streak"] for d in self.failures()], [3, 5])
+                with mock.patch.object(ship, function, return_value=None):
+                    self.tick([{"name": "x"}])
+                with mock.patch.object(ship, function, side_effect=RuntimeError("again")):
+                    for _ in range(2):
+                        self.tick([{"name": "x"}])
+                    self.assertEqual(len(self.failures()), 2)
+                    self.tick([{"name": "x"}])
+                    self.assertEqual(self.failures()[-1]["streak"], 3)
+
+    def test_streaks_are_counted_per_project_and_pass(self):
+        def fail_x(ctx, project):
+            if project == "x":
+                raise RuntimeError("boom")
+        with mock.patch.object(ship, "_dependency_prs", side_effect=fail_x), \
+                mock.patch.object(ship, "_close_superseded_bot_prs", side_effect=fail_x):
+            for _ in range(3):
+                self.tick()
+        self.assertEqual(sorted(d["pass"] for d in self.failures("x")),
+                         ["dependency-PR pass", "superseded bot-PR closure"])
+        self.assertEqual(self.failures("y"), [])
+
+    def test_throttled_ticks_do_not_hide_a_failing_unowned_scan(self):
+        self.cfg["projects"]["x"]["dependency_prs"] = False
+        with mock.patch.object(self.ghs["x"], "open_prs",
+                               side_effect=gh_module.GHError("down")) as scan:
+            for minutes in (0, 5, 15, 20, 29):
+                self.now = NOW + timedelta(minutes=minutes)
+                self.tick([{"name": "x"}])
+            self.assertEqual(scan.call_count, 2)
+            self.assertEqual(self.failures(), [])
+            self.now = NOW + timedelta(minutes=30)
+            self.tick([{"name": "x"}])
+        self.assertEqual(self.failures(),
+                         [{"pass": "unowned-PR check", "streak": 3, "error": "down"}])
+
+    def test_skips_and_backoff_neither_count_nor_reset(self):
+        for function, name in self.PASSES:
+            with self.subTest(name):
+                key = f"pass-streak:x:{name}"
+                with mock.patch.object(ship, function, side_effect=RuntimeError("boom")):
+                    for _ in range(2):
+                        self.tick([{"name": "x"}])
+                before = self.led.get_kv(key)
+                self.assertIsNotNone(before)
+                with mock.patch.object(ship, function, side_effect=gh_module.GHRateLimit()):
+                    ctx = self.tick([{"name": "x"}])
+                self.assertIn("GitHub API backoff", " ".join(ctx.lines))
+                with mock.patch.object(ship, function, side_effect=RuntimeError("dry")):
+                    self.tick([{"name": "x"}], dry_run=True)
+                self.assertEqual(self.led.get_kv(key), before)
+                # The real pass reports its own skips: dry run, disabled, throttled.
+                self.cfg["projects"]["x"]["dependency_prs"] = False
+                self.led.set_kv("unowned-scan:x", iso(self.now))
+                if function != "_close_superseded_bot_prs":
+                    self.tick([{"name": "x"}])
+                    self.assertEqual(self.led.get_kv(key), before)
+                ctx = scheduler.Ctx(self.cfg, self.led, dry_run=True)
+                self.assertIs(getattr(ship, function)(ctx, "x"), False)
+        self.assertEqual(self.failures(), [])
+
+    def test_dependency_metadata_rate_limits_preserve_failure_streak(self):
+        self.add_bot_pr("x")
+        key = "pass-streak:x:dependency-PR pass"
+        gh = self.ghs["x"]
+        for operation in ("dependency_pr_view", "required_status_checks"):
+            with self.subTest(operation=operation):
+                self.led.set_kv(key, None)
+                with mock.patch.object(gh, "open_prs", side_effect=gh_module.GHError("down")):
+                    self.tick([{"name": "x"}])
+                    self.tick([{"name": "x"}])
+                before = self.led.get_kv(key)
+                self.assertEqual(json.loads(before)["streak"], 2)
+                with mock.patch.object(gh, operation, side_effect=gh_module.GHRateLimit(),
+                                       create=True):
+                    self.tick([{"name": "x"}])
+                self.assertEqual(self.led.get_kv(key), before)
+                with mock.patch.object(gh, "open_prs", side_effect=gh_module.GHError("down")):
+                    self.tick([{"name": "x"}])
+                self.assertEqual(self.failures("x", "dependency-PR pass")[-1]["streak"], 3)
+
+    def test_dependency_reconciliation_rate_limit_preserves_failure_streak(self):
+        self.add_bot_pr("x")
+        key = "pass-streak:x:dependency-PR pass"
+        self.led.set_kv(key, json.dumps({"streak": 2, "reported": None}))
+        self.led.set_kv("dependency-rebase:x:10:sha", json.dumps({
+            "pr": 10, "sha": "sha", "requested_at": iso(NOW)}))
+        with mock.patch.object(self.ghs["x"], "dependency_pr_view",
+                               side_effect=gh_module.GHRateLimit()):
+            self.tick([{"name": "x"}])
+        self.assertEqual(json.loads(self.led.get_kv(key))["streak"], 2)
+
+    def test_superseded_closure_rate_limit_preserves_failure_streak(self):
+        key = "pass-streak:x:superseded bot-PR closure"
+        self.led.set_kv(key, json.dumps({"streak": 2, "reported": None}))
+        self.led.set_kv("dependency-issue:x:10", "https://github.com/o/x/issues/20")
+        self.led.upsert_item("x", 20, state="shipped", pr=88)
+        with mock.patch.object(self.ghs["x"], "pr_merge_info",
+                               side_effect=gh_module.GHRateLimit(), create=True):
+            self.tick([{"name": "x"}])
+        self.assertEqual(json.loads(self.led.get_kv(key))["streak"], 2)
+
+    def test_unowned_adoption_rate_limit_preserves_failure_streak(self):
+        key = "pass-streak:x:unowned-PR check"
+        self.cfg["projects"]["x"]["dependency_prs"] = False
+        self.led.set_kv(key, json.dumps({"streak": 2, "reported": None}))
+        self.ghs["x"].prs = [{"number": 10, "headRefName": "feature",
+                              "labels": [{"name": "mahler:ship"}]}]
+        with mock.patch.object(ship, "_adopt_labelled_pr", side_effect=gh_module.GHRateLimit()):
+            self.tick([{"name": "x"}])
+        self.assertEqual(json.loads(self.led.get_kv(key))["streak"], 2)
+
+    def test_dry_run_writes_no_bookkeeping(self):
+        with mock.patch.object(ship, "_dependency_prs", side_effect=RuntimeError("boom")):
+            for _ in range(4):
+                self.tick(dry_run=True)
+        self.assertEqual(self.led.q("SELECT * FROM kv WHERE key LIKE 'pass-streak:%'"), [])
+        self.assertEqual(self.failures(), [])
+
+    def test_bookkeeping_failure_does_not_stop_other_passes_or_projects(self):
+        real = self.led.get_kv
+
+        def get_kv(key, default=None):
+            if key.startswith("pass-streak:"):
+                raise sqlite3.OperationalError("locked")
+            return real(key, default)
+        self.add_bot_pr("y")
+        with mock.patch.object(self.led, "get_kv", side_effect=get_kv), \
+                mock.patch.object(ship, "_close_superseded_bot_prs") as superseded, \
+                mock.patch.object(ship, "_unowned_prs") as unowned:
+            ctx = self.tick()
+        self.assertEqual(superseded.call_count, 2)
+        self.assertEqual(unowned.call_count, 2)
+        self.assertEqual(self.ghs["y"].merged, [10])
+        self.assertIn("failure tracking failed", " ".join(ctx.lines))
+
+
 class SupersededBotPRTests(unittest.TestCase):
     def setUp(self):
         self.led = Ledger(':memory:', clock=lambda: NOW)
