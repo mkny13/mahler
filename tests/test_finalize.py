@@ -3303,6 +3303,91 @@ class RunTests(unittest.TestCase):
                     finally:
                         case.doCleanups()
 
+    def test_automation_permission_endings_hold_and_recover(self):
+        endings = (
+            "macOS `System Events` process queries (`osascript` / JXA `applicationProcesses` and `processes`) time out with `AppleEvent timed out (-1712)` on the Mac mini even with `IOConsoleLocked = No` and `AXIsProcessTrusted = true`, preventing `scripts/smoke/run-smoke.sh` and `scripts/smoke/run-mac.sh` from detecting or driving `Couch Tour Beta`",
+            'macOS Automation TCC prompt pending on Mac mini: "mahler-run" wants access to control "System Events" (UserNotificationCenter alert blocking osascript/mac_app_ready)',
+            "Mac smoke journeys can't run because the System Events query times out (-1712), likely from a pending macOS permission dialog on the mini",
+            "desktop gate: GATE-DENIED automation-system-events: mahler-run Automation access to System Events denied",
+        )
+        for role in ("build", "fix"):
+            for reason in endings:
+                with self.subTest(role=role, reason=reason):
+                    case = RunTests()
+                    case.setUp()
+                    try:
+                        case.run["role"] = role
+                        case.led.update_run(case.run_id, role=role)
+                        before = {"attempts": 1, "esc_tier": 2, "esc_fails": 1}
+                        after = {"attempts": 2, "esc_tier": 3, "esc_fails": 2}
+                        cycle = "red:x#5:88:abc"
+                        case.led.upsert_item("x", 5, pr=88 if role == "fix" else None,
+                                             **(after if role == "fix" else before))
+                        if role == "fix":
+                            case.led.set_kv(f"{cycle}:charged", "1")
+                            case.led.set_kv(f"fix-charge:{case.run_id}", json.dumps({
+                                "cycle": cycle, "before": before, "after": after}))
+                        Path(case.log).write_text("STATUS: BLOCKED " + reason + "\n")
+                        with mock.patch.object(case.ctx, "ping") as ping, \
+                                mock.patch.object(finalize, "_retry") as retry, \
+                                mock.patch.object(finalize, "_check_blocked_condition") as external:
+                            snap, _ = case.finalize()
+                            case.finalize()
+                            item = case.led.item("x", 5)
+                            self.assertEqual(item["state"], "needs_you")
+                            self.assertEqual({k: item[k] for k in before}, before)
+                            self.assertIn("mahler-run", item["question"])
+                            self.assertIn("Automation: System Events", item["question"])
+                            self.assertEqual(item["branch"], "mahler/snapshot/5-run7")
+                            self.assertEqual(case.led.run(case.run_id)["outcome"], "BLOCKED " + reason)
+                            self.assertIn("Work saved", case.gh.comments[0])
+                            snap.assert_called_once()
+                            retry.assert_not_called()
+                            external.assert_not_called()
+                            ping.assert_called_once()
+                            question = item["question"]
+                            record = case.led.get_kv("blocked:x#5")
+                            if role == "fix":
+                                self.assertIsNone(case.led.get_kv(f"{cycle}:charged"))
+                                self.assertIsNone(case.led.get_kv(f"fix-charge:{case.run_id}"))
+                            with mock.patch.object(desktop, "run_check", return_value="free"), \
+                                    mock.patch.object(desktop, "probe_automation",
+                                                      side_effect=desktop.Deferred("denied")):
+                                finalize.recheck_blocked(case.ctx, [{"name": "x"}])
+                            self.assertEqual(case.led.item("x", 5)["question"], question)
+                            self.assertEqual(case.led.get_kv("blocked:x#5"), record)
+                            ping.assert_called_once()
+                            with mock.patch.object(desktop, "run_check", return_value="free"), \
+                                    mock.patch.object(desktop, "probe_automation", return_value=None):
+                                finalize.recheck_blocked(case.ctx, [{"name": "x"}])
+                            item = case.led.item("x", 5)
+                            self.assertEqual(item["state"], "verifying" if role == "fix" else "ready")
+                            self.assertFalse(item["question"])
+                            self.assertFalse(json.loads(item["options"] or "[]"))
+                            self.assertIsNone(case.led.get_kv("blocked:x#5"))
+                    finally:
+                        case.doCleanups()
+
+    def test_automation_permission_negative_endings(self):
+        for role in ("build", "fix"):
+            for reason in (
+                # Synthetic: run 21829's shield-return failure, not its exact wording.
+                "System Events timed out (-1712) because the locked screen shield returned",
+                "System Events timed out (-1712)",
+                "Accessibility permission failed with error -25211",
+            ):
+                with self.subTest(role=role, reason=reason):
+                    case = RunTests()
+                    case.setUp()
+                    try:
+                        case.run["role"] = role
+                        Path(case.log).write_text("STATUS: BLOCKED " + reason + "\n")
+                        with mock.patch.object(case.ctx, "ping"):
+                            case.finalize()
+                        self.assertNotEqual(case.led.item("x", 5)["state"], "needs_you")
+                    finally:
+                        case.doCleanups()
+
     def test_access_question_does_not_copy_supplied_secret(self):
         Path(self.log).write_text("STATUS: BLOCKED missing token: arbitrary-sensitive-value\n")
         with mock.patch.object(self.ctx, "ping") as ping:
