@@ -72,7 +72,7 @@ def block_live_commands():
     prepends a folder with its own fake. Returns the stand-in folder."""
     folder = _temp_folder("mahler-tests-bin-")
     for name in ("agy", "claude", "cline", "codex", "copilot", "gh", "kilo", "kiro-cli",
-                 "security", "vibe"):
+                 "osascript", "security", "vibe"):
         path = os.path.join(folder, name)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(f"#!/bin/sh\necho '{name}: blocked in tests' >&2\nexit 97\n")

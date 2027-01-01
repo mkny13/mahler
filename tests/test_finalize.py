@@ -2066,6 +2066,22 @@ class RunTests(unittest.TestCase):
         self.assertEqual((item["state"], item["attempts"]), ("ready", 0))
         self.assertIsNone(self.led.get_kv("blocked:x#5"))
 
+    def test_automation_gate_waits_for_permission_after_readiness(self):
+        self.blocked_done("desktop gate: GATE-DENIED automation-system-events: "
+                          "mahler-run denied Automation access to System Events")
+        self.assertEqual(self.led.item("x", 5)["state"], "parked")
+        self.assertEqual(self.led.item("x", 5)["attempts"], 0)
+        with mock.patch.object(desktop, "run_check", return_value="free"), \
+                mock.patch.object(desktop, "probe_automation", create=True,
+                                  side_effect=desktop.Deferred("denied")) as auth:
+            finalize.recheck_blocked(self.ctx, [{"name": "x"}])
+            auth.assert_called_once()
+        self.assertEqual(self.led.item("x", 5)["state"], "parked")
+        with mock.patch.object(desktop, "run_check", return_value="free"), \
+                mock.patch.object(desktop, "probe_automation", create=True, return_value=None):
+            finalize.recheck_blocked(self.ctx, [{"name": "x"}])
+        self.assertEqual(self.led.item("x", 5)["state"], "ready")
+
     def test_runtime_gate_deferral_waits_15_minutes_then_for_the_gate(self):
         # mahler#2579: a mid-command lock must not burn attempts or relaunch at once.
         reason = "desktop gate: GATE-DENIED phase=running locked: the screen was shielded"

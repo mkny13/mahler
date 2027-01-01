@@ -77,6 +77,9 @@ class StateCase(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         os.environ.pop("MAHLER_PROJECT", None)
+        auth = patch.object(desktop, "probe_automation", return_value=None, create=True)
+        auth.start()
+        self.addCleanup(auth.stop)
 
     def run_main(self, argv, **kw):
         out, err = io.StringIO(), io.StringIO()
@@ -514,6 +517,17 @@ class SettingsTests(unittest.TestCase):
 
 
 class CliTests(StateCase):
+    def test_automation_denial_suppresses_requested_child(self):
+        marker, cmd = self.spawn_marker()
+        with patch.object(desktop, "probe_automation",
+                          side_effect=desktop.Deferred("automation-system-events: denied")) as auth:
+            code, _, err = self.run_main(["run", "--"] + cmd, cfg=cfg_with(),
+                                         probe=probe(20 * MIN))
+        self.assertEqual(code, desktop.EX_DEFERRED)
+        self.assertIn("GATE-DENIED automation-system-events", err)
+        self.assertFalse(os.path.exists(marker))
+        auth.assert_called_once()
+
     def test_advisory_check(self):
         code, out, _ = self.run_main([], cfg=cfg_with(), probe=probe(20 * MIN))
         self.assertEqual(code, 0)
@@ -622,6 +636,7 @@ desktop.wake_display = lambda: None
 desktop.keep_awake = lambda: None
 desktop.WAKE_SETTLE = 0
 desktop.probe_password_free = lambda: False
+desktop.probe_automation = lambda: None
 sys.exit(desktop.main(sys.argv[1:]))
 """
 
