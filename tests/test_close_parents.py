@@ -547,11 +547,12 @@ class CloseFinishedParentsTests(unittest.TestCase):
                  "failed-review", "other-item", "empty", "ambiguous", "unmatched",
                  "missing", "malformed", "prefix-child", "not-completed", "linked-pr",
                  "session-source", "session-met-only", "duplicate-provenance",
-                 "later-other-item", "merge-criterion")
+                 "later-other-item", "merge-criterion", "missing-source", "bad-source",
+                 "bad-index", "contradictory", "unique-prefix")
         for case in cases:
             with self.subTest(case=case):
                 self.setUp()
-                criterion = ("Documentation is" if case == "ambiguous" else
+                criterion = ("Documentation is" if case in ("ambiguous", "unique-prefix") else
                              "Not on checklist" if case == "unmatched" else
                              "Documentation is accurate")
                 child = self._followup_fixture("session-1" if case == "session-source" else 100,
@@ -569,6 +570,13 @@ class CloseFinishedParentsTests(unittest.TestCase):
                     self.led.set_kv(provenance, child["html_url"] + "0")
                 elif case == "duplicate-provenance":
                     self.led.set_kv("parent_evidence_followup:mahler:10:99:0", child["html_url"])
+                elif case == "missing-source":
+                    self.led.set_kv(sync.evidence_key("mahler", 1100, 100), None)
+                elif case == "bad-source":
+                    self.led.set_kv(sync.evidence_key("mahler", 1100, 100), "{")
+                elif case == "bad-index":
+                    self.led.set_kv(provenance, None)
+                    self.led.set_kv("parent_evidence_followup:mahler:10:100:9", child["html_url"])
                 elif case == "not-completed":
                     child["state_reason"] = None
                 elif case == "linked-pr":
@@ -581,6 +589,8 @@ class CloseFinishedParentsTests(unittest.TestCase):
                 done = case not in ("pending", "failed-review", "receipt")
                 self._followup_record(run, [entry], done=done,
                                       receipt=case not in ("pending", "failed-review"))
+                if case == "contradictory":
+                    self._followup_record(101, [entry, {**entry, "met": False}])
                 if case in ("pending", "failed-review"):
                     from mahler import no_change
                     no_change.save(self.led, "mahler", 1101,
@@ -591,11 +601,13 @@ class CloseFinishedParentsTests(unittest.TestCase):
                                                 if case == "later-unmet" else "Onboarding is complete",
                                                 "met": False, "evidence": "missing"}])
                 self.run_pass()
-                accepted = case in ("accepted", "receipt", "later-other-item")
+                accepted = case in ("accepted", "receipt", "later-other-item", "unique-prefix")
                 self.assertEqual(self.led.item("mahler", 10)["state"],
                                  "done" if accepted else "parent")
                 if case == "merge-criterion":
                     self.assertIn(f"- [ ] #{child['number']} merged", self.bodies[10])
+                    self.assertFalse(any(f"#{child['number']}: closed without confirmed" in c["body"]
+                                         for c in self.comments[10]))
                 if accepted:
                     self.gh.close_issue.assert_called_once_with(10)
                 else:

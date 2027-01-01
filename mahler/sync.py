@@ -2293,7 +2293,74 @@ def _parent_signature(led, project, parent, children, items, inventory):
     return hashlib.sha256(json.dumps(facts).encode()).hexdigest()
 
 
-def _prless_child_evidence(ctx, project, parent, child, issue, has_linked_pr):
+def _followup_check_match(criterion, checks):
+    if not isinstance(criterion, str):
+        return None
+    norm = _criterion_norm(criterion)
+    exact = [index for index, check, _ in checks if _criterion_norm(check[2]) == norm]
+    if exact:
+        return exact[0] if len(exact) == 1 else None
+    candidates = [index for index, check, _ in checks
+                  if _prefix_matches(norm, _criterion_norm(check[2]))]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _followup_child_evidence(led, project, parent, child, body, rows):
+    prefix = f"parent_evidence_followup:{project}:{parent}:"
+    links = [row for row in led.q(
+        "SELECT key, value FROM kv WHERE substr(key, 1, ?)=?", (len(prefix), prefix))
+        if isinstance(row["value"], str)
+        and re.fullmatch(rf"https?://[^/\s]+/(?:[^/\s]+/)+issues/{child}", row["value"])]
+    if len(links) != 1:
+        return None
+    match = re.fullmatch(re.escape(prefix) + r"(\d+):(\d+)", links[0]["key"])
+    if not match or len(match[1]) > 19 or len(match[2]) > 19:
+        return None
+    source_run, index = int(match[1]), int(match[2])
+    sources = [record for key, record in rows
+               if record.get("parent") == parent and type(record.get("run")) is int
+               and record["run"] == source_run and type(record.get("verify")) is int
+               and key == evidence_key(project, record["verify"], source_run)]
+    if len(sources) != 1:
+        return None
+    entries = sources[0].get("entries")
+    if (not isinstance(entries, list) or index >= len(entries)
+            or not isinstance(entries[index], dict) or entries[index].get("met") is not False):
+        return None
+    checks = _parent_checks(body)
+    target = _followup_check_match(entries[index].get("criterion"), checks)
+    if target is None:
+        return None
+
+    latest_run, latest_entries, latest_verify = None, [], None
+    for key, record in rows:
+        if record.get("parent") != parent or not (
+                record.get("done") is True or led.get_kv(f"parent_evidence_replay:v1:{key}")):
+            continue
+        entries = record.get("entries")
+        if not isinstance(entries, list):
+            continue
+        matched = [entry for entry in entries if isinstance(entry, dict)
+                   and _followup_check_match(entry.get("criterion"), checks) == target]
+        if not matched:
+            continue
+        run = record.get("run")
+        if isinstance(run, str) and re.fullmatch(r"session-\d+", run):
+            if any(entry.get("met") is False for entry in matched):
+                return None
+        elif type(run) is int and run > source_run:
+            if latest_run is None or run > latest_run:
+                latest_run, latest_entries, latest_verify = run, matched, record.get("verify")
+            elif run == latest_run:
+                latest_entries.extend(matched)
+    if (latest_entries and type(latest_verify) is int
+            and all(entry.get("met") is True and isinstance(entry.get("evidence"), str)
+                    and entry["evidence"].strip() for entry in latest_entries)):
+        return f"#{child}: closed without a PR, verified by #{latest_verify}", False
+    return None
+
+
+def _prless_child_evidence(ctx, project, parent, child, issue, has_linked_pr, body):
     """Accept explicit owner disposition or applied verification.
 
     Issue author association is not closure attribution. Only the closing actor
@@ -2310,9 +2377,16 @@ def _prless_child_evidence(ctx, project, parent, child, issue, has_linked_pr):
             if (str(author.get("login", "")).casefold() == owner
                     or comment.get("authorAssociation") == "OWNER") and comment.get("body", "").strip():
                 return f"#{child}: closed by owner with comment", False
+    records = []
     for row in ctx.led.q("SELECT key, value FROM kv WHERE key LIKE ?",
                          (f"parent_evidence:{project}#%",)):
-        record = json.loads(row["value"] or "{}")
+        try:
+            record = json.loads(row["value"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(record, dict):
+            continue
+        records.append((row["key"], record))
         # Legacy `done` or the replay receipt proves review and publication
         # succeeded. Unmatched checklist text must not discard valid child
         # disposition evidence while the record remains pending for retry.
@@ -2320,7 +2394,12 @@ def _prless_child_evidence(ctx, project, parent, child, issue, has_linked_pr):
             f"parent_evidence_replay:v1:{row['key']}")
         if record.get("parent") != parent or not applied:
             continue
-        for entry in record.get("entries", []):
+        entries = record.get("entries")
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict) or not isinstance(entry.get("criterion"), str):
+                continue
             if entry.get("met") is not True or not re.search(
                     rf"(?<![\w/])#{child}(?!\d)", entry.get("criterion", "")):
                 continue
@@ -2338,6 +2417,8 @@ def _prless_child_evidence(ctx, project, parent, child, issue, has_linked_pr):
             if prs and all(pr_merged(gh.pr_merge_info(pr)) for pr in sorted(prs)):
                 return (f"#{child}: closed without a PR, verified by #{record['verify']} via merged "
                         + ", ".join(f"PR #{pr}" for pr in sorted(prs))), True
+    if not has_linked_pr:
+        return _followup_child_evidence(ctx.led, project, parent, child, body, records)
     return None
 
 
@@ -2444,7 +2525,8 @@ def _close_finished_parents_project(ctx, project, due):
                     if reasons.get(child) == "completed":
                         issue = next((it for it in inventory if it["number"] == child), {})
                         accepted = _prless_child_evidence(
-                            ctx, project, n, child, issue, bool((item and item["pr"]) or linked_prs))
+                            ctx, project, n, child, issue, bool((item and item["pr"]) or linked_prs),
+                            body)
                     if accepted:
                         evidence.append(accepted[0])
                         if accepted[1]:
