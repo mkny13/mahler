@@ -374,10 +374,11 @@ def _list_open_prs(ctx, project, gh):
 
 
 def _dependency_prs(ctx, project):
-    """Adopt low-risk bot PRs after ordinary work, with durable queue recovery."""
+    """Adopt low-risk bot PRs after ordinary work, with durable queue recovery.
+    Returns False when the pass is skipped (dry run or disabled)."""
     pol, led = ctx.policy(project), ctx.led
     if ctx.dry_run or not pol.get("dependency_prs", True):
-        return
+        return False
     gh = ctx.gh(project)
     _dependency_rebase_waits(ctx, project, gh)
     _close_superseded_dependency_groups(ctx, project, gh)
@@ -556,9 +557,10 @@ def _dependency_prs(ctx, project):
 
 def _close_superseded_bot_prs(ctx, project):
     """Close a major-update bot PR once its tracked item shipped with a merged
-    PR (mahler#979). Idempotent: a durable marker records each closure."""
+    PR (mahler#979). Idempotent: a durable marker records each closure.
+    Returns False when the pass is skipped (dry run)."""
     if ctx.dry_run:
-        return
+        return False
     led = ctx.led
     prefix = f"dependency-issue:{project}:"
     rows = led.q("SELECT key, value FROM kv WHERE key LIKE ?", (prefix + "%",))
