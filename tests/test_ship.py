@@ -9166,6 +9166,57 @@ class TrailingPassTests(unittest.TestCase):
                 self.assertIs(getattr(ship, function)(ctx, "x"), False)
         self.assertEqual(self.failures(), [])
 
+    def test_dependency_metadata_rate_limits_preserve_failure_streak(self):
+        self.add_bot_pr("x")
+        key = "pass-streak:x:dependency-PR pass"
+        gh = self.ghs["x"]
+        for operation in ("dependency_pr_view", "required_status_checks"):
+            with self.subTest(operation=operation):
+                self.led.set_kv(key, None)
+                with mock.patch.object(gh, "open_prs", side_effect=gh_module.GHError("down")):
+                    self.tick([{"name": "x"}])
+                    self.tick([{"name": "x"}])
+                before = self.led.get_kv(key)
+                self.assertEqual(json.loads(before)["streak"], 2)
+                with mock.patch.object(gh, operation, side_effect=gh_module.GHRateLimit(),
+                                       create=True):
+                    self.tick([{"name": "x"}])
+                self.assertEqual(self.led.get_kv(key), before)
+                with mock.patch.object(gh, "open_prs", side_effect=gh_module.GHError("down")):
+                    self.tick([{"name": "x"}])
+                self.assertEqual(self.failures("x", "dependency-PR pass")[-1]["streak"], 3)
+
+    def test_dependency_reconciliation_rate_limit_preserves_failure_streak(self):
+        self.add_bot_pr("x")
+        key = "pass-streak:x:dependency-PR pass"
+        self.led.set_kv(key, json.dumps({"streak": 2, "reported": None}))
+        self.led.set_kv("dependency-rebase:x:10:sha", json.dumps({
+            "pr": 10, "sha": "sha", "requested_at": iso(NOW)}))
+        with mock.patch.object(self.ghs["x"], "dependency_pr_view",
+                               side_effect=gh_module.GHRateLimit()):
+            self.tick([{"name": "x"}])
+        self.assertEqual(json.loads(self.led.get_kv(key))["streak"], 2)
+
+    def test_superseded_closure_rate_limit_preserves_failure_streak(self):
+        key = "pass-streak:x:superseded bot-PR closure"
+        self.led.set_kv(key, json.dumps({"streak": 2, "reported": None}))
+        self.led.set_kv("dependency-issue:x:10", "https://github.com/o/x/issues/20")
+        self.led.upsert_item("x", 20, state="shipped", pr=88)
+        with mock.patch.object(self.ghs["x"], "pr_merge_info",
+                               side_effect=gh_module.GHRateLimit(), create=True):
+            self.tick([{"name": "x"}])
+        self.assertEqual(json.loads(self.led.get_kv(key))["streak"], 2)
+
+    def test_unowned_adoption_rate_limit_preserves_failure_streak(self):
+        key = "pass-streak:x:unowned-PR check"
+        self.cfg["projects"]["x"]["dependency_prs"] = False
+        self.led.set_kv(key, json.dumps({"streak": 2, "reported": None}))
+        self.ghs["x"].prs = [{"number": 10, "headRefName": "feature",
+                              "labels": [{"name": "mahler:ship"}]}]
+        with mock.patch.object(ship, "_adopt_labelled_pr", side_effect=gh_module.GHRateLimit()):
+            self.tick([{"name": "x"}])
+        self.assertEqual(json.loads(self.led.get_kv(key))["streak"], 2)
+
     def test_dry_run_writes_no_bookkeeping(self):
         with mock.patch.object(ship, "_dependency_prs", side_effect=RuntimeError("boom")):
             for _ in range(4):

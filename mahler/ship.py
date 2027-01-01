@@ -427,6 +427,8 @@ def _unowned_prs(ctx, project):
             if n not in tracked or led.get_kv(f"ship-label-adopted:{project}#{n}"):
                 try:
                     _adopt_labelled_pr(ctx, project, gh, pr)
+                except gh_module.GHRateLimit:
+                    raise
                 except Exception as exc:  # isolate each PR and retry on the next scan
                     ctx.say(f"{project}: adopting labelled PR #{n} failed — {exc}")
             continue
@@ -446,6 +448,8 @@ def _unowned_prs(ctx, project):
                         led.set_kv(f"unowned-closed:{project}#{n}", iso(led.now()))
                         led.event("unowned_pr_closed", project, issue, {"pr": n})
                     ctx.say(f"{project}: closed orphan PR #{n} ({project}#{issue} is {item['state']})")
+                except gh_module.GHRateLimit:
+                    raise
                 except Exception as exc:  # retry API failures on the next scan
                     ctx.say(f"{project}: closing orphan PR #{n} failed — {exc}")
             continue
