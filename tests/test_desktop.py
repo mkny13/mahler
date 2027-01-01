@@ -80,6 +80,9 @@ class StateCase(unittest.TestCase):
         auth = patch.object(desktop, "probe_automation", return_value=None, create=True)
         auth.start()
         self.addCleanup(auth.stop)
+        launcher = patch.object(desktop, "_launcher_argv", side_effect=lambda argv: list(argv))
+        launcher.start()
+        self.addCleanup(launcher.stop)
 
     def run_main(self, argv, **kw):
         out, err = io.StringIO(), io.StringIO()
@@ -637,6 +640,7 @@ desktop.keep_awake = lambda: None
 desktop.WAKE_SETTLE = 0
 desktop.probe_password_free = lambda: False
 desktop.probe_automation = lambda: None
+desktop._launcher_argv = lambda argv: list(argv)
 sys.exit(desktop.main(sys.argv[1:]))
 """
 

@@ -23,6 +23,7 @@ import json
 import os
 import plistlib
 import re
+import selectors
 import shutil
 import signal
 import struct
@@ -31,7 +32,7 @@ import sys
 import time
 from datetime import datetime, time as dtime, timezone
 
-from . import config, notify
+from . import config, notify, runner
 
 EX_OK = 0
 EX_INVALID = 2
@@ -44,6 +45,11 @@ RUNNING_PHASE = "phase=running"
 MONITOR_INTERVAL = 1.0
 STOP_GRACE = 10.0
 IOREG_TIMEOUT = 5
+AUTOMATION_TIMEOUT = 5
+AUTOMATION_OUTPUT_LIMIT = 4096  # maximum combined stdout/stderr bytes
+AUTOMATION_STOP_GRACE = 0.5
+AUTOMATION_REASON = "automation-system-events"
+AUTOMATION_SUCCESS = b"mahler-automation-ok"
 LOCK_NAME = "desktop.lock"
 STRAY_LOCK_ESCALATE_HOURS = 2
 RECLAIM_WAIT = 2.0  # seconds to wait for a released daemon to drop the lock
@@ -56,6 +62,91 @@ _IDLE_RE = re.compile(r'"HIDIdleTime"\s*=\s*(\S+)')
 
 class Deferred(Exception):
     """The gate is closed; the message is the one-line reason."""
+
+
+def _launcher_argv(argv):
+    wrapped = runner.under_launcher("run", argv)
+    if sys.platform != "darwin" or wrapped == list(argv):
+        raise Deferred(f"{AUTOMATION_REASON}: installed mahler-run wrapper missing; "
+                       "cannot check Automation access to System Events")
+    return wrapped
+
+
+def _stop_automation(child):
+    """Terminate the probe's whole process group and bound both reap waits."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(child.pid, sig)
+        except ProcessLookupError:
+            pass
+        try:
+            child.wait(timeout=AUTOMATION_STOP_GRACE)
+        except subprocess.TimeoutExpired:
+            continue
+        # Even if the leader exited, its descendants may still be alive.
+    try:
+        child.wait(timeout=AUTOMATION_STOP_GRACE)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def probe_automation():
+    """Check System Events under mahler-run, with a five-second, 4 KiB limit."""
+    if sys.platform != "darwin":
+        raise Deferred("unsupported host: Automation access is only available on macOS")
+    executable = shutil.which("osascript")
+    if not executable:
+        raise Deferred(f"{AUTOMATION_REASON}: osascript missing; mahler-run cannot check "
+                       "Automation access to System Events")
+    argv = _launcher_argv([executable, "-e",
+                           'tell application "System Events" to get count of processes\n'
+                           'return "mahler-automation-ok"'])
+    child = None
+    complete = False
+    try:
+        child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, close_fds=True,
+                                 start_new_session=True)
+        deadline = time.monotonic() + AUTOMATION_TIMEOUT
+        output = bytearray()
+        with selectors.DefaultSelector() as selector:
+            selector.register(child.stdout, selectors.EVENT_READ)
+            while selector.get_map():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not selector.select(remaining):
+                    raise Deferred(f"{AUTOMATION_REASON}: mahler-run Automation access "
+                                   "to System Events timed out")
+                chunk = os.read(child.stdout.fileno(), AUTOMATION_OUTPUT_LIMIT + 1 - len(output))
+                if not chunk:
+                    selector.unregister(child.stdout)
+                else:
+                    output.extend(chunk)
+                    if len(output) > AUTOMATION_OUTPUT_LIMIT:
+                        raise Deferred(f"{AUTOMATION_REASON}: mahler-run Automation access "
+                                       "to System Events returned excessive output")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(argv, AUTOMATION_TIMEOUT)
+        status = child.wait(timeout=remaining)
+        complete = True
+        if status:
+            raise Deferred(f"{AUTOMATION_REASON}: mahler-run Automation access to "
+                           f"System Events denied or failed (exit {status})")
+        if bytes(output).strip() != AUTOMATION_SUCCESS:
+            raise Deferred(f"{AUTOMATION_REASON}: mahler-run Automation access to "
+                           "System Events returned a malformed response")
+    except subprocess.TimeoutExpired:
+        raise Deferred(f"{AUTOMATION_REASON}: mahler-run Automation access "
+                       "to System Events timed out") from None
+    except OSError as exc:
+        raise Deferred(f"{AUTOMATION_REASON}: mahler-run Automation access to "
+                       f"System Events probe failed ({exc.strerror or exc})") from None
+    finally:
+        if child is not None:
+            if not complete:
+                _stop_automation(child)
+            if child.stdout is not None:
+                child.stdout.close()
 
 
 def lock_path():
@@ -713,10 +804,12 @@ def run_command(argv, minutes, window, scheduled=False, probe=None, now=None, cf
         time.sleep(WAKE_SETTLE)
         if probe_session():
             raise Deferred("locked: the screen stayed locked after waking the display")
+        probe_automation()
+        command = _launcher_argv(argv)
         # The wrapper alone holds the lock; the child gets no copy of the fd, so
         # a daemon it starts (adb) cannot keep the lock after we exit.
         try:
-            child = subprocess.Popen(argv, close_fds=True)
+            child = subprocess.Popen(command, close_fds=True)
         except OSError as e:
             code = 127 if isinstance(e, FileNotFoundError) else 126
             print(f"mahler desktop: failed to launch {argv[0]!r}: {e.strerror or e}",

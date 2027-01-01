@@ -116,11 +116,14 @@ Grant only these, never python, node or a shell:
 | `mahler-launch` | the tick | Full Disk Access |
 | `mahler-run` | agent runs | Full Disk Access |
 | `mahler-run` | GUI-driving agent runs | Accessibility |
+| `mahler-run` | GUI-driving agent runs | Automation → System Events |
 | `mahler-serve` | the console | Full Disk Access |
 | `mahler-poll` | the Trello poll | Full Disk Access |
 | `mahler-gateway` | the API-credits gateway | Full Disk Access |
 
-`mahler-run` needs both of its rows. Its Accessibility grant replaces the one
+`mahler-run` needs all of its rows. Interactive desktop-gate callers also run
+the authorization probe and GUI command through the installed `mahler-run` binary.
+Its Accessibility grant replaces the one
 made to python3.15 on 2026-12-21 for phish-in run 19403; remove python3.15 once
 `mahler-run` is granted. A rebuilt binary loses its grants.
 
