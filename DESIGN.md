@@ -2329,6 +2329,7 @@ permit this read-only, redacted candidate check, not automatic remediation or
 claims about Git history. No model calls enter the control plane.
 
 ### D40 — The desktop gate: GUI-driving work only when the mini is idle
+**Status:** Amended (2027-01-01, mahler#2591): Automation permission endings use D52's access-stop owner handoff and recover through the same gate preflight.
 **Status:** Amended (2027-01-01, mahler#2590): GUI launches and permission recovery check System Events Automation under the installed `mahler-run` identity.
 **Status:** Amended (2026-12-31, mahler#2579): The display is held awake and the session monitored for the whole command, so the gate can defer mid-run.
 **Status:** Amended (2026-12-27, mahler#2391): The unattended smoke gate rules are consolidated here.
@@ -2369,7 +2370,8 @@ locked-screen assumption in risk 8: agents may drive the GUI, but only through t
 - **Automation identity.** Before launching the command, the locked gate probes System Events
   Automation via the installed `mahler-run` wrapper, with a five-second deadline and 4 KiB
   combined output limit; it launches the command through that wrapper too, including for
-  interactive callers. Failure parks as `GATE-DENIED automation-system-events`. Recovery
+  interactive callers. Failure reports `GATE-DENIED automation-system-events` and takes
+  the owner access-stop route (D52). Recovery
   first requires the scheduled gate checks, then repeats the same named-wrapper probe;
   the tick's `mahler-launch` identity does not establish `mahler-run` permission.
 - **Held and monitored.** From the launch check until the command ends, the wrapper keeps a
@@ -2400,7 +2402,8 @@ locked-screen assumption in risk 8: agents may drive the GUI, but only through t
   with a smoke run, the recipe ends `STATUS: BLOCKED desktop gate: GATE-DENIED <reason>`.
   Finalize accepts only that marker, which the gate prints with every denial and a child that
   itself exits 75 never prints. Prose about a locked screen keeps the ordinary BLOCKED path.
-  It applies to build and fix runs after the usual stale-epoch checks. The item parks without
+  It applies to build and fix runs after the usual stale-epoch checks, except the Automation
+  permission owner handoff described in D52. The item parks without
   charging an attempt and pings once. After a `phase=running` deferral it also waits at least
   15 minutes before the gate is consulted again. A PR fix run that ship.py charged at launch gets that
   charge back: `fix-charge:<run>` holds the counters from before and after, and the cycle's
@@ -2956,6 +2959,7 @@ replaced. The console must name that project and require confirmation before rep
   project or global concurrency, change eligibility, or stop/preempt running work.
 
 ### D52 — Waiting on the world is not waiting on you (mahler#1259)
+**Status:** Amended (2027-01-01, mahler#2591): System Events Automation permission endings use the access-stop route, refund fix charges, and recover automatically after the desktop preflight succeeds.
 **Status:** Amended (2026-12-30, mahler#2564): Review/fix waits blocked only by active occupancy are checked each tick without backoff or owner escalation; durable wait age orders equal-priority shipping work.
 **Status:** Amended (2026-12-29, mahler#2561): Build/fix external-service outages wait without attempt charges, retry by stated delay or host-keyed backoff, and retain the wait backstop across runs.
 **Status:** Amended (2026-12-29, mahler#2380): Dependency cycles ping through sync and hold all members out of scheduling without changing item state.
@@ -2974,6 +2978,10 @@ and gave up onto the owner. Those now use a separate `waiting` state (label
    disallowed question occurs in the same attempt cycle.
 2. Snapshot pushes repeatedly fail (`finalize.MAX_PUSH_FAILURES`); the worktree is kept.
 3. A build or fix `BLOCKED` matches the access blocker in `finalize._access_blocked`.
+   A System Events Automation permission ending asks the owner once to allow `mahler-run`
+   on the Mac mini under `Automation: System Events`; it refunds a fix launch charge
+   and preserves saved work. The existing desktop gate and named-wrapper Automation
+   preflight recheck the marked hold and resume it automatically when both pass.
 4. The same "Rewrite the plan…" bounce occurs three times in a row (mahler#2055).
 5. A no-change claim has an owner-category `owner_question`; a disallowed question is
    recorded as a human-check observation instead.

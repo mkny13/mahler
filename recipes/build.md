@@ -115,7 +115,10 @@ calls. Exit 75 with `mahler desktop: GATE-DENIED <reason>` defers: nothing ran, 
 `phase=running` (stopped mid-run; keep it). Skip the step; record the reason and outstanding coverage.
 Name a CI UI-test job only if you saw evidence it covers that. Never call a skip a pass or a
 partial run one. When the GUI run is the deliverable, commit and end
-`STATUS: BLOCKED desktop gate: GATE-DENIED <reason>`. Headless tests need no gate.
+`STATUS: BLOCKED desktop gate: GATE-DENIED <reason>`. For the
+`automation-system-events` preflight reason, retain that signal and name `mahler-run`
+and `Automation: System Events`; the conductor sends the permission step to the owner.
+Other gate denials keep the ordinary deferral. Headless tests need no gate.
 9. **Use `mahler next-id <project> <prefix>`** for shared sequential IDs.
 10. **Stay in your worktree.** Never run `git reset` or `git checkout` outside it.
 Never run `mahler claim/heartbeat/release`: the conductor holds this run's lease.

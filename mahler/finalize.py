@@ -705,6 +705,37 @@ _ACCESS_BLOCKER = re.compile(
     r"(?:missing|unavailable|required)\b|"
     r"\baccess\s+(?:is\s+)?(?:denied|required)\b", re.IGNORECASE)
 
+_AUTOMATION_QUESTION = (
+    "On the Mac mini, allow mahler-run to control System Events under "
+    "Automation: System Events.")
+_LOCKED_DESKTOP = re.compile(
+    r"\b(?:locked[- ]screen|screen (?:is |was |stayed )?locked|"
+    r"lock(?:ed)? shield|shield (?:has )?returned|screen was shielded)\b", re.I)
+_PENDING_PERMISSION = re.compile(
+    r"\b(?:pending.{0,60}(?:permission|dialog|prompt)|"
+    r"(?:permission|dialog|prompt).{0,60}pending)\b", re.I)
+
+
+def _automation_permission(reason):
+    text = reason or ""
+    if _LOCKED_DESKTOP.search(text):
+        return False
+    if re.search(rf"\b{desktop.DENIED_MARKER}\s+{desktop.AUTOMATION_REASON}\b", text):
+        return True
+    if not re.search(r"\bSystem Events\b", text, re.I):
+        return False
+    pending = _PENDING_PERMISSION.search(text)
+    if re.search(r"\bAutomation\b", text, re.I) and pending:
+        return True
+    unlocked = re.search(r"\bIOConsoleLocked\s*=\s*(?:No|false)\b", text, re.I)
+    trusted = re.search(r"\bAXIsProcessTrusted\s*=\s*true\b", text, re.I)
+    return bool("-1712" in text and (pending or (unlocked and trusted)))
+
+
+def _is_automation_blocked(e):
+    return (e.verb == "BLOCKED" and e.run["role"] in ("build", "fix")
+            and _automation_permission(e.rest))
+
 
 def _access_blocked(e):
     # Do not copy arbitrary agent text into a new question: it could contain
@@ -720,6 +751,25 @@ def _access_blocked(e):
         return True
     e.rest = question
     return _park_needs_you(e)
+
+
+def _automation_blocked(e):
+    key = f"blocked:{e.project}#{e.number}"
+    if e.item["state"] == "needs_you" and e.item["question"] == _AUTOMATION_QUESTION:
+        return True
+    refund = _fix_charge_refund(e)
+    if refund:
+        e.led.upsert_item(e.project, e.number, **refund)
+    e.rest = _AUTOMATION_QUESTION
+    _park_needs_you(e)
+    current = e.led.item(e.project, e.number)
+    e.led.set_kv(key, json.dumps({
+        "reason": f"{desktop.DENIED_MARKER} {desktop.AUTOMATION_REASON}",
+        "since": iso(e.led.now()), "gui": True, "permission": desktop.AUTOMATION_REASON,
+        "resume": "verifying" if e.run["role"] == "fix" and e.item["pr"] else "ready",
+        "bound_at": current["state_changed_at"],
+    }))
+    return True
 
 
 # ---------- BLOCKED on an external precondition ----------
@@ -1043,11 +1093,19 @@ def recheck_blocked(ctx, projects):
     led = ctx.led
     for pol in projects:
         project = pol["name"]
-        for item in led.items(project, ["parked"]):
+        for item in led.items(project, ["parked", "needs_you"]):
             n = item["number"]
             key = f"blocked:{project}#{n}"
             try:
-                record = json.loads(led.get_kv(key) or "null")
+                raw_record = led.get_kv(key)
+                record = json.loads(raw_record or "null")
+                permission_hold = (item["state"] == "needs_you" and record
+                                   and record.get("permission") == desktop.AUTOMATION_REASON
+                                   and record.get("gui")
+                                   and record.get("bound_at") == item["state_changed_at"]
+                                   and item["question"] == _AUTOMATION_QUESTION)
+                if item["state"] == "needs_you" and not permission_hold:
+                    continue
                 if record and record.get("gui"):
                     if record.get("not_before") and led.now() < parse(record["not_before"]):
                         continue
@@ -1055,7 +1113,10 @@ def recheck_blocked(ctx, projects):
                     if met and re.search(rf"\b{desktop.DENIED_MARKER} "
                                          rf"{desktop.AUTOMATION_REASON}\b",
                                          record.get("reason", "")):
-                        desktop.probe_automation()
+                        try:
+                            desktop.probe_automation()
+                        except desktop.Deferred:
+                            continue
                 elif not record or not record.get("checkable"):
                     continue
                 else:
@@ -1063,11 +1124,16 @@ def recheck_blocked(ctx, projects):
                 if met:
                     with led._tx():
                         cur = led.item(project, n)
-                        if cur["state"] == "parked" and led.get_kv(key):
+                        valid_hold = (permission_hold and cur["state"] == "needs_you"
+                                      and cur["question"] == _AUTOMATION_QUESTION
+                                      and cur["state_changed_at"] == record["bound_at"])
+                        if ((cur["state"] == "parked" and not permission_hold)
+                                or valid_hold) and led.get_kv(key) == raw_record:
                             led.set_kv(key, None)
                             back = (record.get("resume") or "ready") if cur["pr"] else "ready"
+                            extra = {"question": None, "options": "[]"} if valid_hold else {}
                             led.set_state(project, n, back,
-                                          f"blocked condition met ({detail})")
+                                          f"blocked condition met ({detail})", **extra)
             except Exception as exc:            # noqa: BLE001 — never break the tick
                 ctx.say(f"{project}#{n}: blocked recheck failed: {type(exc).__name__}")
 
@@ -1753,6 +1819,7 @@ ENDINGS = (
     (lambda e: e.reason == "preempted", _ended_preempted),
     (lambda e: e.reason in (*CAPACITY_STOPS, "lost-lease", "handoff"), _ended_out_of_reach),
     (_blocked_on_unfiled_issues, _ended_unfiled_issues),
+    (_is_automation_blocked, _automation_blocked),
     (lambda e: e.verb == "BLOCKED" and e.run["role"] in ("build", "fix")
      and _GUI_DEFERRED.search(e.rest or ""), _ended_gui_deferred),
     (lambda e: e.verb == "BLOCKED" and e.run["role"] in ("build", "fix")
@@ -2426,6 +2493,7 @@ def finalize(ctx, run):
         elif run["role"] not in ("sort", "review", "design", "plan-check"):
             if (verb == "BLOCKED" and run["role"] in ("build", "fix") and rest
                     and not _blocked_on_unfiled_issues(ending)
+                    and not _is_automation_blocked(ending)
                     and not _ACCESS_BLOCKER.search(rest) and not _GUI_DEFERRED.search(rest)):
                 ending.blocked_external = (not _is_external_service_outage(ending)
                                            and _blocked_is_external(ending))
