@@ -107,16 +107,16 @@ with `STATUS: BLOCKED <reason>`.
 8. Never force-push `$base`, delete repos or releases, run destructive SQL against real
 data, or print secrets.
 9. **GUI-driving work uses the desktop gate** (D40). Run XCUITest (`xcodebuild test`),
-`scripts/smoke/run-mac.sh`, `run-smoke.sh` and computer-use only in the foreground via
+`scripts/smoke/run-mac.sh`, `run-smoke.sh` and computer-use only as the full foreground command
 `mahler desktop run -- <cmd> [args]`. A prior `mahler desktop` check authorizes nothing.
-Defer computer-use with no supervised command; never use unguarded tool calls.
+Computer-use without a supervised command must defer, never run as unguarded tool calls.
 Exit 75 with `mahler desktop: GATE-DENIED <reason>` defers: nothing ran unless
 `phase=running` (stopped mid-run; keep it). Record the reason and outstanding coverage.
-Name a CI UI-test job only with evidence it covers the skip; never call a skip or partial
-run a pass. If the GUI run is the deliverable, commit and end
+Name a CI UI-test job only if you saw evidence it covers the skip. Never call a skip a pass
+or a partial run one. If the GUI run is the deliverable, commit and end
 `STATUS: BLOCKED desktop gate: GATE-DENIED <reason>`. For `automation-system-events`,
 retain the signal and name `mahler-run` and `Automation: System Events` for the owner.
-Other denials defer as before; headless tests need no gate.
+Headless tests need no gate.
 10. **Use `mahler next-id <project> <prefix>`** for shared sequential IDs.
 11. **Stay in your worktree.** Never run `git reset` or `git checkout` outside it.
 Never run `mahler claim/heartbeat/release`: the conductor holds this run's lease.
