@@ -201,19 +201,24 @@ class WorkflowContractTest(unittest.TestCase):
             "self-update-gate": ('python3 -m unittest discover -s "$PWD/tests"',),
             "random": ("python tests/run_random.py",),
             "strict": ("python -X dev tests/run_strict.py",),
+            "macos-launchers": ("python3 -m unittest discover -s tests -p 'test_launcher*.py' -v",),
         }
         for name, expected in commands.items():
             with self.subTest(job=name):
                 self.assertIn(name, jobs)
                 job = jobs[name]
                 self.assertNotRegex(job, r"(?m)^    (needs|if):")
-                self.assertIn("runs-on: ubuntu-latest", job)
+                runner = "macos-latest" if name == "macos-launchers" else "ubuntu-latest"
+                self.assertIn(f"runs-on: {runner}", job)
                 self.assertIn("uses: actions/checkout@v7", job)
                 self.assertIn("fetch-depth: 0", job)
                 self.assertIn("uses: actions/setup-python@v7", job)
                 self.assertIn('python-version: "3.14"', job)
                 for command in expected:
-                    self.assertIn("run: " + command, job)
+                    if name == "macos-launchers":
+                        self.assertIn(command, job)
+                    else:
+                        self.assertIn("run: " + command, job)
 
         test = jobs["test"]
         needs = re.search(r"(?m)^    needs: \[([^]]+)\]$", test)
@@ -239,6 +244,38 @@ class WorkflowContractTest(unittest.TestCase):
                         ["/bin/sh", "-e", "-c", script], env=failed_env, capture_output=True,
                     )
                     self.assertNotEqual(result.returncode, 0)
+
+    def test_macos_launcher_step_rejects_skips_and_test_failures(self):
+        with open(WORKFLOW, encoding="utf-8") as fh:
+            workflow = fh.read()
+        job = re.search(r"(?ms)^  macos-launchers:\n(.*?)(?=^  [A-Za-z0-9_-]+:|\Z)", workflow)
+        self.assertIsNotNone(job)
+        step = re.search(
+            r"(?ms)^        shell: bash\n        run: \|\n((?:^          .*\n)+)",
+            job.group(1),
+        )
+        self.assertIsNotNone(step)
+        script = textwrap.dedent(step.group(1))
+        with tempfile.TemporaryDirectory() as tmp:
+            python = os.path.join(tmp, "python3")
+            with open(python, "w", encoding="utf-8") as fh:
+                fh.write('#!/bin/sh\nprintf "%s\\n" "$TEST_OUTPUT"\nexit "$TEST_EXIT"\n')
+            os.chmod(python, 0o755)
+            env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], RUNNER_TEMP=tmp)
+            for output, exit_code, succeeds in (
+                ("test_launcher ... ok\nOK", "0", True),
+                ("test_launcher ... skipped 'missing tool'\nOK (skipped=1)", "0", False),
+                ("test_launcher ... skipped 'missing tool'", "0", False),
+                ("OK (skipped=1)", "0", False),
+                ("test_launcher ... FAIL", "1", False),
+            ):
+                with self.subTest(output=output):
+                    result = subprocess.run(
+                        ["/bin/bash", "-eo", "pipefail", "-c", script],
+                        env=dict(env, TEST_OUTPUT=output, TEST_EXIT=exit_code),
+                        capture_output=True,
+                    )
+                    self.assertEqual(result.returncode == 0, succeeds, result.stderr)
 
     def test_gate_is_in_checks_job_with_explicit_event_refs(self):
         with open(WORKFLOW, encoding="utf-8") as fh:
