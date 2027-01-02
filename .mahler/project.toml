@@ -3,7 +3,7 @@
 [verify]
 timeout = 1200
 fast = "python3 -m unittest discover -s tests"
-full = "python3 -m unittest discover -s tests -v && /bin/sh scripts/verify_sdk_runner.sh"
+full = "python3 -m unittest discover -s tests -v && /bin/sh scripts/verify_sdk_runner.sh && python3 scripts/bench_console.py --synthetic"
 
 [release]
 # Merging to main is the release: the launcher on the Mac mini picks up a

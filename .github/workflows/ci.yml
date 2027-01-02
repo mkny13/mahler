@@ -25,6 +25,7 @@ jobs:
           fi
           python -m mahler.consolidation_gate --base "$BASE_SHA" --head "$HEAD_SHA"
       - run: /bin/sh scripts/verify_sdk_runner.sh
+      - run: python scripts/bench_console.py --synthetic
       # GitHub's Ubuntu runner image already includes Chrome.
       - run: google-chrome --version
       - name: Configure Chrome path for browser journey
