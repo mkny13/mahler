@@ -95,11 +95,47 @@ it is not claimed to exist or to prove arbitrary future changes correct.
 
 | Class | Candidate and placement | Bugs most directly addressed |
 |---|---|---|
-| `state-transition-gap` | Model-based lifecycle test enumerating role, ending, saved-work and retry transitions in `tests/test_finalize.py`. | #1831, #1873, #1995, #2196, #2438, #2449, #2525 |
+| `state-transition-gap` | Parameterized state-machine contract suite in `tests/`, with adapters and independent expected outcomes for endings, credit, scoring/console, routing and recovery; matrix below. | #1831, #1873, #1971, #1995, #2045, #2113, #2196, #2361, #2370, #2377, #2438, #2449, #2525 |
 | `free-text-recognition` | Parameterized semantic corpus of incident reports, paraphrases and negative controls across finalization and blocker parsing in `tests/test_finalize.py`. | #1832, #1957, #2016, #2224, #2561, #2566, #2572 |
 | `upstream-drift` | Catalog contract check comparing every enabled AGY selection, including warm-up, to a freshly supplied nonempty catalog in `tests/test_platform_audit.py`. | #1872, #1923, #2560 |
 | `mock-hides-interface` | Integration contract journey using actual producer output and a real temporary Git snapshot instead of synthetic boundary values in `tests/test_finalize.py`. | #1935, #2362 |
-| `sibling-path-missed` | Table-driven parity contract enumerating all routing entry points and eligibility gates in `tests/test_router.py`. | #1961, #2373 |
+| `sibling-path-missed` | Parameterized parity contract suite in `tests/`, covering route, lease, draft, quota and manual-ship entry points; matrix below. | #1961, #2056, #2350, #2372, #2373, #2441, #2454, #2468 |
 | `no-progress-loop` | Multi-tick lifecycle test requiring a bounded retry, escalation or durable wait for repeated unchanged outcomes in `tests/test_finalize.py`. | #1891, #1976, #2502 |
 | `stuck-wait-or-cycle` | Multi-tick reachability test for every registered wait cause and unavailable route, including wake or explicit durable hold, in `tests/test_waits.py`. | #2296, #2485, #2486 |
 | `failure-path-unexercised` | Fault-injection lifecycle matrix at external operation boundaries, asserting retained work and eventual retry in `tests/test_finalize.py`. | #2323, #2368, #2444, #2532 |
+
+The state-machine suite is one parameterized check, not an assumption that all
+states share one oracle. Its adapters would drive these inputs and assert:
+
+- #1831, #1873, #1995, #2113, #2196, #2438: delivered versus unsolicited
+  yields, sort auth failure, multiple result messages, long status lines,
+  zero-turn prompts and role-specific READY endings produce the correct outcome,
+  evidence and follow-up.
+- #1971: repeated runs, never-started runs and sort bounces produce distinct-item
+  scores and the corresponding console rows.
+- #2045, #2370: settled unpriced reservations count as spend, and headroom
+  retains the safety margin when local exposure exceeds the org reading.
+- #2361, #2449, #2525: staged and working versions survive handoff; a fresh
+  rebuild drops the rejected PR's agent steps; a corrected no-change claim
+  accepts truthful unmet criteria and files the follow-up once.
+- #2377: intersecting holds, enabled defaults and staleness yield the expected
+  routing eligibility and usage. The suite needs an explicit reference outcome
+  for each case; generating permutations alone would not detect these errors.
+
+The parity suite would compare the applicable shared rule, not require identical
+outputs from unlike operations. Its rows would assert:
+
+- #1961, #2373: diagnose, pick, preference and recovery apply the same applicable
+  account and GitHub-read eligibility rules.
+- #2056, #2468: each lease command leaves the run's own lease untouched and
+  refuses other items; prepare after catch-up, like finalization, fences stale
+  lease holders before recording work.
+- #2350, #2441: build and fix hand off drafts like review follow-ups, including
+  no-status and quota endings; a failed no-change review also waits without
+  charging an attempt while filing is pending.
+- #2372: a usage read throttles all platforms sharing the OAuth login.
+- #2454: manual and autonomous ship capture equivalent parent evidence.
+
+These are proposed suites with multiple domain-specific fixtures and oracles;
+neither an automatic enumeration of entry points nor existing scenario tests
+alone establishes that a future change will be caught.
