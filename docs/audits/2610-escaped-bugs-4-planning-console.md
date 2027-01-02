@@ -7,8 +7,9 @@ body's own reference; `unknown` means no reliable association. Checks are assess
 against the audited tree. `Yes` means the scenario check was found, not that it gates
 the whole class. `Partial` identifies the missing part.
 
-One class key is new: `input-shape-unmodelled` means a legitimate input from the owner
-had no fixture, because code and tests followed the written schema.
+Two class keys are new: `input-shape-unmodelled` means a legitimate input from the
+owner had no fixture, because code and tests followed the written schema;
+`analysis-unknown` means the admitted issue body does not establish a cause or check.
 
 Two named checks are not where the body put them:
 
@@ -18,9 +19,6 @@ Two named checks are not where the body put them:
   with pings checked in `tests/test_sync.py::DependencyCycleTests`.
 - #2446: the body names `tests/test_tick.py`, but no case was added there. Its
   behaviours are covered in the other files in that row.
-
-#2452 has no escape-cause or check section. Its class comes from the causes stated in
-its review findings.
 
 ## Bugs
 
@@ -69,7 +67,7 @@ its review findings.
 | [#2446](https://github.com/mkny13/mahler/issues/2446) | 2026-12-27T13:42:30Z | state-transition-gap | Run-only waits, later state changes and dry runs untested. | `tests/test_sync.py`, `tests/test_ci_blockers.py`, `tests/test_console_state.py` | Partial: no `tests/test_tick.py` case | #2424, #2501 |
 | [#2447](https://github.com/mkny13/mahler/issues/2447) | 2026-12-26T12:17:23Z | free-text-recognition | Source references and hyphenated names misread. | `tests/test_handoff.py` | Yes | #2483 |
 | [#2450](https://github.com/mkny13/mahler/issues/2450) | 2026-12-26T08:50:10Z | state-transition-gap | No upgrade test from stored version 4 data. | `tests/test_etag.py` | Yes | #2480 |
-| [#2452](https://github.com/mkny13/mahler/issues/2452) | 2026-12-24T23:36:13Z | free-text-recognition | unknown | unknown | unknown | #2416 |
+| [#2452](https://github.com/mkny13/mahler/issues/2452) | 2026-12-24T23:36:13Z | analysis-unknown | unknown | unknown | unknown | #2416 |
 | [#2503](https://github.com/mkny13/mahler/issues/2503) | 2026-12-27T17:42:03Z | mock-hides-interface | Mocked comment lists never truncated at 100 as `gh` does. | `tests/test_sync.py` | Yes | #2506 |
 | [#2526](https://github.com/mkny13/mahler/issues/2526) | 2026-12-28T14:37:23Z | state-transition-gap | No item gaining a parent after its card existed. | `tests/test_handoff.py` | Yes | #2534 |
 | [#2527](https://github.com/mkny13/mahler/issues/2527) | 2026-12-28T16:58:20Z | free-text-recognition | Check-step grammar missed real phrasings. | `tests/test_handoff.py`, `tests/test_gh.py`, `tests/test_issue_drafts.py` | Yes | #2536 |
@@ -101,6 +99,7 @@ router calls.
 | `upstream-drift` | #2365, #2528 | Close-reason and cross-repo fixtures in `tests/test_gh.py`, `tests/test_etag.py` | `scenario-only` |
 | `failure-path-unexercised` | #2375 | Non-object log lines in `tests/test_logtail.py` | `scenario-only` |
 | `input-shape-unmodelled` | #1963 | URL and ID config forms in `tests/test_config.py` | `scenario-only` |
+| `analysis-unknown` | #2452 | The issue body has no escape-cause or check section; no check can be established from the admitted evidence. | `unknown` |
 
 ## Candidate checks
 
