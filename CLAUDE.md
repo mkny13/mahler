@@ -58,13 +58,14 @@ python3 -m unittest discover -s "$PWD/tests"
 python3 tests/run_random.py
 python3 -X dev tests/run_strict.py
 /bin/sh scripts/verify_sdk_runner.sh
+python3 scripts/bench_console.py --synthetic
 ```
 
 Python 3.14+, standard library only. The lease rules (`tests/test_ledger.py`) are the
 part that must stay right. Extend those tests whenever you touch `ledger.py`.
 
 The absolute-path discovery command matches the launcher's self-update test gate,
-run from the app checkout. CI runs all seven commands. The consolidation gate
+run from the app checkout. CI runs all eight commands. The consolidation gate
 compares committed trees; replace `<base>` and `<head>` with the relevant refs.
 The SDK packaging gate builds
 and installs a wheel in a disposable environment, imports its SDK dependency, and checks the installed CLI

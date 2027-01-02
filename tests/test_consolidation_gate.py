@@ -4,12 +4,14 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import tomllib
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SK = ".agents/skills"
 SNAP = ".agents/skills-archive/_snapshots"
 WORKFLOW = os.path.join(ROOT, ".github", "workflows", "ci.yml")
+PROJECT = os.path.join(ROOT, ".mahler", "project.toml")
 
 
 def git(repo, *a):
@@ -196,7 +198,8 @@ class WorkflowContractTest(unittest.TestCase):
         ))
         commands = {
             "checks": ("python -m mahler.repo_guard",
-                       "/bin/sh scripts/verify_sdk_runner.sh", "google-chrome --version"),
+                       "/bin/sh scripts/verify_sdk_runner.sh",
+                       "python scripts/bench_console.py --synthetic", "google-chrome --version"),
             "unittest": ("python -m unittest discover -s tests -v",),
             "self-update-gate": ('python3 -m unittest discover -s "$PWD/tests"',),
             "random": ("python tests/run_random.py",),
@@ -244,6 +247,26 @@ class WorkflowContractTest(unittest.TestCase):
                         ["/bin/sh", "-e", "-c", script], env=failed_env, capture_output=True,
                     )
                     self.assertNotEqual(result.returncode, 0)
+
+    def test_synthetic_benchmark_cannot_be_skipped_or_suppressed(self):
+        with open(WORKFLOW, encoding="utf-8") as fh:
+            workflow = fh.read()
+        job = re.search(r"(?ms)^  checks:\n(.*?)(?=^  [A-Za-z0-9_-]+:|\Z)", workflow)
+        self.assertIsNotNone(job)
+        self.assertNotIn("continue-on-error", job.group(1))
+        steps = re.split(r"(?m)^(?=      - )", re.sub(r"(?m)^ *#.*\n", "", job.group(1)))
+        bench = [step for step in steps if "bench_console.py" in step]
+        self.assertEqual(
+            [step.strip() for step in bench],
+            ["- run: python scripts/bench_console.py --synthetic"],
+        )
+
+    def test_full_verify_command_chains_synthetic_benchmark(self):
+        with open(PROJECT, "rb") as fh:
+            full = tomllib.load(fh)["verify"]["full"]
+        self.assertNotRegex(full, r"\|\||;")
+        self.assertIn("python3 scripts/bench_console.py --synthetic",
+                      [command.strip() for command in full.split("&&")])
 
     def test_macos_launcher_step_rejects_skips_and_test_failures(self):
         with open(WORKFLOW, encoding="utf-8") as fh:

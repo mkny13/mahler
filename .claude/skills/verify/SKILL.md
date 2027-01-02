@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Run Mahler's seven CLAUDE.md verify commands in order and report the first failure.
+description: Run Mahler's eight CLAUDE.md verify commands in order and report the first failure.
 disable-model-invocation: true
 ---
 
@@ -28,7 +28,8 @@ run the later commands after a failure.
 5. `python3 tests/run_random.py`
 6. `python3 -X dev tests/run_strict.py`
 7. `/bin/sh scripts/verify_sdk_runner.sh`
+8. `python3 scripts/bench_console.py --synthetic`
 
-Report success only if all seven exit 0: say so in one line, naming the refs the
+Report success only if all eight exit 0: say so in one line, naming the refs the
 consolidation gate compared. If the randomized runner fails, include the seed it printed
 (reproduce with `python3 tests/run_random.py <seed>`).

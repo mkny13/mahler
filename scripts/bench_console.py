@@ -57,6 +57,9 @@ def main():
                     "projects": {name: {"enabled": True, "repo": f"example/{name}",
                                         "path": str(Path(tmp) / name), "hot_hold": False}
                                  for name in names}}))
+            # Synthetic mode gates CI: wide limits catch breakage and gross slowdowns on
+            # slow runners. Ledger mode keeps the fine limits.
+            cold_limit, warm_limit = (10, 5) if args.synthetic else (3, 1)
             print("view          cold(s)   warm(s)")
             passed = True
             for view in VIEWS:
@@ -69,7 +72,7 @@ def main():
                 state.build(cfg, led, section=view)
                 warm = time.perf_counter() - start
                 print(f"{view:12} {cold:8.3f} {warm:9.3f}")
-                passed &= cold < 3 and warm < 1
+                passed &= cold < cold_limit and warm < warm_limit
             return 0 if passed else 1
         finally:
             led.close()

@@ -414,10 +414,12 @@ python3 -m unittest discover -s "$PWD/tests"
 python3 tests/run_random.py
 python3 -X dev tests/run_strict.py
 /bin/sh scripts/verify_sdk_runner.sh
+python3 scripts/bench_console.py --synthetic
 ```
 
-CI runs all seven checks: tracked-state and consolidation guards, both unit-test
-discovery modes, order isolation, strict resource-leak checks, and SDK packaging.
+CI runs all eight checks: tracked-state and consolidation guards, both unit-test
+discovery modes, order isolation, strict resource-leak checks, SDK packaging, and
+the synthetic console benchmark.
 The consolidation gate compares committed trees; replace `<base>` and `<head>`
 with the relevant refs. The SDK packaging check may download build requirements,
 the runtime dependency, and its transitive dependencies; it imports the SDK

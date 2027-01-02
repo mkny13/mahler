@@ -85,9 +85,10 @@ operator configuration remains the authority for enablement, credentials and exp
   backups and staging seeding remain planned. Backup validation is not a restore drill.
 - **Verification:** CI runs the repository guard, the lesson consolidation gate, the SDK
   packaging check (`scripts/verify_sdk_runner.sh`), unit discovery, the launcher self-update
-  test gate (discovery by absolute path), the randomized-order runner and strict resource
-  checks; a final `test` job requires all of them. The audits used hermetic fixtures; they do not attest to live
-  provider behavior, console exposure, GitHub merges, desktop smoke or production restores.
+  test gate (discovery by absolute path), the randomized-order runner, strict resource
+  checks and the synthetic console benchmark; a final `test` job requires all of them. The
+  audits used hermetic fixtures; they do not attest to live provider behavior, console
+  exposure, GitHub merges, desktop smoke or production restores.
 
 
 ---
