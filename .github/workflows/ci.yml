@@ -27,6 +27,12 @@ jobs:
       - run: /bin/sh scripts/verify_sdk_runner.sh
       # GitHub's Ubuntu runner image already includes Chrome.
       - run: google-chrome --version
+      - name: Configure Chrome path for browser journey
+        run: echo "MAHLER_CONSOLE_CHROME=$(command -v google-chrome)" >> "$GITHUB_ENV"
+      - name: Run seeded console browser journey
+        env:
+          MAHLER_CONSOLE_JOURNEY_CHROME: 1
+        run: python3 -m unittest tests.test_console_journey.JourneyBrowserTests
   unittest:
     runs-on: ubuntu-latest
     steps:

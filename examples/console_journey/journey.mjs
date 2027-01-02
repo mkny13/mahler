@@ -20,7 +20,10 @@ const opt = (name, dflt) => { const i = argv.indexOf(`--${name}`); return i >= 0
 const baseUrl = argv.find((a, i) => !a.startsWith('--') && !(i > 0 && argv[i - 1].startsWith('--')));
 const home = opt('home');
 const outDir = opt('out', 'screenshots');
-const chromePath = opt('chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
+const defaultChrome = process.platform === 'darwin'
+  ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+  : 'google-chrome';
+const chromePath = opt('chrome', process.env.MAHLER_CONSOLE_CHROME || defaultChrome);
 const PROJECT = opt('project', 'groundwork');
 const OTHER = opt('other', 'mahler');
 if (!baseUrl || !home) { console.error('usage: journey.mjs <url> --home <dir> [--out dir]'); process.exit(2); }
