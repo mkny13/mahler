@@ -74,8 +74,25 @@ jobs:
         with:
           python-version: "3.14"
       - run: python -X dev tests/run_strict.py
+  macos-launchers:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Compile, exercise and sign launchers
+        shell: bash
+        run: |
+          python3 -m unittest discover -s tests -p 'test_launcher*.py' -v 2>&1 | tee "$RUNNER_TEMP/launchers.log"
+          if grep -Eq '\.\.\. skipped|skipped=' "$RUNNER_TEMP/launchers.log"; then
+            echo "Launcher tests must not be skipped"
+            exit 1
+          fi
   test:
-    needs: [checks, unittest, self-update-gate, random, strict]
+    needs: [checks, unittest, self-update-gate, random, strict, macos-launchers]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -86,8 +103,9 @@ jobs:
           SELF_UPDATE_RESULT: ${{ needs.self-update-gate.result }}
           RANDOM_RESULT: ${{ needs.random.result }}
           STRICT_RESULT: ${{ needs.strict.result }}
+          MACOS_LAUNCHERS_RESULT: ${{ needs.macos-launchers.result }}
         run: |
-          for result in "$CHECKS_RESULT" "$UNITTEST_RESULT" "$SELF_UPDATE_RESULT" "$RANDOM_RESULT" "$STRICT_RESULT"; do
+          for result in "$CHECKS_RESULT" "$UNITTEST_RESULT" "$SELF_UPDATE_RESULT" "$RANDOM_RESULT" "$STRICT_RESULT" "$MACOS_LAUNCHERS_RESULT"; do
             if [ "$result" != success ]; then
               echo "A required CI job did not succeed: $result"
               exit 1
