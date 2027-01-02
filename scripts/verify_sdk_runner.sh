@@ -41,7 +41,7 @@ python="$scratch/venv/bin/python"
 "$python" -I -m pip wheel --no-deps "$scratch/source" --wheel-dir "$scratch/wheels"
 set -- "$scratch"/wheels/mahler_sdk_runner-*.whl
 [ "$#" -eq 1 ] && [ -f "$1" ]
-"$python" -I -m pip install --no-deps "$1"
+"$python" -I -m pip install "$1"
 cd "$scratch/unrelated"
 "$python" -I - "$repo/sdk_runner/pyproject.toml" <<'PY'
 from importlib.metadata import distribution
@@ -63,6 +63,9 @@ assert callable(entries[0].load()), 'entry point is not callable'
 import mahler_sdk_run
 assert Path(mahler_sdk_run.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()), \
     'mahler_sdk_run must come from the installed wheel'
+import claude_agent_sdk
+assert Path(claude_agent_sdk.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()), \
+    'claude_agent_sdk must come from the installed environment'
 PY
 "$scratch/venv/bin/mahler-sdk-run" --help > "$scratch/help.txt"
 "$python" -I - "$scratch/help.txt" <<'PY'

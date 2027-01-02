@@ -419,7 +419,9 @@ python3 -X dev tests/run_strict.py
 CI runs all seven checks: tracked-state and consolidation guards, both unit-test
 discovery modes, order isolation, strict resource-leak checks, and SDK packaging.
 The consolidation gate compares committed trees; replace `<base>` and `<head>`
-with the relevant refs. The SDK packaging check may download build requirements.
+with the relevant refs. The SDK packaging check may download build requirements,
+the runtime dependency, and its transitive dependencies; it imports the SDK
+without testing inference or requiring credentials.
 Python 3.14+ and the standard library are the supported
 control-plane runtime. Tests must not
 touch live `~/.mahler` state. Contributor and agent rules live in
