@@ -7,9 +7,8 @@ body's own reference; `unknown` means no reliable association. Checks are assess
 against the audited tree. `Yes` means the scenario check was found, not that it gates
 the whole class. `Partial` identifies the missing part.
 
-Two class keys are new: `input-shape-unmodelled` means a legitimate input from the
-owner had no fixture, because code and tests followed the written schema;
-`analysis-unknown` means the admitted issue body does not establish a cause or check.
+One class key is new: `input-shape-unmodelled` means a legitimate input from the
+owner had no fixture, because code and tests followed the written schema.
 
 Two named checks are not where the body put them:
 
@@ -89,7 +88,7 @@ router calls.
 | Class | Bugs | Checks in place | Status |
 |---|---|---|---|
 | `stuck-wait-or-cycle` | #1856, #1996, #2055, #2086, #2114, #2213, #2234, #2253 | Fixed graphs and capacity cases in `tests/test_sync.py`, `tests/test_schedule.py`, `tests/test_close_parents.py`, `tests/test_tick_capacity.py`; run-time cycle detector | `scenario-only` |
-| `free-text-recognition` | #1896, #1956, #1975, #2099, #2397, #2447, #2452, #2527 | Listed phrasings in `tests/test_handoff.py`, `tests/test_sync.py`, `tests/test_close_parents.py` | `scenario-only` |
+| `free-text-recognition` | #1896, #1956, #1975, #2099, #2397, #2447, #2527 | Listed phrasings in `tests/test_handoff.py`, `tests/test_sync.py`, `tests/test_close_parents.py` | `scenario-only` |
 | `state-transition-gap` | #1897, #1970, #2322, #2328, #2363, #2399, #2446, #2450, #2526, #2533 | Named transitions in the row paths | `scenario-only` |
 | `sibling-path-missed` | #2038, #2090, #2091, #2092, #2093, #2295, #2351, #2364, #2366, #2380 | Per-path cases, mainly `tests/test_console.py` and `tests/test_schedule.py` | `scenario-only` |
 | `mock-hides-interface` | #2367, #2503, #2587, #2588 | Real-object or real-shape cases in the row paths | `scenario-only` |
