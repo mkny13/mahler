@@ -3,12 +3,16 @@ import io
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
+
+import tests
+from tests.skill_archive import install_skill
 
 SCRIPT = (Path(__file__).resolve().parent.parent / ".claude" / "skills"
           / "file-mahler-issue" / "scripts" / "file_mahler_issue.py")
@@ -342,6 +346,36 @@ print("https://github.com/" + pol["repo"] + "/issues/77")
         self.assertEqual(code, 0)
         self.assertIn("issues/9", out)
         self.assertEqual(len(self.creates()), 1)
+
+
+class InstalledFileIssueSkillTest(unittest.TestCase):
+    def test_readme_install_command_installs_and_runs_script(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name)
+
+        skill_dir = install_skill("file-mahler-issue", home)
+
+        installed_files = {
+            path.relative_to(skill_dir).as_posix()
+            for path in skill_dir.rglob("*") if path.is_file()
+        }
+        self.assertEqual(installed_files, {
+            "SKILL.md",
+            "scripts/file_mahler_issue.py",
+        })
+
+        script = skill_dir / "scripts" / "file_mahler_issue.py"
+        result = subprocess.run(
+            [sys.executable, str(script), "--help"],
+            cwd=home,
+            env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--check-only", result.stdout)
 
 
 if __name__ == "__main__":
