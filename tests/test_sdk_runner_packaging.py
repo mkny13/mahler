@@ -19,14 +19,28 @@ class SDKRunnerPackagingTests(unittest.TestCase):
         cls.venv_template = Path(cls._venv_directory.name) / 'venv'
         subprocess.run([sys.executable, '-m', 'venv', str(cls.venv_template)],
                        check=True, timeout=60)
+        site_packages = next((cls.venv_template / 'lib').glob('python*/site-packages'))
+        (site_packages / 'claude_agent_sdk.py').write_text('')
+        dist_info = site_packages / 'claude_agent_sdk-0.2.165.dist-info'
+        dist_info.mkdir()
+        (dist_info / 'METADATA').write_text(
+            'Metadata-Version: 2.1\nName: claude-agent-sdk\nVersion: 0.2.165\n')
+        (dist_info / 'WHEEL').write_text(
+            'Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n')
+        (dist_info / 'RECORD').write_text('')
 
     @classmethod
     def tearDownClass(cls):
         cls._venv_directory.cleanup()
 
-    def run_gate(self, replacement=None):
+    def run_gate(self, replacement=None, sdk_module=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            venv_template = root / 'venv-template'
+            shutil.copytree(self.venv_template, venv_template, symlinks=True)
+            if sdk_module is not None:
+                site_packages = next((venv_template / 'lib').glob('python*/site-packages'))
+                (site_packages / 'claude_agent_sdk.py').write_text(sdk_module)
             checkout = root / 'checkout'
             (checkout / 'scripts').mkdir(parents=True)
             script = ROOT / 'scripts/verify_sdk_runner.sh'
@@ -63,7 +77,7 @@ class SDKRunnerPackagingTests(unittest.TestCase):
                 cwd=unrelated,
                 env={'PATH': f'{wrapper_dir}{os.pathsep}{os.environ["PATH"]}',
                      'TMPDIR': str(scratch),
-                     'MAHLER_SDK_VENV_TEMPLATE': str(self.venv_template)},
+                     'MAHLER_SDK_VENV_TEMPLATE': str(venv_template)},
                 capture_output=True, text=True, timeout=180)
             self.assertEqual(list(scratch.iterdir()), [], 'gate leaked temporary files')
             self.assertEqual(sorted(p.relative_to(checkout) for p in checkout.rglob('*')),
@@ -90,3 +104,19 @@ class SDKRunnerPackagingTests(unittest.TestCase):
                                 'py-modules = ["missing_runner"]'))
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('mahler_sdk_run', result.stdout + result.stderr)
+
+    def test_unsatisfiable_sdk_dependency_fails_install(self):
+        result = self.run_gate(('claude-agent-sdk>=0.2.165',
+                                'claude-agent-sdk>=0.2.165,<0.2.165'))
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn('Successfully built mahler-sdk-runner', output)
+        self.assertIn('No matching distribution found', output)
+        self.assertIn('claude-agent-sdk', output)
+
+    def test_sdk_import_failure_fails_gate(self):
+        result = self.run_gate(sdk_module="raise RuntimeError('sdk fixture import failed')\n")
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn('Successfully installed mahler-sdk-runner', output)
+        self.assertIn('sdk fixture import failed', output)

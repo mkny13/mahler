@@ -67,8 +67,9 @@ The absolute-path discovery command matches the launcher's self-update test gate
 run from the app checkout. CI runs all seven commands. The consolidation gate
 compares committed trees; replace `<base>` and `<head>` with the relevant refs.
 The SDK packaging gate builds
-and installs a wheel in a disposable environment and checks the installed CLI without inference or credentials;
-it may download the declared build requirements. The repository guard rejects tracked browser-profile state;
+and installs a wheel in a disposable environment, imports its SDK dependency, and checks the installed CLI
+without inference or credentials; it may download build requirements, the runtime dependency, and its
+transitive dependencies. The repository guard rejects tracked browser-profile state;
 the randomized runner detects order dependencies, and the strict runner turns resource
 leaks and unraisable exceptions into failures.
 

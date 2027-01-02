@@ -23,9 +23,9 @@ and a final result on stdout, exiting nonzero on failure. See `--help` for optio
 budget, turn and tool controls. Actual queries can consume API credits.
 
 Run `/bin/sh scripts/verify_sdk_runner.sh` from the repository to verify packaging.
-It builds a wheel in temporary storage, installs it with `--no-deps` in a fresh
-virtual environment, validates installed metadata and the entry point, and runs
-`--help` from an unrelated directory with a clean environment and temporary HOME.
-It cleans up on success or failure and does not query an API or require credentials.
-The build may download the declared setuptools build requirements; the gate does
-not install or test the Claude Agent SDK dependency or inference behavior.
+It builds a wheel in temporary storage, installs it and its runtime dependencies
+in a fresh virtual environment, imports the Claude Agent SDK, validates installed
+metadata and the entry point, and runs `--help` from an unrelated directory with
+a clean environment and temporary HOME. It cleans up on success or failure and
+does not test inference, query an API, or require credentials. The gate may download
+build requirements, the runtime dependency, and its transitive dependencies.
