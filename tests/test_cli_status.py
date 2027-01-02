@@ -15,6 +15,7 @@ from unittest.mock import patch
 import tests
 from mahler import cli
 from mahler.ledger import Ledger
+from tests.skill_archive import install_skill
 
 
 class StatusCliTests(unittest.TestCase):
@@ -775,6 +776,55 @@ class StatusSummaryTests(StatusCliTests):
         r = self._run_script({})
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("MAHLER_MINI_HOST", r.stderr)
+
+
+class InstalledMiniStatusSkillTests(unittest.TestCase):
+    def test_readme_install_command_installs_and_runs_script(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name)
+        skill_dir = install_skill("mini-status", home)
+        installed_files = {
+            path.relative_to(skill_dir).as_posix()
+            for path in skill_dir.rglob("*") if path.is_file()
+        }
+        self.assertEqual(installed_files, {"SKILL.md", "mini-status.sh"})
+
+        bin_dir = home / "bin"
+        bin_dir.mkdir()
+        calls_file = home / "ssh-args.json"
+        ssh = bin_dir / "ssh"
+        ssh.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, sys\n"
+            "with open(os.environ['FAKE_SSH_ARGS'], 'w') as stream:\n"
+            "    json.dump(sys.argv[1:], stream)\n"
+            "print('fixed summary')\n"
+        )
+        ssh.chmod(0o755)
+        env = {
+            "HOME": str(home),
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "MAHLER_MINI_HOST": "mini.invalid",
+            "FAKE_SSH_ARGS": str(calls_file),
+        }
+        result = subprocess.run(
+            [str(skill_dir / "mini-status.sh")],
+            cwd=home,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "fixed summary\n")
+        args = json.loads(calls_file.read_text())
+        self.assertEqual(len(args), 6)
+        self.assertEqual(args[:5], [
+            "-o", "ConnectTimeout=10", "-o", "BatchMode=yes", "mini.invalid",
+        ])
+        self.assertTrue(args[5].endswith("mahler status --summary"))
 
 
 if __name__ == "__main__":
